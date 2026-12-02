@@ -87,6 +87,10 @@ class EditorView {
   void replace_range(size_t begin, size_t end, std::string_view with);
   /// 折叠（expand=false）或展开（expand=true）光标所在行。
   void fold_current(bool expand);
+  /// Ctrl+D：选中当前词，或再选中下一个相同片段。
+  void select_next_occurrence();
+  void clear_multi() { extra_sel_.clear(); }
+  bool has_multi() const { return !extra_sel_.empty(); }
 
  private:
   void set_cursor(int row, size_t col, bool extend);
@@ -136,6 +140,9 @@ class EditorView {
   std::vector<std::pair<int, int>> folds_;
   std::set<int> folded_;
   size_t folds_version_ = static_cast<size_t>(-1);
+
+  /// 主选区之外的选区（Ctrl+D 累加），按起点升序。
+  std::vector<std::pair<size_t, size_t>> extra_sel_;
 
   /// 缩略图宽度：窗口太窄时不画。
   double minimap_width() const { return w_ > 620 ? 92.0 : 0.0; }

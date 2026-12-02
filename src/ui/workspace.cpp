@@ -1309,6 +1309,9 @@ void Workspace::key(const KeyEvent& ev) {
         else
           toggle_sidebar();
         return;
+      case 'd':
+        if (Tab* t = active()) t->view->select_next_occurrence();
+        return;
       case '[':
         if (Tab* t = active()) t->view->fold_current(false);
         return;
@@ -1385,6 +1388,7 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (ev.key == Key::Escape) {
     menu_.close();
+    if (Tab* t = active()) t->view->clear_multi();
     return;
   }
   if (menu_.open()) {

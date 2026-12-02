@@ -241,6 +241,12 @@ void EditorView::draw(Painter& p) {
       if (x2 <= x1) x2 = x1 + adv_ * 0.6;
       p.fill({x1, y, x2 - x1, lh_}, t.selection);
     }
+    for (const auto& ms : extra_sel_) {
+      if (ms.second <= lb || ms.first >= le) continue;
+      const double x1 = text_x_ + width_between(lb, std::max(ms.first, lb));
+      const double x2 = text_x_ + width_between(lb, std::min(ms.second, le));
+      p.fill({x1, y, std::max(adv_ * 0.5, x2 - x1), lh_}, t.selection);
+    }
 
     size_t pos = lb;
     auto it = std::lower_bound(spans_.begin(), spans_.end(), lb,
@@ -398,6 +404,7 @@ void EditorView::set_cursor(int row, size_t col, bool extend) {
   } else {
     selecting_ = false;
     anchor_ = cursor_offset();
+    extra_sel_.clear();
   }
   ensure_visible();
 }
@@ -409,16 +416,54 @@ void EditorView::set_cursor_offset(size_t offset, bool extend) {
 }
 
 void EditorView::erase_selection() {
-  if (!has_selection()) return;
-  const size_t a = std::min(anchor_, cursor_offset());
-  const size_t b = std::max(anchor_, cursor_offset());
-  doc_.erase(a, b - a);
+  if (has_selection() && extra_sel_.empty()) {
+    const size_t a = std::min(anchor_, cursor_offset());
+    const size_t b = std::max(anchor_, cursor_offset());
+    doc_.erase(a, b - a);
+    selecting_ = false;
+    set_cursor_offset(a, false);
+    return;
+  }
+  if (extra_sel_.empty()) return;
+  std::vector<std::pair<size_t, size_t>> all = extra_sel_;
+  if (has_selection())
+    all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
+  std::sort(all.begin(), all.end());
+  all.erase(std::unique(all.begin(), all.end()), all.end());
+  extra_sel_.clear();
+  for (auto it = all.rbegin(); it != all.rend(); ++it) doc_.erase(it->first, it->second - it->first);
   selecting_ = false;
-  set_cursor_offset(a, false);
+  set_cursor_offset(all.front().first, false);
 }
 
 void EditorView::insert_text(std::string_view s) {
   if (s.empty()) return;
+  if (!extra_sel_.empty()) {
+    std::vector<std::pair<size_t, size_t>> all = extra_sel_;
+    all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    // 先按原始坐标算出替换后每个片段的起点，再从右往左改（右侧改动不影响左侧坐标）
+    std::vector<size_t> starts(all.size());
+    long delta = 0;
+    for (size_t k = 0; k < all.size(); ++k) {
+      starts[k] = static_cast<size_t>(static_cast<long>(all[k].first) + delta);
+      delta += static_cast<long>(s.size()) - static_cast<long>(all[k].second - all[k].first);
+    }
+    for (size_t k = all.size(); k-- > 0;) {
+      const size_t len = all[k].second - all[k].first;
+      if (len > 0) doc_.erase(all[k].first, len);
+      doc_.insert(all[k].first, s);
+    }
+    // 光标留在每个片段末尾（零宽），下一个字符继续在每个位置插入
+    selecting_ = false;
+    set_cursor_offset(starts.front() + s.size(), false);
+    for (size_t i = 1; i < all.size(); ++i) {
+      const size_t p = starts[i] + s.size();
+      extra_sel_.push_back({p, p});
+    }
+    return;
+  }
   if (has_selection()) erase_selection();
   const size_t off = cursor_offset();
   doc_.insert(off, s);
@@ -609,7 +654,7 @@ size_t EditorView::match_bracket(size_t at) const {
 }
 
 void EditorView::backspace() {
-  if (has_selection()) return erase_selection();
+  if (has_selection() || !extra_sel_.empty()) return erase_selection();
   const std::string& t = doc_.text();
   const size_t off = cursor_offset();
   if (col_ > 0) {
@@ -626,7 +671,7 @@ void EditorView::backspace() {
 }
 
 void EditorView::delete_forward() {
-  if (has_selection()) return erase_selection();
+  if (has_selection() || !extra_sel_.empty()) return erase_selection();
   const std::string& t = doc_.text();
   const size_t off = cursor_offset();
   const size_t le = doc_.line_end(row_);
@@ -740,6 +785,45 @@ void EditorView::click(double x, double y, bool extend) {
 }
 
 void EditorView::drag(double x, double y) { click(x, y, true); }
+
+static bool word_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+void EditorView::select_next_occurrence() {
+  const std::string& text = doc_.text();
+  if (!has_selection()) {
+    const size_t off = cursor_offset();
+    size_t b = off;
+    size_t e = off;
+    while (b > 0 && word_char(text[b - 1])) --b;
+    while (e < text.size() && word_char(text[e])) ++e;
+    if (b == e) return;
+    extra_sel_.clear();
+    select_range(b, e);
+    return;
+  }
+  const std::string q = selection_text();
+  if (q.empty()) return;
+  const size_t cur_a = std::min(anchor_, cursor_offset());
+  const size_t cur_b = std::max(anchor_, cursor_offset());
+  size_t found = std::string::npos;
+  for (int wrap = 0; wrap < 2 && found == std::string::npos; ++wrap) {
+    size_t pos = text.find(q, wrap == 0 ? cur_b : 0);
+    while (pos != std::string::npos) {
+      bool dup = (pos == cur_a);
+      for (const auto& s : extra_sel_)
+        if (s.first == pos && s.second == pos + q.size()) dup = true;
+      if (!dup) { found = pos; break; }
+      pos = text.find(q, pos + 1);
+    }
+  }
+  if (found == std::string::npos) return;
+  extra_sel_.push_back({cur_a, cur_b});
+  std::sort(extra_sel_.begin(), extra_sel_.end());
+  select_range(found, found + q.size());
+  ensure_visible();
+}
 
 void EditorView::select_range(size_t begin, size_t end) {
   const size_t n = doc_.text().size();
