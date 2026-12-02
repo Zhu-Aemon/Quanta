@@ -222,6 +222,8 @@ class Workspace {
   void close_completion();
   void draw_completion(Painter& p);
   void goto_definition();
+  void rename_symbol();
+  void on_lsp_rename(int id, core::Json edit);
   core::LspPosition document_position() const;
 
   const Theme* theme_;
@@ -284,6 +286,7 @@ class Workspace {
     std::vector<core::LspCompletion> items;
   } comp_;
   bool def_pending_ = false;
+  bool rename_pending_ = false;
   bool root_set_ = false;
   Picker picker_;
   ContextMenu ctx_;

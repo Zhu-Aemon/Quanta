@@ -246,6 +246,14 @@ int LspClient::definition(const std::string& path, LspPosition pos) {
   return send_request("textDocument/definition", std::move(params));
 }
 
+int LspClient::rename(const std::string& path, LspPosition pos, const std::string& new_name) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  params.set("newName", Json(new_name));
+  return send_request("textDocument/rename", std::move(params));
+}
+
 void LspClient::pump() {
   if (!transport_) return;
   const std::string data = transport_->read_available();
@@ -378,6 +386,11 @@ void LspClient::handle_response(int id, const Json& result) {
       }
     }
     if (on_completion) on_completion(id, std::move(items));
+    return;
+  }
+
+  if (kind == "textDocument/rename") {
+    if (on_rename) on_rename(id, result);
     return;
   }
 

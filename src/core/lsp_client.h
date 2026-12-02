@@ -60,12 +60,15 @@ class LspClient {
   /// trigger 为 0 表示手动触发（Ctrl+Space），否则是自动触发字符（如 '.'）
   int completion(const std::string& path, LspPosition pos, char trigger = 0);
   int definition(const std::string& path, LspPosition pos);
+  /// 重命名符号；结果是一份 WorkspaceEdit。
+  int rename(const std::string& path, LspPosition pos, const std::string& new_name);
 
   /// 任意状态变化（诊断/补全到达），UI 据此重绘。
   std::function<void()> on_change;
   std::function<void(const std::string& path, std::vector<LspDiagnostic> diags)> on_diagnostics;
   std::function<void(int id, std::vector<LspCompletion> items)> on_completion;
   std::function<void(int id, std::vector<LspLocation> locs)> on_definition;
+  std::function<void(int id, Json edit)> on_rename;
   std::function<void(const std::string& message)> on_log;
 
  private:

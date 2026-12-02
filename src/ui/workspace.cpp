@@ -143,6 +143,7 @@ void Workspace::build_menus() {
                           }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
+  edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
@@ -1772,6 +1773,10 @@ void Workspace::key(const KeyEvent& ev) {
     goto_definition();
     return;
   }
+  if (ev.key == Key::F2) {
+    rename_symbol();
+    return;
+  }
   if (ev.key == Key::Escape) {
     menu_.close();
     if (Tab* t = active()) t->view->clear_multi();
@@ -2178,6 +2183,123 @@ void Workspace::goto_definition() {
   c->definition(path, document_position());
 }
 
+void Workspace::rename_symbol() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    panel_.set_visible(true);
+    panel_.append("语言服务器没运行，无法重命名\n");
+    layout_views();
+    return;
+  }
+  const std::string word = t->view->word_before_caret();
+  if (word.empty()) {
+    panel_.set_visible(true);
+    panel_.append("光标不在标识符上\n");
+    layout_views();
+    return;
+  }
+  prompt_.open("重命名符号", word, [this, path, word](const std::string& name) {
+    Tab* tab = active();
+    if (!tab || name.empty() || name == word) return;
+    core::LspClient* cl = lsp_for(path);
+    if (!cl || !cl->running()) return;
+    // 请求落在标识符起点上，服务器才认得出是哪个符号
+    core::LspPosition pos = document_position();
+    pos.character -= static_cast<int>(word.size());
+    rename_pending_ = true;
+    cl->rename(path, pos, name);
+  });
+}
+
+void Workspace::on_lsp_rename(int id, core::Json edit) {
+  (void)id;
+  if (!rename_pending_) return;
+  rename_pending_ = false;
+  if (edit.is_null()) {
+    panel_.set_visible(true);
+    panel_.append("这个位置没有可重命名的符号\n");
+    layout_views();
+    return;
+  }
+  // 收集 路径 → 编辑列表，changes 与 documentChanges 两种格式都认
+  std::vector<std::pair<std::string, const core::Json*>> groups;
+  if (const core::Json* changes = edit.find("changes")) {
+    if (const auto* items = changes->object_items()) {
+      for (const auto& [uri, list] : *items) groups.push_back({core::uri_to_path(uri), &list});
+    }
+  } else if (const core::Json* docs = edit.find("documentChanges")) {
+    if (const auto* items = docs->array_items()) {
+      for (const core::Json& d : *items) {
+        const core::Json* td = d.find("textDocument");
+        const core::Json* edits = d.find("edits");
+        if (!td || !edits) continue;  // 文件改名之类的资源操作，跳过
+        if (const core::Json* uri = td->find("uri")) groups.push_back({core::uri_to_path(uri->str()), edits});
+      }
+    }
+  }
+  int applied = 0;
+  for (const auto& [path, list] : groups) {
+    Tab* tab = nullptr;
+    for (Tab& t : tabs_) {
+      if (absolute_path(t.doc->path()) == path) {
+        tab = &t;
+        break;
+      }
+    }
+    if (!tab) continue;
+    struct Item {
+      size_t begin = 0;
+      size_t end = 0;
+      std::string text;
+    };
+    std::vector<Item> items;
+    const std::string& text = tab->doc->text();
+    for (const core::Json& e : *list->array_items()) {
+      const core::Json* range = e.find("range");
+      const core::Json* nt = e.find("newText");
+      if (!range || !nt) continue;
+      const core::Json* start = range->find("start");
+      const core::Json* end = range->find("end");
+      if (!start || !end) continue;
+      const int sl = static_cast<int>(start->find("line")->number());
+      const int sc = static_cast<int>(start->find("character")->number());
+      const int el = static_cast<int>(end->find("line")->number());
+      const int ec = static_cast<int>(end->find("character")->number());
+      const int rows = tab->doc->line_count();
+      if (sl < 0 || el < 0 || sl >= rows || el >= rows) continue;
+      const size_t sb = tab->doc->line_begin(sl);
+      const size_t eb = tab->doc->line_begin(el);
+      Item item;
+      item.text = nt->str();
+      item.begin = sb + utf16_to_byte(text.substr(sb, tab->doc->line_end(sl) - sb), sc);
+      item.end = eb + utf16_to_byte(text.substr(eb, tab->doc->line_end(el) - eb), ec);
+      items.push_back(std::move(item));
+    }
+    if (items.empty()) continue;
+    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.begin < b.begin; });
+    std::string out;
+    size_t at = 0;
+    for (const Item& it : items) {
+      if (it.begin < at || it.end < it.begin) continue;  // 重叠的编辑不重复应用
+      out.append(text, at, it.begin - at);
+      out += it.text;
+      at = it.end;
+    }
+    out.append(text, at, std::string::npos);
+    if (out != text) {
+      tab->doc->splice(0, text.size(), out);
+      ++applied;
+    }
+  }
+  panel_.set_visible(true);
+  panel_.append(applied > 0 ? "已重命名符号\n" : "重命名没有产生改动\n");
+  lsp_dirty_ = true;
+  layout_views();
+}
+
 void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locations) {
   (void)id;
   if (!def_pending_) return;
@@ -2346,6 +2468,7 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_definition = [this](int id, std::vector<core::LspLocation> locations) {
       on_lsp_definition(id, std::move(locations));
     };
+    c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
     c->on_log = [](const std::string& message) {
       if (message.empty()) return;
       std::fprintf(stderr, "[lsp] %s\n", message.c_str());
