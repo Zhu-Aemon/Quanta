@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <set>
 #include <string_view>
 #include <vector>
@@ -101,6 +102,8 @@ class EditorView {
     std::string message;
   };
   void set_marks(std::vector<Mark> marks) { marks_ = std::move(marks); }
+  /// 行号槽左侧的 Git 标记：'+' 新增，'~' 修改，'-' 删除。
+  void set_git_marks(std::map<int, char> marks) { git_marks_ = std::move(marks); }
   void clear_marks() { marks_.clear(); }
   const std::vector<Mark>& marks() const { return marks_; }
   void replace_range(size_t begin, size_t end, std::string_view with);
@@ -182,6 +185,7 @@ class EditorView {
   size_t match_cur_ = static_cast<size_t>(-1);  // 当前匹配下标
 
   std::vector<Mark> marks_;
+  std::map<int, char> git_marks_;
   std::vector<core::Span> spans_;
   unsigned spans_version_ = ~0u;  // 初值必须与 version() 不同，否则首帧不高亮
 };

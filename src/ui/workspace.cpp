@@ -309,6 +309,7 @@ void Workspace::add_tab(core::Document doc) {
 void Workspace::open_path(const std::string& path) {
   ensure_root(path);
   add_tab(core::Document::open(path));
+  refresh_git_marks();
 }
 
 void Workspace::toggle_repl() {
@@ -709,6 +710,7 @@ void Workspace::save_active() {
     return;
   }
   t->doc->save();
+  refresh_git_marks();
 }
 
 void Workspace::show_open_dialog() {
@@ -2139,6 +2141,45 @@ void Workspace::scm_refresh() {
   if (!git_run_) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   scm_.set_status(git_run_("git -C " + shell_quote(root) + " status --porcelain=v1 -b"));
+}
+
+void Workspace::refresh_git_marks() {
+  Tab* t = active();
+  if (!t) return;
+  if (!git_run_) {
+    t->view->set_git_marks({});
+    return;
+  }
+  const std::string full = absolute_path(t->doc->path());
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string out =
+      git_run_("git -C " + shell_quote(root) + " diff -U0 -- " + shell_quote(full));
+  std::map<int, char> marks;
+  size_t pos = 0;
+  while ((pos = out.find("@@", pos)) != std::string::npos) {
+    const size_t head_end = out.find("@@", pos + 2);
+    if (head_end == std::string::npos) break;
+    const std::string hunk = out.substr(pos + 2, head_end - pos - 2);
+    pos = head_end + 2;
+    const size_t plus = hunk.find('+');
+    if (plus == std::string::npos) continue;
+    // 旧侧 "-a" 表示改 1 行，"-a,0" 表示纯插入，"-a,b" 表示改 b 行
+    const size_t minus = hunk.find('-');
+    int ostart = 0;
+    int ocount = 1;
+    if (minus != std::string::npos) {
+      const int got = std::sscanf(hunk.c_str() + minus + 1, "%d,%d", &ostart, &ocount);
+      if (got < 1) ocount = 0;
+      else if (got == 1) ocount = 1;
+    }
+    int start = 0;
+    int count = 1;
+    if (std::sscanf(hunk.c_str() + plus + 1, "%d,%d", &start, &count) != 2) count = 1;
+    if (count <= 0) continue;  // 纯删除没有新行可标
+    const char kind = ocount > 0 ? '~' : '+';
+    for (int i = 0; i < count; ++i) marks[start - 1 + i] = kind;
+  }
+  t->view->set_git_marks(std::move(marks));
 }
 
 void Workspace::scm_act(const std::string& path, bool unstage) {

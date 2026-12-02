@@ -111,6 +111,7 @@ class Workspace {
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
+  void refresh_git_marks();
   void scm_act(const std::string& path, bool unstage);
   void scm_commit(const std::string& message);
 

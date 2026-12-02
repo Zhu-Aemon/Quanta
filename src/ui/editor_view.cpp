@@ -326,6 +326,12 @@ void EditorView::draw(Painter& p) {
       p.text(8, y + asc_, folded_.count(r) ? ">" : "v",
              folded_.count(r) ? t.accent : t.text_tertiary);
     }
+    if (const auto git = git_marks_.find(r); git != git_marks_.end()) {
+      const Color bar = git->second == '+' ? Color::hex(0x81B88B)
+                        : git->second == '-' ? Color::hex(0xDC322F)
+                                             : Color::hex(0x268BD2);
+      p.fill({0, y, 3, lh_}, bar);
+    }
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
     if (show_numbers_)
