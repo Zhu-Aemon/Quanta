@@ -31,11 +31,13 @@ add_executable(difide
   src/ui/picker.cpp
   src/ui/popup.cpp
     src/ui/output_panel.cpp
+  src/ui/terminal.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
+    src/platform/posix/shell.cpp
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(difide PRIVATE src)
-target_link_libraries(difide PRIVATE PkgConfig::CAIRO PkgConfig::X11)
+target_link_libraries(difide PRIVATE PkgConfig::CAIRO PkgConfig::X11 util)
 target_compile_options(difide PRIVATE -Wall -Wextra -Wno-unused-parameter)

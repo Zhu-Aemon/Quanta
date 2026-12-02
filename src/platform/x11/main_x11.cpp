@@ -14,6 +14,7 @@
 
 #include "core/lsp_client.h"
 #include "platform/posix/process_posix.h"
+#include "platform/posix/shell.h"
 #include "platform/posix/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
@@ -38,6 +39,7 @@ struct App {
   platform::ClipboardX11 clipboard;
   platform::ProcessPosix proc;
   platform::ProcessPosix repl;
+  platform::Shell shell;
   platform::Subprocess lsp_cpp_transport;
   platform::Subprocess lsp_py_transport;
   core::DapClient dap;
@@ -358,6 +360,25 @@ int main(int argc, char** argv) {
     if (!running) break;
 
     if (app.ws->poll_process()) dirty = true;
+    // 终端：按需拉起 shell，输出喂回 UI，输入写给 shell
+    {
+      std::string dir;
+      if (app.ws->term_wants_start(dir)) {
+        app.shell.start(dir);
+        app.ws->term_set_running(app.shell.running());
+        dirty = true;
+      }
+      if (app.shell.running()) {
+        const std::string out = app.shell.read();
+        if (!out.empty()) {
+          app.ws->term_feed(out);
+          dirty = true;
+        }
+        std::string in;
+        if (app.ws->term_take_input(in)) app.shell.write(in);
+        if (!app.shell.running()) app.ws->term_set_running(false);
+      }
+    }
     app.ws->repl_tick();
     app.lsp_cpp.pump();
     app.lsp_py.pump();
@@ -371,7 +392,7 @@ int main(int argc, char** argv) {
     }
 
     // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
-    struct pollfd fds[6];
+    struct pollfd fds[8];
     nfds_t nfds = 0;
     fds[nfds++] = {ConnectionNumber(app.dpy), POLLIN, 0};
     const int pfd = app.ws->process_fd();
@@ -382,6 +403,7 @@ int main(int argc, char** argv) {
     if (dfd >= 0) fds[nfds++] = {dfd, POLLIN, 0};
     for (const int lfd : {app.lsp_cpp.fd(), app.lsp_py.fd()})
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
+    if (app.shell.fd() >= 0) fds[nfds++] = {app.shell.fd(), POLLIN, 0};
     ::poll(fds, nfds, 200);
   }
 

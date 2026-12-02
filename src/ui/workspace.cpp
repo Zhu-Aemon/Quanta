@@ -193,10 +193,12 @@ void Workspace::resize(int width, int height) {
 void Workspace::layout_views() {
   editor_x_ = sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
-  const double panel_h = panel_.height();
+  const double panel_h = std::max(panel_.height(), term_.height());
   const int editor_h = std::max(40, static_cast<int>(h_ - kMenuH - kTabH - panel_h));
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
+  term_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  term_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -767,8 +769,31 @@ void Workspace::stop_process() {
 }
 
 void Workspace::toggle_panel() {
+  term_.set_visible(false);
+  term_focus_ = false;
   panel_.toggle();
   layout_views();
+}
+
+void Workspace::toggle_terminal() {
+  if (term_.visible()) {
+    term_.set_visible(false);
+    term_focus_ = false;
+    layout_views();
+    return;
+  }
+  panel_.set_visible(false);
+  term_.set_visible(true);
+  term_focus_ = true;
+  if (!term_.running()) term_pending_ = true;
+  layout_views();
+}
+
+bool Workspace::term_wants_start(std::string& dir) {
+  if (!term_pending_) return false;
+  term_pending_ = false;
+  dir = root_dir_.empty() ? "." : root_dir_;
+  return true;
 }
 
 void Workspace::run_current(bool compile_only) {
@@ -854,7 +879,10 @@ void Workspace::draw(Painter& p) {
   draw_lsp_status(p);
 
   panel_.set_exit(last_exit_);
-  panel_.draw(p, *theme_, last_exit_);
+  if (term_.visible())
+    term_.draw(p, *theme_);
+  else
+    panel_.draw(p, *theme_, last_exit_);
   draw_repl_input(p);
   find_.draw(p, *theme_);
   draw_completion(p);
@@ -1245,6 +1273,21 @@ void Workspace::key(const KeyEvent& ev) {
     ctx_.key(ev);
     return;
   }
+  if (term_focus_ && term_.visible()) {
+    if (ev.ctrl && ev.code == '`') {
+      toggle_terminal();
+      return;
+    }
+    if (ev.key == Key::Escape) {
+      term_focus_ = false;
+      return;
+    }
+    // Ctrl+S 留给保存，否则会把 XOFF 发给终端，终端当场冻住
+    if (!(ev.ctrl && ev.code == 's')) {
+      term_.key(ev);
+      return;
+    }
+  }
   if (ev.ctrl && ev.shift && ev.key == Key::Enter) {
     if (repl_on_) {
       repl_on_ = false;
@@ -1318,7 +1361,7 @@ void Workspace::key(const KeyEvent& ev) {
       case ']':
         if (Tab* t = active()) t->view->fold_current(true);
         return;
-      case '`': toggle_panel(); return;
+      case '`': toggle_terminal(); return;
       case ' ': request_completion(true); return;
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
@@ -1400,6 +1443,10 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  if (term_focus_ && term_.visible()) {
+    term_.text(s);
+    return;
+  }
   if (repl_on_) {
     repl_input_ += std::string(s);
     lsp_dirty_ = true;

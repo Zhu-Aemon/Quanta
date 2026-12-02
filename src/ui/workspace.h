@@ -20,6 +20,7 @@
 #include "ui/popup.h"
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
+#include "ui/terminal.h"
 #include "ui/painter.h"
 #include "ui/process_host.h"
 #include "ui/sidebar.h"
@@ -91,6 +92,13 @@ class Workspace {
   /// 节流后的文档同步 / 语言服务轮询；返回 true 表示界面需要重绘。
   bool lsp_tick();
   void toggle_panel();
+  /// Ctrl+`：开关底部终端。
+  void toggle_terminal();
+  /// 平台层驱动 shell：需要启动时给出工作目录。
+  bool term_wants_start(std::string& dir);
+  void term_feed(std::string_view bytes) { term_.feed(bytes); }
+  bool term_take_input(std::string& out) { return term_.take_input(out); }
+  void term_set_running(bool v) { term_.set_running(v); }
   std::string title() const;
   bool dirty() const;
   bool quit() const { return quit_; }
@@ -175,6 +183,9 @@ class Workspace {
   FindBar find_;
   Sidebar sidebar_;
   OutputPanel panel_;
+  Terminal term_;
+  bool term_focus_ = false;
+  bool term_pending_ = false;
   ProcessHost* proc_ = nullptr;
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
