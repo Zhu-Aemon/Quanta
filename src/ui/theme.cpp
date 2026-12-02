@@ -30,6 +30,9 @@ const Theme& solarized_dark() {
       .syntax_preproc = Color::hex(0xCB4B16),
       .syntax_function = Color::hex(0x268BD2),
       .syntax_error = Color::hex(0xDC322F),
+      .syntax_bracket1 = Color::hex(0xE5C07B),
+      .syntax_bracket2 = Color::hex(0xC678DD),
+      .syntax_bracket3 = Color::hex(0x56B6C2),
   };
   return t;
 }
@@ -58,6 +61,9 @@ const Theme& solarized_light() {
       .syntax_preproc = Color::hex(0xCB4B16),
       .syntax_function = Color::hex(0x268BD2),
       .syntax_error = Color::hex(0xDC322F),
+      .syntax_bracket1 = Color::hex(0xB07C00),
+      .syntax_bracket2 = Color::hex(0xA626A4),
+      .syntax_bracket3 = Color::hex(0x1D6FB8),
   };
   return t;
 }

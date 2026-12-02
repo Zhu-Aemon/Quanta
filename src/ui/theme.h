@@ -34,6 +34,10 @@ struct Theme {
   Color syntax_preproc;
   Color syntax_function;
   Color syntax_error;
+  // 括号按嵌套深度轮换的三种颜色（0/1/2 层循环）
+  Color syntax_bracket1;
+  Color syntax_bracket2;
+  Color syntax_bracket3;
 };
 
 const Theme& solarized_dark();

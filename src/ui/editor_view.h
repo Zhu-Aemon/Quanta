@@ -296,6 +296,8 @@ class EditorView {
   std::map<int, char> git_marks_;
   std::vector<core::Span> spans_;
   unsigned spans_version_ = ~0u;  // 初值必须与 version() 不同，否则首帧不高亮
+  /// 每个逻辑行行首的括号嵌套深度，和 spans_ 一起重算，用来给括号按层级上色。
+  std::vector<int> row_depth_;
 };
 
 }  // namespace ui

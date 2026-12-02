@@ -36,6 +36,21 @@ int indent_of(std::string_view line) {
   return n;
 }
 
+// 记号类别 -> 颜色，语法制导和括号上色都要用
+Color tok_color(const Theme& t, core::Tok tok) {
+  switch (tok) {
+    case core::Tok::Keyword: return t.syntax_keyword;
+    case core::Tok::Type: return t.syntax_type;
+    case core::Tok::String: return t.syntax_string;
+    case core::Tok::Comment: return t.syntax_comment;
+    case core::Tok::Number: return t.syntax_number;
+    case core::Tok::Preproc: return t.syntax_preproc;
+    case core::Tok::Function: return t.syntax_function;
+    case core::Tok::Plain: break;
+  }
+  return t.syntax_plain;
+}
+
 bool ident_char(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
          ch == '_';
@@ -249,6 +264,27 @@ void EditorView::refresh_spans() {
   if (spans_version_ == doc_.version()) return;
   core::highlight(doc_.text(), lang(), spans_);
   spans_version_ = doc_.version();
+  // 括号深度：字符串、注释、预处理器行里的括号不参与配对
+  const std::string& text = doc_.text();
+  row_depth_.assign(static_cast<size_t>(doc_.line_count()) + 1, 0);
+  size_t sp = 0;
+  int depth = 0;
+  for (int r = 0; r < doc_.line_count(); ++r) {
+    row_depth_[static_cast<size_t>(r)] = depth;
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    for (size_t i = lb; i < le; ++i) {
+      while (sp < spans_.size() && spans_[sp].end <= i) ++sp;
+      const bool skip = sp < spans_.size() && spans_[sp].begin <= i &&
+                        (spans_[sp].tok == core::Tok::String || spans_[sp].tok == core::Tok::Comment ||
+                         spans_[sp].tok == core::Tok::Preproc);
+      if (skip) continue;
+      const char c = text[i];
+      if (c == '(' || c == '[' || c == '{') ++depth;
+      else if ((c == ')' || c == ']' || c == '}') && depth > 0) --depth;
+    }
+  }
+  row_depth_[static_cast<size_t>(doc_.line_count())] = depth;
 }
 
 void EditorView::refresh_folds() {
@@ -1724,30 +1760,43 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
                                const std::string& text) const {
   const Theme& t = *theme_;
   const double baseline = y + asc_;
+  const int row = doc_.row_of(lb);
+  int depth = row >= 0 && static_cast<size_t>(row) < row_depth_.size() ? row_depth_[static_cast<size_t>(row)] : 0;
+  const auto bracket_color = [&t](int d) {
+    return d % 3 == 0 ? t.syntax_bracket1 : (d % 3 == 1 ? t.syntax_bracket2 : t.syntax_bracket3);
+  };
+  const auto is_open = [](char c) { return c == '(' || c == '[' || c == '{'; };
+  const auto is_close = [](char c) { return c == ')' || c == ']' || c == '}'; };
+  size_t si = 0;
+  while (si < spans_.size() && spans_[si].end <= lb) ++si;
+  // spans_ 有序，正着扫一遍就行
+  const auto tok_at = [&](size_t pos) {
+    while (si < spans_.size() && spans_[si].end <= pos) ++si;
+    return (si < spans_.size() && spans_[si].begin <= pos) ? spans_[si].tok : core::Tok::Plain;
+  };
   size_t pos = lb;
-  auto it = std::lower_bound(spans_.begin(), spans_.end(), lb,
-                             [](const core::Span& s, size_t v) { return s.end <= v; });
-  for (; it != spans_.end() && it->begin < le; ++it) {
-    const size_t b = std::max(it->begin, lb);
-    const size_t e = std::min(it->end, le);
-    if (b > pos) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, b), t.syntax_plain);
-    if (e > b) {
-      Color c = t.syntax_plain;
-      switch (it->tok) {
-        case core::Tok::Keyword: c = t.syntax_keyword; break;
-        case core::Tok::Type: c = t.syntax_type; break;
-        case core::Tok::String: c = t.syntax_string; break;
-        case core::Tok::Comment: c = t.syntax_comment; break;
-        case core::Tok::Number: c = t.syntax_number; break;
-        case core::Tok::Preproc: c = t.syntax_preproc; break;
-        case core::Tok::Function: c = t.syntax_function; break;
-        case core::Tok::Plain: break;
-      }
-      p.text(text_x_ + width_between(lb, b), baseline, slice(text, b, e), c);
+  while (pos < le) {
+    const core::Tok tok = tok_at(pos);
+    const char ch = text[pos];
+    // 字符串、注释、宏里的括号不参与配对，按原来的语法色画
+    const bool bare = tok != core::Tok::String && tok != core::Tok::Comment && tok != core::Tok::Preproc;
+    if (bare && is_open(ch)) {
+      p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, pos + 1), bracket_color(depth));
+      ++depth;
+      ++pos;
+      continue;
     }
-    pos = std::max(pos, e);
+    if (bare && is_close(ch)) {
+      if (depth > 0) --depth;
+      p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, pos + 1), bracket_color(depth));
+      ++pos;
+      continue;
+    }
+    size_t end = pos + 1;
+    while (end < le && tok_at(end) == tok && !(bare && (is_open(text[end]) || is_close(text[end])))) ++end;
+    p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, end), tok_color(t, tok));
+    pos = end;
   }
-  if (pos < le) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, le), t.syntax_plain);
 }
 
 std::vector<int> EditorView::sticky_rows() const {
