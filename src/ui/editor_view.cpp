@@ -452,6 +452,12 @@ void EditorView::draw(Painter& p) {
       p.fill({x1, y, x2 - x1, lh_}, t.selection);
     }
     for (const auto& ms : extra_sel_) {
+      if (ms.first == ms.second) {  // 零宽：多光标，画一根细竖线
+        if (ms.first < lb || ms.first > le) continue;
+        const double cx = text_x_ + width_between(lb, std::clamp(ms.first, lb, le));
+        p.fill({cx, y + 2, 2.0, lh_ - 4}, t.accent);
+        continue;
+      }
       if (ms.second <= lb || ms.first >= le) continue;
       const double x1 = text_x_ + width_between(lb, std::max(ms.first, lb));
       const double x2 = text_x_ + width_between(lb, std::min(ms.second, le));
