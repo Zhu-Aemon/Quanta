@@ -16,6 +16,7 @@ class ClipboardX11 : public ui::Clipboard {
   void bind(Display* dpy, Window win);
   std::string get() override;
   void set(std::string_view text) override;
+  std::string get_image() override;
   void serve_request(XEvent& ev);
 
  private:
@@ -24,6 +25,7 @@ class ClipboardX11 : public ui::Clipboard {
   Atom clip_ = 0;
   Atom utf8_ = 0;
   Atom targets_ = 0;
+  Atom png_ = 0;
   std::string content_;
 };
 

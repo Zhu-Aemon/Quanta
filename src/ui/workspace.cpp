@@ -1933,6 +1933,29 @@ void Workspace::copy_selection(bool cut) {
 void Workspace::paste_clipboard() {
   Tab* t = active();
   if (!t || !clipboard_) return;
+  // 剪贴板里是图片：先落盘成 assets/paste-时间戳.png，再往正文里插链接
+  const std::string png = clipboard_->get_image();
+  if (!png.empty()) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string base = root_dir_.empty() ? fs::current_path(ec).string() : root_dir_;
+    fs::create_directories(fs::path(base) / "assets", ec);
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&now, &tm);
+    char stamp[32] = {};
+    std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+    const std::string name = std::string("paste-") + stamp + ".png";
+    const fs::path full = fs::path(base) / "assets" / name;
+    std::ofstream out(full, std::ios::binary);
+    if (!out) return;
+    out.write(png.data(), static_cast<std::streamsize>(png.size()));
+    out.close();
+    const std::string rel = (fs::path("assets") / name).string();
+    const std::string snippet = lower_ext(t->doc->path()) == ".md" ? "![](" + rel + ")" : rel;
+    t->view->insert_text(snippet);
+    return;
+  }
   std::string text = clipboard_->get();
   if (text.empty()) return;
   // 别的程序给的换行可能是 CRLF，统一成 LF，否则会多出 ^M

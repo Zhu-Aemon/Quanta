@@ -12,6 +12,8 @@ class Clipboard {
   virtual ~Clipboard() = default;
   virtual std::string get() = 0;
   virtual void set(std::string_view text) = 0;
+  /// 剪贴板里是图片时返回 PNG 字节，没有图片就返回空串。
+  virtual std::string get_image() { return {}; }
 };
 
 }  // namespace ui

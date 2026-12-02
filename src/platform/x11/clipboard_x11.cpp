@@ -12,6 +12,7 @@ void ClipboardX11::bind(Display* dpy, Window win) {
   clip_ = XInternAtom(dpy_, "CLIPBOARD", False);
   utf8_ = XInternAtom(dpy_, "UTF8_STRING", False);
   targets_ = XInternAtom(dpy_, "TARGETS", False);
+  png_ = XInternAtom(dpy_, "image/png", False);
 }
 
 void ClipboardX11::set(std::string_view text) {
@@ -38,6 +39,35 @@ std::string ClipboardX11::get() {
       unsigned char* data = nullptr;
       XGetWindowProperty(dpy_, win_, prop, 0, ~0L, True, AnyPropertyType, &type, &format, &items, &after,
                          &data);
+      std::string out;
+      if (data) {
+        out.assign(reinterpret_cast<char*>(data), items);
+        XFree(data);
+      }
+      return out;
+    }
+    usleep(2000);  // 2ms，最多等 1s
+  }
+  return {};
+}
+
+std::string ClipboardX11::get_image() {
+  if (!dpy_) return {};
+  if (XGetSelectionOwner(dpy_, clip_) == win_) return {};  // 自己放进来的只有文本
+  const Atom prop = XInternAtom(dpy_, "DIFIDE_CLIP_IMG", False);
+  XConvertSelection(dpy_, clip_, png_, prop, win_, CurrentTime);
+  XFlush(dpy_);
+  for (int i = 0; i < 500; ++i) {
+    XEvent ev;
+    if (XCheckTypedWindowEvent(dpy_, win_, SelectionNotify, &ev)) {
+      if (ev.xselection.property == None) return {};
+      Atom type = 0;
+      int format = 0;
+      unsigned long items = 0;
+      unsigned long after = 0;
+      unsigned char* data = nullptr;
+      XGetWindowProperty(dpy_, win_, prop, 0, ~0L, True, AnyPropertyType, &type, &format, &items,
+                         &after, &data);
       std::string out;
       if (data) {
         out.assign(reinterpret_cast<char*>(data), items);
