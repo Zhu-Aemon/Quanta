@@ -167,6 +167,8 @@ class Workspace {
   void quick_open();
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void show_commands();
+  /// Ctrl+Shift+O：当前文件的符号列表，回车跳过去。
+  void show_symbols();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
   void prompt_new(const std::string& dir, bool folder);

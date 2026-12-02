@@ -144,6 +144,7 @@ void Workspace::build_menus() {
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
+  edit.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
@@ -156,6 +157,7 @@ void Workspace::build_menus() {
 
   Menu view{"视图", {}};
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
   view.entries.push_back({"自动换行", "Alt+Z", [this] {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
                           }});
@@ -1672,7 +1674,7 @@ void Workspace::key(const KeyEvent& ev) {
       case '0': zoom(0); return;
       case 'o':
         if (ev.shift)
-          toggle_outline();
+          show_symbols();
         else
           show_open_dialog();
         return;
@@ -2193,6 +2195,36 @@ void Workspace::goto_definition() {
   if (!c || !c->running()) return;
   def_pending_ = true;
   c->definition(path, document_position());
+}
+
+void Workspace::show_symbols() {
+  Tab* t = active();
+  if (!t) return;
+  std::vector<Picker::Item> items;
+  for (const EditorView::Symbol& s : t->view->outline()) {
+    Picker::Item item;
+    item.label = std::string(static_cast<size_t>(s.depth) * 2, ' ') + s.name;
+    item.detail = "行 " + std::to_string(s.row + 1);
+    const int row = s.row;
+    item.run = [this, row] {
+      Tab* tab = active();
+      if (!tab) return;
+      const size_t lb = tab->doc->line_begin(row);
+      const std::string line = tab->doc->text().substr(lb, tab->doc->line_end(row) - lb);
+      size_t col = line.find_first_not_of(" \t");
+      if (col == std::string::npos) col = 0;
+      tab->view->goto_position(row, col);
+      lsp_dirty_ = true;
+    };
+    items.push_back(std::move(item));
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("这个文件里没认出符号\n");
+    layout_views();
+    return;
+  }
+  picker_.open("符号", std::move(items));
 }
 
 void Workspace::rename_symbol() {
