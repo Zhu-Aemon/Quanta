@@ -1249,6 +1249,18 @@ size_t EditorView::offset_at(size_t begin, size_t end, double x) const {
   return pos;
 }
 
+bool EditorView::offset_at_point(double x, double y, size_t& offset) const {
+  auto* self = const_cast<EditorView*>(this);
+  self->refresh_folds();
+  self->rebuild_segs();
+  if (segs_.empty()) return false;
+  const int segi = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
+                              static_cast<int>(segs_.size()) - 1);
+  const Seg& seg = segs_[static_cast<size_t>(segi)];
+  offset = offset_at(seg.begin, seg.end, x);
+  return true;
+}
+
 size_t EditorView::column_at(int row, double x) const {
   return offset_at(doc_.line_begin(row), doc_.line_end(row), x) - doc_.line_begin(row);
 }

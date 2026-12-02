@@ -1468,6 +1468,41 @@ void Workspace::draw(Painter& p) {
   settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
+
+  // 悬停提示压在最上面（但别盖住模态框）
+  if (!hover_text_.empty() && !dialog_.active()) {
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= hover_text_.size() && lines.size() < 14) {
+      const size_t eol = hover_text_.find('\n', pos);
+      std::string line = hover_text_.substr(
+          pos, eol == std::string::npos ? std::string::npos : eol - pos);
+      while (line.size() > 78) {
+        lines.push_back(line.substr(0, 78));
+        line = line.substr(78);
+        if (lines.size() >= 14) break;
+      }
+      if (lines.size() < 14) lines.push_back(line);
+      if (eol == std::string::npos) break;
+      pos = eol + 1;
+    }
+    double bw = 0;
+    for (const std::string& l : lines) bw = std::max(bw, p.text_width(l));
+    bw += 20;
+    const double bh = static_cast<double>(lines.size()) * lh_ + 14;
+    double bx = last_x_ + 14;
+    double by = last_y_ + 20;
+    bx = std::clamp(bx, editor_x_ + 4, std::max(editor_x_ + 4, w_ - bw - 8));
+    by = std::clamp(by, static_cast<double>(kMenuH) + 4, std::max(kMenuH + 4.0, h_ - bh - 8));
+    hover_box_ = Rect{bx, by, bw, bh};
+    p.fill(hover_box_, theme_->elevated);
+    p.frame(hover_box_, theme_->hairline, 1);
+    double ty = by + 7 + asc_;
+    for (const std::string& l : lines) {
+      p.text(bx + 10, ty, l, theme_->text_secondary);
+      ty += lh_;
+    }
+  }
 }
 
 std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) const {
@@ -2737,6 +2772,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
 }
 
 void Workspace::mouse_move(double x, double y) {
+  if (x != last_x_ || y != last_y_) {
+    hover_move_ms_ = now_ms();
+    clear_hover();
+  }
   last_x_ = x;
   last_y_ = y;
   if (side_drag_) {
@@ -2780,6 +2819,12 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->drag(local_x(x), y - editor_top_);
     }
+}
+
+void Workspace::clear_hover() {
+  hover_text_.clear();
+  hover_box_ = Rect{};
+  hover_pending_ = -1;
 }
 
 void Workspace::mouse_up(double x, double y) {
@@ -3692,6 +3737,14 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_completion = [this](int id, std::vector<core::LspCompletion> items) {
       on_lsp_completion(id, std::move(items));
     };
+    c->on_hover = [this](int id, std::string text) {
+      if (id != hover_pending_) return;
+      hover_pending_ = -1;
+      if (text.empty()) return;
+      hover_text_ = std::move(text);
+      hover_box_ = Rect{};
+      lsp_dirty_ = true;
+    };
     c->on_definition = [this](int id, std::vector<core::LspLocation> locations) {
       on_lsp_definition(id, std::move(locations));
     };
@@ -3759,6 +3812,26 @@ bool Workspace::lsp_tick() {
     lsp_change_ms_ = now_ms();
     return repaint;
   }
+
+  // 悬停提示：鼠标在正文里静置 600ms 且没有已显示的提示，就问一次服务器
+  if (hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
+      now_ms() - hover_move_ms_ > 600 && now_ms() - lsp_change_ms_ > 1500 &&
+      last_x_ >= editor_x_ && last_y_ >= editor_top_ &&
+      last_y_ < h_ - panel_.height() - EditorView::kStatusHeight) {
+    size_t off = 0;
+    if (t->view->offset_at_point(local_x(last_x_), last_y_ - editor_top_, off)) {
+      const int row = t->doc->row_of(off);
+      const size_t lb = t->doc->line_begin(row);
+      const std::string line = t->doc->text().substr(lb, off > lb ? off - lb : 0);
+      core::LspPosition pos;
+      pos.line = row;
+      pos.character = byte_to_utf16(line, line.size());
+      hover_pending_ = c->hover(path, pos);
+      hover_sent_ms_ = now_ms();
+      hover_move_ms_ = 0;  // 这次位置已问过，等鼠标再动才问新的
+    }
+  }
+
   if (version != lsp_observed_version_) {
     lsp_observed_version_ = version;
     lsp_change_ms_ = now_ms();

@@ -246,6 +246,13 @@ int LspClient::definition(const std::string& path, LspPosition pos) {
   return send_request("textDocument/definition", std::move(params));
 }
 
+int LspClient::hover(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/hover", std::move(params));
+}
+
 int LspClient::rename(const std::string& path, LspPosition pos, const std::string& new_name) {
   Json params = Json::object();
   params.set("textDocument", text_document(path));
@@ -437,6 +444,50 @@ void LspClient::handle_response(int id, const Json& result) {
 
   if (kind == "workspace/executeCommand") {
     if (on_command_done) on_command_done(id, result);
+    return;
+  }
+
+  if (kind == "textDocument/hover") {
+    std::string text;
+    auto take = [&text](const Json& value) {
+      if (value.is_string()) {
+        text += value.str();
+      } else if (value.is_object()) {
+        if (const Json* v = value.find("value")) text += v->str();
+      }
+    };
+    if (const Json* contents = result.find("contents")) {
+      if (contents->is_array()) {
+        for (size_t i = 0; i < contents->size(); ++i) {
+          if (!text.empty()) text += "\n";
+          take((*contents)[i]);
+        }
+      } else {
+        take(*contents);
+      }
+    }
+    // clangd 用 markdown：去掉代码围栏，保留签名与注释正文
+    std::string clean;
+    for (size_t i = 0; i < text.size();) {
+      if (text.compare(i, 3, "```") == 0) {
+        i += 3;
+        while (i < text.size() && text[i] != '\n') ++i;  // 跳过语言标注
+        if (i < text.size()) ++i;
+        continue;
+      }
+      if (text[i] == '*' && i + 1 < text.size() && text[i + 1] == '*') {
+        i += 2;
+        continue;
+      }
+      if (text[i] == '`') {
+        ++i;
+        continue;
+      }
+      clean.push_back(text[i]);
+      ++i;
+    }
+    while (!clean.empty() && (clean.back() == '\n' || clean.back() == ' ')) clean.pop_back();
+    if (on_hover) on_hover(id, clean);
     return;
   }
 

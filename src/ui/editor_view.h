@@ -23,6 +23,8 @@ class EditorView {
   static constexpr double kStatusHeight = 26;
   /// 状态栏里“Spaces: N”这一段的局部矩形，供点击切换缩进用。
   Rect status_indent_rect() const { return indent_rect_; }
+  /// 只读换算：视图坐标 → 文档字节偏移（供悬停提示用，不动光标）。
+  bool offset_at_point(double x, double y, size_t& offset) const;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void set_theme(const Theme& theme) { theme_ = &theme; }

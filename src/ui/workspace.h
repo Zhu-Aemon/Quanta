@@ -348,6 +348,14 @@ class Workspace {
   unsigned lsp_observed_version_ = 0;  // 上次 tick 看到的版本，用来判定"停止输入"
   bool lsp_dirty_ = false;
 
+  // 悬停提示（LSP hover）：鼠标在正文里静置一小会儿再问服务器
+  std::string hover_text_;
+  Rect hover_box_;
+  int hover_pending_ = -1;  // 正在等待的 hover 请求 id
+  double hover_move_ms_ = 0;   // 鼠标最后一次移动的时刻
+  double hover_sent_ms_ = 0;   // 上次发 hover 请求的时刻
+  void clear_hover();
+
   struct CompletionPopup {
     bool active = false;
     bool pending = false;  // 已发请求，等结果
