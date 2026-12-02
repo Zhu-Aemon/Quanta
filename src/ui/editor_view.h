@@ -108,6 +108,8 @@ class EditorView {
 
   /// 光标前那段标识符（可能为空），用作补全前缀。
   std::string word_before_caret() const;
+  /// Tab 展开代码片段：光标前的词匹配上就整词替换成片段正文。
+  bool try_expand_snippet(const std::string& ext);
   /// 把光标移到指定行列（补全/跳转定位用）。
   void goto_position(int row, size_t column);
 

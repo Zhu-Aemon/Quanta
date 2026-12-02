@@ -1533,8 +1533,11 @@ void Workspace::editor_key(const KeyEvent& ev) {
       v.newline();
       return;
     case Key::Tab:
-      if (ev.shift) v.outdent();
-      else v.tab();
+      if (ev.shift) {
+        v.outdent();
+      } else if (!v.try_expand_snippet(std::filesystem::path(t->doc->path()).extension().string())) {
+        v.tab();
+      }
       return;
     default: return;
   }
@@ -2680,8 +2683,17 @@ bool Workspace::completion_key(const KeyEvent& ev) {
     case Key::Up:
       comp_.selected = (comp_.selected + count - 1) % count;
       return true;
-    case Key::Enter:
     case Key::Tab:
+      // 片段优先于补全：输完 "for" 按 Tab 该展开循环模板，而不是补 std::ranges 里的名字
+      if (Tab* t = active()) {
+        if (t->view->try_expand_snippet(std::filesystem::path(t->doc->path()).extension().string())) {
+          close_completion();
+          return true;
+        }
+      }
+      accept_completion();
+      return true;
+    case Key::Enter:
       accept_completion();
       return true;
     case Key::Escape:

@@ -38,6 +38,7 @@ add_executable(difide
   src/ui/problems.cpp
   src/ui/debug_panel.cpp
   src/ui/diff_view.cpp
+    src/ui/snippets.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp

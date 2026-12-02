@@ -1,5 +1,7 @@
 #include "ui/editor_view.h"
 
+#include "ui/snippets.h"
+
 #include <algorithm>
 #include <regex>
 #include <cctype>
@@ -535,6 +537,23 @@ void EditorView::cursor_screen(double& x, double& y) const {
   const int seg = visual_index(row_, off);
   x = text_x_ + width_between(segs_[static_cast<size_t>(seg)].begin, off);
   y = top_ + (seg - scroll_) * lh_;
+}
+
+bool EditorView::try_expand_snippet(const std::string& ext) {
+  if (has_selection()) return false;
+  const std::string prefix = word_before_caret();
+  if (prefix.empty()) return false;
+  for (const Snippet& snippet : snippets_for(ext)) {
+    if (snippet.prefix != prefix) continue;
+    size_t caret_offset = 0;
+    const std::string body = expand_snippet(snippet.body, indent_width_, &caret_offset);
+    const size_t begin = caret() - prefix.size();
+    replace_range(begin, caret(), body);
+    const size_t target = begin + caret_offset;
+    select_range(target, target);
+    return true;
+  }
+  return false;
 }
 
 std::string EditorView::word_before_caret() const {
