@@ -289,6 +289,19 @@ void EditorView::fold_current(bool expand) {
   else if (has_fold(row_)) toggle_fold(row_);
 }
 
+void EditorView::fold_all() {
+  refresh_folds();
+  for (const auto& f : folds_) folded_.insert(f.first);
+  ++fold_rev_;
+  ensure_visible();
+}
+
+void EditorView::unfold_all() {
+  ++fold_rev_;
+  folded_.clear();
+  ensure_visible();
+}
+
 void EditorView::unfold_at(int row) {
   refresh_folds();
   if (has_fold(row) && folded_.count(row)) {

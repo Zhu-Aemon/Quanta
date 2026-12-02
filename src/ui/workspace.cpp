@@ -161,6 +161,12 @@ void Workspace::build_menus() {
 
   Menu view{"视图", {}};
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
+                           if (Tab* t = active()) t->view->fold_all();
+                         }});
+  view.entries.push_back({"展开全部", "Ctrl+K Ctrl+J", [this] {
+                           if (Tab* t = active()) t->view->unfold_all();
+                         }});
   view.entries.push_back({"聚焦资源管理器", "Ctrl+Shift+E", [this] {
                            sidebar_.set_visible(true);
                            sidebar_focus_ = true;
@@ -1640,6 +1646,23 @@ void Workspace::key(const KeyEvent& ev) {
   if (repl_on_ && !ev.ctrl) {
     repl_key(ev);
     return;
+  }
+  // Ctrl+K 是组合键前缀：Ctrl+K Ctrl+0 折叠全部、Ctrl+K Ctrl+J 展开全部
+  {
+    const bool chord = chord_k_;
+    chord_k_ = false;
+    if (ev.ctrl && ev.code == 'k' && !chord) {
+      chord_k_ = true;
+      return;
+    }
+    if (chord && ev.ctrl && ev.code == '0') {
+      if (Tab* t = active()) t->view->fold_all();
+      return;
+    }
+    if (chord && ev.ctrl && ev.code == 'j') {
+      if (Tab* t = active()) t->view->unfold_all();
+      return;
+    }
   }
   if (sidebar_focus_ && !ev.ctrl && !ev.alt) {
     if (ev.key == Key::Escape) {

@@ -136,6 +136,9 @@ class EditorView {
   void replace_range(size_t begin, size_t end, std::string_view with);
   /// 折叠（expand=false）或展开（expand=true）光标所在行。
   void fold_current(bool expand);
+  /// Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J：把所有可折叠块全部折起来或全部展开。
+  void fold_all();
+  void unfold_all();
   /// Ctrl+D：选中当前词，或再选中下一个相同片段。
   void select_next_occurrence();
   void clear_multi() { extra_sel_.clear(); }
