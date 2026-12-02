@@ -326,6 +326,7 @@ class Workspace {
   double last_x_ = -1;
   double last_y_ = -1;
   std::vector<size_t> find_hits_;
+  std::vector<size_t> find_lens_;
   size_t find_cur_ = static_cast<size_t>(-1);
   FileMode dialog_mode_ = FileMode::Open;
 

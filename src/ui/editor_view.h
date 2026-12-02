@@ -117,9 +117,9 @@ class EditorView {
   std::string selection_text() const;
   void delete_selection();
   size_t find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const;
-  void collect_matches(std::string_view q, bool case_sensitive, bool whole_word,
-                       std::vector<size_t>& out) const;
-  void set_matches(std::vector<size_t> starts, size_t len, size_t current);
+  void collect_matches(std::string_view q, bool case_sensitive, bool whole_word, bool regex,
+                       std::vector<size_t>& out, std::vector<size_t>& lens) const;
+  void set_matches(std::vector<size_t> starts, std::vector<size_t> lens, size_t current);
   void clear_matches();
 
   /// 语言服务器诊断：按文档字节偏移存，随文本编辑失效重设。
@@ -232,8 +232,9 @@ class EditorView {
 
   void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t);
 
-  std::vector<size_t> matches_;  // 查找结果起点，升序
-  size_t match_len_ = 0;
+  std::vector<size_t> matches_;
+  std::vector<size_t> match_lens_;
+  size_t match_len_ = 0;  // 非正则时统一长度
   size_t match_cur_ = static_cast<size_t>(-1);  // 当前匹配下标
 
   std::vector<Mark> marks_;

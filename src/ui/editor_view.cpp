@@ -1,6 +1,7 @@
 #include "ui/editor_view.h"
 
 #include <algorithm>
+#include <regex>
 #include <cctype>
 #include <cstdio>
 #include <cmath>
@@ -1302,34 +1303,59 @@ size_t EditorView::find_from(std::string_view q, size_t from, bool case_sensitiv
   return std::string::npos;
 }
 
-void EditorView::collect_matches(std::string_view q, bool case_sensitive, bool whole_word,
-                                std::vector<size_t>& out) const {
+void EditorView::collect_matches(std::string_view q, bool case_sensitive, bool whole_word, bool regex,
+                                std::vector<size_t>& out, std::vector<size_t>& lens) const {
   out.clear();
+  lens.clear();
   if (q.empty()) return;
   const std::string& t = doc_.text();
+  const auto word_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+  };
+  if (regex) {
+    std::regex::flag_type flags = std::regex::ECMAScript;
+    if (!case_sensitive) flags |= std::regex::icase;
+    std::regex re;
+    try {
+      re = std::regex(std::string(q), flags);
+    } catch (const std::regex_error&) {
+      return;  // 输入还没写完的正则：当作没有匹配
+    }
+    for (std::sregex_iterator it(t.begin(), t.end(), re), end; it != end; ++it) {
+      const size_t pos = static_cast<size_t>(it->position());
+      const size_t len = static_cast<size_t>(it->length());
+      if (len == 0) continue;  // 空匹配（如 a*）没有可高亮的东西
+      if (whole_word && ((pos > 0 && word_char(t[pos - 1])) ||
+                         (pos + len < t.size() && word_char(t[pos + len]))))
+        continue;
+      out.push_back(pos);
+      lens.push_back(len);
+    }
+    return;
+  }
   const auto eq = [case_sensitive](char a, char b) {
     if (case_sensitive) return a == b;
     return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-  };
-  const auto word_char = [](char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
   };
   for (size_t i = 0; i + q.size() <= t.size(); ++i) {
     if (!std::equal(q.begin(), q.end(), t.begin() + static_cast<std::ptrdiff_t>(i), eq)) continue;
     if (whole_word && ((i > 0 && word_char(t[i - 1])) || (i + q.size() < t.size() && word_char(t[i + q.size()]))))
       continue;
     out.push_back(i);
+    lens.push_back(q.size());
   }
 }
 
-void EditorView::set_matches(std::vector<size_t> starts, size_t len, size_t current) {
+void EditorView::set_matches(std::vector<size_t> starts, std::vector<size_t> lens, size_t current) {
   matches_ = std::move(starts);
-  match_len_ = len;
+  match_lens_ = std::move(lens);
+  match_len_ = match_lens_.empty() ? 0 : match_lens_.front();
   match_cur_ = current;
 }
 
 void EditorView::clear_matches() {
   matches_.clear();
+  match_lens_.clear();
   match_len_ = 0;
   match_cur_ = static_cast<size_t>(-1);
 }
@@ -1349,7 +1375,8 @@ void EditorView::draw_matches(Painter& p, double y, size_t lb, size_t le, const 
   for (size_t i = 0; i < matches_.size(); ++i) {
     const size_t m = matches_[i];
     if (m > le) break;
-    const size_t e = m + match_len_;
+    const size_t len = (i < match_lens_.size()) ? match_lens_[i] : match_len_;
+    const size_t e = m + len;
     if (e <= lb) continue;
     const size_t a = std::max(m, lb);
     const size_t b = std::min(e, le);

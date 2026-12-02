@@ -1576,13 +1576,15 @@ void Workspace::refresh_find(bool move_caret) {
   Tab* t = active();
   if (!t) return;
   find_hits_.clear();
+  find_lens_.clear();
   find_cur_ = static_cast<size_t>(-1);
   if (find_.query().empty()) {
     t->view->clear_matches();
     find_.set_status(0, 0);
     return;
   }
-  t->view->collect_matches(find_.query(), find_.case_sensitive(), find_.whole_word(), find_hits_);
+  t->view->collect_matches(find_.query(), find_.case_sensitive(), find_.whole_word(), find_.regex(),
+                           find_hits_, find_lens_);
   const size_t len = find_.query().size();
   if (find_hits_.empty()) {
     t->view->clear_matches();
@@ -1599,9 +1601,10 @@ void Workspace::refresh_find(bool move_caret) {
     }
   }
   find_cur_ = idx;
-  t->view->set_matches(find_hits_, len, idx);
+  const size_t cur_len = idx < find_lens_.size() ? find_lens_[idx] : len;
+  t->view->set_matches(find_hits_, find_lens_, idx);
   find_.set_status(static_cast<int>(idx) + 1, static_cast<int>(find_hits_.size()));
-  if (move_caret) t->view->select_range(find_hits_[idx], find_hits_[idx] + len);
+  if (move_caret) t->view->select_range(find_hits_[idx], find_hits_[idx] + cur_len);
 }
 
 void Workspace::find_step(int direction) {
@@ -1616,8 +1619,8 @@ void Workspace::find_step(int direction) {
     find_cur_ = (find_cur_ == static_cast<size_t>(-1)) ? 0 : (find_cur_ + 1) % n;
   else
     find_cur_ = (find_cur_ == static_cast<size_t>(-1)) ? n - 1 : (find_cur_ + n - 1) % n;
-  const size_t len = find_.query().size();
-  t->view->set_matches(find_hits_, len, find_cur_);
+  const size_t len = find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
+  t->view->set_matches(find_hits_, find_lens_, find_cur_);
   t->view->select_range(find_hits_[find_cur_], find_hits_[find_cur_] + len);
   find_.set_status(static_cast<int>(find_cur_) + 1, static_cast<int>(n));
 }
@@ -1628,7 +1631,8 @@ void Workspace::replace_current() {
     find_step(1);
     return;
   }
-  const size_t len = find_.query().size();
+  const size_t len =
+      find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
   t->view->replace_range(find_hits_[find_cur_], find_hits_[find_cur_] + len, find_.replacement());
   refresh_find(true);
 }
@@ -1638,11 +1642,12 @@ void Workspace::replace_all_find() {
   if (!t || find_.query().empty()) return;
   refresh_find(false);
   if (find_hits_.empty()) return;
-  const size_t len = find_.query().size();
   const std::string& with = find_.replacement();
   // 从后往前替换：前面的偏移不会失效
-  for (size_t i = find_hits_.size(); i-- > 0;)
+  for (size_t i = find_hits_.size(); i-- > 0;) {
+    const size_t len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
     t->view->replace_range(find_hits_[i], find_hits_[i] + len, with);
+  }
   refresh_find(true);
 }
 
