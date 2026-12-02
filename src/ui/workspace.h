@@ -295,11 +295,13 @@ class Workspace {
   void lsp_sync_now();
   void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
   void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
+  void on_lsp_references(int id, std::vector<core::LspLocation> locations);
   bool completion_key(const KeyEvent& ev);
   void accept_completion();
   void close_completion();
   void draw_completion(Painter& p);
   void goto_definition();
+  void find_references();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
   void show_code_actions();
@@ -395,6 +397,7 @@ class Workspace {
     std::vector<core::LspCompletion> items;
   } comp_;
   bool def_pending_ = false;
+  bool refs_pending_ = false;
   bool rename_pending_ = false;
   int font_px_ = 15;
   bool metrics_ready_ = false;

@@ -2746,7 +2746,10 @@ void Workspace::key(const KeyEvent& ev) {
     return;
   }
   if (ev.key == Key::F12) {
-    goto_definition();
+    if (ev.shift)
+      find_references();
+    else
+      goto_definition();
     return;
   }
   if (ev.key == Key::F2) {
@@ -3411,6 +3414,16 @@ void Workspace::goto_definition() {
   c->definition(path, document_position());
 }
 
+void Workspace::find_references() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  refs_pending_ = true;
+  c->references(path, document_position());
+}
+
 void Workspace::show_symbols() {
   Tab* t = active();
   if (!t) return;
@@ -3937,6 +3950,43 @@ void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locatio
   lsp_dirty_ = true;
 }
 
+void Workspace::on_lsp_references(int id, std::vector<core::LspLocation> locations) {
+  (void)id;
+  if (!refs_pending_) return;
+  refs_pending_ = false;
+  if (locations.empty()) {
+    panel_.append("没有找到引用");
+    panel_.set_visible(true);
+    lsp_dirty_ = true;
+    return;
+  }
+  std::vector<Picker::Item> items;
+  items.reserve(locations.size());
+  for (const core::LspLocation& loc : locations) {
+    Picker::Item item;
+    std::error_code ec;
+    std::string rel = std::filesystem::relative(loc.path, root_for(loc.path), ec).string();
+    if (ec) rel = loc.path;
+    item.label = rel + ":" + std::to_string(loc.range.start.line + 1);
+    item.detail = "行 " + std::to_string(loc.range.start.line + 1) + "，列 " +
+                  std::to_string(loc.range.start.character + 1);
+    const core::LspLocation copy = loc;
+    item.run = [this, copy] {
+      open_or_focus(copy.path);
+      Tab* tab = active();
+      if (!tab) return;
+      const int row = copy.range.start.line;
+      const size_t lb = tab->doc->line_begin(std::clamp(row, 0, tab->doc->line_count() - 1));
+      const std::string line = tab->doc->text().substr(lb, tab->doc->line_end(row) - lb);
+      tab->view->goto_position(row, utf16_to_byte(line, copy.range.start.character));
+      lsp_dirty_ = true;
+    };
+    items.push_back(std::move(item));
+  }
+  picker_.open("引用（" + std::to_string(items.size()) + "）", std::move(items));
+  lsp_dirty_ = true;
+}
+
 void Workspace::set_git_runner(std::function<std::string(const std::string&)> runner) {
   git_run_ = std::move(runner);
 }
@@ -4118,6 +4168,9 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     };
     c->on_definition = [this](int id, std::vector<core::LspLocation> locations) {
       on_lsp_definition(id, std::move(locations));
+    };
+    c->on_references = [this](int id, std::vector<core::LspLocation> locations) {
+      on_lsp_references(id, std::move(locations));
     };
     c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
     c->on_code_action = [this](int id, core::Json actions) {

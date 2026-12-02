@@ -62,6 +62,32 @@ LspRange read_range(const Json& j) {
   return r;
 }
 
+
+/// definition / references 的返回体都是 Location 数组（或单个 Location）。
+std::vector<LspLocation> parse_locations(const Json& result) {
+  std::vector<LspLocation> locs;
+  auto add_location = [&locs](const Json& loc) {
+    LspLocation out;
+    const Json* uri = loc.find("uri");
+    const Json* target = loc.find("targetUri");
+    const Json* range = loc.find("range");
+    if (uri && uri->is_string()) out.path = uri_to_path(uri->str());
+    if (target && target->is_string()) out.path = uri_to_path(target->str());
+    if (range) {
+      out.range = read_range(*range);
+    } else if (const Json* tr = loc.find("targetRange")) {
+      out.range = read_range(*tr);
+    }
+    if (!out.path.empty()) locs.push_back(std::move(out));
+  };
+  if (result.is_array()) {
+    for (size_t i = 0; i < result.size(); ++i) add_location(result[i]);
+  } else if (result.is_object()) {
+    add_location(result);
+  }
+  return locs;
+}
+
 Json make_position(LspPosition p) {
   Json j = Json::object();
   j.set("line", Json(p.line));
@@ -244,6 +270,16 @@ int LspClient::definition(const std::string& path, LspPosition pos) {
   params.set("textDocument", text_document(path));
   params.set("position", make_position(pos));
   return send_request("textDocument/definition", std::move(params));
+}
+
+int LspClient::references(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  Json ctx = Json::object();
+  ctx.set("includeDeclaration", Json(true));
+  params.set("context", std::move(ctx));
+  return send_request("textDocument/references", std::move(params));
 }
 
 int LspClient::hover(const std::string& path, LspPosition pos) {
@@ -491,28 +527,13 @@ void LspClient::handle_response(int id, const Json& result) {
     return;
   }
 
-  if (kind == "textDocument/definition") {
-    std::vector<LspLocation> locs;
-    auto add_location = [&locs](const Json& loc) {
-      LspLocation out;
-      const Json* uri = loc.find("uri");
-      const Json* target = loc.find("targetUri");
-      const Json* range = loc.find("range");
-      if (uri && uri->is_string()) out.path = uri_to_path(uri->str());
-      if (target && target->is_string()) out.path = uri_to_path(target->str());
-      if (range) {
-        out.range = read_range(*range);
-      } else if (const Json* tr = loc.find("targetRange")) {
-        out.range = read_range(*tr);
-      }
-      if (!out.path.empty()) locs.push_back(std::move(out));
-    };
-    if (result.is_array()) {
-      for (size_t i = 0; i < result.size(); ++i) add_location(result[i]);
-    } else if (result.is_object()) {
-      add_location(result);
+  if (kind == "textDocument/definition" || kind == "textDocument/references") {
+    std::vector<LspLocation> locs = parse_locations(result);
+    if (kind == "textDocument/definition") {
+      if (on_definition) on_definition(id, std::move(locs));
+    } else if (on_references) {
+      on_references(id, std::move(locs));
     }
-    if (on_definition) on_definition(id, std::move(locs));
     return;
   }
 }

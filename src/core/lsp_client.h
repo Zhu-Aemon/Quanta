@@ -60,6 +60,8 @@ class LspClient {
   /// trigger 为 0 表示手动触发（Ctrl+Space），否则是自动触发字符（如 '.'）
   int completion(const std::string& path, LspPosition pos, char trigger = 0);
   int definition(const std::string& path, LspPosition pos);
+  /// 查找符号被引用的所有位置。
+  int references(const std::string& path, LspPosition pos);
   /// 悬停提示；结果内容已抽成纯文本，空串表示这里没有可说的。
   int hover(const std::string& path, LspPosition pos);
   /// 重命名符号；结果是一份 WorkspaceEdit。
@@ -74,6 +76,7 @@ class LspClient {
   std::function<void(const std::string& path, std::vector<LspDiagnostic> diags)> on_diagnostics;
   std::function<void(int id, std::vector<LspCompletion> items)> on_completion;
   std::function<void(int id, std::vector<LspLocation> locs)> on_definition;
+  std::function<void(int id, std::vector<LspLocation> locs)> on_references;
   std::function<void(int id, std::string text)> on_hover;
   std::function<void(int id, Json edit)> on_rename;
   std::function<void(int id, Json actions)> on_code_action;
