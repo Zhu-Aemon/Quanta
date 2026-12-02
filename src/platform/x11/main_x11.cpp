@@ -272,17 +272,8 @@ int main(int argc, char** argv) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
             break;
           case KeyPress: {
-            // 无修饰键才交给输入法：Ctrl/Alt 组合是应用快捷键，不能被组字状态吞掉
-            const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
-            // 只有可能产生字符的键才过输入法过滤器：方向键/功能键被 IM 吞掉会让编辑器收不到
-            char probe[8] = {0};
-            KeySym probe_sym = 0;
-            const int probe_n = XLookupString(&ev.xkey, probe, sizeof(probe) - 1, &probe_sym, nullptr);
-            // 回车/退格等控制字符也算"会产文本"，但绝不能被 IM 吃掉
-            const bool control = probe_n > 0 && static_cast<unsigned char>(probe[0]) < 0x20;
-            const bool printable =
-                !control && (probe_n > 0 || (probe_sym >= 0x20 && probe_sym < 0x100));
-            if (app.ic && plain && printable && XFilterEvent(&ev, app.win)) break;
+            // 不调用 XFilterEvent：本地 XIM 会对普通按键一律返回 true，
+            // 把方向键、回车和字符全部吞掉。组字结果由 Xutf8LookupString 给出。
             handle_key(app, ev.xkey);
             break;
           }

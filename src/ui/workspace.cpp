@@ -710,7 +710,14 @@ void Workspace::text(std::string_view s) {
     consume_dialog_result();
     return;
   }
-  if (Tab* t = active()) t->view->insert_text(s);
+  if (Tab* t = active()) {
+    t->view->insert_text(s);
+    const char ch = s.empty() ? 0 : s.front();
+    if (ch != 0 && completion_prefix_ok(ch)) {
+      lsp_sync_now();
+      request_completion(false, (ch == '.' || ch == ':') ? ch : 0);
+    }
+  }
 }
 
 void Workspace::mouse_down(double x, double y, bool shift) {
@@ -812,7 +819,7 @@ core::LspPosition Workspace::document_position() const {
   return {row, byte_to_utf16(line, line.size())};
 }
 
-void Workspace::request_completion(bool manual) {
+void Workspace::request_completion(bool manual, char trigger) {
   Tab* t = active();
   if (!t) return;
   const std::string path = absolute_path(t->doc->path());
@@ -825,7 +832,6 @@ void Workspace::request_completion(bool manual) {
   comp_.y = kMenuH + kTabH + cy + lh_ + 2;
   comp_.pending = true;
   comp_.selected = 0;
-  const char trigger = manual ? 0 : '.';
   c->completion(path, document_position(), trigger);
 }
 
@@ -859,6 +865,29 @@ void Workspace::accept_completion() {
   close_completion();
 }
 
+// 只有标识符字符或成员访问符之后才自动弹补全，避免每敲一个空格都发请求
+bool Workspace::completion_prefix_ok(char ch) const {
+  const unsigned char c = static_cast<unsigned char>(ch);
+  if (ch == '.' || ch == ':') return true;
+  if (!(std::isalnum(c) || c == '_' || c >= 0x80)) return false;
+  const Tab* t = active();
+  if (!t) return false;
+  const std::string word = t->view->word_before_caret();
+  return !word.empty() && word.size() <= 32;
+}
+
+// 输入后立刻把脏缓冲区同步给服务器，否则补全基于旧文本
+void Workspace::lsp_sync_now() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running() || lsp_synced_path_ != path) return;
+  if (lsp_synced_version_ == t->doc->version()) return;
+  c->did_change(path, t->doc->text());
+  lsp_synced_version_ = t->doc->version();
+}
+
 bool Workspace::completion_key(const KeyEvent& ev) {
   if (!comp_.active) return false;
   const int count = static_cast<int>(comp_.items.size());
@@ -879,8 +908,9 @@ bool Workspace::completion_key(const KeyEvent& ev) {
     default:
       break;
   }
-  close_completion();
-  return false;  // 继续走正常输入
+  // 继续打字时保留弹窗（text() 会用新前缀重新请求）；导航键则关掉
+  if (ev.text.empty()) close_completion();
+  return false;
 }
 
 void Workspace::draw_completion(Painter& p) {

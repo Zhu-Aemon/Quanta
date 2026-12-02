@@ -103,7 +103,9 @@ class Workspace {
   void draw_lsp_status(Painter& p);
 
   // 补全弹窗与转到定义
-  void request_completion(bool manual);
+  void request_completion(bool manual, char trigger = 0);
+  bool completion_prefix_ok(char ch) const;
+  void lsp_sync_now();
   void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
   void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
   bool completion_key(const KeyEvent& ev);
