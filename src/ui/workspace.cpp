@@ -3182,6 +3182,10 @@ void Workspace::key(const KeyEvent& ev) {
       }
       return;
     }
+    if (!chord && ev.ctrl && !ev.alt && ev.shift && ev.code == 'y') {
+      open_debug_console();
+      return;
+    }
     if (!chord && ev.ctrl && !ev.alt && ev.code == 'u') {
       if (ev.shift) {
         toggle_panel();
@@ -4302,11 +4306,22 @@ void Workspace::evaluate_expression() {
     panel_.set_visible(true);
     return;
   }
-  prompt_.open("求值表达式（在当前栈顶帧）", "", [this](const std::string& expr) {
+  panel_.set_title("调试控制台");
+  prompt_.open("调试控制台：在当前栈顶帧求值", "", [this](const std::string& expr) {
     if (expr.empty() || !dap_) return;
     ++manual_evals_;
     dap_->evaluate(expr);
   });
+}
+
+void Workspace::open_debug_console() {
+  panel_.set_visible(true);
+  panel_.set_title("调试控制台");
+  if (!dap_ || !debug_active_) {
+    panel_.append("当前没有调试会话\n");
+    return;
+  }
+  evaluate_expression();
 }
 
 void Workspace::goto_definition() {

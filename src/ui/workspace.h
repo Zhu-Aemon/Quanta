@@ -344,6 +344,8 @@ class Workspace {
   void show_hover_at_cursor();
   /// 暂停时输入表达式，在当前栈顶帧求值。
   void evaluate_expression();
+  /// Ctrl+Shift+Y：调试控制台（在调试面板里反复求值表达式）。
+  void open_debug_console();
   void find_references();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
