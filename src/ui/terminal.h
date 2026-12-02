@@ -14,6 +14,11 @@ class Terminal {
  public:
   void set_visible(bool v) { visible_ = v; }
   bool visible() const { return visible_; }
+  /// 有底部标签栏时代管标题，隐藏自己那一条。
+  void set_show_header(bool v) {
+    show_header_ = v;
+    header_h_ = v ? kHeaderH : 0;
+  }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area) { area_ = area; }
   double height() const { return visible_ ? kHeight : 0; }
@@ -45,6 +50,8 @@ class Terminal {
   std::string inbox_;
   Rect area_;
   bool visible_ = false;
+  bool show_header_ = true;
+  double header_h_ = kHeaderH;
   bool running_ = false;
   double adv_ = 9;
   double adv_wide_ = 18;

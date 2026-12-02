@@ -27,6 +27,11 @@ class Problems {
   void resize(Rect area);
   void set_visible(bool on) { visible_ = on; }
   bool visible() const { return visible_; }
+  /// 有底部标签栏时代管标题，隐藏自己那一条。
+  void set_show_header(bool v) {
+    show_header_ = v;
+    header_h_ = v ? kHeaderH : 0;
+  }
   double height() const { return visible_ ? kHeight : 0; }
   void set_rows(std::vector<Row> rows);
   const std::vector<Row>& rows() const { return rows_; }
@@ -44,6 +49,8 @@ class Problems {
   Rect area_;
   std::vector<Row> rows_;
   bool visible_ = false;
+  bool show_header_ = true;
+  double header_h_ = kHeaderH;
   int first_row_ = 0;
   int hot_row_ = -1;
   double adv_ = 9;

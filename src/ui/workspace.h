@@ -183,6 +183,18 @@ class Workspace {
   void repl_submit();
   void draw_repl_input(Painter& p);
   void layout_views();
+  /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
+  static constexpr double kBottomTabH = 28;
+  struct BottomTabHit {
+    double x;
+    double w;
+    int which;  // 0 终端，1 输出，2 问题
+  };
+  std::vector<BottomTabHit> bottom_hits_;
+  double bottom_h_ = 0;
+  void draw_bottom_tabs(Painter& p, const Theme& t);
+  /// 切到某个底部面板；点到已经激活的标签就整个收起。
+  void activate_bottom(int which);
   core::LspClient* lsp_for(const std::string& path) const;
   void lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags);
   void draw_lsp_status(Painter& p);

@@ -15,6 +15,11 @@ class OutputPanel {
   void clear();
   bool empty() const { return lines_.empty(); }
   bool visible() const { return visible_; }
+  /// 有底部标签栏时代管标题，隐藏自己那一条。
+  void set_show_header(bool v) {
+    show_header_ = v;
+    header_h_ = v ? kHeaderH : 0;
+  }
   void set_visible(bool v) { visible_ = v; }
   void toggle() { visible_ = !visible_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
@@ -35,6 +40,8 @@ class OutputPanel {
   std::string title_ = "输出";
   std::string partial_;  // 还没收到换行的半行
   bool visible_ = false;
+  bool show_header_ = true;
+  double header_h_ = kHeaderH;
   int scroll_ = 0;
   int exit_code_ = -2;  // -2 未运行、-1 运行中、>=0 退出码
 

@@ -191,6 +191,48 @@ void Workspace::resize(int width, int height) {
                    static_cast<double>(h_) - kMenuH - kTabH});
 }
 
+void Workspace::activate_bottom(int which) {
+  const bool already = (which == 0 && term_.visible()) || (which == 1 && panel_.visible()) ||
+                       (which == 2 && problems_view_.visible());
+  if (already) {
+    term_.set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    problems_view_.set_visible(false);
+  } else {
+    term_.set_visible(which == 0);
+    term_focus_ = which == 0;
+    panel_.set_visible(which == 1);
+    problems_view_.set_visible(which == 2);
+    if (which == 2) refresh_problems();
+  }
+  layout_views();
+}
+
+void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
+  bottom_hits_.clear();
+  if (bottom_h_ <= 0) return;
+  const double top = h_ - bottom_h_;
+  const double left = editor_x_;
+  const double width = static_cast<double>(w_) - editor_x_;
+  p.fill(Rect{left, top, width, kBottomTabH}, t.panel);
+  p.fill(Rect{left, top + kBottomTabH - 1, width, 1}, t.hairline);
+  const char* labels[3] = {"终端", "输出", "问题"};
+  const bool on[3] = {term_.visible(), panel_.visible(), problems_view_.visible()};
+  double x = left + 8;
+  for (int i = 0; i < 3; ++i) {
+    const double tw = p.text_width(labels[i]) + 24;
+    if (on[i]) {
+      p.fill(Rect{x, top + 5, tw, kBottomTabH - 5}, t.elevated);
+      p.fill(Rect{x, top + kBottomTabH - 2, tw, 2}, t.accent);
+    }
+    p.text(x + 12, top + (kBottomTabH - lh_) / 2 + asc_, labels[i],
+           on[i] ? t.text_primary : t.text_secondary);
+    bottom_hits_.push_back({x, tw, i});
+    x += tw + 2;
+  }
+}
+
 void Workspace::layout_views() {
   editor_top_ = kMenuH + kTabH + kBreadcrumbH;
   const bool side_view = scm_.visible() || debug_panel_.visible() || outline_.visible();
@@ -198,13 +240,22 @@ void Workspace::layout_views() {
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   const double panel_h = std::max({panel_.height(), term_.height(), problems_view_.height()});
-  const int editor_h = std::max(40, static_cast<int>(h_ - kMenuH - kTabH - panel_h));
+  bottom_h_ = panel_h;
+  const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
+  const double body_y = h_ - panel_h + tab_h;
+  const double body_h = std::max(0.0, panel_h - tab_h);
+  const int editor_h = std::max(40, static_cast<int>(h_ - editor_top_ - panel_h));
+  // 有了标签栏，面板自己的标题条就是重复信息
+  const bool own_header = panel_h <= 0;
+  panel_.set_show_header(own_header);
+  term_.set_show_header(own_header);
+  problems_view_.set_show_header(own_header);
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  panel_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
+  panel_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   term_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  term_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
+  term_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  problems_view_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
+  problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -1043,6 +1094,7 @@ void Workspace::draw(Painter& p) {
   else
     panel_.draw(p, *theme_, last_exit_);
   draw_repl_input(p);
+  draw_bottom_tabs(p, *theme_);
   find_.draw(p, *theme_);
   draw_completion(p);
   picker_.draw(p, *theme_);
@@ -1755,7 +1807,15 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     menu_.mouse_down(x, y);
     return;
   }
-  if (problems_view_.visible() && y >= h_ - static_cast<int>(problems_view_.height())) {
+  if (bottom_h_ > 0 && !bottom_hits_.empty() && y >= h_ - bottom_h_ &&
+      y < h_ - bottom_h_ + kBottomTabH) {
+    for (const BottomTabHit& hit : bottom_hits_) {
+      if (x < hit.x || x >= hit.x + hit.w) continue;
+      activate_bottom(hit.which);
+      return;
+    }
+  }
+  if (problems_view_.visible() && y >= h_ - static_cast<int>(bottom_h_) + static_cast<int>(kBottomTabH)) {
     const int index = problems_view_.mouse_down(x, y);
     if (index >= 0) {
       const Problems::Row& row = problems_view_.rows()[static_cast<size_t>(index)];

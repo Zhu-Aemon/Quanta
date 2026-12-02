@@ -127,18 +127,20 @@ void Terminal::draw(Painter& p, const Theme& t) {
   p.fill(area_, t.panel);
   p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.hairline);
 
-  const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
-  p.text(area_.x + 14, hb, "终端", t.text_secondary);
-  const std::string status = running_ ? "运行中" : "已退出";
-  p.text(area_.right() - 18 - p.text_width(status), hb, status,
-         running_ ? t.accent : t.text_tertiary);
+  if (header_h_ > 0) {
+    const double hb = area_.y + (header_h_ - lh_) / 2 + asc_;
+    p.text(area_.x + 14, hb, "终端", t.text_secondary);
+    const std::string status = running_ ? "运行中" : "已退出";
+    p.text(area_.right() - 18 - p.text_width(status), hb, status,
+           running_ ? t.accent : t.text_tertiary);
+  }
 
   p.save();
-  p.clip(Rect{area_.x, area_.y + kHeaderH, area_.w, std::max(0.0, area_.h - kHeaderH)});
-  const int visible = static_cast<int>((area_.h - kHeaderH) / lh_);
+  p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
+  const int visible = static_cast<int>((area_.h - header_h_) / lh_);
   const int total = static_cast<int>(lines_.size());
   int first = std::max(0, total - (visible - 1));
-  double y = area_.y + kHeaderH;
+  double y = area_.y + header_h_;
   for (int i = first; i < total && i < first + visible; ++i) {
     p.text(area_.x + 14, y + asc_, lines_[static_cast<size_t>(i)], t.text_primary.with_alpha(0.9));
     y += lh_;

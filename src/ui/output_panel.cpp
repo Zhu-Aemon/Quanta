@@ -38,7 +38,7 @@ void OutputPanel::set_metrics(double advance, double advance_wide, double line_h
 void OutputPanel::resize(Rect area) { area_ = area; }
 
 void OutputPanel::clamp_scroll() {
-  const int visible = static_cast<int>((area_.h - kHeaderH) / lh_);
+  const int visible = static_cast<int>((area_.h - header_h_) / lh_);
   const int max_scroll = std::max(0, static_cast<int>(lines_.size()) - visible);
   scroll_ = std::clamp(scroll_, 0, max_scroll);
 }
@@ -57,24 +57,26 @@ void OutputPanel::draw(Painter& p, const Theme& t, int exit_code) {
   p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.hairline);
 
   // 标题行：左边是面板名，右边是状态
-  const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
-  p.text(area_.x + 14, hb, title_, t.text_secondary);
-  std::string status;
-  if (exit_code == -1)
-    status = "运行中…";
-  else if (exit_code >= 0)
-    status = exit_code == 0 ? "完成（退出码 0）" : "失败（退出码 " + std::to_string(exit_code) + "）";
-  if (!status.empty()) {
-    const Color c = exit_code == -1 ? t.text_tertiary : (exit_code == 0 ? t.accent : t.syntax_string);
-    p.text(area_.right() - 18 - p.text_width(status), hb, status, c);
+  if (header_h_ > 0) {
+    const double hb = area_.y + (header_h_ - lh_) / 2 + asc_;
+    p.text(area_.x + 14, hb, title_, t.text_secondary);
+    std::string status;
+    if (exit_code == -1)
+      status = "运行中…";
+    else if (exit_code >= 0)
+      status = exit_code == 0 ? "完成（退出码 0）" : "失败（退出码 " + std::to_string(exit_code) + "）";
+    if (!status.empty()) {
+      const Color c = exit_code == -1 ? t.text_tertiary : (exit_code == 0 ? t.accent : t.syntax_string);
+      p.text(area_.right() - 18 - p.text_width(status), hb, status, c);
+    }
   }
 
   p.save();
-  p.clip(Rect{area_.x, area_.y + kHeaderH, area_.w, std::max(0.0, area_.h - kHeaderH)});
+  p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
   const int total = static_cast<int>(lines_.size());
-  const int visible = static_cast<int>((area_.h - kHeaderH) / lh_);
+  const int visible = static_cast<int>((area_.h - header_h_) / lh_);
   const int first = std::max(0, total - visible - scroll_);
-  double y = area_.y + kHeaderH;
+  double y = area_.y + header_h_;
   for (int i = first; i < total && i < first + visible + 1; ++i) {
     const std::string& line = lines_[static_cast<size_t>(i)];
     p.text(area_.x + 14, y + (lh_ - lh_) / 2 + asc_, line, t.text_primary.with_alpha(0.9));
