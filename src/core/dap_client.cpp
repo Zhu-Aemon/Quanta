@@ -118,11 +118,16 @@ void DapClient::configuration_done() {
   send_request("configurationDone", Json::object());
 }
 
-void DapClient::continue_() { send_request("continue", Json::object()); }
+void DapClient::continue_() {
+  Json args = Json::object();
+  args.set("threadId", Json(thread_id_));
+  args.set("singleThread", Json(false));
+  send_request("continue", std::move(args));
+}
 
 void DapClient::next() {
   Json args = Json::object();
-  args.set("threadId", Json(1));
+  args.set("threadId", Json(thread_id_));
   send_request("next", std::move(args));
 }
 
@@ -140,7 +145,7 @@ void DapClient::step_out() {
 
 void DapClient::pause() {
   Json args = Json::object();
-  args.set("threadId", Json(1));
+  args.set("threadId", Json(thread_id_));
   send_request("pause", std::move(args));
 }
 
@@ -298,9 +303,9 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
   if (event == "stopped") {
     const Json* thread = body.find("threadId");
     const Json* reason = body.find("reason");
-    const int thread_id = thread ? static_cast<int>(thread->number()) : 1;
+    thread_id_ = thread ? static_cast<int>(thread->number()) : 1;
     Json args = Json::object();
-    args.set("threadId", Json(thread_id));
+    args.set("threadId", Json(thread_id_));
     send_request("stackTrace", std::move(args));
     if (on_stopped) {
       // 具体位置等 stackTrace 回来再报，这里先给出原因

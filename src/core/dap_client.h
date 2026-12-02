@@ -77,6 +77,7 @@ class DapClient {
   bool pending_launch_ = false;
   int next_seq_ = 1;
   int top_frame_ = 0;
+  int thread_id_ = 1;
   bool terminated_ = false;
 };
 
