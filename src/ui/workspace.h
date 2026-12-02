@@ -154,6 +154,12 @@ class Workspace {
   };
 
   Tab* active();
+  /// 分屏：右侧组显示 split_tab_，键盘与多数命令作用于焦点侧（active() 已按侧返回）。
+  bool split_on() const {
+    return !zen_ && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size());
+  }
+  void toggle_split();
+  double local_x(double x) const { return x - (split_on() && focus_right_ ? split_x_ + 1 : editor_x_); }
   /// 面包屑每段的文字与目标行（-1 表示文件本身）。
   std::vector<std::pair<std::string, int>> breadcrumb_items(Tab* t) const;
   void draw_breadcrumbs(Painter& p, Tab* t);
@@ -274,6 +280,9 @@ class Workspace {
   Scm scm_;
   DebugPanel debug_panel_;
   DiffView diff_;
+  int split_tab_ = -1;  // 右侧组的标签；-1 表示未分屏
+  bool focus_right_ = false;
+  double split_x_ = 0;
   std::vector<core::DapFrame> frames_;
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;

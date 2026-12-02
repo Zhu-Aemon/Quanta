@@ -165,6 +165,7 @@ void Workspace::build_menus() {
 
   Menu view{"视图", {}};
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"拆分编辑器", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
                            if (Tab* t = active()) t->view->fold_all();
                          }});
@@ -268,6 +269,7 @@ void Workspace::layout_views() {
   sidebar_.set_visible(!zen_ && !side_view);
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
+  split_x_ = editor_x_ + editor_w / 2.0 - 1;
   const double panel_h =
       zen_ ? 0.0 : std::max({panel_.height(), term_.height(), problems_view_.height()});
   bottom_h_ = panel_h;
@@ -305,9 +307,16 @@ void Workspace::layout_views() {
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
   picker_.place(Rect{editor_x_, menu_h, static_cast<double>(w_) - editor_x_,
                      static_cast<double>(h_) - menu_h});
-  for (Tab& t : tabs_) {
-    t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
-    t.view->resize(editor_w, editor_h);
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    tabs_[i].view->set_metrics(adv_, adv_wide_, lh_, asc_);
+    if (!split_on())
+      tabs_[i].view->resize(editor_w, editor_h);
+    else if (static_cast<int>(i) == active_)
+      tabs_[i].view->resize(std::max(80, static_cast<int>(split_x_ - editor_x_ - 1)), editor_h);
+    else if (static_cast<int>(i) == split_tab_)
+      tabs_[i].view->resize(std::max(80, w_ - static_cast<int>(split_x_) - 1), editor_h);
+    else
+      tabs_[i].view->resize(editor_w, editor_h);
   }
 }
 
@@ -406,13 +415,31 @@ void Workspace::apply_settings() {
 }
 
 Workspace::Tab* Workspace::active() {
-  return (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(active_)]
-                                                                   : nullptr;
+  const int i = split_on() && focus_right_ ? split_tab_ : active_;
+  return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
 }
 
 const Workspace::Tab* Workspace::active() const {
-  return (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(active_)]
-                                                                   : nullptr;
+  const int i = split_on() && focus_right_ ? split_tab_ : active_;
+  return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
+}
+
+void Workspace::toggle_split() {
+  if (split_tab_ >= 0) {
+    split_tab_ = -1;
+    focus_right_ = false;
+    layout_views();
+    return;
+  }
+  if (tabs_.size() < 2) {
+    panel_.set_visible(true);
+    panel_.append("再打开一个文件才能分屏\n");
+    layout_views();
+    return;
+  }
+  split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
+  focus_right_ = false;
+  layout_views();
 }
 
 void Workspace::add_tab(core::Document doc) {
@@ -1183,7 +1210,25 @@ void Workspace::draw(Painter& p) {
     draw_breadcrumbs(p, active());
   }
 
-  if (const Tab* t = active()) {
+  if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+    const double body_h = std::max(0.0, h_ - editor_top_ - bottom_h_);
+    const double left_w = split_x_ - editor_x_ - 1;
+    p.save();
+    p.clip({editor_x_, editor_top_, left_w, body_h});
+    {
+      OffsetPainter op(p, editor_x_, editor_top_);
+      tabs_[static_cast<size_t>(active_)].view->draw(op);
+    }
+    p.restore();
+    p.fill({split_x_, editor_top_, 2, body_h}, theme_->hairline);
+    p.save();
+    p.clip({split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h});
+    {
+      OffsetPainter op(p, split_x_ + 1, editor_top_);
+      tabs_[static_cast<size_t>(split_tab_)].view->draw(op);
+    }
+    p.restore();
+  } else if (const Tab* t = active()) {
     OffsetPainter op(p, editor_x_, editor_top_);
     t->view->draw(op);
   } else {
@@ -1955,6 +2000,8 @@ void Workspace::key(const KeyEvent& ev) {
       case '\\':
         if (ev.shift) {
           if (Tab* t = active()) t->view->goto_matching_bracket();
+        } else {
+          toggle_split();
         }
         return;
       case '`': toggle_terminal(); return;
@@ -2280,11 +2327,13 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     sidebar_focus_ = false;
     sidebar_.set_focused(false);
   }
+  // 分屏时先决定这次交互落在哪一侧
+  focus_right_ = split_on() && x >= split_x_;
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
   block_drag_ = alt;
   if (Tab* t = active()) {
-    t->view->click(x - editor_x_, y - editor_top_, shift, alt);
+    t->view->click(local_x(x), y - editor_top_, shift, alt);
     if (alt) t->view->block_begin();
     if (ctrl) goto_definition();
   }
@@ -2319,7 +2368,7 @@ void Workspace::mouse_move(double x, double y) {
       if (block_drag_)
         t->view->block_extend(y - editor_top_);
       else
-        t->view->drag(x - editor_x_, y - editor_top_);
+        t->view->drag(local_x(x), y - editor_top_);
     }
 }
 
