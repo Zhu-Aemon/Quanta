@@ -17,6 +17,11 @@ class Document {
 
   const std::string& text() const { return text_; }
   const std::string& path() const { return path_; }
+  /// 图片预览这类「有路径但没有文本」的标签用它挂名字。
+  void set_path(std::string path) { path_ = std::move(path); }
+  /// 只读文档（图片预览）：save 直接跳过，免得把二进制文件清空。
+  bool read_only() const { return read_only_; }
+  void set_read_only(bool v) { read_only_ = v; }
   std::string name() const;
   bool dirty() const { return dirty_; }
   /// 行尾风格："\n"（LF）或 "\r\n"（CRLF）。内部一律按 "\n" 存，落盘时再还原。
@@ -53,6 +58,7 @@ class Document {
   std::vector<std::string> undo_;
   std::vector<std::string> redo_;
   bool dirty_ = false;
+  bool read_only_ = false;
   unsigned version_ = 0;
 };
 

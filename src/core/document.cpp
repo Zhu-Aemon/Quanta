@@ -160,12 +160,13 @@ bool Document::redo() {
 }
 
 void Document::save() {
-  if (path_.empty()) return;
+  if (path_.empty() || read_only_) return;
   write_file(path_, disk_text());
   dirty_ = false;
 }
 
 void Document::save_as(const std::string& path) {
+  if (read_only_) return;
   write_file(path, disk_text());
   path_ = path;
   dirty_ = false;

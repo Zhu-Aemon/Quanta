@@ -162,6 +162,10 @@ class Workspace {
     std::unique_ptr<core::Document> doc;
     std::unique_ptr<EditorView> view;
     Rect box;
+    /// 图片预览：非空时在编辑区位置画位图（预乘 ARGB32，cairo 字节序）
+    std::vector<unsigned char> image;
+    int image_w = 0;
+    int image_h = 0;
   };
 
   Tab* active();
@@ -179,6 +183,9 @@ class Workspace {
   std::vector<std::pair<Rect, int>> breadcrumb_hits_;
   const Tab* active() const;
   void add_tab(core::Document doc);
+  /// PNG 走位图预览，不把二进制当文本塞进编辑器。
+  void load_image_preview(Tab& t, const std::string& path);
+  void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
   void close_active();
   void next_tab();
   void prev_tab();

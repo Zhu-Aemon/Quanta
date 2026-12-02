@@ -20,6 +20,9 @@ class OffsetPainter : public Painter {
 
   void fill(Rect r, Color c) override { inner_.fill(shift(r), c); }
   void frame(Rect r, Color c, double line_width) override { inner_.frame(shift(r), c, line_width); }
+  void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override {
+    inner_.image(shift(dst), argb32, src_w, src_h);
+  }
 
   void text(double x, double baseline, std::string_view utf8, Color c) override {
     inner_.text(x + dx_, baseline + dy_, utf8, c);

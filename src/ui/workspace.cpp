@@ -17,6 +17,8 @@
 
 #include "ui/offset_painter.h"
 
+#include <cairo.h>
+
 namespace ui {
 
 namespace {
@@ -545,9 +547,58 @@ void Workspace::add_tab(core::Document doc) {
   active_ = static_cast<int>(tabs_.size()) - 1;
 }
 
+void Workspace::load_image_preview(Tab& t, const std::string& path) {
+  cairo_surface_t* surface = cairo_image_surface_create_from_png(path.c_str());
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return;
+  }
+  const int iw = cairo_image_surface_get_width(surface);
+  const int ih = cairo_image_surface_get_height(surface);
+  const int stride = cairo_image_surface_get_stride(surface);
+  const unsigned char* data = cairo_image_surface_get_data(surface);
+  if (iw > 0 && ih > 0 && data) {
+    t.image.resize(static_cast<size_t>(stride) * static_cast<size_t>(ih));
+    std::memcpy(t.image.data(), data, t.image.size());
+    t.image_w = iw;
+    t.image_h = ih;
+  }
+  cairo_surface_destroy(surface);
+}
+
+void Workspace::draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h) {
+  if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0 || w <= 0 || h <= 0) return;
+  const double pad = 18;
+  const double avail_w = std::max(1.0, w - pad * 2);
+  const double avail_h = std::max(1.0, h - pad * 2 - 18);
+  const double scale = std::min(1.0, std::min(avail_w / t.image_w, avail_h / t.image_h));
+  const double dw = t.image_w * scale;
+  const double dh = t.image_h * scale;
+  const Rect dst{x + (w - dw) / 2, y + 18 + (avail_h - dh) / 2, dw, dh};
+  p.frame({dst.x - 1, dst.y - 1, dst.w + 2, dst.h + 2}, theme_->hairline, 1.0);
+  p.image(dst, t.image.data(), t.image_w, t.image_h);
+  const std::string cap = t.doc->name() + "    " + std::to_string(t.image_w) + " × " +
+                          std::to_string(t.image_h) + "    " +
+                          std::to_string(static_cast<int>(scale * 100 + 0.5)) + "%";
+  p.text(dst.x, dst.y - 7, cap, theme_->text_secondary);
+}
+
 void Workspace::open_path(const std::string& path) {
   ensure_root(path);
-  add_tab(core::Document::open(path));
+  const bool png = path.size() > 4 && [&] {
+    std::string ext = path.substr(path.size() - 4);
+    for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return ext == ".png";
+  }();
+  if (png) {
+    core::Document image_doc = core::Document::blank();
+    image_doc.set_path(path);
+    image_doc.set_read_only(true);
+    add_tab(std::move(image_doc));
+    if (Tab* t = active()) load_image_preview(*t, path);
+  } else {
+    add_tab(core::Document::open(path));
+  }
   refresh_git_marks();
   const std::string full = absolute_path(path);
   recent_paths_.erase(std::remove(recent_paths_.begin(), recent_paths_.end(), full),
@@ -1458,7 +1509,9 @@ void Workspace::draw(Painter& p) {
     p.clip({editor_x_, editor_top_, left_w, body_h});
     {
       OffsetPainter op(p, editor_x_, editor_top_);
-      tabs_[static_cast<size_t>(active_)].view->draw(op);
+      const Tab& lt = tabs_[static_cast<size_t>(active_)];
+      lt.view->draw(op);
+      draw_tab_image(p, lt, editor_x_, editor_top_, left_w, body_h);
     }
     p.restore();
     p.fill({split_x_, editor_top_, 2, body_h}, theme_->hairline);
@@ -1466,12 +1519,15 @@ void Workspace::draw(Painter& p) {
     p.clip({split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h});
     {
       OffsetPainter op(p, split_x_ + 1, editor_top_);
-      tabs_[static_cast<size_t>(split_tab_)].view->draw(op);
+      const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
+      rt.view->draw(op);
+      draw_tab_image(p, rt, split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h);
     }
     p.restore();
   } else if (const Tab* t = active()) {
     OffsetPainter op(p, editor_x_, editor_top_);
     t->view->draw(op);
+    draw_tab_image(p, *t, editor_x_, editor_top_, w_ - editor_x_, h_ - editor_top_ - bottom_h_);
   } else {
     const std::string hint = "Ctrl+N 新建  ·  Ctrl+O 打开";
     p.text((w_ - p.text_width(hint)) / 2, baseline_in(editor_top_, h_ - editor_top_, lh, asc), hint,

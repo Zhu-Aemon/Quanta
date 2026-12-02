@@ -82,6 +82,25 @@ void CairoPainter::frame(Rect r, Color c, double line_width) {
   cairo_stroke(cr_);
 }
 
+void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
+  if (!argb32 || src_w <= 0 || src_h <= 0 || dst.empty()) return;
+  cairo_surface_t* src = cairo_image_surface_create_for_data(
+      const_cast<unsigned char*>(argb32), CAIRO_FORMAT_ARGB32, src_w, src_h, src_w * 4);
+  if (cairo_surface_status(src) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(src);
+    return;
+  }
+  cairo_save(cr_);
+  cairo_translate(cr_, dst.x, dst.y);
+  cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
+  cairo_set_source_surface(cr_, src, 0, 0);
+  // 缩小看图时用双线性，否则缩略图全是锯齿
+  cairo_pattern_set_filter(cairo_get_source(cr_), CAIRO_FILTER_BILINEAR);
+  cairo_paint(cr_);
+  cairo_restore(cr_);
+  cairo_surface_destroy(src);
+}
+
 void CairoPainter::emit_run(const char* s, size_t bytes, bool wide, double x, double baseline) {
   cairo_set_font_face(cr_, wide ? cjk_ : latin_);
   cairo_new_path(cr_);
