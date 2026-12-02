@@ -2922,6 +2922,21 @@ void Workspace::right_click(double x, double y) {
                            right.push_back(i);
                          close_tabs(std::move(right));
                        }});
+      items.push_back({"关闭已保存", [this] {
+                         std::vector<int> clean;
+                         for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
+                           if (!tabs_[static_cast<size_t>(i)].doc->dirty()) clean.push_back(i);
+                         do_close_tabs(std::move(clean));
+                       }});
+      items.push_back({"全部关闭", [this] {
+                         std::vector<int> all;
+                         for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) all.push_back(i);
+                         close_tabs(std::move(all));
+                       }});
+      items.push_back({"拆分编辑器", [this, idx] {
+                         active_ = idx;
+                         toggle_split();
+                       }});
       items.push_back({"在文件树中定位", [this, idx] {
                          if (idx < static_cast<int>(tabs_.size())) {
                            sidebar_.set_visible(true);
