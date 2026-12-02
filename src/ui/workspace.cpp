@@ -175,6 +175,12 @@ void Workspace::build_menus() {
                             for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) all.push_back(i);
                             close_tabs(std::move(all));
                           }});
+  file.entries.push_back({"关闭已保存的标签", "Ctrl+K U", [this] {
+                            std::vector<int> clean;
+                            for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
+                              if (!tabs_[static_cast<size_t>(i)].doc->dirty()) clean.push_back(i);
+                            close_tabs(std::move(clean));
+                          }});
   file.entries.push_back({"重新打开关闭的标签", "Ctrl+Shift+T", [this] { reopen_closed_tab(); }});
   file.entries.push_back({"退出", "Ctrl+Q", [this] { request_quit(); }});
 
@@ -2945,6 +2951,14 @@ void Workspace::key(const KeyEvent& ev) {
       std::vector<int> all;
       for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) all.push_back(i);
       close_tabs(std::move(all));
+      key_eaten_ = true;
+      return;
+    }
+    if (chord && !ev.ctrl && (ev.code == 'u' || ev.code == 'U')) {
+      std::vector<int> clean;
+      for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
+        if (!tabs_[static_cast<size_t>(i)].doc->dirty()) clean.push_back(i);
+      close_tabs(std::move(clean));
       key_eaten_ = true;
       return;
     }
