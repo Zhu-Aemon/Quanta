@@ -150,6 +150,8 @@ class Workspace {
   int process_fd() const;
   bool poll_process();  // 有新输出或进程结束返回 true（需要重绘）
   /// 节流后的文档同步 / 语言服务轮询；返回 true 表示界面需要重绘。
+  /// 要一次参数提示（敲 ( / , 自动，Ctrl+Shift+Space 手动）。
+  void request_signature();
   bool lsp_tick();
   void toggle_panel();
   /// Ctrl+`：开关底部终端。

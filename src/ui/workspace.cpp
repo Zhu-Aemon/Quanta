@@ -3183,7 +3183,12 @@ void Workspace::key(const KeyEvent& ev) {
         }
         return;
       case '`': toggle_terminal(); return;
-      case ' ': request_completion(true); return;
+      case ' ':
+        if (ev.shift)
+          request_signature();  // Ctrl+Shift+Space：手动要一次参数提示
+        else
+          request_completion(true);
+        return;
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
       case 'v':
@@ -3321,6 +3326,11 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (zen_) {
       toggle_zen();
+      return;
+    }
+    // 悬停/参数提示优先关：和 VS Code 一样，Esc 先收浮层再退多光标
+    if (!hover_text_.empty() || sig_box_) {
+      clear_hover();
       return;
     }
     if (Tab* t = active()) t->view->clear_multi();
@@ -3716,6 +3726,8 @@ void Workspace::mouse_move(double x, double y) {
 }
 
 void Workspace::clear_hover() {
+  // 收掉的提示占着版面，得让主循环重画一帧，否则框会留在屏幕上
+  if (!hover_text_.empty() || sig_box_ || peek_show_) lsp_dirty_ = true;
   hover_text_.clear();
   peek_show_ = false;
   hover_box_ = Rect{};
@@ -4888,6 +4900,25 @@ core::LspClient* Workspace::lsp_for(const std::string& path) const {
   return nullptr;
 }
 
+/// 要一次参数提示：光标所在调用的签名。自动触发（敲 ( 和 ,）和
+/// Ctrl+Shift+Space 手动触发都走这里。
+void Workspace::request_signature() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  lsp_sync_now();  // 先把刚敲的括号同步过去，否则服务器看到的还是旧文本
+  const size_t off = t->view->caret();
+  const int row = t->doc->row_of(off);
+  const size_t lb = t->doc->line_begin(row);
+  const std::string before = t->doc->text().substr(lb, off > lb ? off - lb : 0);
+  core::LspPosition pos;
+  pos.line = row;
+  pos.character = byte_to_utf16(before, before.size());
+  sig_pending_ = c->signature_help(path, pos);
+}
+
 bool Workspace::lsp_tick() {
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
@@ -4931,15 +4962,7 @@ bool Workspace::lsp_tick() {
   // 参数提示：刚敲完 ( 或 , 就问一次光标所在的签名
   if (sig_request_ms_ > 0 && now_ms() >= sig_request_ms_) {
     sig_request_ms_ = 0;
-    lsp_sync_now();  // 先把刚敲的括号同步过去，否则服务器看到的还是旧文本
-    const size_t off = t->view->caret();
-    const int row = t->doc->row_of(off);
-    const size_t lb = t->doc->line_begin(row);
-    const std::string before = t->doc->text().substr(lb, off > lb ? off - lb : 0);
-    core::LspPosition pos;
-    pos.line = row;
-    pos.character = byte_to_utf16(before, before.size());
-    sig_pending_ = c->signature_help(path, pos);
+    request_signature();
   }
 
   // 悬停提示：鼠标在正文里静置 600ms 且没有已显示的提示，就问一次服务器
