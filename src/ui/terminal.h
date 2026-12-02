@@ -36,6 +36,15 @@ class Terminal {
   void set_running(bool v) { running_ = v; }
   bool running() const { return running_; }
 
+  /// 终端内搜索（Ctrl+F）：在回滚缓冲里找关键字并滚动到命中行。
+  void open_search();
+  void close_search();
+  bool search_open() const { return search_open_; }
+  /// 搜索框打开时吃掉按键：Esc 关、Enter 下一个、Backspace 删字。
+  bool search_key(const KeyEvent& ev);
+  void search_text(std::string_view s);
+  const std::string& search_query() const { return search_; }
+
   void draw(Painter& p, const Theme& t);
 
   static constexpr double kHeight = 220;
@@ -44,6 +53,7 @@ class Terminal {
  private:
   void push_line();
   void trim();
+  void jump_to_match();
 
   std::vector<std::string> lines_;
   std::string cur_;
@@ -54,6 +64,10 @@ class Terminal {
   bool show_header_ = true;
   double header_h_ = kHeaderH;
   bool running_ = false;
+  bool search_open_ = false;
+  std::string search_;
+  int search_cur_ = -1;   // 第几个命中
+  int scroll_back_ = 0;   // 视口往后翻多少行（搜索跳转用）
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;

@@ -3460,6 +3460,17 @@ void Workspace::key(const KeyEvent& ev) {
         toggle_terminal();
       return;
     }
+    // 终端内搜索
+    if (input_term().search_open()) {
+      if (ev.ctrl && ev.code == 'f') {
+        input_term().close_search();
+        return;
+      }
+      if (input_term().search_key(ev)) return;
+    } else if (ev.ctrl && ev.code == 'f') {
+      input_term().open_search();
+      return;
+    }
     if (ev.key == Key::Escape) {
       term_focus_ = false;
       return;
@@ -3973,7 +3984,8 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (term_focus_ && term().visible()) {
-    input_term().text(s);
+    if (input_term().search_open()) input_term().search_text(s);
+    else input_term().text(s);
     return;
   }
   if (repl_on_) {

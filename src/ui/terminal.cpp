@@ -122,6 +122,56 @@ void Terminal::key(const KeyEvent& ev) {
   }
 }
 
+void Terminal::open_search() {
+  search_open_ = true;
+  search_.clear();
+  search_cur_ = -1;
+  scroll_back_ = 0;
+}
+
+void Terminal::close_search() {
+  search_open_ = false;
+  search_.clear();
+  search_cur_ = -1;
+  scroll_back_ = 0;
+}
+
+void Terminal::search_text(std::string_view s) { search_ += std::string(s); }
+
+void Terminal::jump_to_match() {
+  std::vector<int> hits;
+  for (size_t i = 0; i < lines_.size(); ++i) {
+    if (lines_[i].find(search_) != std::string::npos) hits.push_back(static_cast<int>(i));
+  }
+  if (hits.empty()) {
+    search_cur_ = -1;
+    scroll_back_ = 0;
+    return;
+  }
+  search_cur_ = (search_cur_ + 1) % static_cast<int>(hits.size());
+  const int total = static_cast<int>(lines_.size());
+  scroll_back_ = std::max(0, total - 1 - hits[static_cast<size_t>(search_cur_)]);
+}
+
+bool Terminal::search_key(const KeyEvent& ev) {
+  if (!search_open_) return false;
+  if (ev.key == Key::Escape) {
+    close_search();
+    return true;
+  }
+  if (ev.key == Key::Enter) {
+    jump_to_match();
+    return true;
+  }
+  if (ev.key == Key::Backspace) {
+    if (!search_.empty()) search_.pop_back();
+    search_cur_ = -1;
+    jump_to_match();
+    return true;
+  }
+  return true;  // 搜索框吞掉其余按键，别漏给 shell
+}
+
 void Terminal::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
   p.fill(area_, t.panel);
@@ -139,19 +189,45 @@ void Terminal::draw(Painter& p, const Theme& t) {
   p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
   const int visible = static_cast<int>((area_.h - header_h_) / lh_);
   const int total = static_cast<int>(lines_.size());
-  int first = std::max(0, total - (visible - 1));
+  const int bottom = std::max(0, total - scroll_back_);  // 视口最后一行（不含 cur_）
+  const int first = std::max(0, bottom - (visible - 1));
   double y = area_.y + header_h_;
-  for (int i = first; i < total && i < first + visible; ++i) {
+  for (int i = first; i < bottom && i < first + visible; ++i) {
+    if (!search_.empty() && lines_[static_cast<size_t>(i)].find(search_) != std::string::npos) {
+      p.fill(Rect{area_.x, y, area_.w, lh_}, t.accent.with_alpha(0.18));
+    }
     p.text(area_.x + 14, y + asc_, lines_[static_cast<size_t>(i)], t.text_primary.with_alpha(0.9));
     y += lh_;
   }
-  if (y + lh_ <= area_.bottom()) {
+  if (scroll_back_ == 0 && y + lh_ <= area_.bottom()) {
     p.text(area_.x + 14, y + asc_, cur_, t.text_primary);
     // 光标
     const double cx = area_.x + 14 + static_cast<double>(col_) * adv_;
     p.fill(Rect{cx, y + 2, std::max(1.0, adv_ * 0.12), lh_ - 4}, t.accent);
   }
   p.restore();
+
+  // 搜索框：浮在终端右上角
+  if (search_open_) {
+    const double sw = 240;
+    const double sh = lh_ + 10;
+    const Rect box{area_.right() - sw - 12, area_.y + 8, sw, sh};
+    p.fill(box, t.elevated);
+    p.frame(box, t.accent, 1);
+    const double bx = box.x + 10;
+    const double by = box.y + (box.h - lh_) / 2 + asc_;
+    p.text(bx, by, search_.empty() ? "搜索…" : search_,
+           search_.empty() ? t.text_tertiary : t.text_primary);
+    if (!search_.empty()) {
+      int hits = 0;
+      for (const auto& ln : lines_)
+        if (ln.find(search_) != std::string::npos) ++hits;
+      const std::string count = hits > 0 ? std::to_string(search_cur_ + 1) + "/" + std::to_string(hits)
+                                         : "无匹配";
+      p.text(box.right() - 10 - p.text_width(count), by, count,
+             hits > 0 ? t.text_secondary : t.text_tertiary);
+    }
+  }
 }
 
 }  // namespace ui
