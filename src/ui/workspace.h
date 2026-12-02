@@ -394,7 +394,9 @@ class Workspace {
   bool zen_panel_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
   std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用
   bool quit_ = false;
-  int tab_drag_ = -1;  // 正在拖动的标签下标，-1 表示没在拖
+  int tab_drag_ = -1;          // 正在拖动的标签下标，-1 表示没在拖
+  bool side_drag_ = false;     // 正在拖侧栏边界
+  double side_w_ = Sidebar::kWidth;
 
   int w_ = 0;
   int h_ = 0;

@@ -35,6 +35,8 @@ class Settings {
   int font_px() const { return font_px_; }
   void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
   bool wrap() const { return wrap_; }
+  double sidebar_width() const { return sidebar_w_; }
+  void set_sidebar_width(double w) { sidebar_w_ = w; }
   /// 资源管理器里展开过的目录（跨会话记住）。
   const std::vector<std::string>& expanded() const { return expanded_; }
   void set_expanded(std::vector<std::string> v) { expanded_ = std::move(v); }
@@ -59,6 +61,7 @@ class Settings {
   int font_px_ = 15;
   bool wrap_ = false;
   std::vector<std::string> expanded_;
+  double sidebar_w_ = 240;
   int index_ = 0;
   int hot_ = -1;
 };

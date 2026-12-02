@@ -62,9 +62,13 @@ class Sidebar {
   void clear_selection();
   bool visible() const { return visible_; }
   void set_visible(bool v) { visible_ = v; }
-  double width() const { return visible_ ? kWidth : 0; }
+  double width() const { return visible_ ? width_ : 0; }
+  /// 拖拽左边界可改宽度，这里存当前值。
+  void set_width(double w) { width_ = w < kMinWidth ? kMinWidth : (w > kMaxWidth ? kMaxWidth : w); }
 
   static constexpr double kWidth = 240;
+  static constexpr double kMinWidth = 160;
+  static constexpr double kMaxWidth = 480;
   static constexpr double kHeaderH = 34;
 
  private:
@@ -93,6 +97,7 @@ class Sidebar {
   std::string filter_;
 
   Rect area_;
+  double width_ = kWidth;
   bool visible_ = true;
   int scroll_ = 0;
   int hot_row_ = -1;

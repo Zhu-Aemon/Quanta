@@ -298,7 +298,8 @@ void Workspace::layout_views() {
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  sidebar_.resize(Rect{0, menu_h, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
+  sidebar_.set_width(side_w_);
+  sidebar_.resize(Rect{0, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
   diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
   diff_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
                    static_cast<double>(editor_h)});
@@ -457,6 +458,7 @@ void Workspace::load_settings() {
   settings_.take_changed();
   apply_settings_now();
   sidebar_.set_expanded(settings_.expanded());
+  side_w_ = std::clamp(settings_.sidebar_width(), Sidebar::kMinWidth, Sidebar::kMaxWidth);
 }
 
 void Workspace::save_settings() {
@@ -2526,6 +2528,12 @@ void Workspace::text(std::string_view s) {
 }
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
+  // 侧栏右边界：按住拖动改宽度
+  if (!zen_ && y >= kMenuH && x >= editor_x_ - 4 && x <= editor_x_ + 1 && editor_x_ > 0 &&
+      editor_x_ < w_ / 2) {
+    side_drag_ = true;
+    return;
+  }
   if (diff_.visible()) {
     if (x >= editor_x_ && y >= editor_top_) {
       last_x_ = x;
@@ -2690,6 +2698,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
 void Workspace::mouse_move(double x, double y) {
   last_x_ = x;
   last_y_ = y;
+  if (side_drag_) {
+    side_w_ = std::clamp(x, Sidebar::kMinWidth, Sidebar::kMaxWidth);
+    layout_views();
+    return;
+  }
   if (tab_drag_ >= 0 && y >= kMenuH && y < kMenuH + kTabH) {
     for (size_t i = 0; i < tabs_.size(); ++i) {
       if (static_cast<int>(i) == tab_drag_ || !inside(tabs_[i].box, x, y)) continue;
@@ -2730,6 +2743,12 @@ void Workspace::mouse_move(double x, double y) {
 
 void Workspace::mouse_up(double x, double y) {
   tab_drag_ = -1;
+  if (side_drag_) {
+    side_drag_ = false;
+    settings_.set_sidebar_width(side_w_);
+    save_settings();
+    return;
+  }
   // 在文件树里拖动：松手落在目录上就移动过去
   if (tree_drag_ && !tree_drag_path_.empty()) {
     std::string dst;
