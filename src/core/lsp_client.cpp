@@ -1,0 +1,410 @@
+#include "core/lsp_client.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <stdexcept>
+
+namespace core {
+namespace {
+
+std::string uri_escape(const std::string& s) {
+  static const char* kHex = "0123456789ABCDEF";
+  std::string out;
+  for (const unsigned char c : s) {
+    const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '-' || c == '_' || c == '.' || c == '~' || c == '/';
+    if (safe) {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 0xF]);
+    }
+  }
+  return out;
+}
+
+int hex_value(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+std::string uri_unescape(const std::string& s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size()) {
+      const int hi = hex_value(s[i + 1]);
+      const int lo = hex_value(s[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>(hi * 16 + lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(s[i]);
+  }
+  return out;
+}
+
+LspPosition read_position(const Json& j) {
+  LspPosition p;
+  if (const Json* l = j.find("line")) p.line = static_cast<int>(l->number());
+  if (const Json* c = j.find("character")) p.character = static_cast<int>(c->number());
+  return p;
+}
+
+LspRange read_range(const Json& j) {
+  LspRange r;
+  if (const Json* s = j.find("start")) r.start = read_position(*s);
+  if (const Json* e = j.find("end")) r.end = read_position(*e);
+  return r;
+}
+
+Json make_position(LspPosition p) {
+  Json j = Json::object();
+  j.set("line", Json(p.line));
+  j.set("character", Json(p.character));
+  return j;
+}
+
+Json text_document(const std::string& path) {
+  Json j = Json::object();
+  j.set("uri", Json(path_to_uri(path)));
+  return j;
+}
+
+}  // namespace
+
+std::string path_to_uri(const std::string& path) {
+  std::string abs = path;
+  if (abs.empty() || abs[0] != '/') abs = (std::filesystem::current_path() / abs).string();
+  return "file://" + uri_escape(abs);
+}
+
+std::string uri_to_path(const std::string& uri) {
+  const std::string prefix = "file://";
+  if (uri.rfind(prefix, 0) != 0) return uri;
+  return uri_unescape(uri.substr(prefix.size()));
+}
+
+std::string language_of(const std::string& path) {
+  const size_t dot = path.rfind('.');
+  const std::string ext = dot == std::string::npos ? std::string() : path.substr(dot);
+  if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c" || ext == ".h" || ext == ".hpp")
+    return "cpp";
+  if (ext == ".py") return "python";
+  if (ext == ".js" || ext == ".mjs") return "javascript";
+  if (ext == ".ts" || ext == ".tsx") return "typescript";
+  if (ext == ".json") return "json";
+  if (ext == ".html" || ext == ".htm") return "html";
+  if (ext == ".css") return "css";
+  return "plaintext";
+}
+
+bool LspClient::start(const std::string& command, const std::string& root_dir) {
+  if (!transport_) throw std::runtime_error("LspClient 没有绑定传输层");
+  stop();
+  root_dir_ = root_dir;
+  initialized_ = false;
+  requests_.clear();
+  docs_.clear();
+  versions_.clear();
+  queued_.clear();
+  buffer_.clear();
+  next_id_ = 1;
+  if (!transport_->start(command, root_dir)) return false;
+
+  Json caps = Json::object();
+  Json td = Json::object();
+  Json sync = Json::object();
+  sync.set("dynamicRegistration", Json(false));
+  td.set("synchronization", std::move(sync));
+  Json completion = Json::object();
+  Json item = Json::object();
+  item.set("snippetSupport", Json(false));
+  completion.set("completionItem", std::move(item));
+  td.set("completion", std::move(completion));
+  td.set("definition", Json::object());
+  caps.set("textDocument", std::move(td));
+
+  Json params = Json::object();
+  params.set("processId", Json());
+  params.set("rootUri", Json(path_to_uri(root_dir)));
+  params.set("capabilities", std::move(caps));
+  send_request("initialize", std::move(params));
+  return true;
+}
+
+void LspClient::stop() {
+  if (transport_) transport_->stop();
+  initialized_ = false;
+  queued_.clear();
+  buffer_.clear();
+}
+
+void LspClient::post(const Json& message) {
+  if (!transport_ || !transport_->alive()) return;
+  std::string body = message.dump();
+  std::string frame = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  transport_->write(frame);
+}
+
+int LspClient::send_request(const std::string& method, Json params) {
+  const int id = next_id_++;
+  requests_[id] = method;
+  Json msg = Json::object();
+  msg.set("jsonrpc", Json("2.0"));
+  msg.set("id", Json(id));
+  msg.set("method", Json(method));
+  msg.set("params", std::move(params));
+  post(msg);
+  return id;
+}
+
+void LspClient::send_notification(const std::string& method, Json params) {
+  // 握手前先排队，initialized 之后按序补发
+  if (!initialized_ && method != "initialized" && method != "exit") {
+    queued_.emplace_back(method, std::move(params));
+    return;
+  }
+  Json msg = Json::object();
+  msg.set("jsonrpc", Json("2.0"));
+  msg.set("method", Json(method));
+  msg.set("params", std::move(params));
+  post(msg);
+}
+
+void LspClient::did_open(const std::string& path, const std::string& text) {
+  docs_[path] = text;
+  versions_[path] = 1;
+  Json td = text_document(path);
+  td.set("languageId", Json(language_of(path)));
+  td.set("version", Json(1));
+  td.set("text", Json(text));
+  Json params = Json::object();
+  params.set("textDocument", std::move(td));
+  send_notification("textDocument/didOpen", std::move(params));
+}
+
+void LspClient::did_change(const std::string& path, const std::string& text) {
+  auto it = docs_.find(path);
+  if (it == docs_.end()) {
+    did_open(path, text);
+    return;
+  }
+  if (it->second == text) return;
+  it->second = text;
+  const int version = ++versions_[path];
+  Json td = text_document(path);
+  td.set("version", Json(version));
+  Json change = Json::object();
+  change.set("text", Json(text));
+  Json changes = Json::array();
+  changes.push(std::move(change));
+  Json params = Json::object();
+  params.set("textDocument", std::move(td));
+  params.set("contentChanges", std::move(changes));
+  send_notification("textDocument/didChange", std::move(params));
+}
+
+void LspClient::did_save(const std::string& path) {
+  auto it = docs_.find(path);
+  if (it == docs_.end()) return;
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  send_notification("textDocument/didSave", std::move(params));
+}
+
+void LspClient::did_close(const std::string& path) {
+  if (docs_.erase(path) == 0) return;
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  send_notification("textDocument/didClose", std::move(params));
+}
+
+int LspClient::completion(const std::string& path, LspPosition pos, char trigger) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  Json ctx = Json::object();
+  if (trigger) {
+    ctx.set("triggerKind", Json(2));
+    ctx.set("triggerCharacter", Json(std::string(1, trigger)));
+  } else {
+    ctx.set("triggerKind", Json(1));  // Invoked：手动请求
+  }
+  params.set("context", std::move(ctx));
+  return send_request("textDocument/completion", std::move(params));
+}
+
+int LspClient::definition(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/definition", std::move(params));
+}
+
+void LspClient::pump() {
+  if (!transport_) return;
+  const std::string data = transport_->read_available();
+  if (!data.empty()) {
+    buffer_ += data;
+    drain();
+  }
+  if (!transport_->alive() && !buffer_.empty()) {
+    buffer_.clear();
+    if (on_log) on_log("语言服务器已退出");
+  }
+}
+
+void LspClient::drain() {
+  for (;;) {
+    const size_t sep = buffer_.find("\r\n\r\n");
+    if (sep == std::string::npos) return;
+    const std::string header = buffer_.substr(0, sep);
+    const size_t pos = header.find("Content-Length:");
+    if (pos == std::string::npos) {
+      buffer_.erase(0, sep + 4);  // 头不对，丢一帧继续
+      continue;
+    }
+    const size_t length = static_cast<size_t>(std::strtoul(header.c_str() + pos + 15, nullptr, 10));
+    const size_t body_start = sep + 4;
+    if (buffer_.size() < body_start + length) return;  // 等更多数据
+    const std::string body = buffer_.substr(body_start, length);
+    buffer_.erase(0, body_start + length);
+
+    std::string err;
+    const Json msg = Json::parse(body, &err);
+    if (!err.empty()) {
+      if (on_log) on_log("LSP 消息解析失败: " + err);
+      continue;
+    }
+    handle(msg);
+  }
+}
+
+void LspClient::handle(const Json& msg) {
+  const Json* method = msg.find("method");
+  const Json* id = msg.find("id");
+  if (method && method->is_string()) {
+    if (id && id->is_number()) {
+      // 服务器发来的请求（如 window/workDoneProgress/create），一律回空结果
+      Json reply = Json::object();
+      reply.set("jsonrpc", Json("2.0"));
+      reply.set("id", Json(id->number()));
+      reply.set("result", Json());
+      post(reply);
+      return;
+    }
+    const Json* params = msg.find("params");
+    handle_notification(method->str(), params ? *params : Json());
+    return;
+  }
+  if (id && id->is_number()) {
+    const Json* result = msg.find("result");
+    handle_response(static_cast<int>(id->number()), result ? *result : Json());
+  }
+}
+
+void LspClient::handle_notification(const std::string& method, const Json& params) {
+  if (method == "textDocument/publishDiagnostics") {
+    const Json* uri = params.find("uri");
+    const Json* diags = params.find("diagnostics");
+    if (!uri || !uri->is_string()) return;
+    std::vector<LspDiagnostic> out;
+    if (diags && diags->is_array()) {
+      for (size_t i = 0; i < diags->size(); ++i) {
+        const Json& d = (*diags)[i];
+        LspDiagnostic item;
+        if (const Json* r = d.find("range")) item.range = read_range(*r);
+        if (const Json* s = d.find("severity")) item.severity = static_cast<int>(s->number());
+        if (const Json* m = d.find("message")) item.message = m->str();
+        out.push_back(std::move(item));
+      }
+    }
+    if (on_diagnostics) on_diagnostics(uri_to_path(uri->str()), std::move(out));
+    return;
+  }
+  if (method == "window/logMessage" || method == "window/showMessage") {
+    const Json* m = params.find("message");
+    if (m && m->is_string() && on_log) on_log(m->str());
+    return;
+  }
+  if (method == "textDocument/publishDiagnostics") return;
+  // 其余通知（索引进度、日志）不处理
+}
+
+void LspClient::handle_response(int id, const Json& result) {
+  auto it = requests_.find(id);
+  if (it == requests_.end()) return;
+  const std::string kind = it->second;
+  requests_.erase(it);
+
+  if (kind == "initialize") {
+    initialized_ = true;
+    Json init = Json::object();
+    send_notification("initialized", std::move(init));
+    auto pending = std::move(queued_);
+    queued_.clear();
+    for (auto& p : pending) {
+      Json msg = Json::object();
+      msg.set("jsonrpc", Json("2.0"));
+      msg.set("method", Json(p.first));
+      msg.set("params", std::move(p.second));
+      post(msg);
+    }
+    if (on_change) on_change();
+    return;
+  }
+
+  if (kind == "textDocument/completion") {
+    std::vector<LspCompletion> items;
+    const Json* list = &result;
+    if (result.is_object()) {
+      if (const Json* l = result.find("items")) list = l;
+    }
+    if (list->is_array()) {
+      for (size_t i = 0; i < list->size() && i < 300; ++i) {
+        const Json& c = (*list)[i];
+        LspCompletion item;
+        if (const Json* l = c.find("label")) item.label = l->str();
+        if (const Json* t = c.find("insertText")) item.insert_text = t->str();
+        if (const Json* d = c.find("detail")) item.detail = d->str();
+        if (const Json* k = c.find("kind")) item.kind = static_cast<int>(k->number());
+        if (item.insert_text.empty()) item.insert_text = item.label;
+        if (!item.label.empty()) items.push_back(std::move(item));
+      }
+    }
+    if (on_completion) on_completion(id, std::move(items));
+    return;
+  }
+
+  if (kind == "textDocument/definition") {
+    std::vector<LspLocation> locs;
+    auto add_location = [&locs](const Json& loc) {
+      LspLocation out;
+      const Json* uri = loc.find("uri");
+      const Json* target = loc.find("targetUri");
+      const Json* range = loc.find("range");
+      if (uri && uri->is_string()) out.path = uri_to_path(uri->str());
+      if (target && target->is_string()) out.path = uri_to_path(target->str());
+      if (range) {
+        out.range = read_range(*range);
+      } else if (const Json* tr = loc.find("targetRange")) {
+        out.range = read_range(*tr);
+      }
+      if (!out.path.empty()) locs.push_back(std::move(out));
+    };
+    if (result.is_array()) {
+      for (size_t i = 0; i < result.size(); ++i) add_location(result[i]);
+    } else if (result.is_object()) {
+      add_location(result);
+    }
+    if (on_definition) on_definition(id, std::move(locs));
+    return;
+  }
+}
+
+}  // namespace core

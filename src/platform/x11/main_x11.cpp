@@ -12,7 +12,9 @@
 #include <memory>
 #include <string>
 
+#include "core/lsp_client.h"
 #include "platform/posix/process_posix.h"
+#include "platform/posix/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
 #include "ui/keys.h"
@@ -35,6 +37,10 @@ struct App {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
   platform::ProcessPosix proc;
+  platform::Subprocess lsp_cpp_transport;
+  platform::Subprocess lsp_py_transport;
+  core::LspClient lsp_cpp;
+  core::LspClient lsp_py;
   XIM im = nullptr;
   XIC ic = nullptr;
   int width = 0;
@@ -229,6 +235,9 @@ int main(int argc, char** argv) {
   app.clipboard.bind(app.dpy, app.win);
   app.ws->set_clipboard(&app.clipboard);
   app.ws->set_process_host(&app.proc);
+  app.lsp_cpp.attach(&app.lsp_cpp_transport);
+  app.lsp_py.attach(&app.lsp_py_transport);
+  app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动
   XSetLocaleModifiers("");
@@ -312,6 +321,9 @@ int main(int argc, char** argv) {
     if (!running) break;
 
     if (app.ws->poll_process()) dirty = true;
+    app.lsp_cpp.pump();
+    app.lsp_py.pump();
+    if (app.ws->lsp_tick()) dirty = true;
 
     if (dirty) {
       set_title(app, app.ws->title());
@@ -320,18 +332,13 @@ int main(int argc, char** argv) {
     }
 
     // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
-    struct pollfd fds[2];
-    fds[0].fd = ConnectionNumber(app.dpy);
-    fds[0].events = POLLIN;
-    fds[0].revents = 0;
-    nfds_t nfds = 1;
+    struct pollfd fds[4];
+    nfds_t nfds = 0;
+    fds[nfds++] = {ConnectionNumber(app.dpy), POLLIN, 0};
     const int pfd = app.ws->process_fd();
-    if (pfd >= 0) {
-      fds[1].fd = pfd;
-      fds[1].events = POLLIN;
-      fds[1].revents = 0;
-      nfds = 2;
-    }
+    if (pfd >= 0) fds[nfds++] = {pfd, POLLIN, 0};
+    for (const int lfd : {app.lsp_cpp.fd(), app.lsp_py.fd()})
+      if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     ::poll(fds, nfds, 200);
   }
 

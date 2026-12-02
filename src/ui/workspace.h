@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/document.h"
+#include "core/lsp_client.h"
 #include "ui/clipboard.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
@@ -50,6 +51,8 @@ class Workspace {
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
   void set_process_host(ProcessHost* host) { proc_ = host; }
+  /// 语言服务器由平台层创建并注入（UI 层不碰进程）。可为空。
+  void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
 
   /// 编译当前文件；run=true 时编译成功接着跑。
   void run_current(bool compile_only);
@@ -57,6 +60,8 @@ class Workspace {
   bool process_running() const;
   int process_fd() const;
   bool poll_process();  // 有新输出或进程结束返回 true（需要重绘）
+  /// 节流后的文档同步 / 语言服务轮询；返回 true 表示界面需要重绘。
+  bool lsp_tick();
   void toggle_panel();
   std::string title() const;
   bool dirty() const;
@@ -93,6 +98,9 @@ class Workspace {
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
   void layout_views();
+  core::LspClient* lsp_for(const std::string& path) const;
+  void lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags);
+  void draw_lsp_status(Painter& p);
 
   const Theme* theme_;
   Clipboard* clipboard_ = nullptr;
@@ -103,6 +111,13 @@ class Workspace {
   OutputPanel panel_;
   ProcessHost* proc_ = nullptr;
   int last_exit_ = -2;
+  core::LspClient* lsp_cpp_ = nullptr;
+  core::LspClient* lsp_py_ = nullptr;
+  std::string lsp_synced_path_;      // 已同步到服务器的文档
+  unsigned lsp_synced_version_ = 0;
+  double lsp_change_ms_ = 0;         // 最近一次编辑时刻，用于防抖
+  unsigned lsp_observed_version_ = 0;  // 上次 tick 看到的版本，用来判定"停止输入"
+  bool lsp_dirty_ = false;
   bool root_set_ = false;
   double editor_x_ = 0;
   double last_x_ = -1;

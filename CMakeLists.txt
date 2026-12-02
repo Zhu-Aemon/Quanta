@@ -18,6 +18,8 @@ add_executable(difide
   src/core/document.cpp
     src/core/fs_tree.cpp
   src/core/highlight.cpp
+    src/core/json.cpp
+    src/core/lsp_client.cpp
   src/ui/theme.cpp
   src/ui/cairo_painter.cpp
   src/ui/editor_view.cpp
@@ -28,6 +30,7 @@ add_executable(difide
     src/ui/output_panel.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp
+    src/platform/posix/subprocess.cpp
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(difide PRIVATE src)

@@ -1,6 +1,7 @@
 #include "ui/workspace.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <filesystem>
 
@@ -36,6 +37,40 @@ std::string shell_quote(const std::string& s) {
   }
   out += "'";
   return out;
+}
+
+double now_ms() {
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+/// 服务器回的路径是绝对路径，标签里存的是用户输入的相对路径，比较前统一。
+std::string absolute_path(const std::string& p) {
+  std::error_code ec;
+  const std::string full = std::filesystem::absolute(p, ec).lexically_normal().string();
+  return ec ? p : full;
+}
+
+/// LSP 的 character 是 UTF-16 码元列，这里换成行内字节偏移。
+size_t utf16_to_byte(const std::string& line, int character) {
+  size_t bytes = 0;
+  int units = 0;
+  while (bytes < line.size() && units < character) {
+    const unsigned char c = static_cast<unsigned char>(line[bytes]);
+    size_t len = 1;
+    int width = 1;
+    if ((c & 0xE0) == 0xC0) {
+      len = 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      len = 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      len = 4;
+      width = 2;  // 辅助平面在 UTF-16 里占两个码元
+    }
+    bytes = std::min(line.size(), bytes + len);
+    units += width;
+  }
+  return bytes;
 }
 
 }  // namespace
@@ -340,6 +375,8 @@ void Workspace::draw(Painter& p) {
     p.text((w_ - p.text_width(hint)) / 2, baseline_in(kMenuH + kTabH, h_ - kMenuH - kTabH, lh, asc), hint,
            theme_->text_tertiary);
   }
+
+  draw_lsp_status(p);
 
   panel_.set_exit(last_exit_);
   panel_.draw(p, *theme_, last_exit_);
@@ -733,4 +770,119 @@ bool Workspace::dirty() const {
   return false;
 }
 
+void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
+  lsp_cpp_ = cpp;
+  lsp_py_ = python;
+  for (core::LspClient* c : {lsp_cpp_, lsp_py_}) {
+    if (!c) continue;
+    c->on_change = [this] { lsp_dirty_ = true; };
+    c->on_diagnostics = [this](const std::string& path, std::vector<core::LspDiagnostic> diags) {
+      lsp_on_diagnostics(path, std::move(diags));
+    };
+    c->on_log = [](const std::string& message) {
+      if (message.empty()) return;
+      std::fprintf(stderr, "[lsp] %s\n", message.c_str());
+    };
+  }
+}
+
+core::LspClient* Workspace::lsp_for(const std::string& path) const {
+  const size_t dot = path.rfind('.');
+  if (dot == std::string::npos) return nullptr;
+  const std::string ext = path.substr(dot);
+  if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c" || ext == ".h" || ext == ".hpp")
+    return lsp_cpp_;
+  if (ext == ".py") return lsp_py_;
+  return nullptr;
+}
+
+bool Workspace::lsp_tick() {
+  bool repaint = lsp_dirty_;
+  lsp_dirty_ = false;
+  Tab* t = active();
+  if (!t) return repaint;
+  if (t->doc->path().empty()) return repaint;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c) return repaint;
+
+  if (!c->running()) {
+    const std::string root = std::filesystem::path(path).parent_path().string();
+    const std::string cmd = (c == lsp_cpp_) ? "clangd --background-index=false --log=error" : "pylsp";
+    if (!c->start(cmd, root.empty() ? "." : root)) return repaint;
+    lsp_synced_path_.clear();
+    lsp_observed_version_ = t->doc->version();
+    lsp_change_ms_ = now_ms();
+    return repaint;
+  }
+
+  const unsigned version = t->doc->version();
+  if (lsp_synced_path_ != path) {
+    // 切文件：立刻全量同步（首次就是 didOpen）
+    c->did_open(path, t->doc->text());
+    lsp_synced_path_ = path;
+    lsp_synced_version_ = version;
+    lsp_observed_version_ = version;
+    lsp_change_ms_ = now_ms();
+    return repaint;
+  }
+  if (version != lsp_observed_version_) {
+    lsp_observed_version_ = version;
+    lsp_change_ms_ = now_ms();
+    return repaint;
+  }
+  if (version != lsp_synced_version_ && now_ms() - lsp_change_ms_ >= 180.0) {
+    c->did_change(path, t->doc->text());
+    lsp_synced_version_ = version;
+  }
+  return repaint;
+}
+
+void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags) {
+  lsp_dirty_ = true;
+  const std::string full = absolute_path(path);
+  for (Tab& t : tabs_) {
+    if (absolute_path(t.doc->path()) != full) continue;
+    const std::string& text = t.doc->text();
+    std::vector<EditorView::Mark> marks;
+    marks.reserve(diags.size());
+    for (const core::LspDiagnostic& d : diags) {
+      const int row = d.range.start.line;
+      if (row < 0 || row >= t.doc->line_count()) continue;
+      const size_t lb = t.doc->line_begin(row);
+      const std::string line = text.substr(lb, t.doc->line_end(row) - lb);
+      const size_t b = utf16_to_byte(line, d.range.start.character);
+      const size_t e = utf16_to_byte(line, d.range.end.character);
+      marks.push_back(EditorView::Mark{row, lb + b, lb + std::max(b, e), d.severity});
+    }
+    t.view->set_marks(std::move(marks));
+  }
+}
+
+void Workspace::draw_lsp_status(Painter& p) {
+  const Tab* t = active();
+  if (!t) return;
+  int errors = 0;
+  int warnings = 0;
+  for (const EditorView::Mark& m : t->view->marks()) {
+    if (m.severity <= 1)
+      ++errors;
+    else if (m.severity == 2)
+      ++warnings;
+  }
+  if (errors == 0 && warnings == 0) return;
+  double x = editor_x_ + 240;
+  const double baseline = h_ - EditorView::kStatusHeight + 17;
+  if (errors) {
+    const std::string text = "✖ " + std::to_string(errors);
+    p.text(x, baseline, text, theme_->syntax_string);
+    x += p.text_width(text) + 14;
+  }
+  if (warnings) {
+    const std::string text = "⚠ " + std::to_string(warnings);
+    p.text(x, baseline, text, theme_->syntax_type);
+  }
+}
+
 }  // namespace ui
+

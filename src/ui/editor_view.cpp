@@ -8,7 +8,7 @@
 
 namespace ui {
 namespace {
-constexpr double kStatusH = 26;
+constexpr double kStatusH = EditorView::kStatusHeight;
 constexpr double kTopPad = 8;
 constexpr double kPadLeft = 12;
 
@@ -140,6 +140,18 @@ void EditorView::draw(Painter& p) {
       pos = std::max(pos, e);
     }
     if (pos < le) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, le), t.syntax_plain);
+
+    // 诊断下划线：错误红、警告黄、提示蓝
+    for (const Mark& m : marks_) {
+      if (m.row != r) continue;
+      const size_t b = std::clamp(m.begin, lb, le);
+      const size_t e = std::clamp(m.end, b, le);
+      double x1 = text_x_ + width_between(lb, b);
+      double x2 = text_x_ + width_between(lb, e);
+      if (x2 - x1 < adv_ * 0.5) x2 = x1 + adv_ * 0.6;
+      const Color color = m.severity <= 1 ? t.syntax_string : (m.severity == 2 ? t.syntax_type : t.accent);
+      p.fill({x1, y + lh_ - 2.5, x2 - x1, 1.5}, color);
+    }
 
     if (r == row_) {
       const double cx = text_x_ + width_between(lb, std::min(cur, le));

@@ -17,6 +17,9 @@ class EditorView {
  public:
   EditorView(core::Document& doc, const Theme& theme);
 
+  /// 底部状态条高度：WorkSpace 画状态文字时要用同一数值。
+  static constexpr double kStatusHeight = 26;
+
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void set_theme(const Theme& theme) { theme_ = &theme; }
   void resize(int width, int height);
@@ -53,6 +56,17 @@ class EditorView {
   void collect_matches(std::string_view q, bool case_sensitive, std::vector<size_t>& out) const;
   void set_matches(std::vector<size_t> starts, size_t len, size_t current);
   void clear_matches();
+
+  /// 语言服务器诊断：按文档字节偏移存，随文本编辑失效重设。
+  struct Mark {
+    int row = 0;
+    size_t begin = 0;
+    size_t end = 0;
+    int severity = 1;  // 1 错误 2 警告 3 提示
+  };
+  void set_marks(std::vector<Mark> marks) { marks_ = std::move(marks); }
+  void clear_marks() { marks_.clear(); }
+  const std::vector<Mark>& marks() const { return marks_; }
   void replace_range(size_t begin, size_t end, std::string_view with);
 
  private:
@@ -94,6 +108,7 @@ class EditorView {
   size_t match_len_ = 0;
   size_t match_cur_ = static_cast<size_t>(-1);  // 当前匹配下标
 
+  std::vector<Mark> marks_;
   std::vector<core::Span> spans_;
   unsigned spans_version_ = ~0u;  // 初值必须与 version() 不同，否则首帧不高亮
 };
