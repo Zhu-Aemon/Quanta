@@ -342,6 +342,12 @@ void EditorView::draw(Painter& p) {
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
 
+    if (indent_guides_) {
+      const int indent = indent_of(row_text(doc_, r));
+      for (int level = indent_width_; level <= indent; level += indent_width_) {
+        p.fill({text_x_ + level * adv_, y, 1, lh_}, t.hairline.with_alpha(0.55));
+      }
+    }
     draw_matches(p, y, lb, le, t);
 
     if (sel && sel_end > lb && sel_begin <= le) {

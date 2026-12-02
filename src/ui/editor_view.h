@@ -136,6 +136,7 @@ class EditorView {
   double gutter_ = 0;
   std::set<int> breakpoints_;
   bool show_numbers_ = true;
+  bool indent_guides_ = true;
   int indent_width_ = 4;
   int debug_row_ = -1;
   double text_x_ = 0;
