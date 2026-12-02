@@ -185,6 +185,7 @@ void Workspace::build_menus() {
                           }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
+  edit.entries.push_back({"速览定义", "Alt+F12", [this] { peek_definition(); }});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
   edit.entries.push_back({"格式化选区", "Ctrl+K Ctrl+F", [this] { format_selection(); }});
@@ -1842,7 +1843,7 @@ void Workspace::draw(Painter& p) {
     const double bh = static_cast<double>(lines.size()) * lh_ + 14;
     double bx = last_x_ + 14;
     double by = last_y_ + 20;
-    if (sig_box_) {
+    if (sig_box_ || peek_show_) {
       if (Tab* st = active()) {
         double cx = 0;
         double cy = 0;
@@ -3038,7 +3039,9 @@ void Workspace::key(const KeyEvent& ev) {
     return;
   }
   if (ev.key == Key::F12) {
-    if (ev.shift)
+    if (ev.alt)
+      peek_definition();
+    else if (ev.shift)
       find_references();
     else
       goto_definition();
@@ -3453,6 +3456,7 @@ void Workspace::mouse_move(double x, double y) {
 
 void Workspace::clear_hover() {
   hover_text_.clear();
+  peek_show_ = false;
   hover_box_ = Rect{};
   hover_pending_ = -1;
   sig_box_ = false;
@@ -3716,6 +3720,17 @@ void Workspace::draw_completion(Painter& p) {
       if (detail_x > label_end) p.text(detail_x, ry + 14, item.detail, theme_->text_tertiary);
     }
   }
+}
+
+void Workspace::peek_definition() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  peek_pending_ = true;
+  def_pending_ = true;
+  c->definition(path, document_position());
 }
 
 void Workspace::goto_definition() {
@@ -4255,6 +4270,26 @@ void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locatio
     return;
   }
   const core::LspLocation& loc = locations.front();
+  if (peek_pending_) {
+    peek_pending_ = false;
+    std::ifstream in(loc.path);
+    if (!in) return;
+    std::string text;
+    const int target = loc.range.start.line;
+    int row = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+      if (row >= target - 2 && row <= target + 3) text += line + "\n";
+      if (row++ > target + 3) break;
+    }
+    const std::string head =
+        std::filesystem::path(loc.path).filename().string() + ":" +
+        std::to_string(target + 1) + "\n";
+    hover_text_ = head + text;
+    peek_show_ = true;
+    lsp_dirty_ = true;
+    return;
+  }
   open_or_focus(loc.path);
   Tab* t = active();
   if (!t) return;

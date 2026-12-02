@@ -305,6 +305,8 @@ class Workspace {
   void close_completion();
   void draw_completion(Painter& p);
   void goto_definition();
+  /// Alt+F12：浮窗预览定义，不跳走。
+  void peek_definition();
   void find_references();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
@@ -407,6 +409,8 @@ class Workspace {
     std::vector<core::LspCompletion> items;
   } comp_;
   bool def_pending_ = false;
+  bool peek_pending_ = false;
+  bool peek_show_ = false;
   bool refs_pending_ = false;
   bool rename_pending_ = false;
   int font_px_ = 15;
