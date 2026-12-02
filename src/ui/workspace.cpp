@@ -1233,7 +1233,14 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::PageDown: v.page(1, ev.shift); return;
     case Key::Backspace: v.backspace(); return;
     case Key::Delete: v.delete_forward(); return;
-    case Key::Enter: v.newline(); return;
+    case Key::Enter:
+      if (ev.ctrl) {
+        if (ev.shift) v.insert_line_above();
+        else v.insert_line_below();
+        return;
+      }
+      v.newline();
+      return;
     case Key::Tab:
       if (ev.shift) v.outdent();
       else v.tab();
@@ -1701,6 +1708,14 @@ void Workspace::key(const KeyEvent& ev) {
       case 'f':
         if (ev.shift) project_search();
         else show_find(false);
+        return;
+      case 'k':
+        if (ev.shift) {
+          if (Tab* t = active()) t->view->delete_lines();
+        }
+        return;
+      case 'l':
+        if (Tab* t = active()) t->view->select_current_line();
         return;
       case 'h': show_find(true); return;
       case 'w': close_active(); return;

@@ -867,6 +867,44 @@ void EditorView::move_lines(int dir) {
   refresh_spans();
 }
 
+void EditorView::delete_lines() {
+  int a = row_;
+  int b = row_;
+  if (has_selection()) {
+    const size_t lo = std::min(anchor_, cursor_offset());
+    const size_t hi = std::max(anchor_, cursor_offset());
+    a = doc_.row_of(lo);
+    b = doc_.row_of(hi);
+    if (b > a && hi == doc_.line_begin(b)) --b;
+  }
+  const size_t begin = doc_.line_begin(a);
+  size_t stop = doc_.line_end(b);
+  if (stop < doc_.text().size() && doc_.text()[stop] == '\n') ++stop;
+  doc_.splice(begin, stop, "");
+  selecting_ = false;
+  extra_sel_.clear();
+  row_ = std::min(a, doc_.line_count() - 1);
+  col_ = 0;
+  ensure_visible();
+  refresh_spans();
+}
+
+void EditorView::insert_line_below() {
+  const size_t at = doc_.line_end(row_);
+  doc_.splice(at, at, "\n");
+  set_cursor(row_ + 1, 0, false);
+}
+
+void EditorView::insert_line_above() {
+  const size_t at = doc_.line_begin(row_);
+  doc_.splice(at, at, "\n");
+  set_cursor(row_, 0, false);
+}
+
+void EditorView::select_current_line() {
+  select_range(doc_.line_begin(row_), doc_.line_end(row_));
+}
+
 bool EditorView::undo() {
   if (!doc_.undo()) return false;
   set_cursor(std::min(row_, doc_.line_count() - 1), col_, false);

@@ -52,6 +52,13 @@ class EditorView {
   void page(int direction, bool extend);
   /// Alt+↑/↓：把当前行（或选中的整行块）与相邻行交换，cursor 跟着走。
   void move_lines(int dir);
+  /// Ctrl+Shift+K：删掉当前行（或选中的整行块）。
+  void delete_lines();
+  /// Ctrl+Enter / Ctrl+Shift+Enter：在下方或上方插一个空行，光标跟过去。
+  void insert_line_below();
+  void insert_line_above();
+  /// Ctrl+L：选中当前整行。
+  void select_current_line();
   void select_all();
 
   void scroll_rows(int rows);
