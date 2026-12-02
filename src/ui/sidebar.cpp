@@ -221,6 +221,7 @@ bool Sidebar::reveal(const std::string& path) {
     };
     core::FsNode* node = find(*branch);
     if (!node) return false;
+    branch = node;  // 下一层从刚展开的目录往下找
     node->expanded = true;
     core::fs_load(*node);
   }
