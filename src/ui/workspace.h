@@ -159,6 +159,8 @@ class Workspace {
   };
 
   Tab* active();
+  /// 拖动标签重排：把 from 位置的标签挪到 to 位置。
+  void move_tab(int from, int to);
   /// 分屏：右侧组显示 split_tab_，键盘与多数命令作用于焦点侧（active() 已按侧返回）。
   bool split_on() const {
     return !zen_ && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size());
@@ -392,6 +394,7 @@ class Workspace {
   bool zen_panel_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
   std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用
   bool quit_ = false;
+  int tab_drag_ = -1;  // 正在拖动的标签下标，-1 表示没在拖
 
   int w_ = 0;
   int h_ = 0;

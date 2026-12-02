@@ -469,6 +469,17 @@ void Workspace::save_settings() {
   out << settings_.save().dump() << '\n';
 }
 
+void Workspace::move_tab(int from, int to) {
+  if (from == to || from < 0 || to < 0) return;
+  if (from >= static_cast<int>(tabs_.size()) || to >= static_cast<int>(tabs_.size())) return;
+  Tab moved = std::move(tabs_[static_cast<size_t>(from)]);
+  tabs_.erase(tabs_.begin() + from);
+  tabs_.insert(tabs_.begin() + to, std::move(moved));
+  active_ = to;
+  if (split_tab_ == from) split_tab_ = to;
+  lsp_dirty_ = true;
+}
+
 Workspace::Tab* Workspace::active() {
   const int i = split_on() && focus_right_ ? split_tab_ : active_;
   return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
@@ -1544,6 +1555,7 @@ void Workspace::tab_mouse_down(double x, double y) {
       close_active();
     } else {
       active_ = static_cast<int>(i);
+      tab_drag_ = static_cast<int>(i);
     }
     return;
   }
@@ -2678,6 +2690,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
 void Workspace::mouse_move(double x, double y) {
   last_x_ = x;
   last_y_ = y;
+  if (tab_drag_ >= 0 && y >= kMenuH && y < kMenuH + kTabH) {
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      if (static_cast<int>(i) == tab_drag_ || !inside(tabs_[i].box, x, y)) continue;
+      move_tab(tab_drag_, static_cast<int>(i));
+      tab_drag_ = static_cast<int>(i);
+      break;
+    }
+  }
   menu_.mouse_move(x, y);
   picker_.mouse_move(x, y);
   ctx_.mouse_move(x, y);
@@ -2709,6 +2729,7 @@ void Workspace::mouse_move(double x, double y) {
 }
 
 void Workspace::mouse_up(double x, double y) {
+  tab_drag_ = -1;
   // 在文件树里拖动：松手落在目录上就移动过去
   if (tree_drag_ && !tree_drag_path_.empty()) {
     std::string dst;
