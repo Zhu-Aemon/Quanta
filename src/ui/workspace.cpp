@@ -1992,8 +1992,20 @@ void Workspace::editor_key(const KeyEvent& ev) {
     return;
   }
   switch (ev.key) {
-    case Key::Left: v.move(-1, 0, ev.shift); return;
-    case Key::Right: v.move(1, 0, ev.shift); return;
+    case Key::Left:
+      if (ev.alt && ev.shift) {
+        v.expand_selection(-1);
+        return;
+      }
+      v.move(-1, 0, ev.shift);
+      return;
+    case Key::Right:
+      if (ev.alt && ev.shift) {
+        v.expand_selection(1);
+        return;
+      }
+      v.move(1, 0, ev.shift);
+      return;
     case Key::Up:
       if (ev.ctrl && ev.alt) {
         v.add_cursor(-1);

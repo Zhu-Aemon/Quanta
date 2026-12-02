@@ -668,6 +668,50 @@ void EditorView::select_word_at_cursor() {
   select_range(b, e);
 }
 
+void EditorView::expand_selection(int dir) {
+  const std::string& text = doc_.text();
+  const size_t pos = cursor_offset();
+  const size_t a = has_selection() ? std::min(anchor_, pos) : pos;
+  const size_t b = has_selection() ? std::max(anchor_, pos) : pos;
+  const int ar = doc_.row_of(a);
+  const int br = doc_.row_of(b);
+  const size_t alb = doc_.line_begin(ar);
+  const size_t ble = doc_.line_end(br);
+  const bool whole_lines = a <= alb && b >= ble && !text.empty();
+  const bool whole_file = a == 0 && b >= text.size() && !text.empty();
+
+  if (dir > 0) {
+    if (a == b) {
+      select_word_at_cursor();
+      return;
+    }
+    if (!whole_lines) {
+      select_range(alb, ble);
+      return;
+    }
+    if (!whole_file) {
+      select_range(0, text.size());
+      return;
+    }
+    return;  // 已到顶
+  }
+  // 全选后光标停在文本末尾（可能是最后一行之后的虚拟行），收缩时回退一格定位真实行
+  const size_t at = (!text.empty() && pos >= text.size()) ? text.size() - 1 : pos;
+  if (whole_file) {
+    const int r = doc_.row_of(at);
+    select_range(doc_.line_begin(r), doc_.line_end(r));
+    return;
+  }
+  if (whole_lines) {
+    set_cursor_offset(at, false);
+    select_word_at_cursor();
+    return;
+  }
+  set_cursor_offset(a, false);
+  anchor_ = a;
+  selecting_ = false;
+}
+
 void EditorView::goto_position(int row, size_t column) {
   set_cursor(row, column, false);
   ensure_visible();
