@@ -20,6 +20,10 @@ class Sidebar {
   bool mouse_down(double x, double y, std::string& out);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  /// 右键命中：给出路径与是否目录；点空白处返回 false。
+  bool hit(double x, double y, std::string& out, bool& is_dir);
+  /// 新建/删除/重命名后重读目录，保留已展开状态。
+  void reload();
   bool visible() const { return visible_; }
   void set_visible(bool v) { visible_ = v; }
   double width() const { return visible_ ? kWidth : 0; }

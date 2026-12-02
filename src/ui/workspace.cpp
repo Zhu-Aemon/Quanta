@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -198,6 +199,11 @@ void Workspace::layout_views() {
   panel_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
+  ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  ctx_.place(Rect{0, kMenuH, static_cast<double>(w_), static_cast<double>(h_) - kMenuH});
+  prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  prompt_.place(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_,
+                     static_cast<double>(h_) - kMenuH});
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
   picker_.place(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_,
                      static_cast<double>(h_) - kMenuH});
@@ -853,9 +859,11 @@ void Workspace::draw(Painter& p) {
   find_.draw(p, *theme_);
   draw_completion(p);
   picker_.draw(p, *theme_);
+  ctx_.draw(p, *theme_);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   menu_.draw(p, *theme_, static_cast<double>(w_));
+  prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
 }
 
@@ -1033,6 +1041,57 @@ void Workspace::project_search() {
   picker_.set_submit([this](const std::string& q) { run_project_search(q); });
 }
 
+void Workspace::right_click(double x, double y) {
+  if (dialog_.active()) return;
+  std::string path;
+  bool is_dir = false;
+  if (!sidebar_.hit(x, y, path, is_dir)) {
+    // 点在资源管理器空白处：以项目根目录为目标
+    path = root_dir_.empty() ? "." : root_dir_;
+    is_dir = true;
+  }
+  const std::filesystem::path target(path);
+  const std::string dir = is_dir ? target.string() : target.parent_path().string();
+  std::vector<ContextMenu::Item> items;
+  items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
+  items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
+  items.push_back({"重命名", [this, path] { prompt_rename(path); }});
+  items.push_back({"删除", [this, path, x, y] {
+                     ctx_.open(x, y, {{"确认删除", [this, path] {
+                                         std::error_code ec;
+                                         std::filesystem::remove_all(path, ec);
+                                         sidebar_.reload();
+                                       }},
+                                      {"取消", [] {}}});
+                   }});
+  ctx_.open(x, y, std::move(items));
+}
+
+void Workspace::prompt_new(const std::string& dir, bool folder) {
+  prompt_.open(folder ? "新建文件夹" : "新建文件", "", [this, dir, folder](const std::string& name) {
+    const std::filesystem::path p = std::filesystem::path(dir) / name;
+    std::error_code ec;
+    if (folder) {
+      std::filesystem::create_directories(p, ec);
+    } else {
+      std::filesystem::create_directories(p.parent_path(), ec);
+      std::ofstream out(p);
+    }
+    sidebar_.reload();
+    if (!folder) open_or_focus(p.string());
+  });
+}
+
+void Workspace::prompt_rename(const std::string& path) {
+  const std::string name = std::filesystem::path(path).filename().string();
+  prompt_.open("重命名", name, [this, path](const std::string& to) {
+    const std::filesystem::path dst = std::filesystem::path(path).parent_path() / to;
+    std::error_code ec;
+    std::filesystem::rename(path, dst, ec);
+    sidebar_.reload();
+  });
+}
+
 void Workspace::run_project_search(const std::string& query) {
   if (query.empty()) return;
   constexpr int kMax = 200;
@@ -1178,6 +1237,14 @@ void Workspace::replace_all_find() {
 }
 
 void Workspace::key(const KeyEvent& ev) {
+  if (prompt_.active()) {
+    prompt_.key(ev);
+    return;
+  }
+  if (ctx_.active()) {
+    ctx_.key(ev);
+    return;
+  }
   if (ev.ctrl && ev.shift && ev.key == Key::Enter) {
     if (repl_on_) {
       repl_on_ = false;
@@ -1328,6 +1395,10 @@ void Workspace::text(std::string_view s) {
     lsp_dirty_ = true;
     return;
   }
+  if (prompt_.active()) {
+    prompt_.text(s);
+    return;
+  }
   if (picker_.active()) {
     picker_.text(s);
     return;
@@ -1359,6 +1430,14 @@ void Workspace::text(std::string_view s) {
 }
 
 void Workspace::mouse_down(double x, double y, bool shift) {
+  if (prompt_.active()) {
+    prompt_.close();
+    return;
+  }
+  if (ctx_.active()) {
+    ctx_.mouse_down(x, y);
+    return;
+  }
   if (picker_.active()) {
     picker_.mouse_down(x, y);
     return;
@@ -1401,6 +1480,7 @@ void Workspace::mouse_move(double x, double y) {
   last_y_ = y;
   menu_.mouse_move(x, y);
   picker_.mouse_move(x, y);
+  ctx_.mouse_move(x, y);
   if (dialog_.active()) {
     dialog_.mouse_move(x, y);
     return;

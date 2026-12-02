@@ -1,6 +1,7 @@
 #include "ui/sidebar.h"
 
 #include <algorithm>
+#include <functional>
 
 namespace ui {
 
@@ -75,6 +76,42 @@ bool Sidebar::mouse_down(double x, double y, std::string& out) {
   }
   out = n->path;
   return true;
+}
+
+bool Sidebar::hit(double x, double y, std::string& out, bool& is_dir) {
+  if (!visible_) return false;
+  if (dirty_) rebuild();
+  if (x < area_.x || x > area_.right() || y < area_.y) return false;
+  const int i = row_at(y);
+  if (i < 0) return false;
+  const core::FsNode* n = rows_[static_cast<size_t>(i)].node;
+  if (!n) return false;
+  out = n->path;
+  is_dir = n->dir;
+  return true;
+}
+
+void Sidebar::reload() {
+  std::vector<std::string> opened;
+  std::function<void(core::FsNode&)> collect = [&](core::FsNode& n) {
+    if (!n.dir) return;
+    if (n.expanded) opened.push_back(n.path);
+    for (core::FsNode& c : n.children) collect(c);
+  };
+  collect(root_);
+  root_.children.clear();
+  root_.loaded = false;
+  core::fs_load(root_);
+  std::function<void(core::FsNode&)> restore = [&](core::FsNode& n) {
+    if (!n.dir) return;
+    if (std::find(opened.begin(), opened.end(), n.path) == opened.end()) return;
+    n.expanded = true;
+    n.loaded = false;
+    core::fs_load(n);
+    for (core::FsNode& c : n.children) restore(c);
+  };
+  restore(root_);
+  dirty_ = true;
 }
 
 void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {

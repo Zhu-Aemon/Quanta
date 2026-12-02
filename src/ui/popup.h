@@ -1,0 +1,76 @@
+#pragma once
+
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ui/keys.h"
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// 右键菜单：一列可点的条目，点外部或 Esc 关闭。
+class ContextMenu {
+ public:
+  struct Item {
+    std::string label;
+    std::function<void()> run;
+  };
+
+  void open(double x, double y, std::vector<Item> items);
+  void close();
+  bool active() const { return active_; }
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void place(Rect area) { area_ = area; }
+  void draw(Painter& p, const Theme& t);
+  /// 命中条目则执行并关闭，返回 true；点外部只关闭。
+  bool mouse_down(double x, double y);
+  void mouse_move(double x, double y);
+  bool key(const KeyEvent& ev);
+
+ private:
+  Rect box() const;
+  int row_at(double x, double y) const;
+  double row_h() const { return lh_ + 9; }
+
+  std::vector<Item> items_;
+  double x_ = 0;
+  double y_ = 0;
+  int hot_ = 0;
+  bool active_ = false;
+  Rect area_;
+  double adv_ = 8;
+  double adv_wide_ = 16;
+  double lh_ = 20;
+  double asc_ = 14;
+};
+
+/// 单行输入浮层：新建文件/文件夹、重命名共用。
+class Prompt {
+ public:
+  void open(std::string title, std::string value, std::function<void(const std::string&)> submit);
+  void close();
+  bool active() const { return active_; }
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void place(Rect area) { area_ = area; }
+  void draw(Painter& p, const Theme& t);
+  bool key(const KeyEvent& ev);
+  void text(std::string_view s);
+
+ private:
+  Rect box() const;
+
+  std::string title_;
+  std::string value_;
+  std::function<void(const std::string&)> submit_;
+  bool active_ = false;
+  Rect area_;
+  double adv_ = 8;
+  double adv_wide_ = 16;
+  double lh_ = 20;
+  double asc_ = 14;
+};
+
+}  // namespace ui

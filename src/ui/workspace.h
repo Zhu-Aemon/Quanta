@@ -17,6 +17,7 @@
 #include "ui/keys.h"
 #include "ui/menu_bar.h"
 #include "ui/picker.h"
+#include "ui/popup.h"
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
 #include "ui/painter.h"
@@ -43,6 +44,8 @@ class Workspace {
   void key(const KeyEvent& ev);
   void text(std::string_view s);
   void mouse_down(double x, double y, bool shift);
+  /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
+  void right_click(double x, double y);
   void mouse_move(double x, double y);
   void mouse_up(double x, double y);
   void scroll(double rows);
@@ -118,6 +121,8 @@ class Workspace {
   void show_commands();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
+  void prompt_new(const std::string& dir, bool folder);
+  void prompt_rename(const std::string& path);
   void run_project_search(const std::string& query);
   std::vector<std::string> list_project_files() const;
   void find_action(FindAction a);
@@ -209,6 +214,8 @@ class Workspace {
   bool def_pending_ = false;
   bool root_set_ = false;
   Picker picker_;
+  ContextMenu ctx_;
+  Prompt prompt_;
   std::string root_dir_;
   double editor_x_ = 0;
   double last_x_ = -1;

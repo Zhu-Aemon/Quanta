@@ -29,6 +29,7 @@ add_executable(difide
     src/ui/sidebar.cpp
     src/ui/find_bar.cpp
   src/ui/picker.cpp
+  src/ui/popup.cpp
     src/ui/output_panel.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp
