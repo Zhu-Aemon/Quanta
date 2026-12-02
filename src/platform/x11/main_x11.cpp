@@ -343,6 +343,7 @@ int main(int argc, char** argv) {
   };
   app.dap.on_stack = [&](const std::vector<core::DapFrame>& frames) { app.ws->debug_on_stack(frames); };
   app.dap.on_variables = [&](const std::vector<core::DapVar>& vars) { app.ws->debug_on_variables(vars); };
+  app.dap.on_evaluate = [&](const std::string& value) { app.ws->debug_show_value(value); };
   app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
   app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };

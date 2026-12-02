@@ -242,6 +242,7 @@ void Workspace::build_menus() {
   run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
+  run.entries.push_back({"求值表达式…", "", [this] { evaluate_expression(); }});
   run.entries.push_back({"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
   run.entries.push_back({"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
@@ -1188,6 +1189,12 @@ void Workspace::debug_goto_frame(int index) {
     debug_row_ = f.line - 1;
     debug_path_ = absolute_path(f.path);
   }
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_show_value(const std::string& value) {
+  panel_.append(value + "\n");
+  panel_.set_visible(true);
   lsp_dirty_ = true;
 }
 
@@ -3731,6 +3738,17 @@ void Workspace::peek_definition() {
   peek_pending_ = true;
   def_pending_ = true;
   c->definition(path, document_position());
+}
+
+void Workspace::evaluate_expression() {
+  if (!dap_ || !debug_active_) {
+    panel_.append("当前没有调试会话\n");
+    panel_.set_visible(true);
+    return;
+  }
+  prompt_.open("求值表达式（在当前栈顶帧）", "", [this](const std::string& expr) {
+    if (!expr.empty() && dap_) dap_->evaluate(expr);
+  });
 }
 
 void Workspace::goto_definition() {

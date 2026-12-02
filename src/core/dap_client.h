@@ -54,6 +54,8 @@ class DapClient {
   void set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points);
   /// filters 取 "uncaught" / "caught"，空表示都不在异常处停下。
   void set_exception_breakpoints(const std::vector<std::string>& filters);
+  /// 在当前栈顶帧里求值，结果通过 on_evaluate 回来。
+  void evaluate(const std::string& expression);
   void configuration_done();
   void continue_();
   void next();
@@ -68,6 +70,7 @@ class DapClient {
   std::function<void()> on_terminated;
   std::function<void(const std::vector<DapFrame>&)> on_stack;
   std::function<void(const std::vector<DapVar>&)> on_variables;
+  std::function<void(const std::string& value)> on_evaluate;
   std::function<void(const std::string& text)> on_log;
 
  private:

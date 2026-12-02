@@ -130,6 +130,15 @@ void DapClient::set_exception_breakpoints(const std::vector<std::string>& filter
   send_request("setExceptionBreakpoints", std::move(args));
 }
 
+void DapClient::evaluate(const std::string& expression) {
+  if (!running() || expression.empty()) return;
+  Json args = Json::object();
+  args.set("expression", Json(expression));
+  args.set("context", Json("repl"));
+  if (top_frame_ > 0) args.set("frameId", Json(top_frame_));
+  send_request("evaluate", std::move(args));
+}
+
 void DapClient::configuration_done() {
   // 断点响应还没回来就发 configurationDone，gdb 会先跑起来，
   // 那些还没绑定的断点就永远不生效；等断点响应到齐再宣告配置完成。
@@ -331,6 +340,13 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
       }
     }
     if (on_variables) on_variables(out);
+    return;
+  }
+
+  if (command == "evaluate") {
+    std::string value;
+    if (const Json* r = body.find("result")) value = r->str();
+    if (on_evaluate) on_evaluate(value.empty() ? "<无结果>" : value);
     return;
   }
 }

@@ -101,6 +101,7 @@ class Workspace {
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
   void debug_on_variables(const std::vector<core::DapVar>& vars);
+  void debug_show_value(const std::string& value);
   /// 跳到调用栈第 index 帧对应的源码行。
   void debug_goto_frame(int index);
   void debug_on_continued();
@@ -307,6 +308,8 @@ class Workspace {
   void goto_definition();
   /// Alt+F12：浮窗预览定义，不跳走。
   void peek_definition();
+  /// 暂停时输入表达式，在当前栈顶帧求值。
+  void evaluate_expression();
   void find_references();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
