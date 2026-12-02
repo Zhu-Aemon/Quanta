@@ -16,6 +16,7 @@
 #include "ui/find_bar.h"
 #include "ui/keys.h"
 #include "ui/menu_bar.h"
+#include "ui/picker.h"
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
 #include "ui/painter.h"
@@ -111,6 +112,10 @@ class Workspace {
   void copy_selection(bool cut);
   void paste_clipboard();
   void show_find(bool replace);
+  /// Ctrl+P：按文件名/路径模糊查找并打开
+  void quick_open();
+  /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
+  void show_commands();
   void find_action(FindAction a);
   void refresh_find(bool move_caret);
   void find_step(int direction);
@@ -199,6 +204,8 @@ class Workspace {
   } comp_;
   bool def_pending_ = false;
   bool root_set_ = false;
+  Picker picker_;
+  std::string root_dir_;
   double editor_x_ = 0;
   double last_x_ = -1;
   double last_y_ = -1;

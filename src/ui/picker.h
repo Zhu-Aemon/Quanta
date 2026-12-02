@@ -1,0 +1,60 @@
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ui/keys.h"
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// 命令面板（Ctrl+Shift+P）和快速打开（Ctrl+P）共用的浮层：
+/// 顶部一行输入，下面是过滤后的候选，回车执行、Esc 关闭。
+class Picker {
+ public:
+  struct Item {
+    std::string label;   // 主文本
+    std::string detail;  // 右侧灰色说明：路径、快捷键
+    std::function<void()> run;
+  };
+
+  void open(std::string title, std::vector<Item> items);
+  void close();
+  bool active() const { return active_; }
+  const std::string& title() const { return title_; }
+
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void place(const Rect& area) { area_ = area; }
+  void draw(Painter& p, const Theme& t);
+
+  /// 返回 true 表示这个键被浮层吃掉了，上层不要再处理。
+  bool key(const KeyEvent& ev);
+  void text(std::string_view s);
+  void mouse_down(double x, double y);
+  void mouse_move(double x, double y);
+
+ private:
+  void refilter();
+  Rect box() const;
+  int row_at(double y) const;
+
+  bool active_ = false;
+  std::string title_;
+  std::string query_;
+  std::vector<Item> items_;      // 全量，open 时给定
+  std::vector<size_t> hits_;     // 当前过滤结果，已按得分排序
+  int selected_ = 0;
+  int first_ = 0;
+
+  Rect area_;
+  double adv_ = 8;
+  double adv_wide_ = 15;
+  double lh_ = 20;
+  double asc_ = 15;
+};
+
+}  // namespace ui

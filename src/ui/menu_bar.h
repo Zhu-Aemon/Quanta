@@ -30,6 +30,8 @@ class MenuBar {
   static constexpr double kHeight = 30;
 
   void add(Menu m) { menus_.push_back(std::move(m)); }
+  /// 命令面板要把所有菜单项摊平成一份命令清单。
+  const std::vector<Menu>& menus() const { return menus_; }
   bool open() const { return open_ >= 0; }
   void close();
 

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <unordered_set>
 
 #include "ui/offset_painter.h"
 
@@ -195,6 +196,9 @@ void Workspace::layout_views() {
   panel_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
+  picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  picker_.place(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_,
+                     static_cast<double>(h_) - kMenuH});
   for (Tab& t : tabs_) {
     t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
     t.view->resize(editor_w, editor_h);
@@ -210,6 +214,8 @@ void Workspace::toggle_sidebar() {
 
 void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
+  root_dir_ = std::filesystem::path(hint).parent_path().string();
+  if (root_dir_.empty()) root_dir_ = ".";
   sidebar_.set_root(hint);
   root_set_ = true;
   layout_views();
@@ -844,6 +850,7 @@ void Workspace::draw(Painter& p) {
   draw_repl_input(p);
   find_.draw(p, *theme_);
   draw_completion(p);
+  picker_.draw(p, *theme_);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   menu_.draw(p, *theme_, static_cast<double>(w_));
@@ -976,6 +983,54 @@ void Workspace::show_find(bool replace) {
   refresh_find(true);
 }
 
+void Workspace::quick_open() {
+  namespace fs = std::filesystem;
+  static const std::unordered_set<std::string> kSkip{
+      "node_modules", "__pycache__", ".git", ".svn", ".hg", ".cache", "venv", ".venv"};
+  std::vector<Picker::Item> items;
+  std::error_code ec;
+  const std::string root = root_dir_.empty() ? fs::current_path(ec).string() : root_dir_;
+  fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+  int budget = 5000;
+  for (; it != end && budget > 0; it.increment(ec)) {
+    if (ec) {
+      ec.clear();
+      continue;
+    }
+    const fs::directory_entry& e = *it;
+    if (e.is_directory(ec)) {
+      if (kSkip.count(e.path().filename().string()) != 0) it.disable_recursion_pending();
+      continue;
+    }
+    if (!e.is_regular_file(ec)) continue;
+    std::string rel = fs::relative(e.path(), root, ec).string();
+    if (ec || rel.empty()) {
+      ec.clear();
+      continue;
+    }
+    const std::string full = e.path().string();
+    items.push_back(Picker::Item{rel, e.path().filename().string(),
+                                 [this, full] { open_or_focus(full); }});
+    --budget;
+  }
+  std::sort(items.begin(), items.end(),
+            [](const Picker::Item& a, const Picker::Item& b) { return a.label < b.label; });
+  if (items.empty()) return;
+  picker_.open("文件", std::move(items));
+}
+
+void Workspace::show_commands() {
+  std::vector<Picker::Item> items;
+  for (const Menu& menu : menu_.menus()) {
+    for (const MenuEntry& e : menu.entries) {
+      if (e.separator || !e.run) continue;
+      items.push_back(Picker::Item{menu.title + "：" + e.label, e.accel, e.run});
+    }
+  }
+  if (items.empty()) return;
+  picker_.open("命令", std::move(items));
+}
+
 void Workspace::find_action(FindAction a) {
   switch (a) {
     case FindAction::Query: refresh_find(true); break;
@@ -1101,6 +1156,10 @@ void Workspace::key(const KeyEvent& ev) {
     default:
       break;
   }
+  if (picker_.active()) {
+    picker_.key(ev);
+    return;
+  }
   if (find_.active() && !ev.ctrl) {
     const FindAction a = find_.key(ev);
     find_action(a);
@@ -1142,6 +1201,10 @@ void Workspace::key(const KeyEvent& ev) {
             layout_views();
           }
         }
+        return;
+      case 'p':
+        if (ev.shift) show_commands();
+        else quick_open();
         return;
       case 'f': show_find(false); return;
       case 'h': show_find(true); return;
@@ -1190,6 +1253,10 @@ void Workspace::text(std::string_view s) {
     lsp_dirty_ = true;
     return;
   }
+  if (picker_.active()) {
+    picker_.text(s);
+    return;
+  }
   if (find_.active()) {
     find_action(find_.text(s));
     return;
@@ -1217,6 +1284,10 @@ void Workspace::text(std::string_view s) {
 }
 
 void Workspace::mouse_down(double x, double y, bool shift) {
+  if (picker_.active()) {
+    picker_.mouse_down(x, y);
+    return;
+  }
   if (find_.active()) {
     if (find_.hit(x, y)) {
       find_action(find_.mouse_down(x, y));
@@ -1254,6 +1325,7 @@ void Workspace::mouse_move(double x, double y) {
   last_x_ = x;
   last_y_ = y;
   menu_.mouse_move(x, y);
+  picker_.mouse_move(x, y);
   if (dialog_.active()) {
     dialog_.mouse_move(x, y);
     return;
