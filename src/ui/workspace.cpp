@@ -139,6 +139,13 @@ void Workspace::build_menus() {
   file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
   file.entries.push_back({"文件历史…", "Ctrl+Alt+H", [this] { show_file_history(); }});
   file.entries.push_back({"与磁盘比较", "Ctrl+K D", [this] { compare_with_saved(); }});
+  file.entries.push_back({"添加文件夹到工作区…", "", [this] {
+                            add_root_dialog_ = true;
+                            std::filesystem::path start = std::filesystem::current_path();
+                            if (!root_dir_.empty()) start = root_dir_;
+                            dialog_mode_ = FileMode::Folder;
+                            dialog_.open(FileMode::Folder, start, "");
+                          }});
   file.entries.push_back({"", "", {}, true});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
   file.entries.push_back({"重新打开关闭的标签", "Ctrl+Shift+T", [this] { reopen_closed_tab(); }});
@@ -474,6 +481,13 @@ void Workspace::load_settings() {
         if (item.is_string()) recent_paths_.push_back(item.str());
     }
   }
+  if (const core::Json* roots = j.find("roots"); roots && roots->is_array()) {
+    if (const core::Json::Array* items = roots->array_items()) {
+      for (const core::Json& item : *items)
+        if (item.is_string()) extra_roots_.push_back(item.str());
+    }
+    if (!extra_roots_.empty()) sync_sidebar_roots();
+  }
   settings_.load(j);
   settings_.take_changed();
   apply_settings_now();
@@ -492,6 +506,9 @@ void Workspace::save_settings() {
   core::Json recent = core::Json::array();
   for (const std::string& path : recent_paths_) recent.push(core::Json(path));
   saved.set("recent", std::move(recent));
+  core::Json roots = core::Json::array();
+  for (const std::string& r : extra_roots_) roots.push(core::Json(r));
+  saved.set("roots", std::move(roots));
   out << saved.dump() << '\n';
 }
 
@@ -1130,6 +1147,26 @@ void Workspace::open_folder(const std::string& path) {
   scm_refresh();
 }
 
+void Workspace::add_workspace_folder(const std::string& path) {
+  if (path.empty() || !std::filesystem::is_directory(path)) return;
+  const std::string abs = absolute_path(path);
+  for (const std::string& r : extra_roots_)
+    if (r == abs) return;
+  if (abs == root_dir_) return;
+  extra_roots_.push_back(abs);
+  sync_sidebar_roots();
+  save_settings();
+  layout_views();
+}
+
+void Workspace::sync_sidebar_roots() {
+  std::vector<std::string> all;
+  if (!root_dir_.empty()) all.push_back(root_dir_);
+  for (const std::string& r : extra_roots_) all.push_back(r);
+  if (all.empty()) return;
+  sidebar_.set_roots(all);
+}
+
 void Workspace::consume_dialog_result() {
   if (!dialog_.has_result()) return;
   const std::filesystem::path p = dialog_.take_result();
@@ -1138,6 +1175,12 @@ void Workspace::consume_dialog_result() {
     return;
   }
   if (dialog_mode_ == FileMode::Folder) {
+    if (add_root_dialog_) {
+      add_root_dialog_ = false;
+      add_workspace_folder(p.string());
+      return;
+    }
+    extra_roots_.clear();
     open_folder(p.string());
     return;
   }
@@ -1965,6 +2008,17 @@ void Workspace::right_click(double x, double y) {
                          std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec);
                      if (clipboard_) clipboard_->set(ec ? path : rel.string());
                    }});
+  if (is_dir) {
+    for (size_t i = 0; i < extra_roots_.size(); ++i) {
+      if (extra_roots_[i] != path) continue;
+      items.push_back({"从工作区移除", [this, i] {
+                         extra_roots_.erase(extra_roots_.begin() + static_cast<long>(i));
+                         sync_sidebar_roots();
+                         save_settings();
+                         layout_views();
+                       }});
+    }
+  }
   items.push_back({"在文件管理器中显示", [this, dir] {
                      if (open_externally) open_externally(dir);
                    }});

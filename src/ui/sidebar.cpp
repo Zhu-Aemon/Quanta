@@ -21,7 +21,34 @@ bool inside(const Rect& r, double x, double y) {
 }  // namespace
 
 void Sidebar::set_root(const std::string& path) {
+  roots_ = {path};
   root_ = core::fs_root(path);
+  scroll_ = 0;
+  hot_row_ = -1;
+  dirty_ = true;
+}
+
+void Sidebar::set_roots(const std::vector<std::string>& paths) {
+  if (paths.size() <= 1) {
+    set_root(paths.empty() ? std::string(".") : paths.front());
+    return;
+  }
+  roots_ = paths;
+  // 虚拟根：没有磁盘路径，children 就是各个工作区文件夹
+  root_ = core::FsNode{};
+  root_.name = "工作区";
+  root_.dir = true;
+  root_.loaded = true;  // 别让 fs_load 去读空路径
+  for (const std::string& p : paths) {
+    core::FsNode n;
+    n.path = p;
+    n.name = std::filesystem::path(p).filename().string();
+    if (n.name.empty()) n.name = p;
+    n.dir = true;
+    n.expanded = true;
+    core::fs_load(n);
+    root_.children.push_back(std::move(n));
+  }
   scroll_ = 0;
   hot_row_ = -1;
   dirty_ = true;
@@ -157,8 +184,28 @@ bool Sidebar::reveal(const std::string& path) {
   std::error_code ec;
   fs::path target = fs::absolute(path, ec).lexically_normal();
   if (ec) return false;
-  fs::path base = fs::absolute(root_.path, ec).lexically_normal();
-  if (ec) return false;
+  fs::path base;
+  core::FsNode* branch = &root_;
+  if (root_.path.empty()) {
+    // 多根工作区：挑最长的、确实包含目标的那个根
+    size_t best = 0;
+    for (core::FsNode& c : root_.children) {
+      if (!c.dir) continue;
+      const fs::path cb = fs::absolute(c.path, ec).lexically_normal();
+      if (ec) continue;
+      const fs::path rel0 = target.lexically_relative(cb);
+      if (rel0.empty() || *rel0.begin() == fs::path("..")) continue;
+      if (cb.string().size() >= best) {
+        best = cb.string().size();
+        base = cb;
+        branch = &c;
+      }
+    }
+    if (base.empty()) return false;
+  } else {
+    base = fs::absolute(root_.path, ec).lexically_normal();
+    if (ec) return false;
+  }
   // 逐级展开：root/sub/a.txt → 打开 root/sub
   fs::path cur = base;
   const fs::path rel = target.lexically_relative(base);
@@ -172,7 +219,7 @@ bool Sidebar::reveal(const std::string& path) {
       }
       return nullptr;
     };
-    core::FsNode* node = find(root_);
+    core::FsNode* node = find(*branch);
     if (!node) return false;
     node->expanded = true;
     core::fs_load(*node);

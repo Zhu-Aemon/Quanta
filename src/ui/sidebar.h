@@ -16,6 +16,9 @@ namespace ui {
 class Sidebar {
  public:
   void set_root(const std::string& path);
+  /// 多根工作区：paths 里每个目录在树上各占一节；只有一项时等同于 set_root。
+  void set_roots(const std::vector<std::string>& paths);
+  const std::vector<std::string>& roots() const { return roots_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
   void draw(Painter& p, const Theme& t, const std::string& active_path);
@@ -96,6 +99,7 @@ class Sidebar {
   void select_range(int row);
 
   core::FsNode root_;
+  std::vector<std::string> roots_;
   std::vector<Row> rows_;
   bool dirty_ = true;
   std::string filter_;

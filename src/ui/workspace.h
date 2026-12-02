@@ -218,6 +218,10 @@ class Workspace {
   void compare_with_saved();
   void show_open_folder();
   void open_folder(const std::string& path);
+  /// 多根工作区：再挂一个文件夹（不改 root_dir_，git/搜索仍用第一个根）。
+  void add_workspace_folder(const std::string& path);
+  /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
+  void sync_sidebar_roots();
   /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
   void remember_cursor();
   void cursor_undo();
@@ -395,6 +399,8 @@ class Workspace {
   ContextMenu ctx_;
   Prompt prompt_;
   std::string root_dir_;
+  std::vector<std::string> extra_roots_;  // 多根工作区里追加的文件夹
+  bool add_root_dialog_ = false;          // 文件对话框这次是"添加文件夹到工作区"
   std::string clip_path_;
   std::vector<std::string> clip_paths_;
   std::string tree_drag_path_;
