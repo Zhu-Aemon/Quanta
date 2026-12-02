@@ -368,7 +368,7 @@ void Workspace::toggle_sidebar() {
 
 void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
-  root_dir_ = std::filesystem::path(hint).parent_path().string();
+  root_dir_ = absolute_path(std::filesystem::path(hint).parent_path().string());
   if (root_dir_.empty()) root_dir_ = ".";
   sidebar_.set_actions(
       [this] { prompt_new(root_dir_, false); }, [this] { prompt_new(root_dir_, true); },
@@ -1801,6 +1801,15 @@ void Workspace::right_click(double x, double y) {
   items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
   items.push_back({"重命名", [this, path] { prompt_rename(path); }});
+  items.push_back({"复制路径", [this, path] {
+                     if (clipboard_) clipboard_->set(path);
+                   }});
+  items.push_back({"复制相对路径", [this, path] {
+                     std::error_code ec;
+                     std::filesystem::path rel =
+                         std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec);
+                     if (clipboard_) clipboard_->set(ec ? path : rel.string());
+                   }});
   items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }});
   ctx_.open(x, y, std::move(items));
 }
