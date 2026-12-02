@@ -1,0 +1,59 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+struct ScmEntry {
+  std::string path;  // 相对仓库根
+  char x = ' ';      // 暂存区状态
+  char y = ' ';      // 工作区状态
+  bool staged() const { return x != ' ' && x != '?'; }
+};
+
+/// 源代码管理视图：改动文件列表 + 提交入口。
+class Scm {
+ public:
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void resize(Rect area) { area_ = area; }
+  bool visible() const { return visible_; }
+  void set_visible(bool v) { visible_ = v; }
+
+  /// 解析 `git status --porcelain=v1 -b` 的输出。
+  void set_status(std::string_view raw);
+  void set_message(std::string msg) { message_ = std::move(msg); }
+  size_t change_count() const { return entries_.size(); }
+
+  void draw(Painter& p, const Theme& t);
+  void mouse_move(double x, double y);
+  void scroll(double rows);
+  /// 1=打开文件、2=切换暂存（unstage 给出方向）、3=点了提交按钮、0=没命中。
+  int mouse_down(double x, double y, std::string& path, bool& unstage);
+
+  static constexpr double kWidth = 240;
+  static constexpr double kHeaderH = 34;
+  static constexpr double kFooterH = 22;
+
+ private:
+  double row_h() const { return lh_ + 7; }
+  Rect commit_rect() const;
+
+  std::vector<ScmEntry> entries_;
+  std::string branch_;
+  std::string message_;
+  Rect area_;
+  bool visible_ = false;
+  int scroll_ = 0;
+  int hot_ = -1;
+  double adv_ = 9;
+  double adv_wide_ = 18;
+  double lh_ = 20;
+  double asc_ = 15;
+};
+
+}  // namespace ui

@@ -14,6 +14,7 @@
 
 #include "core/lsp_client.h"
 #include "platform/posix/process_posix.h"
+#include "platform/posix/exec.h"
 #include "platform/posix/shell.h"
 #include "platform/posix/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
@@ -234,6 +235,7 @@ int main(int argc, char** argv) {
 
   App app;
   app.ws = std::make_unique<ui::Workspace>(theme);
+  app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
   if (file.empty())
     app.ws->new_blank();
   else

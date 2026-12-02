@@ -1,0 +1,130 @@
+#include "ui/scm.h"
+
+#include <algorithm>
+
+namespace ui {
+
+void Scm::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
+  adv_ = advance;
+  adv_wide_ = advance_wide;
+  lh_ = line_height;
+  asc_ = ascent;
+}
+
+void Scm::set_status(std::string_view raw) {
+  entries_.clear();
+  branch_.clear();
+  size_t i = 0;
+  while (i < raw.size()) {
+    size_t j = raw.find('\n', i);
+    if (j == std::string_view::npos) j = raw.size();
+    std::string_view line = raw.substr(i, j - i);
+    i = j + 1;
+    if (line.size() >= 3 && line[0] == '#' && line[1] == '#') {
+      std::string_view b = line.substr(3);
+      const size_t sp = b.find(' ');
+      branch_ = std::string(b.substr(0, sp == std::string_view::npos ? b.size() : sp));
+      const size_t dots = branch_.find("...");
+      if (dots != std::string::npos) branch_.resize(dots);
+      continue;
+    }
+    if (line.size() < 4) continue;
+    ScmEntry e;
+    e.x = line[0];
+    e.y = line[1];
+    e.path = std::string(line.substr(3));
+    const size_t arrow = e.path.find(" -> ");
+    if (arrow != std::string::npos) e.path = e.path.substr(arrow + 4);
+    entries_.push_back(std::move(e));
+  }
+  scroll_ = 0;
+  hot_ = -1;
+}
+
+Rect Scm::commit_rect() const {
+  const double w = adv_ * 5 + 22;
+  return Rect{area_.right() - w - 10, area_.y + 5, w, kHeaderH - 10};
+}
+
+void Scm::mouse_move(double x, double y) {
+  if (!visible_) return;
+  const double top = area_.y + kHeaderH;
+  if (y < top) {
+    hot_ = -1;
+    return;
+  }
+  const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
+  hot_ = (idx >= 0 && idx < static_cast<int>(entries_.size())) ? idx : -1;
+}
+
+void Scm::scroll(double rows) {
+  const int visible_rows = std::max(1, static_cast<int>((area_.h - kHeaderH - kFooterH) / row_h()));
+  const int max_scroll = std::max(0, static_cast<int>(entries_.size()) - visible_rows);
+  scroll_ = std::clamp(scroll_ + static_cast<int>(rows), 0, max_scroll);
+}
+
+int Scm::mouse_down(double x, double y, std::string& path, bool& unstage) {
+  if (!visible_) return 0;
+  const Rect cb = commit_rect();
+  if (x >= cb.x && x < cb.right() && y >= cb.y && y < cb.bottom()) return 3;
+  const double top = area_.y + kHeaderH;
+  if (y < top) return 0;
+  const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
+  if (idx < 0 || idx >= static_cast<int>(entries_.size())) return 0;
+  path = entries_[static_cast<size_t>(idx)].path;
+  unstage = entries_[static_cast<size_t>(idx)].staged();
+  return x > area_.right() - 42 ? 2 : 1;
+}
+
+void Scm::draw(Painter& p, const Theme& t) {
+  if (!visible_) return;
+  p.fill(area_, t.sidebar);
+  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
+  p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
+  const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
+  p.text(area_.x + 14, hb, branch_.empty() ? "源代码管理" : "⎇ " + branch_, t.text_secondary);
+
+  // 标题栏右侧的提交按钮
+  const Rect cb = commit_rect();
+  p.fill(cb, t.accent.with_alpha(0.22));
+  p.frame(cb, t.accent.with_alpha(0.5), 1.0);
+  p.text(cb.x + 11, hb, "提交", t.accent);
+
+  const double rh = row_h();
+  const double top = area_.y + kHeaderH;
+  p.save();
+  p.clip(Rect{area_.x, top, area_.w, std::max(0.0, area_.h - kHeaderH - kFooterH)});
+  const int visible_rows = static_cast<int>((area_.h - kHeaderH - kFooterH) / rh) + 1;
+  for (int i = scroll_; i < static_cast<int>(entries_.size()) && i < scroll_ + visible_rows; ++i) {
+    const ScmEntry& e = entries_[static_cast<size_t>(i)];
+    const double y = top + (i - scroll_) * rh;
+    if (i == hot_) p.fill(Rect{area_.x, y, area_.w, rh}, t.hover);
+    const double baseline = y + (rh - lh_) / 2 + asc_;
+
+    const char st = e.staged() ? e.x : e.y;
+    const Color sc = st == 'D' ? t.syntax_error
+                     : st == '?' ? t.syntax_comment
+                     : st == 'A' ? t.syntax_string
+                                 : t.syntax_type;
+    p.text(area_.right() - 24, baseline, std::string(1, st), sc);
+
+    const size_t slash = e.path.find_last_of('/');
+    double x = area_.x + 14;
+    if (slash != std::string::npos) {
+      p.text(x, baseline, e.path.substr(0, slash + 1), t.text_tertiary);
+      x += adv_ * static_cast<double>(slash + 1);
+    }
+    const std::string name = slash == std::string::npos ? e.path : e.path.substr(slash + 1);
+    p.text(x, baseline, name, t.text_primary.with_alpha(0.9));
+  }
+  p.restore();
+
+  // 底部：改动计数 + 最近一次操作的结果
+  const double fb = area_.bottom() - kFooterH + (kFooterH - lh_) / 2 + asc_;
+  p.fill(Rect{area_.x, area_.bottom() - kFooterH, area_.w, kFooterH}, t.sidebar);
+  p.fill(Rect{area_.x, area_.bottom() - kFooterH, area_.w, 1}, t.hairline);
+  const std::string summary = message_.empty() ? std::to_string(entries_.size()) + " 个改动" : message_;
+  p.text(area_.x + 14, fb, summary, t.text_tertiary);
+}
+
+}  // namespace ui

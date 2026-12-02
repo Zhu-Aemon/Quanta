@@ -20,6 +20,7 @@
 #include "ui/popup.h"
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
+#include "ui/scm.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
 #include "ui/process_host.h"
@@ -82,6 +83,13 @@ class Workspace {
   int repl_fd() const { return repl_ ? repl_->fd() : -1; }
   /// 语言服务器由平台层创建并注入（UI 层不碰进程）。可为空。
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
+  /// 平台层提供的一次性命令执行器（用于 git）。
+  void set_git_runner(std::function<std::string(const std::string&)> runner);
+  /// Ctrl+Shift+G：源代码管理视图。
+  void toggle_scm();
+  void scm_refresh();
+  void scm_act(const std::string& path, bool unstage);
+  void scm_commit(const std::string& message);
 
   /// 编译当前文件；run=true 时编译成功接着跑。
   void run_current(bool compile_only);
@@ -184,6 +192,8 @@ class Workspace {
   Sidebar sidebar_;
   OutputPanel panel_;
   Terminal term_;
+  Scm scm_;
+  std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
   bool term_pending_ = false;
   ProcessHost* proc_ = nullptr;

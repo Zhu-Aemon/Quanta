@@ -191,7 +191,9 @@ void Workspace::resize(int width, int height) {
 }
 
 void Workspace::layout_views() {
-  editor_x_ = sidebar_.width();
+  const bool scm_on = scm_.visible();
+  sidebar_.set_visible(!scm_on);
+  editor_x_ = scm_on ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   const double panel_h = std::max(panel_.height(), term_.height());
   const int editor_h = std::max(40, static_cast<int>(h_ - kMenuH - kTabH - panel_h));
@@ -201,6 +203,8 @@ void Workspace::layout_views() {
   term_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
+  scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  scm_.resize(Rect{0, kMenuH, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ctx_.place(Rect{0, kMenuH, static_cast<double>(w_), static_cast<double>(h_) - kMenuH});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -865,6 +869,7 @@ void Workspace::draw(Painter& p) {
   const double asc = p.ascent();
   const std::string active_path = active() ? active()->doc->path() : std::string();
   sidebar_.draw(p, *theme_, active_path);
+  scm_.draw(p, *theme_);
   draw_tabs(p);
 
   if (const Tab* t = active()) {
@@ -1345,6 +1350,7 @@ void Workspace::key(const KeyEvent& ev) {
           show_save_dialog();
         else
           save_active();
+        if (scm_.visible()) scm_refresh();
         return;
       case 'b':
         if (ev.shift)
@@ -1378,6 +1384,10 @@ void Workspace::key(const KeyEvent& ev) {
         }
         return;
       case 'g': {
+        if (ev.shift) {
+          toggle_scm();
+          return;
+        }
         picker_.open("跳转到行", {});
         picker_.set_prompt("输入行号后回车");
         picker_.set_submit([this](const std::string& q) {
@@ -1520,6 +1530,19 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     return;
   }
   if (y >= kMenuH && x < editor_x_) {
+    if (scm_.visible()) {
+      std::string path;
+      bool unstage = false;
+      const int hit = scm_.mouse_down(x, y, path, unstage);
+      const std::string root = root_dir_.empty() ? "." : root_dir_;
+      if (hit == 1 && !path.empty())
+        open_or_focus(root + "/" + path);
+      else if (hit == 2 && !path.empty())
+        scm_act(path, unstage);
+      else if (hit == 3)
+        prompt_.open("提交信息", "", [this](const std::string& m) { scm_commit(m); });
+      return;
+    }
     std::string opened;
     if (sidebar_.mouse_down(x, y, opened) && !opened.empty()) open_or_focus(opened);
     return;
@@ -1543,6 +1566,7 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   sidebar_.mouse_move(x, y);
+  scm_.mouse_move(x, y);
   hot_tab_ = -1;
   if (y >= kMenuH && y < kMenuH + kTabH) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
@@ -1560,6 +1584,10 @@ void Workspace::mouse_up(double x, double y) {
 }
 
 void Workspace::scroll(double rows) {
+  if (scm_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+    scm_.scroll(rows);
+    return;
+  }
   if (sidebar_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
     sidebar_.scroll(rows);
     return;
@@ -1752,6 +1780,47 @@ void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locatio
   const std::string line = t->doc->text().substr(lb, t->doc->line_end(row) - lb);
   t->view->goto_position(row, utf16_to_byte(line, loc.range.start.character));
   lsp_dirty_ = true;
+}
+
+void Workspace::set_git_runner(std::function<std::string(const std::string&)> runner) {
+  git_run_ = std::move(runner);
+}
+
+void Workspace::toggle_scm() {
+  scm_.set_visible(!scm_.visible());
+  if (scm_.visible()) scm_refresh();
+  layout_views();
+}
+
+void Workspace::scm_refresh() {
+  if (!git_run_) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  scm_.set_status(git_run_("git -C " + shell_quote(root) + " status --porcelain=v1 -b"));
+}
+
+void Workspace::scm_act(const std::string& path, bool unstage) {
+  if (!git_run_) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string cmd = unstage
+      ? "git -C " + shell_quote(root) + " restore --staged -- " + shell_quote(path)
+      : "git -C " + shell_quote(root) + " add -- " + shell_quote(path);
+  const std::string out = git_run_(cmd);
+  scm_.set_message(out.size() > 40 ? out.substr(0, 40) : out);
+  scm_refresh();
+}
+
+void Workspace::scm_commit(const std::string& message) {
+  if (!git_run_ || message.empty()) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string out =
+      git_run_("git -C " + shell_quote(root) + " commit -m " + shell_quote(message));
+  if (out.empty()) {
+    scm_.set_message("已提交");
+  } else {
+    const size_t nl = out.find('\n');
+    scm_.set_message(out.substr(0, nl == std::string::npos ? out.size() : nl));
+  }
+  scm_refresh();
 }
 
 void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
