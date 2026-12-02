@@ -86,6 +86,21 @@ void EditorView::draw(Painter& p) {
   const int total = doc_.line_count();
   const int first = std::clamp(scroll_, 0, std::max(0, total - 1));
   const int last = std::min(total, first + rows_);
+  const auto is_bracket = [](char c) {
+    return c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}';
+  };
+  size_t bracket_at = std::string::npos;
+  if (cur < text.size() && is_bracket(text[cur])) bracket_at = cur;
+  else if (cur > 0 && is_bracket(text[cur - 1])) bracket_at = cur - 1;
+  const size_t bracket_mate = bracket_at == std::string::npos ? std::string::npos : match_bracket(bracket_at);
+  int b1_row = -1, b2_row = -1;
+  double b1_x = 0, b2_x = 0;
+  if (bracket_mate != std::string::npos) {
+    b1_row = doc_.row_of(bracket_at);
+    b2_row = doc_.row_of(bracket_mate);
+    b1_x = text_x_ + width_between(doc_.line_begin(b1_row), bracket_at);
+    b2_x = text_x_ + width_between(doc_.line_begin(b2_row), bracket_mate);
+  }
 
   // 第一遍：当前行底色 + 行号
   for (int r = first; r < last; ++r) {
@@ -142,6 +157,13 @@ void EditorView::draw(Painter& p) {
       pos = std::max(pos, e);
     }
     if (pos < le) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, le), t.syntax_plain);
+
+    // 括号配对：光标旁边的括号和它配对的那个各描一个框
+    if (r == b1_row || r == b2_row) {
+      const Color c = t.text_secondary.with_alpha(0.5);
+      if (r == b1_row) p.frame({b1_x - 1, y, adv_ + 1, lh_}, c, 1);
+      if (r == b2_row) p.frame({b2_x - 1, y, adv_ + 1, lh_}, c, 1);
+    }
 
     // 诊断下划线：错误红、警告黄、提示蓝
     for (const Mark& m : marks_) {
@@ -390,7 +412,60 @@ void EditorView::outdent() {
   set_cursor(std::min(row_, doc_.line_count() - 1), col_ > n ? col_ - n : 0, false);
 }
 
-void EditorView::tab() { insert_text("    "); }
+void EditorView::tab() {
+  if (!has_selection()) {
+    insert_text("    ");
+    return;
+  }
+  // 跨行选中时整体加一级缩进，和 VS Code 一致
+  const size_t cur = cursor_offset();
+  const size_t begin = std::min(anchor_, cur);
+  const size_t end = std::max(anchor_, cur);
+  const size_t start = doc_.line_begin(doc_.row_of(begin));
+  const size_t stop = doc_.line_end(doc_.row_of(end));
+  std::string out;
+  out.reserve(stop - start + 8);
+  for (size_t p = start; p <= stop;) {
+    const size_t le = doc_.line_end(doc_.row_of(p));
+    out.append("    ");
+    out.append(doc_.text(), p, le - p);
+    if (le >= stop) break;
+    out.push_back('\n');
+    p = le + 1;
+  }
+  doc_.splice(start, stop, out);
+  set_cursor(std::min(row_, doc_.line_count() - 1), col_ + 4, false);
+}
+
+size_t EditorView::match_bracket(size_t at) const {
+  const std::string& t = doc_.text();
+  if (at >= t.size()) return std::string::npos;
+  // 落在字符串或注释里的括号不参与配对
+  auto bare = [this](size_t p) {
+    auto it = std::lower_bound(spans_.begin(), spans_.end(), p,
+                               [](const core::Span& s, size_t v) { return s.end <= v; });
+    return it == spans_.end() || p < it->begin;
+  };
+  const char c = t[at];
+  const bool open = c == '(' || c == '[' || c == '{';
+  const char close = c == '(' ? ')' : c == '[' ? ']' : '}';
+  const char open_c = c == ')' ? '(' : c == ']' ? '[' : '{';
+  int depth = 0;
+  if (open) {
+    for (size_t i = at; i < t.size(); ++i) {
+      if (!bare(i)) continue;
+      if (t[i] == c) ++depth;
+      else if (t[i] == close && --depth == 0) return i;
+    }
+  } else {
+    for (size_t i = at + 1; i-- > 0;) {
+      if (!bare(i)) continue;
+      if (t[i] == c) ++depth;
+      else if (t[i] == open_c && --depth == 0) return i;
+    }
+  }
+  return std::string::npos;
+}
 
 void EditorView::backspace() {
   if (has_selection()) return erase_selection();

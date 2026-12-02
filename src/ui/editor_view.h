@@ -36,6 +36,8 @@ class EditorView {
   void backspace();
   void delete_forward();
   void tab();
+  /// 从 at 处的括号找配对位置，跳过字符串与注释里的括号。
+  size_t match_bracket(size_t at) const;
   bool undo();
   bool redo();
   bool save();
