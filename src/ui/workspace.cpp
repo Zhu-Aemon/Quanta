@@ -249,7 +249,7 @@ void Workspace::build_menus() {
   run.entries.push_back({"Python 交互（REPL）", "", [this] { toggle_repl(); }});
   run.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
   run.entries.push_back({"", "", {}, true});
-  run.entries.push_back({"输出面板", "Ctrl+`", [this] { toggle_panel(); }});
+  run.entries.push_back({"输出面板", "Ctrl+Shift+U", [this] { toggle_panel(); }});
 
   menu_.add(std::move(file));
   menu_.add(std::move(edit));
@@ -2741,6 +2741,10 @@ void Workspace::key(const KeyEvent& ev) {
       return;
     }
     if (!chord && ev.ctrl && !ev.alt && ev.code == 'u') {
+      if (ev.shift) {
+        toggle_panel();
+        return;
+      }
       cursor_undo();
       return;
     }
