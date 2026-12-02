@@ -450,6 +450,20 @@ void EditorView::draw(Painter& p) {
       double x2 = text_x_ + width_between(lb, b);
       if (x2 <= x1) x2 = x1 + adv_ * 0.6;
       p.fill({x1, y, x2 - x1, lh_}, t.selection);
+      // 被选中的行上，把空格和制表符画成小点/短横（和 VS Code 的 renderWhitespace=selection 一致）
+      if (render_ws_) {
+        double wx = x1;
+        for (size_t i = a; i < b;) {
+          const unsigned char ch = static_cast<unsigned char>(text[i]);
+          const size_t n = core::utf8_len(ch);
+          if (ch == ' ')
+            p.fill({wx + adv_ * 0.4, y + lh_ * 0.55, 2, 2}, t.text_tertiary);
+          else if (ch == '\t')
+            p.fill({wx + 1, y + lh_ * 0.4, std::max(3.0, adv_ - 2), 1}, t.text_tertiary);
+          wx += core::utf8_wide(ch) ? adv_wide_ : adv_;
+          i += std::min(n, b - i);
+        }
+      }
     }
     for (const auto& ms : extra_sel_) {
       if (ms.first == ms.second) {  // 零宽：多光标，画一根细竖线

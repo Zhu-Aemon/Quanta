@@ -230,6 +230,9 @@ void Workspace::build_menus() {
                          }});
   view.entries.push_back({"禅模式", "Ctrl+K Z", [this] { toggle_zen(); }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
+  view.entries.push_back({"切换空白字符显示", "", [this] {
+                            if (Tab* t = active()) t->view->toggle_render_whitespace();
+                          }});
   view.entries.push_back({"自动换行", "Alt+Z", [this] {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
                           }});

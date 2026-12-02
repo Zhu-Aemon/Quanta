@@ -111,6 +111,8 @@ class EditorView {
   /// 设置里的“显示行号”和“缩进宽度”。
   void set_show_numbers(bool on) { show_numbers_ = on; }
   void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
+  /// 选区里是否把空格/制表符画成小点（VS Code 的 renderWhitespace=selection）。
+  void toggle_render_whitespace() { render_ws_ = !render_ws_; }
   void set_debug_row(int row) { debug_row_ = row; }
   /// 面包屑：光标所在的外层作用域，从外到内，最后一项是当前行本身。
   struct Crumb {
@@ -216,6 +218,7 @@ class EditorView {
   std::set<int> breakpoints_;
   bool show_numbers_ = true;
   bool indent_guides_ = true;
+  bool render_ws_ = true;
   int indent_width_ = 4;
   int debug_row_ = -1;
   double text_x_ = 0;
