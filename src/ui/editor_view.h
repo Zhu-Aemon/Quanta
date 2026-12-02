@@ -73,6 +73,8 @@ class EditorView {
   void move_lines(int dir);
   /// 增加/减少一级缩进（dir = +1 / -1），作用于选区覆盖的每一行或当前行。
   void indent_lines(int dir);
+  /// 去掉整个文件每行末尾的空格与制表符。
+  void trim_trailing_whitespace();
   /// Ctrl+Shift+K：删掉当前行（或选中的整行块）。
   void delete_lines();
   /// Ctrl+Enter / Ctrl+Shift+Enter：在下方或上方插一个空行，光标跟过去。

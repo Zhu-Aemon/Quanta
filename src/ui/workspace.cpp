@@ -2744,6 +2744,10 @@ void Workspace::key(const KeyEvent& ev) {
       compare_with_saved();
       return;
     }
+    if (chord && ev.ctrl && (ev.code == 'x' || ev.code == 'X')) {
+      if (Tab* t = active()) t->view->trim_trailing_whitespace();
+      return;
+    }
     if (ev.ctrl && ev.alt && (ev.code == 'h' || ev.code == 'H')) {
       show_file_history();
       return;

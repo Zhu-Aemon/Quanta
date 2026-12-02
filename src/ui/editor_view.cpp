@@ -1080,6 +1080,29 @@ void EditorView::indent_lines(int dir) {
   selecting_ = had_sel;
 }
 
+void EditorView::trim_trailing_whitespace() {
+  const int rows = doc_.line_count();
+  const int cr = doc_.row_of(cursor_offset());
+  const int ar = doc_.row_of(anchor_);
+  const size_t cc = cursor_offset() - doc_.line_begin(cr);
+  const size_t ac = anchor_ - doc_.line_begin(ar);
+  for (int r = rows - 1; r >= 0; --r) {
+    const size_t lb = doc_.line_begin(r);
+    size_t e = doc_.line_end(r);
+    size_t b = e;
+    while (b > lb) {
+      const char ch = doc_.text()[b - 1];
+      if (ch == ' ' || ch == '\t')
+        --b;
+      else
+        break;
+    }
+    if (b < e) doc_.erase(b, e - b);
+  }
+  set_cursor_offset(std::min(doc_.line_begin(cr) + cc, doc_.line_end(cr)), false);
+  anchor_ = std::min(doc_.line_begin(ar) + ac, doc_.line_end(ar));
+}
+
 void EditorView::move_lines(int dir) {
   const int last = doc_.line_count() - 1;
   int a = row_;
