@@ -31,8 +31,37 @@ Document Document::open(const std::string& path) {
   Document d;
   d.path_ = path;
   d.text_ = read_file(path);
+  // 记住原来的行尾风格，落盘时照原样写回；内存里统一用 "\n"
+  if (d.text_.find("\r\n") != std::string::npos) {
+    d.eol_ = "\r\n";
+    std::string norm;
+    norm.reserve(d.text_.size());
+    for (size_t i = 0; i < d.text_.size(); ++i) {
+      if (d.text_[i] == '\r' && i + 1 < d.text_.size() && d.text_[i + 1] == '\n') continue;
+      norm.push_back(d.text_[i]);
+    }
+    d.text_ = std::move(norm);
+  }
   d.rebuild_lines();
   return d;
+}
+
+void Document::set_eol(std::string eol) {
+  if (eol == eol_) return;
+  eol_ = std::move(eol);
+  dirty_ = true;
+  ++version_;
+}
+
+std::string Document::disk_text() const {
+  if (eol_ != "\r\n") return text_;
+  std::string out;
+  out.reserve(text_.size() + text_.size() / 16);
+  for (const char ch : text_) {
+    if (ch == '\n') out += '\r';
+    out.push_back(ch);
+  }
+  return out;
 }
 
 Document Document::blank() { return Document{}; }
@@ -132,12 +161,12 @@ bool Document::redo() {
 
 void Document::save() {
   if (path_.empty()) return;
-  write_file(path_, text_);
+  write_file(path_, disk_text());
   dirty_ = false;
 }
 
 void Document::save_as(const std::string& path) {
-  write_file(path, text_);
+  write_file(path, disk_text());
   path_ = path;
   dirty_ = false;
 }

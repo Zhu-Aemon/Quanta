@@ -19,6 +19,9 @@ class Document {
   const std::string& path() const { return path_; }
   std::string name() const;
   bool dirty() const { return dirty_; }
+  /// 行尾风格："\n"（LF）或 "\r\n"（CRLF）。内部一律按 "\n" 存，落盘时再还原。
+  const std::string& eol() const { return eol_; }
+  void set_eol(std::string eol);
   unsigned version() const { return version_; }
   int line_count() const { return static_cast<int>(lines_.size()); }
 
@@ -39,10 +42,13 @@ class Document {
 
  private:
   void rebuild_lines();
+  /// 落盘用的文本：把 "\n" 按当前 eol() 展开。
+  std::string disk_text() const;
   void checkpoint();
 
   std::string text_;
   std::string path_;
+  std::string eol_ = "\n";
   std::vector<size_t> lines_{0};
   std::vector<std::string> undo_;
   std::vector<std::string> redo_;

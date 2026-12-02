@@ -2751,6 +2751,20 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
                                        {"缩进 8 个空格", [pick] { pick(8); }}});
       return;
     }
+    // 状态栏的 LF/CRLF：点一下切行尾风格，下次保存按新风格落盘
+    const Rect er = t->view->status_eol_rect();
+    const Rect eol_abs{editor_x_ + er.x, editor_top_ + er.y, er.w, er.h};
+    if (x >= eol_abs.x - 6 && x <= eol_abs.right() + 6 && y >= eol_abs.y && y <= eol_abs.bottom()) {
+      auto set_eol = [this](const char* eol) {
+        if (Tab* tb = active()) {
+          tb->doc->set_eol(eol);
+          lsp_dirty_ = true;
+        }
+      };
+      ctx_.open(x - 40, eol_abs.y - 92, {{"LF（\\n）", [set_eol] { set_eol("\n"); }},
+                                         {"CRLF（\\r\\n）", [set_eol] { set_eol("\r\n"); }}});
+      return;
+    }
   }
   if (y >= kMenuH && x < editor_x_) {
     if (outline_.visible()) {

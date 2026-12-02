@@ -543,12 +543,18 @@ void EditorView::draw(Painter& p) {
   const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +
                          std::to_string(cursor_column());
   const std::string spaces = "Spaces: " + std::to_string(indent_width_);
-  const std::string right = ln + "    " + spaces + "    UTF-8    LF    " +
-                            language_label(core::lang_of(doc_.path()));
+  const std::string eol = doc_.eol() == "\r\n" ? "CRLF" : "LF";
+  const std::string lang = language_label(core::lang_of(doc_.path()));
+  const std::string right = ln + "    " + spaces + "    UTF-8    " + eol + "    " + lang;
   const double rx = static_cast<double>(w_) - 14 - p.text_width(right);
   p.text(rx, sb, right, t.text_tertiary);
-  indent_rect_ = Rect{rx + p.text_width(ln) + p.text_width("    "), sb - asc_,
-                      p.text_width(spaces), lh_};
+  const double gap = p.text_width("    ");
+  double seg_x = rx + p.text_width(ln) + gap;
+  indent_rect_ = Rect{seg_x, sb - asc_, p.text_width(spaces), lh_};
+  seg_x += p.text_width(spaces) + gap + p.text_width("UTF-8") + gap;
+  eol_rect_ = Rect{seg_x, sb - asc_, p.text_width(eol), lh_};
+  seg_x += p.text_width(eol) + gap;
+  lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang), lh_};
 
   p.restore();
 }
