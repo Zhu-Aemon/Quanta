@@ -423,6 +423,27 @@ void EditorView::draw(Painter& p) {
       p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
   }
 
+  // 光标所在标识符的其他出现处，套个淡框（VS Code 的 occurrencesHighlight，默认开）
+  std::string occ_word;
+  size_t occ_self = std::string::npos;
+  {
+    const auto is_word = [](unsigned char c) {
+      return std::isalnum(c) != 0 || c == '_' || c == '~';
+    };
+    if (!sel && cur < text.size() && is_word(static_cast<unsigned char>(text[cur]))) {
+      const size_t olb = doc_.line_begin(doc_.row_of(cur));
+      const size_t ole = doc_.line_end(doc_.row_of(cur));
+      size_t ob = cur;
+      size_t oe = cur;
+      while (ob > olb && is_word(static_cast<unsigned char>(text[ob - 1]))) --ob;
+      while (oe < ole && is_word(static_cast<unsigned char>(text[oe]))) ++oe;
+      if (oe - ob >= 2) {
+        occ_word = text.substr(ob, oe - ob);
+        occ_self = ob;
+      }
+    }
+  }
+
   // 第二遍：选区 + 文本 + 光标
   p.save();
   p.clip({gutter_ + 1, 0, static_cast<double>(w_) - gutter_ - 1 - mm, editor_h});
@@ -465,6 +486,20 @@ void EditorView::draw(Painter& p) {
         }
       }
     }
+    if (!occ_word.empty()) {
+      size_t at = lb;
+      while (at < le) {
+        const size_t k = text.find(occ_word, at);
+        if (k == std::string::npos || k >= le) break;
+        at = k + occ_word.size();
+        if (k + occ_word.size() > le) break;
+        if (k == occ_self) continue;
+        const double x1 = text_x_ + width_between(lb, k);
+        const double x2 = text_x_ + width_between(lb, k + occ_word.size());
+        p.frame({x1 + 0.5, y + 1, x2 - x1, lh_ - 2}, t.text_tertiary.with_alpha(0.6), 1.0);
+      }
+    }
+
     for (const auto& ms : extra_sel_) {
       if (ms.first == ms.second) {  // 零宽：多光标，画一根细竖线
         if (ms.first < lb || ms.first > le) continue;
