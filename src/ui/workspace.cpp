@@ -3310,14 +3310,36 @@ void Workspace::show_goto_line() {
   });
 }
 
+void Workspace::remember_cmd(const std::string& title) {
+  auto it = std::find(recent_cmds_.begin(), recent_cmds_.end(), title);
+  if (it != recent_cmds_.end()) recent_cmds_.erase(it);
+  recent_cmds_.insert(recent_cmds_.begin(), title);
+  if (recent_cmds_.size() > 12) recent_cmds_.resize(12);
+}
+
 std::vector<Picker::Item> Workspace::command_items() {
   std::vector<Picker::Item> items;
   for (const Menu& menu : menu_.menus()) {
     for (const MenuEntry& e : menu.entries) {
       if (e.separator || !e.run) continue;
-      items.push_back(Picker::Item{menu.title + "：" + e.label, e.accel, e.run});
+      const std::string title = menu.title + "：" + e.label;
+      const std::function<void()> run = e.run;
+      items.push_back(Picker::Item{title, e.accel, [this, title, run] {
+                                    remember_cmd(title);
+                                    run();
+                                  }});
     }
   }
+  // 最近用过的命令置顶，和 VS Code 的命令面板一致
+  const size_t nr = recent_cmds_.size();
+  auto rank = [this, nr](const std::string& s) {
+    auto it = std::find(recent_cmds_.begin(), recent_cmds_.end(), s);
+    return it == recent_cmds_.end() ? nr : static_cast<size_t>(it - recent_cmds_.begin());
+  };
+  std::stable_sort(items.begin(), items.end(),
+                   [&rank](const Picker::Item& a, const Picker::Item& b) {
+                     return rank(a.label) < rank(b.label);
+                   });
   return items;
 }
 

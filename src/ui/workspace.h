@@ -264,6 +264,8 @@ class Workspace {
   void quick_open_mode(const std::string& query);
   std::vector<Picker::Item> file_items();
   std::vector<Picker::Item> command_items();
+  void remember_cmd(const std::string& title);
+  std::vector<std::string> recent_cmds_;  // 命令面板的最近使用（MRU）
   std::vector<Picker::Item> symbol_items();
   std::vector<Picker::Item> workspace_symbol_items();
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
