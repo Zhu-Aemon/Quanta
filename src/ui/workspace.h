@@ -161,16 +161,30 @@ class Workspace {
   void toggle_panel();
   /// Ctrl+`：开关底部终端。
   void toggle_terminal();
-  /// 平台层驱动 shell：需要启动时给出工作目录。
-  bool term_wants_start(std::string& dir);
-  void term_feed(std::string_view bytes) { term_.feed(bytes); }
-  bool term_take_input(std::string& out) { return term_.take_input(out); }
-  void term_set_running(bool v) { term_.set_running(v); }
-  /// 菜单里点了「终止终端」：平台层看到就杀掉 shell。
-  bool term_wants_kill() {
-    const bool want = term_kill_;
-    term_kill_ = false;
-    return want;
+  /// 平台层驱动 shell：每个终端标签一个 shell，按索引驱动。
+  int term_tab_count() const { return static_cast<int>(terms_.size()); }
+  bool term_wants_start(int idx, std::string& dir);
+  void term_feed(int idx, std::string_view bytes) {
+    if (idx >= 0 && idx < static_cast<int>(terms_.size()))
+      terms_[static_cast<size_t>(idx)]->feed(bytes);
+  }
+  bool term_take_input(int idx, std::string& out) {
+    return idx >= 0 && idx < static_cast<int>(terms_.size()) &&
+           terms_[static_cast<size_t>(idx)]->take_input(out);
+  }
+  void term_set_running(int idx, bool v) {
+    if (idx >= 0 && idx < static_cast<int>(terms_.size()))
+      terms_[static_cast<size_t>(idx)]->set_running(v);
+  }
+  /// 菜单里点了「终止终端」：平台层看到就杀掉对应的 shell。
+  bool term_wants_kill(int idx);
+  /// Ctrl+Shift+`：新开一个终端标签。
+  void term_new_tab();
+  /// 关闭第 idx 个终端标签；shell 由平台层按 id 回收。
+  void term_close_tab(int idx);
+  /// 标签的稳定 id：关掉中间的标签后，平台层的 shell 不会串到别的标签上。
+  int term_tab_id(int idx) const {
+    return idx >= 0 && idx < static_cast<int>(term_ids_.size()) ? term_ids_[static_cast<size_t>(idx)] : -1;
   }
   std::string title() const;
   bool dirty() const;
@@ -369,7 +383,10 @@ class Workspace {
   FindBar find_;
   Sidebar sidebar_;
   OutputPanel panel_;
-  Terminal term_;
+  Terminal& term() { return *terms_[static_cast<size_t>(term_active_)]; }
+  const Terminal& term() const { return *terms_[static_cast<size_t>(term_active_)]; }
+  std::vector<std::unique_ptr<Terminal>> terms_;  // 每个终端标签一个实例
+  int term_active_ = 0;
   Scm scm_;
   DebugPanel debug_panel_;
   DiffView diff_;
@@ -394,8 +411,10 @@ class Workspace {
   int outline_tab_ = -1;
   std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
-  bool term_pending_ = false;
-  bool term_kill_ = false;
+  std::vector<char> term_pending_;  // 每个标签各自的待启动标记
+  std::vector<char> term_kill_;     // 每个标签各自的终止请求
+  std::vector<int> term_ids_;       // 标签 id，与 terms_ 一一对应
+  int term_next_id_ = 1;
   char quick_mode_ = 0;  // 快速打开当前的前缀模式（0 表示文件模式）
   std::vector<std::string> watch_exprs_;              // 监视表达式
   std::map<std::string, std::string> watch_vals_;     // 表达式 → 最近一次结果

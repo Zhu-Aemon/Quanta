@@ -146,7 +146,13 @@ size_t utf16_to_byte(const std::string& line, int character) {
 
 }  // namespace
 
-Workspace::Workspace(const Theme& theme) : theme_(&theme) { build_menus(); }
+Workspace::Workspace(const Theme& theme) : theme_(&theme) {
+  terms_.push_back(std::make_unique<Terminal>());
+  term_pending_.assign(1, 0);
+  term_kill_.assign(1, 0);
+  term_ids_.push_back(term_next_id_++);
+  build_menus();
+}
 
 Workspace::~Workspace() = default;
 
@@ -359,19 +365,14 @@ void Workspace::build_menus() {
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"输出面板", "Ctrl+Shift+U", [this] { toggle_panel(); }});
 
-  Menu term{"终端", {}};
-  term.entries.push_back({"新建终端", "Ctrl+Shift+`", [this] {
-                            term_pending_ = true;
-                            term_.set_visible(true);
-                            panel_.set_visible(false);
-                            term_focus_ = true;
-                            layout_views();
-                          }});
-  term.entries.push_back({"清空终端", "", [this] { term_.clear(); }});
-  term.entries.push_back({"终止终端", "", [this] {
-                            if (term_.running()) {
-                              term_kill_ = true;
-                              term_.clear();
+  Menu menu_term{"终端", {}};
+  menu_term.entries.push_back({"新建终端", "Ctrl+Shift+`", [this] { term_new_tab(); }});
+  menu_term.entries.push_back({"关闭终端标签", "", [this] { term_close_tab(term_active_); }});
+  menu_term.entries.push_back({"清空终端", "", [this] { term().clear(); }});
+  menu_term.entries.push_back({"终止终端", "", [this] {
+                            if (term().running()) {
+                              term_kill_[static_cast<size_t>(term_active_)] = 1;
+                              term().clear();
                             }
                           }});
 
@@ -393,7 +394,7 @@ void Workspace::build_menus() {
   menu_.add(std::move(go));
   menu_.add(std::move(view));
   menu_.add(std::move(run));
-  menu_.add(std::move(term));
+  menu_.add(std::move(menu_term));
   menu_.add(std::move(help));
 }
 
@@ -415,19 +416,29 @@ void Workspace::resize(int width, int height) {
 }
 
 void Workspace::activate_bottom(int which) {
-  const bool already = (which == 0 && term_.visible()) || (which == 1 && panel_.visible()) ||
-                       (which == 2 && problems_view_.visible());
-  if (already) {
-    term_.set_visible(false);
-    term_focus_ = false;
+  const int terms = term_tab_count();
+  if (which < terms) {
+    const bool already = which == term_active_ && term().visible();
+    if (!already) {
+      for (int i = 0; i < terms; ++i) terms_[static_cast<size_t>(i)]->set_visible(i == which);
+      term_active_ = which;
+    }
     panel_.set_visible(false);
     problems_view_.set_visible(false);
+    term_focus_ = true;
+  } else if (which == 1000) {
+    const bool already = panel_.visible();
+    term().set_visible(false);
+    term_focus_ = false;
+    problems_view_.set_visible(false);
+    panel_.set_visible(!already);
   } else {
-    term_.set_visible(which == 0);
-    term_focus_ = which == 0;
-    panel_.set_visible(which == 1);
-    problems_view_.set_visible(which == 2);
-    if (which == 2) refresh_problems();
+    const bool already = problems_view_.visible();
+    term().set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    problems_view_.set_visible(!already);
+    if (!already) refresh_problems();
   }
   layout_views();
 }
@@ -440,10 +451,23 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   const double width = static_cast<double>(w_) - editor_x_;
   p.fill(Rect{left, top, width, kBottomTabH}, t.panel);
   p.fill(Rect{left, top + kBottomTabH - 1, width, 1}, t.hairline);
-  const char* labels[3] = {"终端", "输出", "问题"};
-  const bool on[3] = {term_.visible(), panel_.visible(), problems_view_.visible()};
+  std::vector<std::string> labels;
+  std::vector<bool> on;
+  std::vector<int> keys;
+  const int term_tabs = term_tab_count();
+  for (int i = 0; i < term_tabs; ++i) {
+    labels.push_back(i == 0 ? "终端" : "终端 " + std::to_string(i + 1));
+    on.push_back(terms_[static_cast<size_t>(i)]->visible());
+    keys.push_back(i);
+  }
+  labels.push_back("输出");
+  on.push_back(panel_.visible());
+  keys.push_back(1000);
+  labels.push_back("问题");
+  on.push_back(problems_view_.visible());
+  keys.push_back(1001);
   double x = left + 8;
-  for (int i = 0; i < 3; ++i) {
+  for (size_t i = 0; i < labels.size(); ++i) {
     const double tw = p.text_width(labels[i]) + 24;
     if (on[i]) {
       p.fill(Rect{x, top + 5, tw, kBottomTabH - 5}, t.elevated);
@@ -451,7 +475,7 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
     }
     p.text(x + 12, top + (kBottomTabH - lh_) / 2 + asc_, labels[i],
            on[i] ? t.text_primary : t.text_secondary);
-    bottom_hits_.push_back({x, tw, i});
+    bottom_hits_.push_back({x, tw, keys[i]});
     x += tw + 2;
   }
 }
@@ -465,7 +489,7 @@ void Workspace::layout_views() {
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
   const double panel_h =
-      zen_ ? 0.0 : std::max({panel_.height(), term_.height(), problems_view_.height()});
+      zen_ ? 0.0 : std::max({panel_.height(), term().height(), problems_view_.height()});
   bottom_h_ = panel_h;
   const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
   const double body_y = h_ - panel_h + tab_h;
@@ -474,12 +498,14 @@ void Workspace::layout_views() {
   // 有了标签栏，面板自己的标题条就是重复信息
   const bool own_header = panel_h <= 0;
   panel_.set_show_header(own_header);
-  term_.set_show_header(own_header);
+  for (auto& tm : terms_) tm->set_show_header(own_header);
   problems_view_.set_show_header(own_header);
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
-  term_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  term_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  for (auto& tm : terms_) {
+    tm->set_metrics(adv_, adv_wide_, lh_, asc_);
+    tm->resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  }
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -536,7 +562,7 @@ void Workspace::toggle_zen() {
   zen_ = !zen_;
   if (zen_) {
     zen_sidebar_ = sidebar_.visible();
-    zen_panel_ = panel_.visible() || term_.visible() || problems_view_.visible();
+    zen_panel_ = panel_.visible() || term().visible() || problems_view_.visible();
     scm_.set_visible(false);
     outline_.set_visible(false);
     debug_panel_.set_visible(false);
@@ -1863,31 +1889,74 @@ void Workspace::stop_process() {
 }
 
 void Workspace::toggle_panel() {
-  term_.set_visible(false);
+  for (auto& tm : terms_) tm->set_visible(false);
   term_focus_ = false;
   panel_.toggle();
   layout_views();
 }
 
 void Workspace::toggle_terminal() {
-  if (term_.visible()) {
-    term_.set_visible(false);
+  if (term().visible()) {
+    term().set_visible(false);
     term_focus_ = false;
     layout_views();
     return;
   }
   panel_.set_visible(false);
-  term_.set_visible(true);
+  term().set_visible(true);
   term_focus_ = true;
-  if (!term_.running()) term_pending_ = true;
+  if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
   layout_views();
 }
 
-bool Workspace::term_wants_start(std::string& dir) {
-  if (!term_pending_) return false;
-  term_pending_ = false;
+void Workspace::term_new_tab() {
+  terms_.push_back(std::make_unique<Terminal>());
+  term_pending_.push_back(1);
+  term_kill_.push_back(0);
+  term_ids_.push_back(term_next_id_++);
+  term_active_ = static_cast<int>(terms_.size()) - 1;
+  for (size_t i = 0; i < terms_.size(); ++i) {
+    terms_[i]->set_visible(i == static_cast<size_t>(term_active_));
+  }
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  term_focus_ = true;
+  layout_views();
+}
+
+void Workspace::term_close_tab(int idx) {
+  if (idx < 0 || idx >= term_tab_count()) return;
+  if (term_tab_count() == 1) {  // 最后一个标签：直接收掉面板
+    terms_[0]->set_visible(false);
+    term_focus_ = false;
+    layout_views();
+    return;
+  }
+  term_kill_[static_cast<size_t>(idx)] = 1;  // 平台层按 id 看到就杀掉对应 shell
+  terms_.erase(terms_.begin() + idx);
+  term_pending_.erase(term_pending_.begin() + idx);
+  term_kill_.erase(term_kill_.begin() + idx);
+  term_ids_.erase(term_ids_.begin() + idx);
+  if (term_active_ >= term_tab_count()) term_active_ = term_tab_count() - 1;
+  for (int i = 0; i < term_tab_count(); ++i) {
+    terms_[static_cast<size_t>(i)]->set_visible(i == term_active_);
+  }
+  layout_views();
+}
+
+bool Workspace::term_wants_start(int idx, std::string& dir) {
+  if (idx < 0 || idx >= static_cast<int>(term_pending_.size()) || !term_pending_[static_cast<size_t>(idx)])
+    return false;
+  term_pending_[static_cast<size_t>(idx)] = 0;
   dir = root_dir_.empty() ? "." : root_dir_;
   return true;
+}
+
+bool Workspace::term_wants_kill(int idx) {
+  if (idx < 0 || idx >= static_cast<int>(term_kill_.size())) return false;
+  const bool want = term_kill_[static_cast<size_t>(idx)] != 0;
+  term_kill_[static_cast<size_t>(idx)] = 0;
+  return want;
 }
 
 void Workspace::run_current(bool compile_only) {
@@ -2104,8 +2173,8 @@ void Workspace::draw(Painter& p) {
 
   panel_.set_exit(last_exit_);
   if (!zen_) {
-    if (term_.visible())
-      term_.draw(p, *theme_);
+    if (term().visible())
+      term().draw(p, *theme_);
     else
       panel_.draw(p, *theme_, last_exit_);
     draw_repl_input(p);
@@ -3133,10 +3202,13 @@ void Workspace::key(const KeyEvent& ev) {
     return;
   }
   // 命令面板/设置/查找浮层开着时，按键先归浮层，不能漏给终端
-  if (term_focus_ && term_.visible() && !picker_.active() && !settings_.active() &&
+  if (term_focus_ && term().visible() && !picker_.active() && !settings_.active() &&
       !find_.active()) {
     if (ev.ctrl && ev.code == '`') {
-      toggle_terminal();
+      if (ev.shift)
+        term_new_tab();  // Ctrl+Shift+`：新开终端标签
+      else
+        toggle_terminal();
       return;
     }
     if (ev.key == Key::Escape) {
@@ -3148,7 +3220,7 @@ void Workspace::key(const KeyEvent& ev) {
     const bool is_fkey = ev.key >= Key::F1 && ev.key <= Key::F12;
     const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
     if (!is_fkey && !is_palette && !(ev.ctrl && ev.code == 's')) {
-      term_.key(ev);
+      term().key(ev);
       return;
     }
   }
@@ -3481,7 +3553,12 @@ void Workspace::key(const KeyEvent& ev) {
           toggle_split();
         }
         return;
-      case '`': toggle_terminal(); return;
+      case '`':
+        if (ev.shift)
+          term_new_tab();  // Ctrl+Shift+`：新开终端标签
+        else
+          toggle_terminal();
+        return;
       case ' ':
         if (ev.shift)
           request_signature();  // Ctrl+Shift+Space：手动要一次参数提示
@@ -3637,8 +3714,8 @@ void Workspace::text(std::string_view s) {
     sidebar_.jump_to_letter(s);
     return;
   }
-  if (term_focus_ && term_.visible()) {
-    term_.text(s);
+  if (term_focus_ && term().visible()) {
+    term().text(s);
     return;
   }
   if (repl_on_) {
@@ -4321,7 +4398,7 @@ void Workspace::evaluate_expression() {
 void Workspace::focus_cycle(int dir) {
   std::vector<int> order{0};
   if (sidebar_.visible()) order.push_back(1);
-  if (term_.visible()) order.push_back(2);
+  if (term().visible()) order.push_back(2);
   const int cur = term_focus_ ? 2 : (sidebar_focus_ ? 1 : 0);
   size_t idx = 0;
   for (size_t i = 0; i < order.size(); ++i) {
@@ -5016,7 +5093,7 @@ void Workspace::toggle_problems() {
   const bool on = !problems_view_.visible();
   problems_view_.set_visible(on);
   if (on) {
-    term_.set_visible(false);
+    for (auto& tm : terms_) tm->set_visible(false);
     term_focus_ = false;
     panel_.set_visible(false);
     refresh_problems();

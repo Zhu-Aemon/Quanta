@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <iterator>
 #include <memory>
+#include <map>
+#include <vector>
 #include <string>
 
 #include "core/lsp_client.h"
@@ -46,7 +48,7 @@ struct App {
   platform::ClipboardX11 clipboard;
   platform::ProcessPosix proc;
   platform::ProcessPosix repl;
-  platform::Shell shell;
+  std::map<int, std::unique_ptr<platform::Shell>> shells;  // 终端标签 id → shell
   platform::Subprocess lsp_cpp_transport;
   platform::Subprocess lsp_py_transport;
   core::DapClient dap;
@@ -131,6 +133,7 @@ char code_from_keysym(KeySym sym) {
   if (sym >= XK_A && sym <= XK_Z) return static_cast<char>(sym - XK_A + 'a');
   if (sym >= XK_0 && sym <= XK_9) return static_cast<char>(sym);
   if (sym == XK_grave) return '`';
+  if (sym == XK_asciitilde) return '`';  // Ctrl+Shift+`
   if (sym == XK_space) return ' ';
   if (sym == XK_slash) return '/';
   if (sym == XK_question) return '/';  // Ctrl+Shift+/
@@ -471,28 +474,51 @@ int main(int argc, char** argv) {
     if (!running) break;
 
     if (app.ws->poll_process()) dirty = true;
-    // 终端：按需拉起 shell，输出喂回 UI，输入写给 shell
+    // 终端：每个标签一个 shell，按需拉起，输出喂回 UI，输入写给对应 shell
     {
-      std::string dir;
-      if (app.ws->term_wants_kill() && app.shell.running()) {
-        app.shell.stop();
-        app.ws->term_set_running(false);
-        dirty = true;
+      const int tabs = app.ws->term_tab_count();
+      // 标签按 id 认领 shell：关掉中间的标签时，剩下的标签不会串到别人的 shell 上
+      for (auto it = app.shells.begin(); it != app.shells.end();) {
+        bool alive = false;
+        for (int i = 0; i < tabs; ++i) {
+          if (app.ws->term_tab_id(i) == it->first) {
+            alive = true;
+            break;
+          }
+        }
+        if (!alive) {
+          it->second->stop();
+          it = app.shells.erase(it);
+          dirty = true;
+        } else {
+          ++it;
+        }
       }
-      if (app.ws->term_wants_start(dir)) {
-        app.shell.start(dir);
-        app.ws->term_set_running(app.shell.running());
-        dirty = true;
-      }
-      if (app.shell.running()) {
-        const std::string out = app.shell.read();
-        if (!out.empty()) {
-          app.ws->term_feed(out);
+      for (int i = 0; i < tabs; ++i) {
+        std::unique_ptr<platform::Shell>& slot = app.shells[app.ws->term_tab_id(i)];
+        if (!slot) slot = std::make_unique<platform::Shell>();
+        platform::Shell& sh = *slot;
+        std::string dir;
+        if (app.ws->term_wants_kill(i) && sh.running()) {
+          sh.stop();
+          app.ws->term_set_running(i, false);
           dirty = true;
         }
-        std::string in;
-        if (app.ws->term_take_input(in)) app.shell.write(in);
-        if (!app.shell.running()) app.ws->term_set_running(false);
+        if (app.ws->term_wants_start(i, dir)) {
+          sh.start(dir);
+          app.ws->term_set_running(i, sh.running());
+          dirty = true;
+        }
+        if (sh.running()) {
+          const std::string out = sh.read();
+          if (!out.empty()) {
+            app.ws->term_feed(i, out);
+            dirty = true;
+          }
+          std::string in;
+          if (app.ws->term_take_input(i, in)) sh.write(in);
+          if (!sh.running()) app.ws->term_set_running(i, false);
+        }
       }
     }
     app.ws->repl_tick();
@@ -519,7 +545,8 @@ int main(int argc, char** argv) {
     if (dfd >= 0) fds[nfds++] = {dfd, POLLIN, 0};
     for (const int lfd : {app.lsp_cpp.fd(), app.lsp_py.fd()})
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
-    if (app.shell.fd() >= 0) fds[nfds++] = {app.shell.fd(), POLLIN, 0};
+    for (const auto& kv : app.shells)
+      if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
     ::poll(fds, nfds, 200);
   }
 
