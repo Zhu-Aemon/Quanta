@@ -218,7 +218,7 @@ void handle_key(App& app, XKeyEvent& ev) {
   out.alt = (ev.state & Mod1Mask) != 0;
 
   app.ws->key(out);
-  if (!out.ctrl && !out.alt) {
+  if (!out.ctrl && !out.alt && !app.ws->take_key_eaten()) {
     std::string text;
     for (int i = 0; i < n; ++i) {
       const unsigned char c = static_cast<unsigned char>(buf[i]);

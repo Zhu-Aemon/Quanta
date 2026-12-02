@@ -48,6 +48,12 @@ class Workspace {
   void draw(Painter& p);
 
   void key(const KeyEvent& ev);
+  /// 组合键第二个键（比如 Ctrl+K S）被吃掉后，别再当成字符插入文档。
+  bool take_key_eaten() {
+    const bool v = key_eaten_;
+    key_eaten_ = false;
+    return v;
+  }
   void text(std::string_view s);
   void mouse_down(double x, double y, bool shift, bool alt = false, bool ctrl = false);
   /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
@@ -159,6 +165,8 @@ class Workspace {
   /// Ctrl+Shift+T：重新打开最近关掉的标签。
   void reopen_closed_tab();
   void save_active();
+  /// 全部保存：把每个有路径的脏标签都写盘（Ctrl+K S）。
+  void save_all();
   void show_open_dialog();
   void show_save_dialog();
   void consume_dialog_result();
@@ -316,6 +324,7 @@ class Workspace {
   Rect plus_;
   bool dragging_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
+  bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
   bool sidebar_focus_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
   std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用

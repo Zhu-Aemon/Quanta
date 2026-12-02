@@ -126,6 +126,7 @@ void Workspace::build_menus() {
   file.entries.push_back({"新建", "Ctrl+N", [this] { new_blank(); }});
   file.entries.push_back({"打开…", "Ctrl+O", [this] { show_open_dialog(); }});
   file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
+  file.entries.push_back({"全部保存", "Ctrl+K S", [this] { save_all(); }});
   file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
   file.entries.push_back({"", "", {}, true});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
@@ -815,6 +816,17 @@ void Workspace::save_active() {
   }
   t->doc->save();
   refresh_git_marks();
+}
+
+void Workspace::save_all() {
+  int saved = 0;
+  for (Tab& t : tabs_) {
+    if (t.doc->path().empty() || !t.doc->dirty()) continue;
+    t.doc->save();
+    ++saved;
+  }
+  refresh_git_marks();
+  if (saved > 0) panel_.append("已保存 " + std::to_string(saved) + " 个文件\n");
 }
 
 void Workspace::show_open_dialog() {
@@ -1661,6 +1673,11 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (chord && ev.ctrl && ev.code == 'j') {
       if (Tab* t = active()) t->view->unfold_all();
+      return;
+    }
+    if (chord && !ev.ctrl && (ev.code == 's' || ev.code == 'S')) {
+      save_all();
+      key_eaten_ = true;
       return;
     }
   }
