@@ -1258,6 +1258,22 @@ void Workspace::key(const KeyEvent& ev) {
           }
         }
         return;
+      case 'g': {
+        picker_.open("跳转到行", {});
+        picker_.set_prompt("输入行号后回车");
+        picker_.set_submit([this](const std::string& q) {
+          int n = 0;
+          for (const char ch : q) {
+            if (ch < '0' || ch > '9') return;
+            n = n * 10 + (ch - '0');
+            if (n > 10000000) return;
+          }
+          if (n <= 0) return;
+          picker_.close();
+          if (Tab* t = active()) t->view->goto_position(n - 1, 0);
+        });
+        return;
+      }
       case 'p':
         if (ev.shift) show_commands();
         else quick_open();

@@ -23,6 +23,8 @@ class Picker {
   };
 
   void open(std::string title, std::vector<Item> items);
+  /// 空列表时的提示语（例如"输入行号后回车"）。
+  void set_prompt(std::string hint) { prompt_ = std::move(hint); }
   /// 设了提交回调后，回车不执行选中项而是把当前查询串交给它（项目搜索用）。
   void set_submit(std::function<void(const std::string&)> submit) { submit_ = std::move(submit); }
   void close();
@@ -52,6 +54,7 @@ class Picker {
   int selected_ = 0;
   int first_ = 0;
   std::function<void(const std::string&)> submit_;
+  std::string prompt_;
 
   Rect area_;
   double adv_ = 8;

@@ -49,7 +49,8 @@ bool fuzzy(const std::string& hay, const std::string& needle, long& score) {
 
 void Picker::open(std::string title, std::vector<Item> items) {
   active_ = true;
-  submit_ = nullptr;  // 上一次的提交模式不带进来
+  submit_ = nullptr;  // 上一次的提交模式和提示都不带进来
+  prompt_.clear();
   title_ = std::move(title);
   items_ = std::move(items);
   query_.clear();
@@ -133,7 +134,8 @@ void Picker::draw(Painter& p, const Theme& t) {
   const int visible = std::min<int>(kMaxRows, static_cast<int>(hits_.size()));
   if (hits_.empty()) {
     p.text(b.x + 12, b.y + kInputH + 6 + (kRowH - lh_) / 2 + asc_,
-           items_.empty() ? "输入关键字后回车" : "没有匹配项", t.text_tertiary);
+           items_.empty() ? (prompt_.empty() ? "输入关键字后回车" : prompt_) : "没有匹配项",
+           t.text_tertiary);
     return;
   }
   const double top = b.y + kInputH + 6;
