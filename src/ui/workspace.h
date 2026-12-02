@@ -329,6 +329,10 @@ class Workspace {
   Prompt prompt_;
   std::string root_dir_;
   std::string clip_path_;
+  std::string tree_drag_path_;
+  bool tree_drag_ = false;
+  double tree_drag_x0_ = 0;
+  double tree_drag_y0_ = 0;
   bool clip_cut_ = false;
   double editor_x_ = 0;
   double editor_top_ = 0;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -2221,6 +2222,16 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     std::string opened;
     sidebar_focus_ = true;
     sidebar_.set_focused(true);
+    {
+      std::string p;
+      bool d = false;
+      if (sidebar_.hit(x, y, p, d)) {
+        tree_drag_path_ = p;
+        tree_drag_x0_ = x;
+        tree_drag_y0_ = y;
+        tree_drag_ = false;
+      }
+    }
     if (sidebar_.mouse_down(x, y, opened) && !opened.empty()) {
       open_or_focus(opened);
       sidebar_focus_ = false;
@@ -2269,6 +2280,9 @@ void Workspace::mouse_move(double x, double y) {
     dialog_.mouse_move(x, y);
     return;
   }
+  if (!tree_drag_path_.empty() && !tree_drag_ &&
+      (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
+    tree_drag_ = true;
   sidebar_.mouse_move(x, y);
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
@@ -2290,8 +2304,26 @@ void Workspace::mouse_move(double x, double y) {
 }
 
 void Workspace::mouse_up(double x, double y) {
-  (void)x;
-  (void)y;
+  // 在文件树里拖动：松手落在目录上就移动过去
+  if (tree_drag_ && !tree_drag_path_.empty()) {
+    std::string dst;
+    bool is_dir = false;
+    if (sidebar_.hit(x, y, dst, is_dir)) {
+      const std::filesystem::path src(tree_drag_path_);
+      const std::filesystem::path target =
+          is_dir ? std::filesystem::path(dst) : std::filesystem::path(dst).parent_path();
+      if (target != src && target != src.parent_path()) {
+        std::error_code ec;
+        std::filesystem::rename(src, target / src.filename(), ec);
+        if (!ec) sidebar_.reload();
+      }
+    }
+    tree_drag_ = false;
+    tree_drag_path_.clear();
+    dragging_ = false;
+    block_drag_ = false;
+    return;
+  }
   dragging_ = false;
   block_drag_ = false;
 }
