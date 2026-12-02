@@ -2688,15 +2688,6 @@ void Workspace::key(const KeyEvent& ev) {
     send_to_repl();
     return;
   }
-  if (ev.ctrl && ev.shift && ev.key == Key::Enter) {
-    if (repl_on_) {
-      repl_on_ = false;
-      lsp_dirty_ = true;
-    } else {
-      toggle_repl();
-    }
-    return;
-  }
   if (repl_on_ && !ev.ctrl) {
     repl_key(ev);
     return;
