@@ -24,6 +24,8 @@ struct DapFrame {
 struct DapBreakpoint {
   int line = 1;
   std::string condition;
+  /// 日志点：命中时打印这条消息而不停下（用 {表达式} 插值）。
+  std::string log_message;
 };
 
 struct DapVar {

@@ -110,6 +110,7 @@ void DapClient::set_breakpoints(const std::string& path, const std::vector<DapBr
     Json bp = Json::object();
     bp.set("line", Json(point.line));
     if (!point.condition.empty()) bp.set("condition", Json(point.condition));
+    if (!point.log_message.empty()) bp.set("logMessage", Json(point.log_message));
     list.push(std::move(bp));
   }
   Json src = Json::object();

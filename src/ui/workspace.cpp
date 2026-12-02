@@ -904,12 +904,17 @@ std::vector<core::DapBreakpoint> Workspace::dap_points(const std::string& path) 
   const auto it = breakpoints_.find(path);
   if (it == breakpoints_.end()) return points;
   const auto cit = bp_conditions_.find(path);
+  const auto lit_all = bp_logs_.find(path);
   for (const int line : it->second) {
     core::DapBreakpoint point;
     point.line = line;
     if (cit != bp_conditions_.end()) {
       const auto lit = cit->second.find(line);
       if (lit != cit->second.end()) point.condition = lit->second;
+    }
+    if (lit_all != bp_logs_.end()) {
+      const auto lit = lit_all->second.find(line);
+      if (lit != lit_all->second.end()) point.log_message = lit->second;
     }
     points.push_back(std::move(point));
   }
@@ -928,6 +933,11 @@ void Workspace::refresh_breakpoints() {
       if (cit != bp_conditions_.end()) {
         const auto lit = cit->second.find(line);
         if (lit != cit->second.end()) row.condition = lit->second;
+      }
+      const auto lits = bp_logs_.find(path);
+      if (lits != bp_logs_.end()) {
+        const auto lit = lits->second.find(line);
+        if (lit != lits->second.end()) row.log_message = lit->second;
       }
       rows.push_back(std::move(row));
     }
@@ -952,6 +962,8 @@ void Workspace::toggle_breakpoint_at(int line) {
     if (lines.empty()) breakpoints_.erase(path);
     const auto cit = bp_conditions_.find(path);
     if (cit != bp_conditions_.end()) cit->second.erase(line);
+    const auto lits = bp_logs_.find(path);
+    if (lits != bp_logs_.end()) lits->second.erase(line);
   } else {
     lines.insert(line);
   }
@@ -973,6 +985,21 @@ void Workspace::set_condition_breakpoint() {
     } else {
       bp_conditions_[path][line] = cond;
     }
+    if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+    refresh_breakpoints();
+    lsp_dirty_ = true;
+  });
+}
+
+void Workspace::set_logpoint() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const int line = t->view->cursor_row() + 1;
+  prompt_.open("日志点消息（用 {表达式} 插值）", "", [this, path, line](const std::string& msg) {
+    if (msg.empty()) return;
+    breakpoints_[path].insert(line);
+    bp_logs_[path][line] = msg;
     if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
@@ -2153,6 +2180,9 @@ void Workspace::right_click(double x, double y) {
       items.push_back({"粘贴", [this] { paste_clipboard(); }});
       items.push_back({"转到定义", [this] { goto_definition(); }});
       items.push_back({"格式化文档", [this] { format_document(); }});
+      items.push_back({"切换断点", [this] { toggle_breakpoint(); }});
+      items.push_back({"条件断点", [this] { set_condition_breakpoint(); }});
+      items.push_back({"添加日志点", [this] { set_logpoint(); }});
       items.push_back({"命令面板", [this] { show_commands(); }});
       ctx_.open(x, y, std::move(items));
       return;
@@ -2687,6 +2717,8 @@ void Workspace::key(const KeyEvent& ev) {
     case Key::F9:
       if (ev.shift)
         set_condition_breakpoint();
+      else if (ev.alt)
+        set_logpoint();
       else
         toggle_breakpoint();
       return;

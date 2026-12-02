@@ -15,6 +15,7 @@ struct BreakpointRow {
   std::string name;
   int line = 1;
   std::string condition;
+  std::string log_message;
 };
 
 /// 侧边栏的“运行和调试”视图：断点、变量、调用栈三段。

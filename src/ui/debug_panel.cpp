@@ -90,10 +90,13 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
     }
     if (i < head_rows()) {
       const BreakpointRow& bp = breaks_[static_cast<size_t>(i - 1)];
-      p.fill(Rect{area_.x + 6, baseline - 6, 6, 6}, t.syntax_error);
+      p.fill(Rect{area_.x + 6, baseline - 6, 6, 6},
+             bp.log_message.empty() ? t.syntax_error : t.syntax_keyword);
       p.text(area_.x + 20, baseline, bp.name + ":" + std::to_string(bp.line),
              t.text_primary.with_alpha(0.9));
-      if (!bp.condition.empty())
+      if (!bp.log_message.empty())
+        p.text(area_.x + 20, baseline + lh_, bp.log_message, t.syntax_comment);
+      else if (!bp.condition.empty())
         p.text(area_.x + 20, baseline + lh_, bp.condition, t.syntax_comment);
       continue;
     }
