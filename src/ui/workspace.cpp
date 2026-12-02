@@ -187,6 +187,7 @@ void Workspace::build_menus() {
   Menu edit{"编辑", {}};
   edit.entries.push_back({"查找…", "Ctrl+F", [this] { show_find(false); }});
   edit.entries.push_back({"替换…", "Ctrl+H", [this] { show_find(true); }});
+  edit.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"撤销", "Ctrl+Z", [this] {
                             if (Tab* t = active()) t->view->undo();
@@ -214,6 +215,48 @@ void Workspace::build_menus() {
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"全选", "Ctrl+A", [this] {
                             if (Tab* t = active()) t->view->select_all();
+                          }});
+  edit.entries.push_back({"", "", {}, true});
+  // 行操作：这些键早就在了，补进菜单和命令面板才找得到
+  edit.entries.push_back({"删除行", "Ctrl+Shift+K", [this] {
+                            if (Tab* t = active()) t->view->delete_lines();
+                          }});
+  edit.entries.push_back({"上移行", "Alt+↑", [this] {
+                            if (Tab* t = active()) t->view->move_lines(-1);
+                          }});
+  edit.entries.push_back({"下移行", "Alt+↓", [this] {
+                            if (Tab* t = active()) t->view->move_lines(1);
+                          }});
+  edit.entries.push_back({"向上复制行", "Shift+Alt+↑", [this] {
+                            if (Tab* t = active()) t->view->duplicate_lines(-1);
+                          }});
+  edit.entries.push_back({"向下复制行", "Shift+Alt+↓", [this] {
+                            if (Tab* t = active()) t->view->duplicate_lines(1);
+                          }});
+  edit.entries.push_back({"增加缩进", "Ctrl+]", [this] {
+                            if (Tab* t = active()) t->view->indent_lines(1);
+                          }});
+  edit.entries.push_back({"减少缩进", "Ctrl+[", [this] {
+                            if (Tab* t = active()) t->view->indent_lines(-1);
+                          }});
+  edit.entries.push_back({"切换行注释", "Ctrl+/", [this] { toggle_comment(); }});
+  edit.entries.push_back({"删除尾随空白", "Ctrl+K Ctrl+X", [this] {
+                            if (Tab* t = active()) t->view->trim_trailing_whitespace();
+                          }});
+  edit.entries.push_back({"选择当前行", "Ctrl+L", [this] {
+                            if (Tab* t = active()) t->view->select_current_line();
+                          }});
+  edit.entries.push_back({"选择所有出现", "Ctrl+Shift+L", [this] {
+                            if (Tab* t = active()) t->view->select_all_occurrences();
+                          }});
+  edit.entries.push_back({"加入下一个出现", "Ctrl+D", [this] {
+                            if (Tab* t = active()) t->view->select_next_occurrence();
+                          }});
+  edit.entries.push_back({"添加上方光标", "Ctrl+Alt+↑", [this] {
+                            if (Tab* t = active()) t->view->add_cursor(-1);
+                          }});
+  edit.entries.push_back({"添加下方光标", "Ctrl+Alt+↓", [this] {
+                            if (Tab* t = active()) t->view->add_cursor(1);
                           }});
 
   Menu view{"视图", {}};
@@ -2650,6 +2693,34 @@ void Workspace::show_recent() {
   picker_.open("最近打开的文件", std::move(items));
 }
 
+void Workspace::toggle_comment() {
+  Tab* t = active();
+  if (!t) return;
+  if (const char* prefix = line_comment_prefix(t->doc->path())) {
+    t->view->toggle_comment(prefix);
+  } else {
+    panel_.set_visible(true);
+    panel_.append("当前语言不支持行注释\n");
+    layout_views();
+  }
+}
+
+void Workspace::show_goto_line() {
+  picker_.open("跳转到行", {});
+  picker_.set_prompt("输入行号后回车");
+  picker_.set_submit([this](const std::string& q) {
+    int n = 0;
+    for (const char ch : q) {
+      if (ch < '0' || ch > '9') return;
+      n = n * 10 + (ch - '0');
+      if (n > 10000000) return;
+    }
+    if (n <= 0) return;
+    picker_.close();
+    if (Tab* t = active()) t->view->goto_position(n - 1, 0);
+  });
+}
+
 void Workspace::show_commands() {
   std::vector<Picker::Item> items;
   for (const Menu& menu : menu_.menus()) {
@@ -3196,34 +3267,14 @@ void Workspace::key(const KeyEvent& ev) {
         else paste_clipboard();
         return;
       case '/':
-        if (Tab* t = active()) {
-          if (const char* prefix = line_comment_prefix(t->doc->path())) {
-            t->view->toggle_comment(prefix);
-          } else {
-            panel_.set_visible(true);
-            panel_.append("当前语言不支持行注释\n");
-            layout_views();
-          }
-        }
+        toggle_comment();
         return;
       case 'g': {
         if (ev.shift) {
           toggle_scm();
           return;
         }
-        picker_.open("跳转到行", {});
-        picker_.set_prompt("输入行号后回车");
-        picker_.set_submit([this](const std::string& q) {
-          int n = 0;
-          for (const char ch : q) {
-            if (ch < '0' || ch > '9') return;
-            n = n * 10 + (ch - '0');
-            if (n > 10000000) return;
-          }
-          if (n <= 0) return;
-          picker_.close();
-          if (Tab* t = active()) t->view->goto_position(n - 1, 0);
-        });
+        show_goto_line();
         return;
       }
       case 'r':
