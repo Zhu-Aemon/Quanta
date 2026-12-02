@@ -9,6 +9,10 @@
 #include <clocale>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+#include <iterator>
 #include <memory>
 #include <string>
 
@@ -236,6 +240,34 @@ int main(int argc, char** argv) {
   App app;
   app.ws = std::make_unique<ui::Workspace>(theme);
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+  app.ws->set_formatter([](const std::string& path, const std::string& text) -> std::string {
+    const std::string ext = std::filesystem::path(path).extension().string();
+    std::string tool;
+    if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
+        ext == ".hh" || ext == ".hpp" || ext == ".hxx") {
+      tool = "clang-format -i ";
+    } else if (ext == ".py") {
+      tool = "black -q ";
+    } else {
+      return {};
+    }
+    const std::string tmp =
+        "/tmp/difide-fmt-" + std::to_string(::getpid()) + ext;
+    {
+      std::ofstream out(tmp, std::ios::binary);
+      if (!out) return {};
+      out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+    const std::string quoted = "'" + tmp + "'";
+    const platform::ExecResult r = platform::exec(tool + quoted);
+    std::string result;
+    if (r.code == 0) {
+      std::ifstream in(tmp, std::ios::binary);
+      result.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    std::filesystem::remove(tmp);
+    return result;
+  });
   if (file.empty())
     app.ws->new_blank();
   else

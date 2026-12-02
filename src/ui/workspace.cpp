@@ -246,6 +246,31 @@ void Workspace::set_theme(const Theme& theme) {
   for (Tab& t : tabs_) t.view->set_theme(theme);
 }
 
+void Workspace::format_document() {
+  Tab* t = active();
+  if (!t) return;
+  if (!formatter_) {
+    panel_.set_visible(true);
+    panel_.append("没有可用的格式化器\n");
+    layout_views();
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  const std::string before = t->doc->text();
+  const std::string after = formatter_(path, before);
+  panel_.set_visible(true);
+  if (after.empty()) {
+    panel_.append("格式化失败：" + path + "\n");
+  } else if (after == before) {
+    panel_.append("已是格式化的结果\n");
+  } else {
+    t->doc->splice(0, before.size(), after);
+    panel_.append("已格式化 " + std::filesystem::path(path).filename().string() + "\n");
+    lsp_dirty_ = true;
+  }
+  layout_views();
+}
+
 void Workspace::apply_settings() {
   if (!settings_.take_changed()) return;
   set_theme(settings_.dark() ? solarized_dark() : solarized_light());
@@ -1508,6 +1533,9 @@ void Workspace::key(const KeyEvent& ev) {
         settings_.open();
         return;
       case 'n': new_blank(); return;
+      case 'i':
+        if (ev.shift) format_document();
+        return;
       case 'o':
         if (ev.shift)
           toggle_outline();

@@ -96,6 +96,12 @@ class Workspace {
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
   /// 平台层提供的一次性命令执行器（用于 git）。
   void set_git_runner(std::function<std::string(const std::string&)> runner);
+  /// 格式化器：传入路径与全文，返回格式化后的全文，失败返回空。
+  void set_formatter(std::function<std::string(const std::string&, const std::string&)> fmt) {
+    formatter_ = std::move(fmt);
+  }
+  /// Ctrl+Shift+I：格式化当前文件。
+  void format_document();
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
@@ -216,6 +222,7 @@ class Workspace {
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
+  std::function<std::string(const std::string&, const std::string&)> formatter_;
   Outline outline_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
