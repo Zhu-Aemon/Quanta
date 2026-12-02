@@ -254,6 +254,28 @@ int LspClient::rename(const std::string& path, LspPosition pos, const std::strin
   return send_request("textDocument/rename", std::move(params));
 }
 
+int LspClient::code_action(const std::string& path, LspRange range_in) {
+  Json range = Json::object();
+  range.set("start", make_position(range_in.start));
+  range.set("end", make_position(range_in.end));
+  Json context = Json::object();
+  context.set("diagnostics", Json::array());
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("range", std::move(range));
+  params.set("context", std::move(context));
+  return send_request("textDocument/codeAction", std::move(params));
+}
+
+int LspClient::execute_command(const Json& command) {
+  const Json* name = command.find("command");
+  const Json* args = command.find("arguments");
+  Json params = Json::object();
+  params.set("command", name ? Json(name->str()) : Json(""));
+  params.set("arguments", args ? *args : Json::array());
+  return send_request("workspace/executeCommand", std::move(params));
+}
+
 void LspClient::pump() {
   if (!transport_) return;
   const std::string data = transport_->read_available();
@@ -298,7 +320,21 @@ void LspClient::handle(const Json& msg) {
   const Json* id = msg.find("id");
   if (method && method->is_string()) {
     if (id && id->is_number()) {
-      // 服务器发来的请求（如 window/workDoneProgress/create），一律回空结果
+      // clangd 的重构先发 workspace/applyEdit 把结果交回来，等客户端确认
+      if (method->str() == "workspace/applyEdit") {
+        const Json* params = msg.find("params");
+        const Json* edit = params ? params->find("edit") : nullptr;
+        if (edit && on_apply_edit) on_apply_edit(*edit);
+        Json ok = Json::object();
+        ok.set("applied", Json(true));
+        Json reply = Json::object();
+        reply.set("jsonrpc", Json("2.0"));
+        reply.set("id", Json(id->number()));
+        reply.set("result", std::move(ok));
+        post(reply);
+        return;
+      }
+      // 其它服务器请求（如 window/workDoneProgress/create），一律回空结果
       Json reply = Json::object();
       reply.set("jsonrpc", Json("2.0"));
       reply.set("id", Json(id->number()));
@@ -391,6 +427,16 @@ void LspClient::handle_response(int id, const Json& result) {
 
   if (kind == "textDocument/rename") {
     if (on_rename) on_rename(id, result);
+    return;
+  }
+
+  if (kind == "textDocument/codeAction") {
+    if (on_code_action) on_code_action(id, result);
+    return;
+  }
+
+  if (kind == "workspace/executeCommand") {
+    if (on_command_done) on_command_done(id, result);
     return;
   }
 

@@ -62,6 +62,10 @@ class LspClient {
   int definition(const std::string& path, LspPosition pos);
   /// 重命名符号；结果是一份 WorkspaceEdit。
   int rename(const std::string& path, LspPosition pos, const std::string& new_name);
+  /// 代码操作（Quick Fix / 重构）；范围一般给光标所在整行，服务器按范围里的诊断回动作。
+  int code_action(const std::string& path, LspRange range);
+  /// 执行服务器给的命令（clangd 的重构以命令形式返回，结果才是 WorkspaceEdit）。
+  int execute_command(const Json& command);
 
   /// 任意状态变化（诊断/补全到达），UI 据此重绘。
   std::function<void()> on_change;
@@ -69,6 +73,10 @@ class LspClient {
   std::function<void(int id, std::vector<LspCompletion> items)> on_completion;
   std::function<void(int id, std::vector<LspLocation> locs)> on_definition;
   std::function<void(int id, Json edit)> on_rename;
+  std::function<void(int id, Json actions)> on_code_action;
+  std::function<void(int id, Json edit)> on_command_done;
+  /// 服务器反过来要求客户端应用编辑（clangd 的 applyTweak 走这条路）。
+  std::function<void(Json edit)> on_apply_edit;
   std::function<void(const std::string& message)> on_log;
 
  private:

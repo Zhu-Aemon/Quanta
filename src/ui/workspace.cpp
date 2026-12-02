@@ -146,6 +146,7 @@ void Workspace::build_menus() {
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
+  edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
   edit.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
   edit.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
                             if (Tab* t = active()) t->view->goto_matching_bracket();
@@ -1763,6 +1764,9 @@ void Workspace::key(const KeyEvent& ev) {
       case 'm':
         if (ev.shift) toggle_problems();
         return;
+      case '.':
+        show_code_actions();
+        return;
       case '=': zoom(1); return;
       case '-': zoom(-1); return;
       case '0': zoom(0); return;
@@ -2399,6 +2403,91 @@ void Workspace::rename_symbol() {
   });
 }
 
+void Workspace::show_code_actions() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    panel_.set_visible(true);
+    panel_.append("语言服务器没运行，没有代码操作\n");
+    layout_views();
+    return;
+  }
+  // 范围给光标所在整行：clangd 只回与请求范围相交的诊断的动作
+  const int row = t->view->cursor_row();
+  const size_t lb = t->doc->line_begin(row);
+  const std::string line = t->doc->text().substr(lb, t->doc->line_end(row) - lb);
+  core::LspRange range;
+  range.start = {row, 0};
+  range.end = {row, byte_to_utf16(line, line.size())};
+  code_action_pending_ = true;
+  c->code_action(path, range);
+}
+
+void Workspace::run_code_action(const core::Json& action) {
+  if (const core::Json* edit = action.find("edit")) {
+    const int applied = apply_workspace_edit(*edit);
+    panel_.set_visible(true);
+    panel_.append(applied > 0 ? "已应用代码操作\n" : "这条操作没有本地改动\n");
+    lsp_dirty_ = true;
+    layout_views();
+    return;
+  }
+  const core::Json* command = action.find("command");
+  if (!command) {
+    panel_.set_visible(true);
+    panel_.append("这条代码操作没有可应用的内容\n");
+    layout_views();
+    return;
+  }
+  // clangd 的重构（Extract 之类）只给命令，执行后把返回的 WorkspaceEdit 应用回来
+  Tab* t = active();
+  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  c->execute_command(*command);
+}
+
+void Workspace::on_lsp_command_done(int id, core::Json edit) {
+  (void)id;
+  if (edit.is_null()) {
+    panel_.set_visible(true);
+    panel_.append("这条代码操作没有产生编辑\n");
+    layout_views();
+    return;
+  }
+  const int applied = apply_workspace_edit(edit);
+  panel_.set_visible(true);
+  panel_.append(applied > 0 ? "已应用代码操作\n" : "这条操作没有本地改动\n");
+  lsp_dirty_ = true;
+  layout_views();
+}
+
+void Workspace::on_lsp_code_actions(int id, core::Json actions) {
+  (void)id;
+  if (!code_action_pending_) return;
+  code_action_pending_ = false;
+  std::vector<Picker::Item> items;
+  if (const auto* list = actions.array_items()) {
+    for (const core::Json& action : *list) {
+      const core::Json* title = action.find("title");
+      if (!title) continue;
+      const core::Json* kind = action.find("kind");
+      const std::string label = title->str();
+      const std::string kind_text = kind ? kind->str() : std::string();
+      items.push_back({label, kind_text, [this, action, label] { run_code_action(action); }});
+    }
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("这个位置没有代码操作\n");
+    layout_views();
+    return;
+  }
+  picker_.open("代码操作", std::move(items));
+}
+
 void Workspace::on_lsp_rename(int id, core::Json edit) {
   (void)id;
   if (!rename_pending_) return;
@@ -2409,6 +2498,14 @@ void Workspace::on_lsp_rename(int id, core::Json edit) {
     layout_views();
     return;
   }
+  const int applied = apply_workspace_edit(edit);
+  panel_.set_visible(true);
+  panel_.append(applied > 0 ? "已重命名符号\n" : "重命名没有产生改动\n");
+  lsp_dirty_ = true;
+  layout_views();
+}
+
+int Workspace::apply_workspace_edit(const core::Json& edit) {
   // 收集 路径 → 编辑列表，changes 与 documentChanges 两种格式都认
   std::vector<std::pair<std::string, const core::Json*>> groups;
   if (const core::Json* changes = edit.find("changes")) {
@@ -2479,10 +2576,7 @@ void Workspace::on_lsp_rename(int id, core::Json edit) {
       ++applied;
     }
   }
-  panel_.set_visible(true);
-  panel_.append(applied > 0 ? "已重命名符号\n" : "重命名没有产生改动\n");
-  lsp_dirty_ = true;
-  layout_views();
+  return applied;
 }
 
 void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locations) {
@@ -2654,6 +2748,13 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
       on_lsp_definition(id, std::move(locations));
     };
     c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
+    c->on_code_action = [this](int id, core::Json actions) {
+      on_lsp_code_actions(id, std::move(actions));
+    };
+    c->on_command_done = [this](int id, core::Json edit) {
+      on_lsp_command_done(id, std::move(edit));
+    };
+    c->on_apply_edit = [this](core::Json edit) { on_lsp_command_done(0, std::move(edit)); };
     c->on_log = [](const std::string& message) {
       if (message.empty()) return;
       std::fprintf(stderr, "[lsp] %s\n", message.c_str());

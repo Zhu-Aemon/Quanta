@@ -240,6 +240,15 @@ class Workspace {
   void draw_completion(Painter& p);
   void goto_definition();
   void rename_symbol();
+  /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
+  void show_code_actions();
+  void on_lsp_code_actions(int id, core::Json actions);
+  void on_lsp_command_done(int id, core::Json edit);
+  /// 执行选中的代码操作：自带 edit 就直接应用，只有命令就交给服务器。
+  void run_code_action(const core::Json& action);
+  /// 把一份 WorkspaceEdit 应用到已打开的标签，返回真正改了几个文件。
+  int apply_workspace_edit(const core::Json& edit);
+  bool code_action_pending_ = false;
   void on_lsp_rename(int id, core::Json edit);
   core::LspPosition document_position() const;
 
