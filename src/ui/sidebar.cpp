@@ -238,8 +238,34 @@ bool Sidebar::reveal(const std::string& path) {
   return false;
 }
 
+double Sidebar::timeline_h() const {
+  if (timeline_.empty()) return 0;
+  if (!timeline_open_) return kTimelineHeaderH;
+  const int n = std::min(static_cast<int>(timeline_.size()), kTimelineRows);
+  return kTimelineHeaderH + n * row_h();
+}
+
+int Sidebar::timeline_row_at(double y) const {
+  if (timeline_.empty() || y < list_bottom() + kTimelineHeaderH) return -1;
+  const int i = timeline_scroll_ + static_cast<int>((y - list_bottom() - kTimelineHeaderH) / row_h());
+  return (i >= 0 && i < static_cast<int>(timeline_.size())) ? i : -1;
+}
+
+void Sidebar::clamp_timeline() {
+  const int visible = std::min(static_cast<int>(timeline_.size()), kTimelineRows);
+  const int max_scroll = std::max(0, static_cast<int>(timeline_.size()) - visible);
+  timeline_scroll_ = std::clamp(timeline_scroll_, 0, max_scroll);
+}
+
+void Sidebar::set_timeline(std::vector<TimelineItem> items) {
+  timeline_ = std::move(items);
+  timeline_scroll_ = 0;
+  hot_timeline_ = -1;
+  clamp_scroll();
+}
+
 void Sidebar::clamp_scroll() {
-  const double list_h = std::max(0.0, area_.h - kHeaderH);
+  const double list_h = std::max(0.0, list_bottom() - area_.y - kHeaderH);
   const int visible = static_cast<int>(list_h / row_h());
   const int max_scroll = std::max(0, static_cast<int>(rows_.size()) - visible);
   scroll_ = std::clamp(scroll_, 0, max_scroll);
@@ -247,12 +273,17 @@ void Sidebar::clamp_scroll() {
 
 int Sidebar::row_at(double y) const {
   const double top = area_.y + kHeaderH;
-  if (y < top || y > area_.bottom()) return -1;
+  if (y < top || y > list_bottom()) return -1;
   const int i = scroll_ + static_cast<int>((y - top) / row_h());
   return (i >= 0 && i < static_cast<int>(rows_.size())) ? i : -1;
 }
 
 void Sidebar::scroll(double rows) {
+  if (!timeline_.empty() && hot_timeline_ >= 0) {
+    timeline_scroll_ += static_cast<int>(rows);
+    clamp_timeline();
+    return;
+  }
   scroll_ += static_cast<int>(rows);
   clamp_scroll();
 }
@@ -268,10 +299,12 @@ void Sidebar::mouse_move(double x, double y) {
     for (int i = 0; i < 4; ++i)
       if (inside(action_boxes_[i], x, y)) hot_action_ = i;
     hot_row_ = -1;
+    hot_timeline_ = -1;
     return;
   }
   hot_action_ = -1;
   hot_row_ = row_at(y);
+  hot_timeline_ = row_at(y) < 0 && y >= list_bottom() ? timeline_row_at(y) : -1;
 }
 
 void Sidebar::focus_row() {
@@ -283,7 +316,7 @@ void Sidebar::focus_row() {
   if (focused_row_ < 0) focused_row_ = 0;
   if (selected_.empty() && focused_row_ >= 0) select_only(focused_row_);
   if (focused_row_ >= static_cast<int>(rows_.size())) focused_row_ = static_cast<int>(rows_.size()) - 1;
-  const int visible = std::max(1, static_cast<int>((area_.h - kHeaderH) / row_h()));
+  const int visible = std::max(1, static_cast<int>((list_bottom() - area_.y - kHeaderH) / row_h()));
   if (focused_row_ < scroll_) scroll_ = focused_row_;
   if (focused_row_ >= scroll_ + visible) scroll_ = focused_row_ - visible + 1;
   clamp_scroll();
@@ -370,6 +403,16 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
     return true;
   }
   if (dirty_) rebuild();
+  if (!timeline_.empty() && y >= list_bottom()) {
+    if (y < list_bottom() + kTimelineHeaderH) {
+      timeline_open_ = !timeline_open_;
+      clamp_scroll();
+      return true;
+    }
+    const int ti = timeline_row_at(y);
+    if (ti >= 0 && on_timeline_) on_timeline_(timeline_[static_cast<size_t>(ti)].key);
+    return true;
+  }
   const int i = row_at(y);
   if (i < 0) {
     if (!ctrl && !shift) clear_selection();
@@ -513,10 +556,10 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   const double rh = row_h();
   const double top = area_.y + kHeaderH;
   p.save();
-  p.clip(Rect{area_.x, top, area_.w, std::max(0.0, area_.h - kHeaderH)});
+  p.clip(Rect{area_.x, top, area_.w, std::max(0.0, list_bottom() - top)});
 
   const int first = scroll_;
-  const int visible_rows = static_cast<int>((area_.h - kHeaderH) / rh) + 1;
+  const int visible_rows = static_cast<int>((list_bottom() - top) / rh) + 1;
   for (int i = first; i < static_cast<int>(rows_.size()) && i < first + visible_rows; ++i) {
     const Row& row = rows_[static_cast<size_t>(i)];
     const double y = top + (i - first) * rh;
@@ -561,6 +604,31 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     }
   }
   p.restore();
+
+  // 底部“时间线”：当前文件的本地快照与提交记录，点一行跳过去
+  if (!timeline_.empty()) {
+    const double tl_top = list_bottom();
+    p.fill(Rect{area_.x, tl_top, area_.w, kTimelineHeaderH}, t.sidebar);
+    p.fill(Rect{area_.x, tl_top, area_.w, 1}, t.hairline);
+    const double hb2 = tl_top + (kTimelineHeaderH - lh_) / 2 + asc_;
+    p.text(area_.x + 14, hb2, "时间线", t.text_secondary);
+    const std::string arrow = timeline_open_ ? "\u25be" : "\u25b8";
+    p.text(area_.right() - 22, hb2, arrow, t.text_tertiary);
+    if (timeline_open_) {
+      p.save();
+      p.clip(Rect{area_.x, tl_top + kTimelineHeaderH, area_.w,
+                  std::max(0.0, timeline_h() - kTimelineHeaderH)});
+      for (int i = 0; i < kTimelineRows; ++i) {
+        const int idx = timeline_scroll_ + i;
+        if (idx >= static_cast<int>(timeline_.size())) break;
+        const double y = tl_top + kTimelineHeaderH + i * rh;
+        if (idx == hot_timeline_) p.fill(Rect{area_.x, y, area_.w, rh}, t.hover);
+        p.text(area_.x + 14, y + (rh - lh_) / 2 + asc_, timeline_[static_cast<size_t>(idx)].label,
+               t.text_primary.with_alpha(0.86));
+      }
+      p.restore();
+    }
+  }
 
   // 和编辑区之间的分隔线
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);

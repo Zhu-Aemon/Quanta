@@ -610,6 +610,18 @@ void Workspace::ensure_root(const std::string& hint) {
         scm_refresh();
       },
       [this] { sidebar_.collapse_all(); });
+  sidebar_.set_timeline_handler([this](const std::string& key) {
+    if (key.rfind("git:", 0) == 0) {
+      const std::string rest = key.substr(4);
+      const size_t p1 = rest.find('|');
+      if (p1 == std::string::npos) return;
+      const size_t p2 = rest.find('|', p1 + 1);
+      if (p2 == std::string::npos) return;
+      show_commit_diff(rest.substr(0, p1), rest.substr(p1 + 1, p2 - p1 - 1), rest.substr(p2 + 1));
+      return;
+    }
+    open_path(key);
+  });
   sidebar_.set_root(hint);
   root_set_ = true;
   load_settings();
@@ -1637,6 +1649,7 @@ void Workspace::save_active() {
   }
   t->doc->save();
   refresh_git_marks();
+  refresh_timeline();
 }
 
 void Workspace::save_all() {
@@ -2141,6 +2154,10 @@ void Workspace::draw(Painter& p) {
   const double lh = p.line_height();
   const double asc = p.ascent();
   const std::string active_path = active() ? active()->doc->path() : std::string();
+  if (active_path != timeline_path_) {
+    timeline_path_ = active_path;
+    refresh_timeline();
+  }
   sidebar_.draw(p, *theme_, active_path);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   scm_.draw(p, *theme_);
@@ -5154,6 +5171,65 @@ bool Workspace::ports_tick() {
   ports_stamp_ = now;
   refresh_ports();
   return true;
+}
+
+void Workspace::refresh_timeline() {
+  std::vector<Sidebar::TimelineItem> items;
+  Tab* t = active();
+  if (t && !t->doc->path().empty()) {
+    const std::string full = absolute_path(t->doc->path());
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    std::error_code ec;
+    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".difide" / "history" / key;
+    std::vector<std::filesystem::path> snaps;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
+    }
+    std::sort(snaps.begin(), snaps.end());
+    for (auto it = snaps.rbegin(); it != snaps.rend(); ++it) {
+      long long secs = 0;
+      try {
+        secs = std::stoll(it->stem().string());
+      } catch (const std::exception&) {
+        continue;
+      }
+      const std::time_t when = static_cast<std::time_t>(secs);
+      std::tm tm_buf{};
+      localtime_r(&when, &tm_buf);
+      char stamp[32] = {0};
+      std::strftime(stamp, sizeof(stamp), "%m-%d %H:%M:%S", &tm_buf);
+      Sidebar::TimelineItem item;
+      item.label = std::string("本地 ") + stamp;
+      item.detail = "保存前的内容";
+      item.key = it->string();
+      items.push_back(std::move(item));
+    }
+    if (git_run_) {
+      const std::string out =
+          git_run_("git -C " + shell_quote(root) +
+                   " log --follow --date=short --format=%h%x09%ad%x09%s -n 20 -- " + shell_quote(full));
+      size_t pos = 0;
+      while (pos < out.size()) {
+        size_t eol = out.find('\n', pos);
+        if (eol == std::string::npos) eol = out.size();
+        const std::string line = out.substr(pos, eol - pos);
+        pos = eol + 1;
+        const size_t sep1 = line.find('\t');
+        if (sep1 == std::string::npos) continue;
+        const size_t sep2 = line.find('\t', sep1 + 1);
+        if (sep2 == std::string::npos) continue;
+        Sidebar::TimelineItem item;
+        item.label = line.substr(0, sep1) + "  " + line.substr(sep1 + 1, sep2 - sep1 - 1);
+        item.detail = line.substr(sep2 + 1);
+        item.key = "git:" + line.substr(0, sep1) + "|" + full + "|" + root;
+        items.push_back(std::move(item));
+      }
+    }
+  }
+  sidebar_.set_timeline(std::move(items));
 }
 
 void Workspace::refresh_problems() {

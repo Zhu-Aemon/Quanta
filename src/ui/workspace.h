@@ -146,6 +146,8 @@ class Workspace {
   void refresh_problems();
   /// 重扫本机监听端口（/proc/net/tcp）。
   void refresh_ports();
+  /// 侧栏“时间线”：当前文件的本地快照 + git 提交。
+  void refresh_timeline();
   /// 端口面板可见时每 1.5 秒重扫一次；返回 true 表示需要重画。
   bool ports_tick();
   /// Ctrl+Shift+D：运行和调试视图。
@@ -416,6 +418,7 @@ class Workspace {
   Problems problems_view_;
   Ports ports_view_;
   std::chrono::steady_clock::time_point ports_stamp_{};
+  std::string timeline_path_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
   std::function<std::string(const std::string&)> git_run_;

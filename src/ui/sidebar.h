@@ -58,6 +58,14 @@ class Sidebar {
     expanded_changed_ = false;
     return was;
   }
+  /// 底部“时间线”区块：当前文件的快照与提交记录。
+  struct TimelineItem {
+    std::string label;   // 行里显示的标题
+    std::string detail;  // 次要信息（悬停不外显，保留给后续用）
+    std::string key;     // 点击时回传给回调
+  };
+  void set_timeline(std::vector<TimelineItem> items);
+  void set_timeline_handler(std::function<void(const std::string&)> h) { on_timeline_ = std::move(h); }
   /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪。
   void set_marks(std::map<std::string, char> marks) { marks_ = std::move(marks); }
   /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
@@ -77,6 +85,8 @@ class Sidebar {
   static constexpr double kMinWidth = 160;
   static constexpr double kMaxWidth = 480;
   static constexpr double kHeaderH = 34;
+  static constexpr double kTimelineHeaderH = 22;
+  static constexpr int kTimelineRows = 4;
 
  private:
   std::map<std::string, char> marks_;
@@ -92,6 +102,12 @@ class Sidebar {
 
   void rebuild();
   int row_at(double y) const;
+  /// 时间线区块占的高度；没条目时为 0（不占地方）。
+  double timeline_h() const;
+  /// 文件树可用的底边（时间线从这往下画）。
+  double list_bottom() const { return area_.y + area_.h - timeline_h(); }
+  int timeline_row_at(double y) const;
+  void clamp_timeline();
   double row_h() const { return lh_ + 7; }
   void clamp_scroll();
   void select_only(int row);
@@ -113,6 +129,12 @@ class Sidebar {
   int focused_row_ = -1;     // 焦点行
   std::vector<std::string> selected_;  // 多选（Ctrl/Shift 点出来的）
   int anchor_row_ = -1;                // Shift 连选的一端
+
+  std::vector<TimelineItem> timeline_;
+  std::function<void(const std::string&)> on_timeline_;
+  bool timeline_open_ = true;
+  int timeline_scroll_ = 0;
+  int hot_timeline_ = -1;
 
   double adv_ = 8;
   double adv_wide_ = 16;
