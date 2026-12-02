@@ -10,7 +10,7 @@
 
 namespace ui {
 
-enum class FileMode { Open, Save };
+enum class FileMode { Open, Save, Folder };
 
 /// 自绘的打开/另存对话框：目录列表 + 文件名输入。
 /// 不链 GTK，跨平台只靠 std::filesystem，和编辑器共用同一套字体与配色。

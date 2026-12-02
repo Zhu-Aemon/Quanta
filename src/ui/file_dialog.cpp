@@ -115,7 +115,10 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   p.frame(box_, t.border, 1);
 
   const double title_base = baseline_in(box_.y, kTitleH, lh_, asc_);
-  p.text(box_.x + kPad, title_base, mode_ == FileMode::Save ? "另存为" : "打开文件", t.text_primary);
+  const char* title = mode_ == FileMode::Save ? "另存为"
+                      : mode_ == FileMode::Folder ? "打开文件夹"
+                                                  : "打开文件";
+  p.text(box_.x + kPad, title_base, title, t.text_primary);
   if (!error_.empty())
     p.text(box_.right() - kPad - p.text_width(error_), title_base, error_, Color::hex(0xDC322F));
 
@@ -151,7 +154,9 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   p.restore();
 
   p.fill(ok_, t.accent);
-  const std::string ok_label = mode_ == FileMode::Save ? "保存" : "打开";
+  const std::string ok_label = mode_ == FileMode::Save ? "保存"
+                               : mode_ == FileMode::Folder ? "选择"
+                                                          : "打开";
   p.text(ok_.x + (ok_.w - p.text_width(ok_label)) / 2, baseline_in(ok_.y, ok_.h, lh_, asc_), ok_label,
          Color::hex(0x002B36));
   p.fill(cancel_, t.elevated);
@@ -221,6 +226,29 @@ void FileDialog::scroll(double rows) {
 
 void FileDialog::confirm() {
   if (!active_) return;
+  if (mode_ == FileMode::Folder) {
+    std::error_code fec;
+    std::filesystem::path dir;
+    if (!typed_.empty()) {
+      const std::filesystem::path typed = normalize_name(typed_);
+      dir = typed.is_absolute() ? typed : cwd_ / typed;
+    } else if (sel_ >= 0 && sel_ < static_cast<int>(entries_.size())) {
+      const Entry& e = entries_[static_cast<size_t>(sel_)];
+      if (e.name == "..") {
+        up_dir();
+        return;
+      }
+      dir = cwd_ / e.name;
+    }
+    if (dir.empty() || !std::filesystem::is_directory(dir, fec)) {
+      error_ = "请选择文件夹";
+      return;
+    }
+    result_ = dir;
+    has_result_ = true;
+    active_ = false;
+    return;
+  }
   const std::string typed = normalize_name(typed_);
   std::filesystem::path target;
   std::error_code ec;

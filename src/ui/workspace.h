@@ -193,6 +193,8 @@ class Workspace {
   void workspace_symbols();
   void show_shortcuts();
   void compare_with_saved();
+  void show_open_folder();
+  void open_folder(const std::string& path);
   /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
   void remember_cursor();
   void cursor_undo();

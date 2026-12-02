@@ -127,6 +127,7 @@ void Workspace::build_menus() {
   Menu file{"文件", {}};
   file.entries.push_back({"新建", "Ctrl+N", [this] { new_blank(); }});
   file.entries.push_back({"打开…", "Ctrl+O", [this] { show_open_dialog(); }});
+  file.entries.push_back({"打开文件夹…", "Ctrl+K Ctrl+O", [this] { show_open_folder(); }});
   file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
   file.entries.push_back({"全部保存", "Ctrl+K S", [this] { save_all(); }});
   file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
@@ -996,11 +997,32 @@ void Workspace::show_save_dialog() {
   dialog_.open(FileMode::Save, start, name);
 }
 
+void Workspace::show_open_folder() {
+  std::filesystem::path start = std::filesystem::current_path();
+  if (!root_dir_.empty()) start = root_dir_;
+  dialog_mode_ = FileMode::Folder;
+  dialog_.open(FileMode::Folder, start, "");
+}
+
+void Workspace::open_folder(const std::string& path) {
+  if (path.empty() || !std::filesystem::is_directory(path)) return;
+  root_dir_ = path;
+  root_set_ = true;
+  sidebar_.set_root(path);
+  sidebar_.reload();
+  load_settings();
+  layout_views();
+}
+
 void Workspace::consume_dialog_result() {
   if (!dialog_.has_result()) return;
   const std::filesystem::path p = dialog_.take_result();
   if (dialog_mode_ == FileMode::Open) {
     open_path(p.string());
+    return;
+  }
+  if (dialog_mode_ == FileMode::Folder) {
+    open_folder(p.string());
     return;
   }
   if (Tab* t = active()) t->doc->save_as(p.string());
@@ -2030,6 +2052,10 @@ void Workspace::key(const KeyEvent& ev) {
     chord_k_ = false;
     if (ev.ctrl && ev.code == 'k' && !chord) {
       chord_k_ = true;
+      return;
+    }
+    if (chord && ev.ctrl && (ev.code == 'o' || ev.code == 'O')) {
+      show_open_folder();
       return;
     }
     if (chord && ev.ctrl && ev.code == '0') {
