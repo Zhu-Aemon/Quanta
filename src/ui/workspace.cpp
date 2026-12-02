@@ -1774,8 +1774,24 @@ void Workspace::editor_key(const KeyEvent& ev) {
 void Workspace::copy_selection(bool cut) {
   Tab* t = active();
   if (!t) return;
-  const std::string sel = t->view->selection_text();
-  if (sel.empty()) return;  // 没有选区不剪：和 VS Code 一致
+  std::string sel = t->view->selection_text();
+  if (sel.empty()) {
+    // 没有选区时按 VS Code 的规矩操作整行：连换行一起复制/剪切
+    const int row = t->view->cursor_row();
+    const size_t begin = t->doc->line_begin(row);
+    const size_t end = t->doc->line_end(row);
+    sel = t->doc->text().substr(begin, end - begin);
+    sel += "\n";
+    if (clipboard_) clipboard_->set(sel);
+    if (cut) {
+      // 剪切整行：连换行一起删，否则会留下空行
+      const size_t hard_end =
+          row + 1 < t->doc->line_count() ? t->doc->line_begin(row + 1) : t->doc->text().size();
+      t->view->select_range(begin, hard_end);
+      t->view->delete_selection();
+    }
+    return;
+  }
   if (clipboard_) clipboard_->set(sel);
   if (cut) t->view->delete_selection();
 }
