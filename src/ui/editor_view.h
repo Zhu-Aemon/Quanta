@@ -59,6 +59,10 @@ class EditorView {
   void insert_line_above();
   /// Ctrl+L：选中当前整行。
   void select_current_line();
+  /// Ctrl+Shift+L：选中当前单词在整个文件里的所有出现。
+  void select_all_occurrences();
+  /// Shift+Alt+↑/↓：把当前行（或选区覆盖的整行块）复制一份，向下或向上。
+  void duplicate_lines(int dir);
   void select_all();
 
   void scroll_rows(int rows);

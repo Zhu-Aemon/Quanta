@@ -956,6 +956,43 @@ void EditorView::insert_line_above() {
   set_cursor(row_, 0, false);
 }
 
+void EditorView::select_all_occurrences() {
+  if (!has_selection()) select_next_occurrence();
+  if (!has_selection()) return;
+  const std::string q = selection_text();
+  if (q.empty()) return;
+  const size_t a = std::min(anchor_, cursor_offset());
+  const std::string& text = doc_.text();
+  extra_sel_.clear();
+  for (size_t pos = text.find(q); pos != std::string::npos; pos = text.find(q, pos + q.size()))
+    if (pos != a) extra_sel_.push_back({pos, pos + q.size()});
+  std::sort(extra_sel_.begin(), extra_sel_.end());
+}
+
+void EditorView::duplicate_lines(int dir) {
+  int a = row_, b = row_;
+  if (has_selection()) {
+    const size_t lo = std::min(anchor_, cursor_offset());
+    const size_t hi = std::max(anchor_, cursor_offset());
+    a = doc_.row_of(lo);
+    b = doc_.row_of(hi);
+    if (b > a && hi == doc_.line_begin(b)) --b;
+  }
+  const size_t begin = doc_.line_begin(a);
+  const size_t stop = doc_.line_end(b);
+  const std::string block = doc_.text().substr(begin, stop - begin);
+  const int n = b - a + 1;
+  if (dir > 0) doc_.splice(stop, stop, "\n" + block);
+  else doc_.splice(begin, begin, block + "\n");
+  selecting_ = false;
+  extra_sel_.clear();
+  // 光标跟着原来那段文字走
+  row_ = std::min(row_ + n, doc_.line_count() - 1);
+  col_ = std::min(col_, doc_.line_end(row_) - doc_.line_begin(row_));
+  ensure_visible();
+  refresh_spans();
+}
+
 void EditorView::select_current_line() {
   select_range(doc_.line_begin(row_), doc_.line_end(row_));
 }

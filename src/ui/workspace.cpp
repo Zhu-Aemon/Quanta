@@ -1215,6 +1215,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::Left: v.move(-1, 0, ev.shift); return;
     case Key::Right: v.move(1, 0, ev.shift); return;
     case Key::Up:
+      if (ev.alt && ev.shift) {
+        v.duplicate_lines(-1);
+        return;
+      }
       if (ev.alt) {
         v.move_lines(-1);
         return;
@@ -1222,6 +1226,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
       v.move(0, -1, ev.shift);
       return;
     case Key::Down:
+      if (ev.alt && ev.shift) {
+        v.duplicate_lines(1);
+        return;
+      }
       if (ev.alt) {
         v.move_lines(1);
         return;
@@ -1722,7 +1730,10 @@ void Workspace::key(const KeyEvent& ev) {
         }
         return;
       case 'l':
-        if (Tab* t = active()) t->view->select_current_line();
+        if (Tab* t = active()) {
+          if (ev.shift) t->view->select_all_occurrences();
+          else t->view->select_current_line();
+        }
         return;
       case 'h': show_find(true); return;
       case 'w': close_active(); return;
