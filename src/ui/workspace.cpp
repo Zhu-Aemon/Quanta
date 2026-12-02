@@ -1913,12 +1913,26 @@ void Workspace::draw_tabs(Painter& p) {
 
   const double lh = p.line_height();
   const double asc = p.ascent();
+  // 先按自然宽度算一遍；放不下就整体压缩，别让标签和右侧的 + 跑到窗口外面
+  std::vector<double> widths(tabs_.size());
+  double total = 0;
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    std::string nm = tabs_[i].doc->name();
+    if (nm.empty()) nm = "未命名";
+    widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + 52, kTabMin, kTabMax);
+    total += widths[i];
+  }
+  const double avail = static_cast<double>(w_) - editor_x_ - 40;
+  if (total > avail && !tabs_.empty()) {
+    const double share = std::max(46.0, avail / static_cast<double>(tabs_.size()));
+    for (double& wd : widths) wd = std::min(wd, share);
+  }
   double x = editor_x_;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
     std::string name = t.doc->name();
     if (name.empty()) name = "未命名";
-    const double w = std::clamp(p.text_width(name) + kTabPad * 2 + 52, kTabMin, kTabMax);
+    const double w = widths[i];
     t.box = Rect{x, kMenuH, w, kTabH};
     const bool is_active = static_cast<int>(i) == active_;
     if (is_active) {
