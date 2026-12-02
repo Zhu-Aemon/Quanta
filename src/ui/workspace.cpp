@@ -347,12 +347,42 @@ void Workspace::build_menus() {
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"输出面板", "Ctrl+Shift+U", [this] { toggle_panel(); }});
 
+  Menu term{"终端", {}};
+  term.entries.push_back({"新建终端", "Ctrl+Shift+`", [this] {
+                            term_pending_ = true;
+                            term_.set_visible(true);
+                            panel_.set_visible(false);
+                            term_focus_ = true;
+                            layout_views();
+                          }});
+  term.entries.push_back({"清空终端", "", [this] { term_.clear(); }});
+  term.entries.push_back({"终止终端", "", [this] {
+                            if (term_.running()) {
+                              term_kill_ = true;
+                              term_.clear();
+                            }
+                          }});
+
+  Menu help{"帮助", {}};
+  help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});
+  help.entries.push_back({"关于", "", [this] {
+                            std::vector<Picker::Item> items;
+                            items.push_back({"Difide 原生 IDE", "C++ / Cairo 自绘", {}});
+                            items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
+                            items.push_back({"渲染", "Cairo 矢量绘制 + X11 原生窗口", {}});
+                            items.push_back({"语言服务", "clangd / pylsp", {}});
+                            items.push_back({"调试", "DAP（debugpy / gdb）", {}});
+                            picker_.open("关于", std::move(items));
+                          }});
+
   menu_.add(std::move(file));
   menu_.add(std::move(edit));
   menu_.add(std::move(select));
   menu_.add(std::move(go));
   menu_.add(std::move(view));
   menu_.add(std::move(run));
+  menu_.add(std::move(term));
+  menu_.add(std::move(help));
 }
 
 void Workspace::set_metrics(double advance, double advance_wide, double line_height, double ascent) {

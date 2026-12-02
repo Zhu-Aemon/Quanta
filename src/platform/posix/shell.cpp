@@ -45,7 +45,11 @@ void Shell::stop() {
   if (pid_ > 0) {
     kill(pid_, SIGHUP);
     int status = 0;
-    waitpid(pid_, &status, WNOHANG);
+    // shell 可能挡住 HUP：再补一发 KILL，保证「终止终端」真的结束
+    if (waitpid(pid_, &status, WNOHANG) != pid_) {
+      kill(pid_, SIGKILL);
+      waitpid(pid_, &status, 0);
+    }
     pid_ = -1;
   }
 }

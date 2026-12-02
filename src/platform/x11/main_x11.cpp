@@ -473,6 +473,11 @@ int main(int argc, char** argv) {
     // 终端：按需拉起 shell，输出喂回 UI，输入写给 shell
     {
       std::string dir;
+      if (app.ws->term_wants_kill() && app.shell.running()) {
+        app.shell.stop();
+        app.ws->term_set_running(false);
+        dirty = true;
+      }
       if (app.ws->term_wants_start(dir)) {
         app.shell.start(dir);
         app.ws->term_set_running(app.shell.running());

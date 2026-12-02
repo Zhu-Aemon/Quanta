@@ -161,6 +161,12 @@ class Workspace {
   void term_feed(std::string_view bytes) { term_.feed(bytes); }
   bool term_take_input(std::string& out) { return term_.take_input(out); }
   void term_set_running(bool v) { term_.set_running(v); }
+  /// 菜单里点了「终止终端」：平台层看到就杀掉 shell。
+  bool term_wants_kill() {
+    const bool want = term_kill_;
+    term_kill_ = false;
+    return want;
+  }
   std::string title() const;
   bool dirty() const;
   bool quit() const { return quit_; }
@@ -375,6 +381,7 @@ class Workspace {
   std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
   bool term_pending_ = false;
+  bool term_kill_ = false;
   ProcessHost* proc_ = nullptr;
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
