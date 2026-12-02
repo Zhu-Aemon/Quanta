@@ -2973,7 +2973,9 @@ void Workspace::key(const KeyEvent& ev) {
     diff_.key(ev);
     return;
   }
-  if (term_focus_ && term_.visible()) {
+  // 命令面板/设置/查找浮层开着时，按键先归浮层，不能漏给终端
+  if (term_focus_ && term_.visible() && !picker_.active() && !settings_.active() &&
+      !find_.active()) {
     if (ev.ctrl && ev.code == '`') {
       toggle_terminal();
       return;
@@ -2982,8 +2984,11 @@ void Workspace::key(const KeyEvent& ev) {
       term_focus_ = false;
       return;
     }
-    // Ctrl+S 留给保存，否则会把 XOFF 发给终端，终端当场冻住
-    if (!(ev.ctrl && ev.code == 's')) {
+    // Ctrl+S 留给保存，否则会把 XOFF 发给终端，终端当场冻住；
+    // F1~F12 和 Ctrl+P / Ctrl+Shift+P 是全局快捷键，终端聚焦时也照样生效
+    const bool is_fkey = ev.key >= Key::F1 && ev.key <= Key::F12;
+    const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
+    if (!is_fkey && !is_palette && !(ev.ctrl && ev.code == 's')) {
       term_.key(ev);
       return;
     }
@@ -3456,8 +3461,16 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
-  if (sidebar_focus_ && !dialog_.active() && !prompt_.active() && !picker_.active() &&
-      !settings_.active()) {
+  // 浮层优先：终端聚焦时打开命令面板，输入的查询串不能漏进 shell
+  if (picker_.active()) {
+    picker_.text(s);
+    return;
+  }
+  if (prompt_.active()) {
+    prompt_.text(s);
+    return;
+  }
+  if (sidebar_focus_ && !dialog_.active() && !settings_.active()) {
     sidebar_.jump_to_letter(s);
     return;
   }
@@ -3468,14 +3481,6 @@ void Workspace::text(std::string_view s) {
   if (repl_on_) {
     repl_input_ += std::string(s);
     lsp_dirty_ = true;
-    return;
-  }
-  if (prompt_.active()) {
-    prompt_.text(s);
-    return;
-  }
-  if (picker_.active()) {
-    picker_.text(s);
     return;
   }
   if (find_.active()) {
