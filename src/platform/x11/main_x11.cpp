@@ -142,6 +142,7 @@ ui::Key key_from_keysym(KeySym sym) {
     case XK_Tab: return ui::Key::Tab;
     case XK_Escape: return ui::Key::Escape;
     case XK_F5: return ui::Key::F5;
+    case XK_F8: return ui::Key::F8;
     case XK_F9: return ui::Key::F9;
     case XK_F10: return ui::Key::F10;
     case XK_F11: return ui::Key::F11;

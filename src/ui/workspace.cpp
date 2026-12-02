@@ -1,7 +1,9 @@
 #include "ui/workspace.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 
@@ -584,6 +586,7 @@ bool Workspace::poll_process() {
   const std::string out = proc_->take_output();
   if (!out.empty()) {
     panel_.append(out);
+    collect_problems(out);
     changed = true;
   }
   const int code = proc_->poll();
@@ -593,6 +596,136 @@ bool Workspace::poll_process() {
     changed = true;
   }
   return changed;
+}
+
+void Workspace::collect_problems(const std::string& output) {
+  problem_carry_ += output;
+  std::string py_path;
+  int py_line = 0;
+  size_t start = 0;
+  while (true) {
+    const size_t nl = problem_carry_.find('\n', start);
+    if (nl == std::string::npos) break;
+    const std::string line = problem_carry_.substr(start, nl - start);
+    start = nl + 1;
+
+    // Python：File "x.py", line 12 后面紧跟 SyntaxError 一类
+    const size_t fp = line.find("File \"");
+    if (fp != std::string::npos) {
+      const size_t q = line.find('"', fp + 6);
+      if (q != std::string::npos) {
+        py_path = line.substr(fp + 6, q - fp - 6);
+        const size_t lp = line.find("line ", q);
+        py_line = lp != std::string::npos ? std::atoi(line.c_str() + lp + 5) : 0;
+      }
+      continue;
+    }
+    if (!py_path.empty() && py_line > 0) {
+      const size_t ep = line.find("Error:");
+      if (ep != std::string::npos) {
+        problems_.push_back(Problem{py_path, py_line - 1, 0, 1, line.substr(ep)});
+        py_path.clear();
+        py_line = 0;
+        continue;
+      }
+    }
+
+    // gcc/clang：path:line:col: error: 消息（列可省）
+    size_t pos = 0;
+    while (true) {
+      pos = line.find(':', pos);
+      if (pos == std::string::npos || pos == 0) break;
+      size_t k = pos + 1;
+      while (k < line.size() && std::isdigit(static_cast<unsigned char>(line[k])) != 0) ++k;
+      if (k == pos + 1) {
+        ++pos;
+        continue;
+      }
+      const int row = std::atoi(line.c_str() + pos + 1);
+      size_t after = k;
+      int col = 0;
+      if (after < line.size() && line[after] == ':') {
+        size_t n = after + 1;
+        while (n < line.size() && std::isdigit(static_cast<unsigned char>(line[n])) != 0) ++n;
+        if (n > after + 1) {
+          col = std::atoi(line.c_str() + after + 1);
+          after = n;
+        }
+      }
+      if (after >= line.size() || line[after] != ':') {
+        ++pos;
+        continue;
+      }
+      size_t r = after + 1;
+      while (r < line.size() && line[r] == ' ') ++r;
+      size_t word_end = r;
+      while (word_end < line.size() && std::isalpha(static_cast<unsigned char>(line[word_end])) != 0)
+        ++word_end;
+      const std::string kind = line.substr(r, word_end - r);
+      int severity = 0;
+      if (kind == "error" || kind == "fatal") {
+        severity = 1;
+      } else if (kind == "warning") {
+        severity = 2;
+      }
+      if (severity == 0) {
+        ++pos;
+        continue;
+      }
+      const size_t m = line.find(':', word_end);
+      if (m == std::string::npos) {
+        ++pos;
+        continue;
+      }
+      std::string msg = line.substr(m + 1);
+      while (!msg.empty() && msg.front() == ' ') msg.erase(msg.begin());
+      problems_.push_back(
+          Problem{line.substr(0, pos), row - 1, std::max(0, col - 1), severity, msg});
+      break;
+    }
+  }
+  problem_carry_.erase(0, start);
+  if (problem_carry_.size() > 8192) problem_carry_.clear();  // 长行护栏
+  apply_problem_marks();
+}
+
+void Workspace::apply_problem_marks() {
+  for (Tab& t : tabs_) {
+    const std::string full = absolute_path(t.doc->path());
+    std::vector<EditorView::Mark> marks;
+    const auto it = lsp_marks_.find(full);
+    if (it != lsp_marks_.end()) marks = it->second;
+    for (const Problem& p : problems_) {
+      if (absolute_path(p.path) != full) continue;
+      if (p.row < 0 || p.row >= t.doc->line_count()) continue;
+      const size_t lb = t.doc->line_begin(p.row);
+      const size_t le = t.doc->line_end(p.row);
+      marks.push_back(EditorView::Mark{p.row, lb, le, p.severity});
+    }
+    t.view->set_marks(std::move(marks));
+  }
+}
+
+void Workspace::goto_next_problem() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string cur = absolute_path(t->doc->path());
+  std::vector<const Problem*> mine;
+  for (const Problem& p : problems_)
+    if (absolute_path(p.path) == cur) mine.push_back(&p);
+  if (mine.empty()) {
+    panel_.append("当前文件没有问题\n");
+    return;
+  }
+  const int row = t->view->cursor_row();
+  const Problem* next = nullptr;
+  for (const Problem* p : mine)
+    if (p->row > row) {
+      next = p;
+      break;
+    }
+  if (!next) next = mine.front();
+  t->view->goto_position(next->row, 0);
 }
 
 void Workspace::stop_process() {
@@ -612,6 +745,8 @@ void Workspace::run_current(bool compile_only) {
   Tab* t = active();
   panel_.set_visible(true);
   panel_.clear();
+  problems_.clear();
+  problem_carry_.clear();
   last_exit_ = -1;
   layout_views();
   if (!t) {
@@ -929,6 +1064,9 @@ void Workspace::key(const KeyEvent& ev) {
   switch (ev.key) {
     case Key::F9:
       toggle_breakpoint();
+      return;
+    case Key::F8:
+      goto_next_problem();
       return;
     case Key::F5:
       if (ev.shift) debug_stop();
@@ -1374,10 +1512,10 @@ bool Workspace::lsp_tick() {
 void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags) {
   lsp_dirty_ = true;
   const std::string full = absolute_path(path);
+  std::vector<EditorView::Mark> marks;
   for (Tab& t : tabs_) {
     if (absolute_path(t.doc->path()) != full) continue;
     const std::string& text = t.doc->text();
-    std::vector<EditorView::Mark> marks;
     marks.reserve(diags.size());
     for (const core::LspDiagnostic& d : diags) {
       const int row = d.range.start.line;
@@ -1388,8 +1526,10 @@ void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::Ls
       const size_t e = utf16_to_byte(line, d.range.end.character);
       marks.push_back(EditorView::Mark{row, lb + b, lb + std::max(b, e), d.severity});
     }
-    t.view->set_marks(std::move(marks));
+    break;
   }
+  lsp_marks_[full] = std::move(marks);
+  apply_problem_marks();
 }
 
 void Workspace::draw_lsp_status(Painter& p) {
@@ -1405,10 +1545,11 @@ void Workspace::draw_lsp_status(Painter& p) {
   }
   if (errors == 0 && warnings == 0) return;
   double x = editor_x_ + 240;
-  const double baseline = h_ - EditorView::kStatusHeight + 17;
+  // 状态栏属于编辑区底部：面板展开时要跟着上移，否则被面板盖住
+  const double baseline = h_ - panel_.height() - EditorView::kStatusHeight + 17;
   if (errors) {
     const std::string text = "✖ " + std::to_string(errors);
-    p.text(x, baseline, text, theme_->syntax_string);
+    p.text(x, baseline, text, theme_->syntax_error);
     x += p.text_width(text) + 14;
   }
   if (warnings) {

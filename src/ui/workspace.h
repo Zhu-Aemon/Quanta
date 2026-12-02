@@ -129,6 +129,18 @@ class Workspace {
   void lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags);
   void draw_lsp_status(Painter& p);
 
+  // 编译输出里的诊断：gcc/g++ 的 path:line:col: error，py_compile 的 File "x", line N
+  struct Problem {
+    std::string path;
+    int row = 0;  // 0 基
+    int col = 0;
+    int severity = 1;  // 1 错误，2 警告
+    std::string message;
+  };
+  void collect_problems(const std::string& output);
+  void apply_problem_marks();
+  void goto_next_problem();
+
   // 补全弹窗与转到定义
   void request_completion(bool manual, char trigger = 0);
   bool completion_prefix_ok(char ch) const;
@@ -166,6 +178,9 @@ class Workspace {
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
   int last_exit_ = -2;
+  std::vector<Problem> problems_;
+  std::string problem_carry_;
+  std::map<std::string, std::vector<EditorView::Mark>> lsp_marks_;
   core::LspClient* lsp_cpp_ = nullptr;
   core::LspClient* lsp_py_ = nullptr;
   std::string lsp_synced_path_;      // 已同步到服务器的文档
