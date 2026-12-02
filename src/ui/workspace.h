@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <map>
@@ -397,6 +398,7 @@ class Workspace {
   int tab_drag_ = -1;          // 正在拖动的标签下标，-1 表示没在拖
   bool side_drag_ = false;     // 正在拖侧栏边界
   double side_w_ = Sidebar::kWidth;
+  std::chrono::steady_clock::time_point last_edit_{};
 
   int w_ = 0;
   int h_ = 0;

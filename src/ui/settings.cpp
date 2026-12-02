@@ -8,7 +8,7 @@ namespace ui {
 
 namespace {
 constexpr double kPanelW = 460;
-constexpr double kPanelH = 296;
+constexpr double kPanelH = 336;
 constexpr double kPadX = 20;
 constexpr double kTitleH = 44;
 constexpr double kRowH = 40;
@@ -25,6 +25,7 @@ std::string Settings::value_text(int index) const {
     case 2: return std::to_string(indent_);
     case 3: return std::to_string(font_px_) + " px";
     case 4: return wrap_ ? "开" : "关";
+    case 5: return auto_save_ ? "开" : "关";
     default: return {};
   }
 }
@@ -44,6 +45,7 @@ void Settings::cycle(int index, int dir) {
       font_px_ = std::clamp(font_px_ + dir, 12, 32);
       break;
     case 4: wrap_ = !wrap_; break;
+    case 5: auto_save_ = !auto_save_; break;
     default: return;
   }
   changed_ = true;
@@ -108,7 +110,8 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.text(box.x + kPadX, box.y + (kTitleH - lh) / 2 + asc, "设置", t.text_primary);
   p.fill(Rect{box.x, box.y + kTitleH - 1, box.w, 1}, t.hairline);
 
-  static const char* kNames[kItems] = {"主题", "行号", "缩进宽度", "字号", "自动换行"};
+  static const char* kNames[kItems] = {"主题", "行号", "缩进宽度", "字号", "自动换行",
+                                      "自动保存"};
   for (int i = 0; i < kItems; ++i) {
     const double y = box.y + kTitleH + i * kRowH;
     if (i == index_) p.fill(Rect{box.x + 1, y, box.w - 2, kRowH}, t.hover);
@@ -140,6 +143,9 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("word_wrap")) {
     if (v->is_bool()) wrap_ = v->boolean();
   }
+  if (const core::Json* v = j.find("auto_save")) {
+    if (v->is_bool()) auto_save_ = v->boolean();
+  }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -158,6 +164,7 @@ core::Json Settings::save() const {
   j.set("indent", core::Json(indent_));
   j.set("font_size", core::Json(font_px_));
   j.set("word_wrap", core::Json(wrap_));
+  j.set("auto_save", core::Json(auto_save_));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));

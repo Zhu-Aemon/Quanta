@@ -2083,6 +2083,7 @@ void Workspace::replace_all_find() {
 }
 
 void Workspace::key(const KeyEvent& ev) {
+  last_edit_ = std::chrono::steady_clock::now();
   if (prompt_.active()) {
     prompt_.key(ev);
     return;
@@ -3682,6 +3683,15 @@ core::LspClient* Workspace::lsp_for(const std::string& path) const {
 bool Workspace::lsp_tick() {
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
+  // 自动保存：编辑停手 800ms 后落盘（主循环每 200ms 走一次这里）
+  if (settings_.auto_save() && dirty()) {
+    const auto idle = std::chrono::steady_clock::now() - last_edit_;
+    if (idle > std::chrono::milliseconds(800)) {
+      save_all();
+      scm_refresh();
+      repaint = true;
+    }
+  }
   Tab* t = active();
   if (!t) return repaint;
   if (t->doc->path().empty()) return repaint;
