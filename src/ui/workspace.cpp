@@ -2367,6 +2367,14 @@ void Workspace::right_click(double x, double y) {
                          std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec);
                      if (clipboard_) clipboard_->set(ec ? path : rel.string());
                    }});
+  if (!is_dir) {
+    items.push_back({"选择以比较", [this, path] { compare_path_ = path; }});
+    if (!compare_path_.empty() && compare_path_ != path) {
+      const std::string other = compare_path_;
+      items.push_back({"与 " + std::filesystem::path(other).filename().string() + " 比较",
+                       [this, other, path] { compare_files(other, path); }});
+    }
+  }
   if (is_dir) {
     for (size_t i = 0; i < extra_roots_.size(); ++i) {
       if (extra_roots_[i] != path) continue;
@@ -4062,6 +4070,16 @@ void Workspace::compare_with_saved() {
   }
   const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   diff_.open(std::filesystem::path(path).filename().string(), disk, t->doc->text());
+}
+
+void Workspace::compare_files(const std::string& left, const std::string& right) {
+  auto slurp = [](const std::string& p) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return std::string();
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  diff_.open(std::filesystem::path(left).filename().string(), slurp(left), slurp(right));
+  lsp_dirty_ = true;
 }
 
 void Workspace::remember_cursor() {

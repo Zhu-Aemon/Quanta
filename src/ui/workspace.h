@@ -222,6 +222,9 @@ class Workspace {
   void workspace_symbols();
   void show_shortcuts();
   void compare_with_saved();
+  /// 文件树里「选择以比较」选中的那一侧，和另一个文件做差异。
+  std::string compare_path_;
+  void compare_files(const std::string& left, const std::string& right);
   void show_open_folder();
   void open_folder(const std::string& path);
   /// 多根工作区：再挂一个文件夹（不改 root_dir_，git/搜索仍用第一个根）。
