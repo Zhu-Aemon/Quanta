@@ -349,6 +349,8 @@ void Workspace::build_menus() {
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"求值表达式…", "", [this] { evaluate_expression(); }});
+  run.entries.push_back({"添加监视…", "", [this] { add_watch(); }});
+  run.entries.push_back({"清除所有监视", "", [this] { clear_watches(); }});
   run.entries.push_back({"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
   run.entries.push_back({"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
@@ -1282,6 +1284,12 @@ void Workspace::debug_start_or_continue() {
   debug_active_ = true;
   debug_paused_ = false;
   debug_path_ = path;
+  // 和 VS Code 一样：起调试就把侧栏切到运行视图，变量/监视/调用栈才看得见
+  if (!debug_panel_.visible()) {
+    debug_panel_.set_visible(true);
+    scm_.set_visible(false);
+    layout_views();
+  }
   debug_row_ = -1;
   lsp_dirty_ = true;
 }
@@ -1344,6 +1352,13 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
       debug_path_ = absolute_path(top.path);
     }
   }
+  // 停住后按监视列表逐个求值，结果经 debug_show_value 回填监视区
+  if (dap_) {
+    for (const std::string& expr : watch_exprs_) {
+      eval_queue_.push_back(expr);
+      dap_->evaluate(expr);
+    }
+  }
   lsp_dirty_ = true;
 }
 
@@ -1362,8 +1377,53 @@ void Workspace::debug_goto_frame(int index) {
 }
 
 void Workspace::debug_show_value(const std::string& value) {
+  if (manual_evals_ > 0) {
+    --manual_evals_;
+    panel_.append(value + "\n");
+    panel_.set_visible(true);
+    lsp_dirty_ = true;
+    return;
+  }
+  if (!eval_queue_.empty()) {
+    watch_vals_[eval_queue_.front()] = value;
+    eval_queue_.pop_front();
+    refresh_watches();
+    return;
+  }
   panel_.append(value + "\n");
   panel_.set_visible(true);
+  lsp_dirty_ = true;
+}
+
+void Workspace::add_watch() {
+  prompt_.open("监视表达式", "", [this](const std::string& expr) {
+    if (expr.empty()) return;
+    if (std::find(watch_exprs_.begin(), watch_exprs_.end(), expr) != watch_exprs_.end()) return;
+    watch_exprs_.push_back(expr);
+    watch_vals_.erase(expr);
+    refresh_watches();
+    if (debug_active_ && dap_) {
+      eval_queue_.push_back(expr);
+      dap_->evaluate(expr);
+    }
+  });
+}
+
+void Workspace::clear_watches() {
+  watch_exprs_.clear();
+  watch_vals_.clear();
+  eval_queue_.clear();
+  refresh_watches();
+}
+
+void Workspace::refresh_watches() {
+  std::vector<WatchRow> rows;
+  rows.reserve(watch_exprs_.size());
+  for (const std::string& expr : watch_exprs_) {
+    auto it = watch_vals_.find(expr);
+    rows.push_back(WatchRow{expr, it == watch_vals_.end() ? std::string() : it->second});
+  }
+  debug_panel_.set_watches(std::move(rows));
   lsp_dirty_ = true;
 }
 
@@ -4243,7 +4303,9 @@ void Workspace::evaluate_expression() {
     return;
   }
   prompt_.open("求值表达式（在当前栈顶帧）", "", [this](const std::string& expr) {
-    if (!expr.empty() && dap_) dap_->evaluate(expr);
+    if (expr.empty() || !dap_) return;
+    ++manual_evals_;
+    dap_->evaluate(expr);
   });
 }
 

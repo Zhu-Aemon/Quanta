@@ -21,6 +21,8 @@ void DebugPanel::set_frames(std::vector<core::DapFrame> frames) {
   scroll_ = 0;
 }
 
+void DebugPanel::set_watches(std::vector<WatchRow> rows) { watches_ = std::move(rows); }
+
 void DebugPanel::set_variables(std::vector<core::DapVar> vars) {
   vars_ = std::move(vars);
   scroll_ = 0;
@@ -127,12 +129,24 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
       p.text(area_.x + 12, baseline, "变量", t.text_tertiary);
       continue;
     }
-    if (i >= vars_first_row() && i < frames_title_row()) {
+    if (i >= vars_first_row() && i < watch_title_row()) {
       const core::DapVar& v = vars_[static_cast<size_t>(i - vars_first_row())];
       const double x = area_.x + 18;
       p.text(x, baseline, v.name, t.text_primary.with_alpha(0.9));
       p.text(x + adv_ * static_cast<double>(v.name.size()) + adv_, baseline, "= " + v.value,
              t.syntax_string);
+      continue;
+    }
+    if (i == watch_title_row()) {
+      p.text(area_.x + 12, baseline, "监视", t.text_tertiary);
+      continue;
+    }
+    if (i >= watch_first_row() && i < frames_title_row()) {
+      const WatchRow& w = watches_[static_cast<size_t>(i - watch_first_row())];
+      const double wx = area_.x + 18;
+      p.text(wx, baseline, w.expr, t.text_primary.with_alpha(0.9));
+      p.text(wx + adv_ * static_cast<double>(w.expr.size()) + adv_, baseline,
+             "= " + (w.value.empty() ? "…" : w.value), t.syntax_string);
       continue;
     }
     if (i == frames_title_row()) {

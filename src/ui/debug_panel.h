@@ -18,7 +18,13 @@ struct BreakpointRow {
   std::string log_message;
 };
 
-/// 侧边栏的“运行和调试”视图：断点、变量、调用栈三段。
+/// 一行监视表达式及其最近一次求值结果。
+struct WatchRow {
+  std::string expr;
+  std::string value;
+};
+
+/// 侧边栏的“运行和调试”视图：断点、变量、监视、调用栈四段。
 class DebugPanel {
  public:
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
@@ -33,6 +39,7 @@ class DebugPanel {
   int mouse_exception(double x, double y);
   void set_frames(std::vector<core::DapFrame> frames);
   void set_variables(std::vector<core::DapVar> vars);
+  void set_watches(std::vector<WatchRow> rows);
   void clear();
 
   void draw(Painter& p, const Theme& t);
@@ -51,7 +58,9 @@ class DebugPanel {
   int exc_caught_row() const { return head_rows() + 1; }
   int vars_title_row() const { return head_rows() + 2; }
   int vars_first_row() const { return vars_title_row() + 1; }
-  int frames_title_row() const { return vars_first_row() + static_cast<int>(vars_.size()); }
+  int watch_title_row() const { return vars_first_row() + static_cast<int>(vars_.size()); }
+  int watch_first_row() const { return watch_title_row() + 1; }
+  int frames_title_row() const { return watch_first_row() + static_cast<int>(watches_.size()); }
   int frames_first_row() const { return frames_title_row() + 1; }
   int total_rows() const { return frames_first_row() + static_cast<int>(frames_.size()); }
   Rect body() const { return Rect{area_.x, area_.y + kHeaderH, area_.w, area_.h - kHeaderH}; }
@@ -60,6 +69,7 @@ class DebugPanel {
   std::vector<BreakpointRow> breaks_;
   std::vector<core::DapFrame> frames_;
   std::vector<core::DapVar> vars_;
+  std::vector<WatchRow> watches_;
   bool exc_uncaught_ = false;
   bool exc_caught_ = false;
   Rect area_;

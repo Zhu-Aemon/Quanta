@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -102,6 +103,10 @@ class Workspace {
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
   void debug_on_variables(const std::vector<core::DapVar>& vars);
   void debug_show_value(const std::string& value);
+  /// 添加一条监视表达式（调试中立即求值），并清空/刷新监视区。
+  void add_watch();
+  void clear_watches();
+  void refresh_watches();
   /// 跳到调用栈第 index 帧对应的源码行。
   void debug_goto_frame(int index);
   void debug_on_continued();
@@ -388,6 +393,10 @@ class Workspace {
   bool term_pending_ = false;
   bool term_kill_ = false;
   char quick_mode_ = 0;  // 快速打开当前的前缀模式（0 表示文件模式）
+  std::vector<std::string> watch_exprs_;              // 监视表达式
+  std::map<std::string, std::string> watch_vals_;     // 表达式 → 最近一次结果
+  std::deque<std::string> eval_queue_;                // 已发出、等结果的监视求值
+  int manual_evals_ = 0;                              // 手动求值的待回结果数
   ProcessHost* proc_ = nullptr;
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
