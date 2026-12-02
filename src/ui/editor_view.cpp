@@ -462,6 +462,13 @@ void EditorView::draw(Painter& p) {
     if (folded_.count(r) && sg.end == doc_.line_end(r))
       p.text(text_x_ + width_between(lb, le) + adv_, baseline, "...", t.syntax_comment);
 
+    // 调试内联值：暂停行末尾显示局部变量摘要
+    if (!inline_text_.empty() && r == inline_row_) {
+      const double ix = text_x_ + width_between(lb, le) + adv_ * 2;
+      if (ix + adv_ * static_cast<double>(inline_text_.size()) < w_ - mm - 30)
+        p.text(ix, y + asc_, inline_text_, t.text_secondary);
+    }
+
     // 括号配对：光标旁边的括号和它配对的那个各描一个框
     if (top_i + i == b1_seg || top_i + i == b2_seg) {
       const Color c = t.text_secondary.with_alpha(0.5);

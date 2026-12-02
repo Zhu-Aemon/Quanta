@@ -1193,6 +1193,15 @@ void Workspace::debug_goto_frame(int index) {
 void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
   vars_ = vars;
   debug_panel_.set_variables(vars);
+  if (Tab* t = active()) {
+    std::string inline_text;
+    for (size_t i = 0; i < vars.size() && i < 4; ++i) {
+      if (!inline_text.empty()) inline_text += ", ";
+      inline_text += vars[i].name + " = " + vars[i].value;
+    }
+    if (vars.size() > 4) inline_text += ", …";
+    if (!inline_text.empty()) t->view->set_inline_value(debug_row_, inline_text);
+  }
   if (vars.empty()) return;
   for (const core::DapVar& v : vars) {
     std::string line = "  " + v.name;
@@ -1205,7 +1214,10 @@ void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
 
 void Workspace::debug_on_continued() {
   debug_paused_ = false;
-  for (Tab& t : tabs_) t.view->set_debug_row(-1);
+  for (Tab& t : tabs_) {
+    t.view->set_debug_row(-1);
+    t.view->clear_inline_value();
+  }
   debug_row_ = -1;
   lsp_dirty_ = true;
 }
@@ -1217,7 +1229,10 @@ void Workspace::debug_on_terminated() {
   frames_.clear();
   vars_.clear();
   debug_panel_.clear();
-  for (Tab& t : tabs_) t.view->set_debug_row(-1);
+  for (Tab& t : tabs_) {
+    t.view->set_debug_row(-1);
+    t.view->clear_inline_value();
+  }
   panel_.append("\n[调试会话结束]\n");
   lsp_dirty_ = true;
 }

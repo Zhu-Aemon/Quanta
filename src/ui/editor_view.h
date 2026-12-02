@@ -168,6 +168,15 @@ class EditorView {
   void unfold_all();
   /// Ctrl+D：选中当前词，或再选中下一个相同片段。
   void select_next_occurrence();
+  /// 调试暂停时在该行末尾显示的内联值摘要。
+  void set_inline_value(int row, std::string text) {
+    inline_row_ = row;
+    inline_text_ = std::move(text);
+  }
+  void clear_inline_value() {
+    inline_text_.clear();
+    inline_row_ = -1;
+  }
   void clear_multi() { extra_sel_.clear(); }
   bool has_multi() const { return !extra_sel_.empty(); }
 
@@ -246,6 +255,8 @@ class EditorView {
   int row_ = 0;
   size_t col_ = 0;
   size_t anchor_ = 0;
+  int inline_row_ = -1;
+  std::string inline_text_;
   bool selecting_ = false;
   int scroll_ = 0;  // 视口顶端的视觉行号（不折行时等于逻辑行号）
   bool wrap_ = false;
