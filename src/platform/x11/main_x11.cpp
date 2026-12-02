@@ -526,6 +526,7 @@ int main(int argc, char** argv) {
     app.lsp_py.pump();
     app.dap.pump();
     if (app.ws->lsp_tick()) dirty = true;
+    if (app.ws->ports_tick()) dirty = true;
 
     if (dirty) {
       set_title(app, app.ws->title());

@@ -316,6 +316,7 @@ void Workspace::build_menus() {
   Menu view{"视图", {}};
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"端口", "Ctrl+Alt+P", [this] { toggle_ports(); }});
   view.entries.push_back({"拆分编辑器", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
                            if (Tab* t = active()) t->view->fold_all();
@@ -425,20 +426,31 @@ void Workspace::activate_bottom(int which) {
     }
     panel_.set_visible(false);
     problems_view_.set_visible(false);
+    ports_view_.set_visible(false);
     term_focus_ = true;
   } else if (which == 1000) {
     const bool already = panel_.visible();
     term().set_visible(false);
     term_focus_ = false;
     problems_view_.set_visible(false);
+    ports_view_.set_visible(false);
     panel_.set_visible(!already);
-  } else {
+  } else if (which == 1001) {
     const bool already = problems_view_.visible();
     term().set_visible(false);
     term_focus_ = false;
     panel_.set_visible(false);
+    ports_view_.set_visible(false);
     problems_view_.set_visible(!already);
     if (!already) refresh_problems();
+  } else {
+    const bool already = ports_view_.visible();
+    term().set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    problems_view_.set_visible(false);
+    ports_view_.set_visible(!already);
+    if (!already) refresh_ports();
   }
   layout_views();
 }
@@ -466,6 +478,9 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   labels.push_back("问题");
   on.push_back(problems_view_.visible());
   keys.push_back(1001);
+  labels.push_back("端口");
+  on.push_back(ports_view_.visible());
+  keys.push_back(1002);
   double x = left + 8;
   for (size_t i = 0; i < labels.size(); ++i) {
     const double tw = p.text_width(labels[i]) + 24;
@@ -488,8 +503,9 @@ void Workspace::layout_views() {
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
-  const double panel_h =
-      zen_ ? 0.0 : std::max({panel_.height(), term().height(), problems_view_.height()});
+  const double panel_h = zen_ ? 0.0
+                              : std::max({panel_.height(), term().height(), problems_view_.height(),
+                                          ports_view_.height()});
   bottom_h_ = panel_h;
   const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
   const double body_y = h_ - panel_h + tab_h;
@@ -500,6 +516,7 @@ void Workspace::layout_views() {
   panel_.set_show_header(own_header);
   for (auto& tm : terms_) tm->set_show_header(own_header);
   problems_view_.set_show_header(own_header);
+  ports_view_.set_show_header(own_header);
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   for (auto& tm : terms_) {
@@ -508,6 +525,8 @@ void Workspace::layout_views() {
   }
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  ports_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  ports_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.set_width(side_w_);
   sidebar_.resize(Rect{0, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
@@ -2131,6 +2150,7 @@ void Workspace::draw(Painter& p) {
     refresh_problems();
     problems_view_.draw(p, *theme_);
   }
+  if (ports_view_.visible()) ports_view_.draw(p, *theme_);
   if (chrome) {
     draw_tabs(p);
     draw_breadcrumbs(p, active());
@@ -3262,6 +3282,10 @@ void Workspace::key(const KeyEvent& ev) {
       open_debug_console();
       return;
     }
+    if (!chord && ev.ctrl && ev.alt && ev.code == 'p') {
+      toggle_ports();
+      return;
+    }
     if (!chord && ev.ctrl && !ev.alt && ev.code == 'u') {
       if (ev.shift) {
         toggle_panel();
@@ -4154,6 +4178,10 @@ void Workspace::scroll(double rows) {
   }
   if (problems_view_.visible() && last_y_ >= h_ - static_cast<int>(problems_view_.height())) {
     problems_view_.scroll(rows);
+    return;
+  }
+  if (ports_view_.visible() && last_y_ >= h_ - static_cast<int>(ports_view_.height())) {
+    ports_view_.scroll(rows);
     return;
   }
   if (scm_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
@@ -5099,6 +5127,33 @@ void Workspace::toggle_problems() {
     refresh_problems();
   }
   layout_views();
+}
+
+void Workspace::toggle_ports() {
+  const bool on = !ports_view_.visible();
+  ports_view_.set_visible(on);
+  if (on) {
+    for (auto& tm : terms_) tm->set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    problems_view_.set_visible(false);
+    refresh_ports();
+  }
+  layout_views();
+}
+
+void Workspace::refresh_ports() { ports_view_.set_rows(platform::list_listen_ports()); }
+
+bool Workspace::ports_tick() {
+  if (!ports_view_.visible()) return false;
+  const auto now = std::chrono::steady_clock::now();
+  if (ports_stamp_.time_since_epoch().count() != 0 &&
+      now - ports_stamp_ < std::chrono::milliseconds(1500)) {
+    return false;
+  }
+  ports_stamp_ = now;
+  refresh_ports();
+  return true;
 }
 
 void Workspace::refresh_problems() {

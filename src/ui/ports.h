@@ -1,0 +1,49 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "platform/posix/ports.h"
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// 底部“端口”面板：列出本机正在监听的 TCP 端口和占用它的进程。
+class Ports {
+ public:
+  static constexpr double kHeight = 180;
+  static constexpr double kHeaderH = 26;
+
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void resize(Rect area);
+  void set_visible(bool on) { visible_ = on; }
+  bool visible() const { return visible_; }
+  /// 有底部标签栏时代管标题，隐藏自己那一条。
+  void set_show_header(bool v) {
+    show_header_ = v;
+    header_h_ = v ? kHeaderH : 0;
+  }
+  double height() const { return visible_ ? kHeight : 0; }
+
+  void set_rows(std::vector<platform::PortInfo> rows) { rows_ = std::move(rows); }
+  const std::vector<platform::PortInfo>& rows() const { return rows_; }
+
+  void draw(Painter& p, const Theme& t);
+  void scroll(int delta);
+
+ private:
+  Rect area_;
+  std::vector<platform::PortInfo> rows_;
+  bool visible_ = false;
+  bool show_header_ = true;
+  double header_h_ = kHeaderH;
+  int scroll_ = 0;
+
+  double adv_ = 8;
+  double adv_wide_ = 16;
+  double lh_ = 20;
+  double asc_ = 14;
+};
+
+}  // namespace ui

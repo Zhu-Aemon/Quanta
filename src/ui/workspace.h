@@ -28,6 +28,7 @@
 #include "ui/scm.h"
 #include "ui/outline.h"
 #include "ui/problems.h"
+#include "ui/ports.h"
 #include "ui/settings.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
@@ -140,7 +141,13 @@ class Workspace {
   void toggle_scm();
   void toggle_outline();
   void toggle_problems();
+  /// 端口面板：列出本机监听端口。
+  void toggle_ports();
   void refresh_problems();
+  /// 重扫本机监听端口（/proc/net/tcp）。
+  void refresh_ports();
+  /// 端口面板可见时每 1.5 秒重扫一次；返回 true 表示需要重画。
+  bool ports_tick();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -407,6 +414,8 @@ class Workspace {
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
   Problems problems_view_;
+  Ports ports_view_;
+  std::chrono::steady_clock::time_point ports_stamp_{};
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
   std::function<std::string(const std::string&)> git_run_;
