@@ -352,6 +352,9 @@ class Workspace {
   std::string hover_text_;
   Rect hover_box_;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id
+  double last_click_ms_ = 0;   // 双击判定
+  double last_click_x_ = 0;
+  double last_click_y_ = 0;
   double hover_move_ms_ = 0;   // 鼠标最后一次移动的时刻
   double hover_sent_ms_ = 0;   // 上次发 hover 请求的时刻
   void clear_hover();

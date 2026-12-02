@@ -620,6 +620,25 @@ std::string EditorView::word_before_caret() const {
   return text.substr(b, end - b);
 }
 
+void EditorView::select_word_at_cursor() {
+  const std::string& text = doc_.text();
+  const size_t pos = cursor_offset();
+  const size_t lb = doc_.line_begin(row_);
+  const size_t le = doc_.line_end(row_);
+  auto is_word = [](unsigned char c) {
+    return std::isalnum(c) || c == '_' || c == '~';
+  };
+  if (pos < le && !is_word(static_cast<unsigned char>(text[pos]))) {
+    select_range(pos, pos + 1);
+    return;
+  }
+  size_t b = pos;
+  size_t e = pos;
+  while (b > lb && is_word(static_cast<unsigned char>(text[b - 1]))) --b;
+  while (e < le && is_word(static_cast<unsigned char>(text[e]))) ++e;
+  select_range(b, e);
+}
+
 void EditorView::goto_position(int row, size_t column) {
   set_cursor(row, column, false);
   ensure_visible();

@@ -2766,6 +2766,16 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   block_drag_ = alt;
   if (Tab* t = active()) {
     t->view->click(local_x(x), y - editor_top_, shift, alt);
+    const double click_now = now_ms();
+    if (click_now - last_click_ms_ < 400 && std::fabs(x - last_click_x_) < 4 &&
+        std::fabs(y - last_click_y_) < 4) {
+      t->view->select_word_at_cursor();
+      last_click_ms_ = 0;
+    } else {
+      last_click_ms_ = click_now;
+      last_click_x_ = x;
+      last_click_y_ = y;
+    }
     if (alt) t->view->block_begin();
     if (ctrl) goto_definition();
   }

@@ -112,6 +112,8 @@ class EditorView {
 
   /// 光标前那段标识符（可能为空），用作补全前缀。
   std::string word_before_caret() const;
+  /// 双击：选中光标所在的整词；光标落在符号上时只选那个符号。
+  void select_word_at_cursor();
   /// Tab 展开代码片段：光标前的词匹配上就整词替换成片段正文。
   bool try_expand_snippet(const std::string& ext);
   /// 把光标移到指定行列（补全/跳转定位用）。
