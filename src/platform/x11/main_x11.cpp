@@ -361,6 +361,9 @@ int main(int argc, char** argv) {
             if (app.ic) XUnsetICFocus(app.ic);
             break;
           case ButtonPress:
+            // 没有窗口管理器时点击不会自动给焦点，自己抢一次，否则键盘输入打不到这个窗口
+            XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
+            XFlush(app.dpy);
             if (ev.xbutton.button == Button1)
               app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0,
                                  (ev.xbutton.state & Mod1Mask) != 0,
