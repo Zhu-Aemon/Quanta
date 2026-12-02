@@ -194,6 +194,8 @@ class Workspace {
   void draw_tabs(Painter& p);
   void ensure_root(const std::string& hint);
   void toggle_sidebar();
+  /// 禅模式：隐藏菜单栏、标签栏、面包屑、侧边栏和底部面板，只留正文。
+  void toggle_zen();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
   void repl_key(const KeyEvent& ev);
@@ -335,7 +337,10 @@ class Workspace {
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
-  bool sidebar_focus_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
+  bool sidebar_focus_ = false;
+  bool zen_ = false;
+  bool zen_sidebar_ = true;
+  bool zen_panel_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
   std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用
   bool quit_ = false;
 

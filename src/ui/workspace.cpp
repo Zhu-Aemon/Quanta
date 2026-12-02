@@ -176,6 +176,7 @@ void Workspace::build_menus() {
                            sidebar_.focus_row();
                            layout_views();
                          }});
+  view.entries.push_back({"禅模式", "Ctrl+K Z", [this] { toggle_zen(); }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
   view.entries.push_back({"自动换行", "Alt+Z", [this] {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
@@ -259,12 +260,14 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
 }
 
 void Workspace::layout_views() {
-  editor_top_ = kMenuH + kTabH + kBreadcrumbH;
-  const bool side_view = scm_.visible() || debug_panel_.visible() || outline_.visible();
-  sidebar_.set_visible(!side_view);
+  const double menu_h = zen_ ? 0.0 : kMenuH;
+  editor_top_ = zen_ ? 0.0 : kMenuH + kTabH + kBreadcrumbH;
+  const bool side_view = !zen_ && (scm_.visible() || debug_panel_.visible() || outline_.visible());
+  sidebar_.set_visible(!zen_ && !side_view);
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
-  const double panel_h = std::max({panel_.height(), term_.height(), problems_view_.height()});
+  const double panel_h =
+      zen_ ? 0.0 : std::max({panel_.height(), term_.height(), problems_view_.height()});
   bottom_h_ = panel_h;
   const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
   const double body_y = h_ - panel_h + tab_h;
@@ -282,25 +285,40 @@ void Workspace::layout_views() {
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
+  sidebar_.resize(Rect{0, menu_h, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  scm_.resize(Rect{0, kMenuH, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
+  scm_.resize(Rect{0, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  debug_panel_.resize(Rect{0, kMenuH, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
-  outline_.resize(Rect{0, kMenuH, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
+  debug_panel_.resize(Rect{0, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
+  outline_.resize(Rect{0, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  ctx_.place(Rect{0, kMenuH, static_cast<double>(w_), static_cast<double>(h_) - kMenuH});
+  ctx_.place(Rect{0, menu_h, static_cast<double>(w_), static_cast<double>(h_) - menu_h});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  prompt_.place(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_,
-                     static_cast<double>(h_) - kMenuH});
+  prompt_.place(Rect{editor_x_, menu_h, static_cast<double>(w_) - editor_x_,
+                     static_cast<double>(h_) - menu_h});
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  picker_.place(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_,
-                     static_cast<double>(h_) - kMenuH});
+  picker_.place(Rect{editor_x_, menu_h, static_cast<double>(w_) - editor_x_,
+                     static_cast<double>(h_) - menu_h});
   for (Tab& t : tabs_) {
     t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
     t.view->resize(editor_w, editor_h);
   }
+}
+
+void Workspace::toggle_zen() {
+  zen_ = !zen_;
+  if (zen_) {
+    zen_sidebar_ = sidebar_.visible();
+    zen_panel_ = panel_.visible() || term_.visible() || problems_view_.visible();
+    scm_.set_visible(false);
+    outline_.set_visible(false);
+    debug_panel_.set_visible(false);
+    problems_view_.set_visible(false);
+  } else {
+    sidebar_.set_visible(zen_sidebar_);
+  }
+  layout_views();
 }
 
 void Workspace::toggle_sidebar() {
@@ -1133,6 +1151,7 @@ void Workspace::draw(Painter& p) {
   const double asc = p.ascent();
   const std::string active_path = active() ? active()->doc->path() : std::string();
   sidebar_.draw(p, *theme_, active_path);
+  const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
@@ -1140,8 +1159,10 @@ void Workspace::draw(Painter& p) {
     refresh_problems();
     problems_view_.draw(p, *theme_);
   }
-  draw_tabs(p);
-  draw_breadcrumbs(p, active());
+  if (chrome) {
+    draw_tabs(p);
+    draw_breadcrumbs(p, active());
+  }
 
   if (const Tab* t = active()) {
     OffsetPainter op(p, editor_x_, editor_top_);
@@ -1155,19 +1176,21 @@ void Workspace::draw(Painter& p) {
   draw_lsp_status(p);
 
   panel_.set_exit(last_exit_);
-  if (term_.visible())
-    term_.draw(p, *theme_);
-  else
-    panel_.draw(p, *theme_, last_exit_);
-  draw_repl_input(p);
-  draw_bottom_tabs(p, *theme_);
+  if (!zen_) {
+    if (term_.visible())
+      term_.draw(p, *theme_);
+    else
+      panel_.draw(p, *theme_, last_exit_);
+    draw_repl_input(p);
+    draw_bottom_tabs(p, *theme_);
+  }
   find_.draw(p, *theme_);
   draw_completion(p);
   picker_.draw(p, *theme_);
   ctx_.draw(p, *theme_);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
-  menu_.draw(p, *theme_, static_cast<double>(w_));
+  if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_));
   settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
@@ -1688,6 +1711,11 @@ void Workspace::key(const KeyEvent& ev) {
       if (Tab* t = active()) t->view->unfold_all();
       return;
     }
+    if (chord && !ev.ctrl && (ev.code == 'z' || ev.code == 'Z')) {
+      toggle_zen();
+      key_eaten_ = true;
+      return;
+    }
     if (chord && !ev.ctrl && (ev.code == 's' || ev.code == 'S')) {
       save_all();
       key_eaten_ = true;
@@ -1931,6 +1959,10 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (ev.key == Key::Escape) {
     menu_.close();
+    if (zen_) {
+      toggle_zen();
+      return;
+    }
     if (Tab* t = active()) t->view->clear_multi();
     return;
   }
@@ -2016,7 +2048,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     consume_dialog_result();
     return;
   }
-  if (y < kMenuH) {
+  if (!zen_ && y < kMenuH) {
     menu_.mouse_down(x, y);
     return;
   }
