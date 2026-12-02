@@ -822,24 +822,23 @@ void EditorView::move_lines(int dir) {
   if (dir < 0 && a == 0) return;
   if (dir > 0 && b >= last) return;
 
-  const size_t begin = doc_.line_begin(dir < 0 ? a - 1 : a);
-  const size_t end = doc_.line_end(dir < 0 ? b : b + 1);
-  std::string block = doc_.text().substr(begin, end - begin);
-  const bool trailing = !block.empty() && block.back() == '\n';
-  if (trailing) block.pop_back();
-
-  std::vector<std::string> parts;
-  size_t p = 0;
-  while (true) {
-    const size_t q = block.find('\n', p);
-    if (q == std::string::npos) {
-      parts.push_back(block.substr(p));
-      break;
-    }
-    parts.push_back(block.substr(p, q - p));
-    p = q + 1;
+  const int first = dir < 0 ? a - 1 : a;
+  const int tail = dir < 0 ? b : b + 1;
+  const size_t begin = doc_.line_begin(first);
+  size_t stop = doc_.line_end(tail);
+  bool has_nl = stop < doc_.text().size() && doc_.text()[stop] == '\n';
+  if (has_nl) {
+    ++stop;
+  } else if (tail == doc_.line_count() - 1 && !doc_.text().empty() && doc_.text().back() == '\n') {
+    // 末行本身没有换行，但文件整体以换行结尾，交换后要把它补回来
+    has_nl = true;
   }
-  if (parts.empty()) return;
+  // 按行取内容，别整块切：末行可能是个零长度的空行，整块切会把它丢掉
+  std::vector<std::string> parts;
+  for (int r = first; r <= tail; ++r) {
+    const size_t b0 = doc_.line_begin(r);
+    parts.push_back(doc_.text().substr(b0, doc_.line_end(r) - b0));
+  }
   if (dir < 0) {
     const std::string moved = parts.front();
     parts.erase(parts.begin());
@@ -854,12 +853,12 @@ void EditorView::move_lines(int dir) {
     if (i) joined.push_back('\n');
     joined += parts[i];
   }
-  if (trailing) joined.push_back('\n');
-  if (joined == doc_.text().substr(begin, end - begin)) return;
+  if (has_nl) joined.push_back('\n');
+  if (joined == doc_.text().substr(begin, stop - begin)) return;
 
   const int new_row = row_ + dir;
   const size_t new_col = col_;
-  doc_.splice(begin, end, joined);
+  doc_.splice(begin, stop, joined);
   selecting_ = false;
   extra_sel_.clear();
   row_ = std::min(new_row, doc_.line_count() - 1);
@@ -914,6 +913,18 @@ void EditorView::to_line_start(bool extend) { set_cursor(row_, 0, extend); }
 
 void EditorView::to_line_end(bool extend) {
   set_cursor(row_, doc_.line_end(row_) - doc_.line_begin(row_), extend);
+}
+
+void EditorView::to_file_start(bool extend) {
+  set_cursor(0, 0, extend);
+  scroll_ = 0;
+  ensure_visible();
+}
+
+void EditorView::to_file_end(bool extend) {
+  const int last = doc_.line_count() - 1;
+  set_cursor(last, doc_.line_end(last) - doc_.line_begin(last), extend);
+  ensure_visible();
 }
 
 void EditorView::page(int direction, bool extend) {

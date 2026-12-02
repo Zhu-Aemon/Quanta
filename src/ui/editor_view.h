@@ -46,6 +46,9 @@ class EditorView {
   void move(int dx, int dy, bool extend);
   void to_line_start(bool extend);
   void to_line_end(bool extend);
+  /// Ctrl+Home / Ctrl+End：跳到整个文件的开头或结尾。
+  void to_file_start(bool extend);
+  void to_file_end(bool extend);
   void page(int direction, bool extend);
   /// Alt+↑/↓：把当前行（或选中的整行块）与相邻行交换，cursor 跟着走。
   void move_lines(int dir);
