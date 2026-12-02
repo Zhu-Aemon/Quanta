@@ -64,6 +64,8 @@ class LspClient {
   int references(const std::string& path, LspPosition pos);
   /// 悬停提示；结果内容已抽成纯文本，空串表示这里没有可说的。
   int hover(const std::string& path, LspPosition pos);
+  /// 参数提示：光标在函数调用的实参里时，返回签名和当前参数。
+  int signature_help(const std::string& path, LspPosition pos);
   /// 重命名符号；结果是一份 WorkspaceEdit。
   int rename(const std::string& path, LspPosition pos, const std::string& new_name);
   /// 代码操作（Quick Fix / 重构）；范围一般给光标所在整行，服务器按范围里的诊断回动作。
@@ -78,6 +80,7 @@ class LspClient {
   std::function<void(int id, std::vector<LspLocation> locs)> on_definition;
   std::function<void(int id, std::vector<LspLocation> locs)> on_references;
   std::function<void(int id, std::string text)> on_hover;
+  std::function<void(int id, std::string text)> on_signature;
   std::function<void(int id, Json edit)> on_rename;
   std::function<void(int id, Json actions)> on_code_action;
   std::function<void(int id, Json edit)> on_command_done;

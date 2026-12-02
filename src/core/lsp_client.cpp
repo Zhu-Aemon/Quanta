@@ -289,6 +289,13 @@ int LspClient::hover(const std::string& path, LspPosition pos) {
   return send_request("textDocument/hover", std::move(params));
 }
 
+int LspClient::signature_help(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/signatureHelp", std::move(params));
+}
+
 int LspClient::rename(const std::string& path, LspPosition pos, const std::string& new_name) {
   Json params = Json::object();
   params.set("textDocument", text_document(path));
@@ -524,6 +531,32 @@ void LspClient::handle_response(int id, const Json& result) {
     }
     while (!clean.empty() && (clean.back() == '\n' || clean.back() == ' ')) clean.pop_back();
     if (on_hover) on_hover(id, clean);
+    return;
+  }
+
+  if (kind == "textDocument/signatureHelp") {
+    std::string text;
+    const Json* sigs = result.find("signatures");
+    if (sigs && sigs->is_array() && sigs->size() > 0) {
+      const Json& sig = (*sigs)[0];
+      if (const Json* label = sig.find("label")) text = label->str();
+      // activeParameter 可能在 result 上，也可能在单个签名里
+      int active = -1;
+      const Json* ap = result.find("activeParameter");
+      if (!ap) ap = sig.find("activeParameter");
+      if (ap && ap->is_number()) active = static_cast<int>(ap->number());
+      const Json* params = sig.find("parameters");
+      if (params && params->is_array() && active >= 0 &&
+          static_cast<size_t>(active) < params->size()) {
+        const Json& p = (*params)[static_cast<size_t>(active)];
+        if (const Json* pl = p.find("label")) {
+          if (pl->is_string() && !pl->str().empty()) {
+            text += "\n参数 " + std::to_string(active + 1) + "：" + pl->str();
+          }
+        }
+      }
+    }
+    if (on_signature) on_signature(id, text);
     return;
   }
 

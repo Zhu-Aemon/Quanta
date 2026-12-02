@@ -380,6 +380,9 @@ class Workspace {
   std::string hover_text_;
   Rect hover_box_;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id
+  bool sig_box_ = false;     // 当前浮窗显示的是参数提示（跟着光标走）
+  int sig_pending_ = -1;     // 正在等待的参数提示请求 id
+  double sig_request_ms_ = 0;  // >0 表示到点就发一次参数提示请求
   double last_click_ms_ = 0;   // 双击判定
   int last_click_count_ = 0;   // 连击次数（3 次选整行）
   double last_click_x_ = 0;

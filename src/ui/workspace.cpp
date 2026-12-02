@@ -1742,6 +1742,15 @@ void Workspace::draw(Painter& p) {
     const double bh = static_cast<double>(lines.size()) * lh_ + 14;
     double bx = last_x_ + 14;
     double by = last_y_ + 20;
+    if (sig_box_) {
+      if (Tab* st = active()) {
+        double cx = 0;
+        double cy = 0;
+        st->view->cursor_screen(cx, cy);
+        bx = editor_x_ + cx + 8;
+        by = editor_top_ + cy + 22;
+      }
+    }
     bx = std::clamp(bx, editor_x_ + 4, std::max(editor_x_ + 4, w_ - bw - 8));
     by = std::clamp(by, static_cast<double>(kMenuH) + 4, std::max(kMenuH + 4.0, h_ - bh - 8));
     hover_box_ = Rect{bx, by, bw, bh};
@@ -2968,6 +2977,12 @@ void Workspace::text(std::string_view s) {
       t->view->insert_text(s);
     }
     const char ch = s.empty() ? 0 : s.front();
+    if (ch == '(' || ch == ',') {
+      if (ch == '(') close_completion();  // 进了实参列表，补全让位给参数提示
+      sig_request_ms_ = now_ms() + 150.0;  // 停手 150ms 再问，连打括号不刷屏
+    } else if (ch == ')') {
+      if (sig_box_) clear_hover();
+    }
     if (ch != 0 && completion_prefix_ok(ch)) {
       lsp_sync_now();
       request_completion(false, (ch == '.' || ch == ':') ? ch : 0);
@@ -3291,6 +3306,9 @@ void Workspace::clear_hover() {
   hover_text_.clear();
   hover_box_ = Rect{};
   hover_pending_ = -1;
+  sig_box_ = false;
+  sig_pending_ = -1;
+  sig_request_ms_ = 0;
 }
 
 void Workspace::middle_click(double x, double y) {
@@ -4314,6 +4332,18 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
       hover_box_ = Rect{};
       lsp_dirty_ = true;
     };
+    c->on_signature = [this](int id, std::string text) {
+      if (id != sig_pending_) return;
+      sig_pending_ = -1;
+      if (text.empty()) {
+        if (sig_box_) clear_hover();
+        return;
+      }
+      hover_text_ = std::move(text);
+      hover_box_ = Rect{};
+      sig_box_ = true;
+      lsp_dirty_ = true;
+    };
     c->on_definition = [this](int id, std::vector<core::LspLocation> locations) {
       on_lsp_definition(id, std::move(locations));
     };
@@ -4383,6 +4413,20 @@ bool Workspace::lsp_tick() {
     lsp_observed_version_ = version;
     lsp_change_ms_ = now_ms();
     return repaint;
+  }
+
+  // 参数提示：刚敲完 ( 或 , 就问一次光标所在的签名
+  if (sig_request_ms_ > 0 && now_ms() >= sig_request_ms_) {
+    sig_request_ms_ = 0;
+    lsp_sync_now();  // 先把刚敲的括号同步过去，否则服务器看到的还是旧文本
+    const size_t off = t->view->caret();
+    const int row = t->doc->row_of(off);
+    const size_t lb = t->doc->line_begin(row);
+    const std::string before = t->doc->text().substr(lb, off > lb ? off - lb : 0);
+    core::LspPosition pos;
+    pos.line = row;
+    pos.character = byte_to_utf16(before, before.size());
+    sig_pending_ = c->signature_help(path, pos);
   }
 
   // 悬停提示：鼠标在正文里静置 600ms 且没有已显示的提示，就问一次服务器
