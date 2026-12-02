@@ -32,6 +32,8 @@ class EditorView {
   void type_char(char ch);
   /// 追加 line_comment 前缀（// 或 #），有选区时作用于选中行。
   void toggle_comment(std::string_view prefix);
+  /// mode：1 加注释，-1 去注释，0 切换（选中行为整块）。
+  void comment_lines(std::string_view prefix, int mode);
   void outdent();
   void newline();
   void backspace();

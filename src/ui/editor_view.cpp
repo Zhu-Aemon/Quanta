@@ -721,7 +721,9 @@ void EditorView::type_char(char ch) {
   insert_text(std::string(1, ch));
 }
 
-void EditorView::toggle_comment(std::string_view prefix) {
+void EditorView::toggle_comment(std::string_view prefix) { comment_lines(prefix, 0); }
+
+void EditorView::comment_lines(std::string_view prefix, int mode) {
   if (prefix.empty()) return;
   const std::string& t = doc_.text();
   int first = row_;
@@ -750,6 +752,7 @@ void EditorView::toggle_comment(std::string_view prefix) {
     }
   }
   if (!any_content) all_commented = false;  // 空行也要能加注释
+  const bool do_add = mode > 0 || (mode == 0 && !all_commented);
 
   std::string out;
   for (int r = first; r <= last; ++r) {
@@ -757,7 +760,7 @@ void EditorView::toggle_comment(std::string_view prefix) {
     const size_t le = doc_.line_end(r);
     size_t ws = lb;
     while (ws < le && (t[ws] == ' ' || t[ws] == '\t')) ++ws;
-    if (all_commented) {
+    if (!do_add) {
       if (ws < le && t.compare(ws, prefix.size(), prefix) == 0) {
         out.append(t, lb, ws - lb);
         size_t after = ws + prefix.size();
@@ -774,7 +777,15 @@ void EditorView::toggle_comment(std::string_view prefix) {
     }
     if (r != last) out.push_back('\n');
   }
+  const bool whole_block = last > first;
   doc_.splice(begin, end, out);
+  // 整块注释后保留选区，方便接着 Ctrl+K Ctrl+U 或再次切换
+  if (whole_block) {
+    anchor_ = begin;
+    selecting_ = true;
+    set_cursor_offset(begin + out.size(), true);
+    return;
+  }
   set_cursor(std::min(row_, doc_.line_count() - 1), col_, false);
 }
 

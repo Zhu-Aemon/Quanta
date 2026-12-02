@@ -1672,6 +1672,18 @@ void Workspace::key(const KeyEvent& ev) {
       if (Tab* t = active()) t->view->fold_all();
       return;
     }
+    if (chord && ev.ctrl && ev.code == 'c') {
+      if (Tab* t = active()) {
+        if (const char* prefix = line_comment_prefix(t->doc->path())) t->view->comment_lines(prefix, 1);
+      }
+      return;
+    }
+    if (chord && ev.ctrl && ev.code == 'u') {
+      if (Tab* t = active()) {
+        if (const char* prefix = line_comment_prefix(t->doc->path())) t->view->comment_lines(prefix, -1);
+      }
+      return;
+    }
     if (chord && ev.ctrl && ev.code == 'j') {
       if (Tab* t = active()) t->view->unfold_all();
       return;
