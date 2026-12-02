@@ -145,6 +145,9 @@ void Workspace::build_menus() {
   edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
+  edit.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
+                            if (Tab* t = active()) t->view->goto_matching_bracket();
+                          }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
@@ -1703,6 +1706,11 @@ void Workspace::key(const KeyEvent& ev) {
         return;
       case ']':
         if (Tab* t = active()) t->view->fold_current(true);
+        return;
+      case '\\':
+        if (ev.shift) {
+          if (Tab* t = active()) t->view->goto_matching_bracket();
+        }
         return;
       case '`': toggle_terminal(); return;
       case ' ': request_completion(true); return;

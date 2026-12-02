@@ -65,6 +65,8 @@ class EditorView {
   void duplicate_lines(int dir);
   /// Ctrl+Alt+↑/↓：在相邻行同一列再加一个光标。
   void add_cursor(int dir);
+  /// Ctrl+Shift+\\：跳到与光标处（或紧邻的）括号配对的另一个括号。
+  void goto_matching_bracket();
   void select_all();
 
   void scroll_rows(int rows);

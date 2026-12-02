@@ -138,6 +138,8 @@ char code_from_keysym(KeySym sym) {
   if (sym == XK_braceleft) return '[';   // Ctrl+Shift+[
   if (sym == XK_braceright) return ']';  // Ctrl+Shift+]
   if (sym == XK_backslash) return '\\';
+  if (sym == XK_bar) return '\\';   // Ctrl+Shift+backslash
+  if (sym == XK_plus) return '=';  // Ctrl+Shift+=
   if (sym == XK_semicolon) return ';';
   if (sym == XK_apostrophe) return '\'';
   if (sym == XK_comma) return ',';

@@ -956,6 +956,21 @@ void EditorView::insert_line_above() {
   set_cursor(row_, 0, false);
 }
 
+void EditorView::goto_matching_bracket() {
+  const std::string& t = doc_.text();
+  const size_t cur = cursor_offset();
+  const auto is_bracket = [](char c) { return c == '(' || c == '[' || c == '{' || c == ')' || c == ']' || c == '}'; };
+  size_t at = std::string::npos;
+  if (cur < t.size() && is_bracket(t[cur])) at = cur;
+  else if (cur > 0 && is_bracket(t[cur - 1])) at = cur - 1;
+  if (at == std::string::npos) return;
+  const size_t mate = match_bracket(at);
+  if (mate == std::string::npos) return;
+  const int row = doc_.row_of(mate);
+  set_cursor(row, mate - doc_.line_begin(row), false);
+  ensure_visible();
+}
+
 void EditorView::add_cursor(int dir) {
   const int target = row_ + dir;
   if (target < 0 || target >= doc_.line_count()) return;
