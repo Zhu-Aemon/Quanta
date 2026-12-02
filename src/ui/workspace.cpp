@@ -130,6 +130,8 @@ void Workspace::build_menus() {
   file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
   file.entries.push_back({"全部保存", "Ctrl+K S", [this] { save_all(); }});
   file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
+  file.entries.push_back({"文件历史…", "Ctrl+Alt+H", [this] { show_file_history(); }});
+  file.entries.push_back({"与磁盘比较", "Ctrl+K D", [this] { compare_with_saved(); }});
   file.entries.push_back({"", "", {}, true});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
   file.entries.push_back({"重新打开关闭的标签", "Ctrl+Shift+T", [this] { reopen_closed_tab(); }});
@@ -2061,6 +2063,10 @@ void Workspace::key(const KeyEvent& ev) {
       compare_with_saved();
       return;
     }
+    if (ev.ctrl && ev.alt && (ev.code == 'h' || ev.code == 'H')) {
+      show_file_history();
+      return;
+    }
     if (chord && !ev.ctrl && (ev.code == 'z' || ev.code == 'Z')) {
       toggle_zen();
       key_eaten_ = true;
@@ -2990,6 +2996,60 @@ void Workspace::compare_with_saved() {
   }
   const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   diff_.open(std::filesystem::path(path).filename().string(), disk, t->doc->text());
+}
+
+void Workspace::show_file_history() {
+  Tab* t = active();
+  if (!t) return;
+  if (!git_run_) {
+    panel_.set_visible(true);
+    panel_.append("没有可用的 git\n");
+    layout_views();
+    return;
+  }
+  const std::string full = absolute_path(t->doc->path());
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string out = git_run_("git -C " + shell_quote(root) +
+                                   " log --follow --date=short --format=%h%x09%ad%x09%s -n 50 -- " +
+                                   shell_quote(full));
+  std::vector<Picker::Item> items;
+  size_t pos = 0;
+  while (pos < out.size()) {
+    size_t eol = out.find('\n', pos);
+    if (eol == std::string::npos) eol = out.size();
+    const std::string line = out.substr(pos, eol - pos);
+    pos = eol + 1;
+    const size_t t1 = line.find('\t');
+    if (t1 == std::string::npos) continue;
+    const size_t t2 = line.find('\t', t1 + 1);
+    if (t2 == std::string::npos) continue;
+    const std::string sha = line.substr(0, t1);
+    const std::string date = line.substr(t1 + 1, t2 - t1 - 1);
+    const std::string subject = line.substr(t2 + 1);
+    Picker::Item item;
+    item.label = sha + "  " + subject;
+    item.detail = date;
+    item.run = [this, sha, full, root] { show_commit_diff(sha, full, root); };
+    items.push_back(std::move(item));
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("这个文件还没有提交历史\n");
+    layout_views();
+    return;
+  }
+  picker_.open("文件历史", std::move(items));
+}
+
+void Workspace::show_commit_diff(const std::string& sha, const std::string& full,
+                                 const std::string& root) {
+  // git show 要仓库内相对路径，传绝对路径 gdb 会认不出
+  const std::string rel = std::filesystem::relative(full, root).string();
+  const std::string dir = shell_quote(root);
+  const std::string before = git_run_("git -C " + dir + " show " + shell_quote(sha + "^:" + rel));
+  const std::string after = git_run_("git -C " + dir + " show " + shell_quote(sha + ":" + rel));
+  const std::string name = std::filesystem::path(full).filename().string();
+  diff_.open(sha + "  " + name, before, after);
 }
 
 void Workspace::show_shortcuts() {

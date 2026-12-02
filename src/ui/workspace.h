@@ -193,6 +193,8 @@ class Workspace {
   void workspace_symbols();
   void show_shortcuts();
   void compare_with_saved();
+  void show_file_history();
+  void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
