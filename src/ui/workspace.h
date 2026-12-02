@@ -195,6 +195,8 @@ class Workspace {
   void quick_open();
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void show_commands();
+  /// Ctrl+R：最近打开过的文件（跨会话记住前 15 个）。
+  void show_recent();
   /// Ctrl+Shift+O：当前文件的符号列表，回车跳过去。
   void show_symbols();
   void workspace_symbols();
@@ -408,6 +410,7 @@ class Workspace {
   bool zen_sidebar_ = true;
   bool zen_panel_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
   std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用
+  std::vector<std::string> recent_paths_;  // 最近打开过的文件，Ctrl+R 用
   bool quit_ = false;
   int tab_drag_ = -1;          // 正在拖动的标签下标，-1 表示没在拖
   bool side_drag_ = false;     // 正在拖侧栏边界

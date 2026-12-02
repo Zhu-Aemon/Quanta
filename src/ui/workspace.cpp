@@ -129,6 +129,7 @@ void Workspace::build_menus() {
   Menu file{"文件", {}};
   file.entries.push_back({"新建", "Ctrl+N", [this] { new_blank(); }});
   file.entries.push_back({"打开…", "Ctrl+O", [this] { show_open_dialog(); }});
+  file.entries.push_back({"打开最近的文件…", "Ctrl+R", [this] { show_recent(); }});
   file.entries.push_back({"打开文件夹…", "Ctrl+K Ctrl+O", [this] { show_open_folder(); }});
   file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
   file.entries.push_back({"全部保存", "Ctrl+K S", [this] { save_all(); }});
@@ -460,6 +461,12 @@ void Workspace::load_settings() {
   std::string err;
   const core::Json j = core::Json::parse(text, &err);
   if (!err.empty() || !j.is_object()) return;
+  if (const core::Json* recent = j.find("recent"); recent && recent->is_array()) {
+    if (const core::Json::Array* items = recent->array_items()) {
+      for (const core::Json& item : *items)
+        if (item.is_string()) recent_paths_.push_back(item.str());
+    }
+  }
   settings_.load(j);
   settings_.take_changed();
   apply_settings_now();
@@ -474,7 +481,11 @@ void Workspace::save_settings() {
   std::filesystem::create_directories(dir, ec);
   std::ofstream out(dir / "settings.json", std::ios::trunc);
   if (!out) return;
-  out << settings_.save().dump() << '\n';
+  core::Json saved = settings_.save();
+  core::Json recent = core::Json::array();
+  for (const std::string& path : recent_paths_) recent.push(core::Json(path));
+  saved.set("recent", std::move(recent));
+  out << saved.dump() << '\n';
 }
 
 void Workspace::move_tab(int from, int to) {
@@ -534,6 +545,12 @@ void Workspace::open_path(const std::string& path) {
   ensure_root(path);
   add_tab(core::Document::open(path));
   refresh_git_marks();
+  const std::string full = absolute_path(path);
+  recent_paths_.erase(std::remove(recent_paths_.begin(), recent_paths_.end(), full),
+                      recent_paths_.end());
+  recent_paths_.insert(recent_paths_.begin(), full);
+  if (recent_paths_.size() > 15) recent_paths_.resize(15);
+  save_settings();
 }
 
 void Workspace::toggle_repl() {
@@ -2038,6 +2055,18 @@ void Workspace::run_project_search(const std::string& query) {
   picker_.open("搜索：" + query + "（" + std::to_string(items.size()) + " 条）", std::move(items));
 }
 
+void Workspace::show_recent() {
+  if (recent_paths_.empty()) return;
+  std::vector<Picker::Item> items;
+  for (const std::string& path : recent_paths_) {
+    const std::filesystem::path fp(path);
+    items.push_back(Picker::Item{fp.filename().string(), fp.parent_path().string(), [this, path] {
+                                   open_or_focus(path);
+                                 }});
+  }
+  picker_.open("最近打开的文件", std::move(items));
+}
+
 void Workspace::show_commands() {
   std::vector<Picker::Item> items;
   for (const Menu& menu : menu_.menus()) {
@@ -2453,6 +2482,9 @@ void Workspace::key(const KeyEvent& ev) {
         });
         return;
       }
+      case 'r':
+        if (!ev.shift && !ev.alt) show_recent();
+        return;
       case 'p':
         if (ev.shift) show_commands();
         else quick_open();
