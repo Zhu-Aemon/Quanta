@@ -1,9 +1,47 @@
 #include "ui/sidebar.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <functional>
 
 namespace ui {
+
+namespace {
+
+struct IconStyle {
+  const char* glyph;
+  uint32_t color;
+};
+
+/// 只按扩展名挑一个图标和颜色，够用就行。
+IconStyle icon_for(const std::string& name) {
+  const size_t dot = name.rfind('.');
+  std::string ext;
+  if (dot != std::string::npos) {
+    ext = name.substr(dot + 1);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (ext == "c" || ext == "cc" || ext == "cpp" || ext == "cxx" || ext == "h" || ext == "hh" ||
+      ext == "hpp" || ext == "hxx")
+    return {"\ue61e", 0x519ABA};
+  if (ext == "py" || ext == "pyw") return {"\ue606", 0xFFBC03};
+  if (ext == "js" || ext == "mjs" || ext == "cjs") return {"\ue74e", 0xCBCB41};
+  if (ext == "ts" || ext == "tsx") return {"\ue628", 0x519ABA};
+  if (ext == "json" || ext == "jsonc") return {"\ue60b", 0xCBCB41};
+  if (ext == "md" || ext == "markdown") return {"\ue609", 0x519ABA};
+  if (ext == "html" || ext == "htm") return {"\ue736", 0xE37933};
+  if (ext == "css" || ext == "scss") return {"\ue749", 0x519ABA};
+  if (ext == "sh" || ext == "bash" || ext == "zsh") return {"\ue795", 0x89E051};
+  if (ext == "txt" || ext == "log") return {"\uf15c", 0x93A1A1};
+  if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "svg" ||
+      ext == "webp")
+    return {"\uf1c5", 0xA074C4};
+  if (ext == "cmake" || name == "CMakeLists.txt") return {"\ue61e", 0x93A1A1};
+  return {"\uf15b", 0x839496};
+}
+
+}  // namespace
 
 void Sidebar::set_root(const std::string& path) {
   root_ = core::fs_root(path);
@@ -143,14 +181,21 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     else if (i == hot_row_)
       p.fill(line, t.hover);
 
-    double x = area_.x + 12 + row.depth * 14;
+    const double x = area_.x + 12 + row.depth * 14;
     const double baseline = y + (rh - lh_) / 2 + asc_;
+    for (int d = 0; d < row.depth; ++d) {
+      const double gx = area_.x + 12 + d * 14 + 4;
+      p.fill(Rect{gx, y, 1, rh}, t.hairline.with_alpha(0.45));
+    }
     if (row.node->dir) {
       p.text(x, baseline, row.node->expanded ? "▾" : "▸", t.text_tertiary);
-      x += adv_wide_ * 0.7;
-      p.text(x + 2, baseline, row.node->name, t.text_secondary);
+      p.text(x + 10, baseline, "\ue5ff", Color::hex(0x7FA9C9));
+      p.text(x + 24, baseline, row.node->name, t.text_secondary);
     } else {
-      p.text(x, baseline, row.node->name, is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
+      const IconStyle icon = icon_for(row.node->name);
+      p.text(x + 10, baseline, icon.glyph, Color::hex(icon.color));
+      p.text(x + 24, baseline, row.node->name,
+             is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
     }
   }
   p.restore();
