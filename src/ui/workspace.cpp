@@ -1,5 +1,7 @@
 #include "ui/workspace.h"
 
+#include "ui/file_icons.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -1501,7 +1503,7 @@ void Workspace::draw_tabs(Painter& p) {
     Tab& t = tabs_[i];
     std::string name = t.doc->name();
     if (name.empty()) name = "未命名";
-    const double w = std::clamp(p.text_width(name) + kTabPad * 2 + 30, kTabMin, kTabMax);
+    const double w = std::clamp(p.text_width(name) + kTabPad * 2 + 52, kTabMin, kTabMax);
     t.box = Rect{x, kMenuH, w, kTabH};
     const bool is_active = static_cast<int>(i) == active_;
     if (is_active) {
@@ -1510,9 +1512,11 @@ void Workspace::draw_tabs(Painter& p) {
     } else if (static_cast<int>(i) == hot_tab_) {
       p.fill(t.box, theme_->hover);
     }
+    const IconStyle icon = icon_for(name);
+    p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), icon.glyph, Color::hex(icon.color));
     p.save();
-    p.clip(Rect{x + 1, kMenuH, w - 26, kTabH});
-    p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), name,
+    p.clip(Rect{x + kTabPad + 18, kMenuH, w - 44, kTabH});
+    p.text(x + kTabPad + 18, baseline_in(kMenuH, kTabH, lh, asc), name,
            is_active ? theme_->text_primary : theme_->text_secondary);
     p.restore();
     if (t.doc->dirty())
