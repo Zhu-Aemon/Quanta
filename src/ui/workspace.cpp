@@ -2858,6 +2858,16 @@ void Workspace::clear_hover() {
   hover_pending_ = -1;
 }
 
+void Workspace::middle_click(double x, double y) {
+  if (zen_ || y < kMenuH || y >= editor_top_) return;
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (!inside(tabs_[i].box, x, y)) continue;
+    active_ = static_cast<int>(i);
+    close_active();
+    return;
+  }
+}
+
 void Workspace::mouse_up(double x, double y) {
   tab_drag_ = -1;
   if (side_drag_) {

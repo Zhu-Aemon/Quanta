@@ -62,6 +62,8 @@ class Workspace {
   void right_click(double x, double y);
   void mouse_move(double x, double y);
   void mouse_up(double x, double y);
+  /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
+  void middle_click(double x, double y);
   void scroll(double rows);
 
   void open_path(const std::string& path);

@@ -386,6 +386,8 @@ int main(int argc, char** argv) {
               app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0,
                                  (ev.xbutton.state & Mod1Mask) != 0,
                                  (ev.xbutton.state & ControlMask) != 0);
+            else if (ev.xbutton.button == Button2)
+              app.ws->middle_click(ev.xbutton.x, ev.xbutton.y);
             else if (ev.xbutton.button == Button3)
               app.ws->right_click(ev.xbutton.x, ev.xbutton.y);
             else if (ev.xbutton.button == Button4) {
