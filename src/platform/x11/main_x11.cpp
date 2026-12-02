@@ -119,6 +119,7 @@ char code_from_keysym(KeySym sym) {
   if (sym >= XK_A && sym <= XK_Z) return static_cast<char>(sym - XK_A + 'a');
   if (sym >= XK_0 && sym <= XK_9) return static_cast<char>(sym);
   if (sym == XK_grave) return '`';
+  if (sym == XK_space) return ' ';
   return 0;
 }
 
@@ -138,6 +139,7 @@ ui::Key key_from_keysym(KeySym sym) {
     case XK_KP_Enter: return ui::Key::Enter;
     case XK_Tab: return ui::Key::Tab;
     case XK_Escape: return ui::Key::Escape;
+    case XK_F12: return ui::Key::F12;
     default: return ui::Key::Unknown;
   }
 }
@@ -272,7 +274,15 @@ int main(int argc, char** argv) {
           case KeyPress: {
             // 无修饰键才交给输入法：Ctrl/Alt 组合是应用快捷键，不能被组字状态吞掉
             const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
-            if (app.ic && plain && XFilterEvent(&ev, app.win)) break;
+            // 只有可能产生字符的键才过输入法过滤器：方向键/功能键被 IM 吞掉会让编辑器收不到
+            char probe[8] = {0};
+            KeySym probe_sym = 0;
+            const int probe_n = XLookupString(&ev.xkey, probe, sizeof(probe) - 1, &probe_sym, nullptr);
+            // 回车/退格等控制字符也算"会产文本"，但绝不能被 IM 吃掉
+            const bool control = probe_n > 0 && static_cast<unsigned char>(probe[0]) < 0x20;
+            const bool printable =
+                !control && (probe_n > 0 || (probe_sym >= 0x20 && probe_sym < 0x100));
+            if (app.ic && plain && printable && XFilterEvent(&ev, app.win)) break;
             handle_key(app, ev.xkey);
             break;
           }

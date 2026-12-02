@@ -51,6 +51,25 @@ std::string absolute_path(const std::string& p) {
   return ec ? p : full;
 }
 
+/// 反向：行内字节偏移 → UTF-16 码元列。
+int byte_to_utf16(const std::string& line, size_t bytes) {
+  int units = 0;
+  for (size_t i = 0; i < bytes && i < line.size();) {
+    const unsigned char c = static_cast<unsigned char>(line[i]);
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) {
+      len = 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      len = 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      len = 4;
+    }
+    i += len;
+    units += len == 4 ? 2 : 1;
+  }
+  return units;
+}
+
 /// LSP 的 character 是 UTF-16 码元列，这里换成行内字节偏移。
 size_t utf16_to_byte(const std::string& line, int character) {
   size_t bytes = 0;
@@ -99,6 +118,9 @@ void Workspace::build_menus() {
   edit.entries.push_back({"重做", "Ctrl+Shift+Z", [this] {
                             if (Tab* t = active()) t->view->redo();
                           }});
+  edit.entries.push_back({"", "", {}, true});
+  edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
+  edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
   edit.entries.push_back({"复制", "Ctrl+C", [this] { copy_selection(false); }});
@@ -206,8 +228,10 @@ void Workspace::open_path(const std::string& path) {
 }
 
 void Workspace::open_or_focus(const std::string& path) {
+  // LSP 回来的路径是绝对的，标签里记的是用户输入的相对路径，比较前统一
+  const std::string full = absolute_path(path);
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (tabs_[i].doc->path() == path) {
+    if (absolute_path(tabs_[i].doc->path()) == full) {
       active_ = static_cast<int>(i);
       return;
     }
@@ -381,6 +405,7 @@ void Workspace::draw(Painter& p) {
   panel_.set_exit(last_exit_);
   panel_.draw(p, *theme_, last_exit_);
   find_.draw(p, *theme_);
+  draw_completion(p);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   menu_.draw(p, *theme_, static_cast<double>(w_));
@@ -628,6 +653,7 @@ void Workspace::key(const KeyEvent& ev) {
           toggle_sidebar();
         return;
       case '`': toggle_panel(); return;
+      case ' ': request_completion(true); return;
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
       case 'v': paste_clipboard(); return;
@@ -656,6 +682,10 @@ void Workspace::key(const KeyEvent& ev) {
     next_tab();
     return;
   }
+  if (ev.key == Key::F12) {
+    goto_definition();
+    return;
+  }
   if (ev.key == Key::Escape) {
     menu_.close();
     return;
@@ -664,6 +694,7 @@ void Workspace::key(const KeyEvent& ev) {
     menu_.key(ev);
     return;
   }
+  if (completion_key(ev)) return;
   editor_key(ev);
 }
 
@@ -770,6 +801,149 @@ bool Workspace::dirty() const {
   return false;
 }
 
+
+core::LspPosition Workspace::document_position() const {
+  const Tab* t = active();
+  if (!t) return {0, 0};
+  const int row = t->view->cursor_row();
+  const size_t lb = t->doc->line_begin(row);
+  const size_t caret = t->view->caret();
+  const std::string line = t->doc->text().substr(lb, caret - lb);
+  return {row, byte_to_utf16(line, line.size())};
+}
+
+void Workspace::request_completion(bool manual) {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  double cx = 0;
+  double cy = 0;
+  t->view->cursor_screen(cx, cy);
+  comp_.x = editor_x_ + cx;
+  comp_.y = kMenuH + kTabH + cy + lh_ + 2;
+  comp_.pending = true;
+  comp_.selected = 0;
+  const char trigger = manual ? 0 : '.';
+  c->completion(path, document_position(), trigger);
+}
+
+void Workspace::on_lsp_completion(int id, std::vector<core::LspCompletion> items) {
+  (void)id;
+  if (!comp_.pending) return;
+  comp_.pending = false;
+  if (items.empty()) return;
+  if (items.size() > 100) items.resize(100);
+  comp_.items = std::move(items);
+  comp_.selected = 0;
+  comp_.active = true;
+  lsp_dirty_ = true;
+}
+
+void Workspace::close_completion() {
+  comp_.active = false;
+  comp_.pending = false;
+  comp_.items.clear();
+  lsp_dirty_ = true;
+}
+
+void Workspace::accept_completion() {
+  Tab* t = active();
+  if (!t || !comp_.active || comp_.items.empty()) return;
+  const core::LspCompletion& item = comp_.items[comp_.selected];
+  const std::string text = item.insert_text.empty() ? item.label : item.insert_text;
+  const std::string prefix = t->view->word_before_caret();
+  for (size_t i = 0; i < prefix.size(); ++i) t->view->backspace();
+  t->view->insert_text(text);
+  close_completion();
+}
+
+bool Workspace::completion_key(const KeyEvent& ev) {
+  if (!comp_.active) return false;
+  const int count = static_cast<int>(comp_.items.size());
+  switch (ev.key) {
+    case Key::Down:
+      comp_.selected = (comp_.selected + 1) % count;
+      return true;
+    case Key::Up:
+      comp_.selected = (comp_.selected + count - 1) % count;
+      return true;
+    case Key::Enter:
+    case Key::Tab:
+      accept_completion();
+      return true;
+    case Key::Escape:
+      close_completion();
+      return true;
+    default:
+      break;
+  }
+  close_completion();
+  return false;  // 继续走正常输入
+}
+
+void Workspace::draw_completion(Painter& p) {
+  if (!comp_.active || comp_.items.empty()) return;
+  const int visible = std::min<int>(10, static_cast<int>(comp_.items.size()));
+  double width = 220;
+  for (int i = 0; i < visible; ++i) width = std::max(width, p.text_width(comp_.items[i].label) + 100);
+  width = std::min(width, 520.0);
+  const double height = visible * 20 + 8;
+  double x = comp_.x;
+  if (x + width > w_ - 8) x = std::max(8.0, w_ - 8 - width);
+  double y = comp_.y;
+  if (y + height > h_ - 8) y = std::max(36.0, comp_.y - height - lh_ - 6);
+  int first = 0;
+  if (comp_.selected >= visible) first = comp_.selected - visible + 1;
+
+  p.fill({x, y, width, height}, theme_->elevated);
+  p.frame({x, y, width, height}, theme_->hairline, 1);
+  for (int i = 0; i < visible; ++i) {
+    const int index = first + i;
+    const double ry = y + 4 + i * 20;
+    if (index == comp_.selected) p.fill({x + 1, ry, width - 2, 20}, theme_->selection);
+    const core::LspCompletion& item = comp_.items[index];
+    p.text(x + 10, ry + 14, item.label, theme_->text_primary);
+    if (!item.detail.empty()) {
+      const double label_end = x + 10 + p.text_width(item.label) + 12;
+      const double detail_x = x + width - 10 - p.text_width(item.detail);
+      if (detail_x > label_end) p.text(detail_x, ry + 14, item.detail, theme_->text_tertiary);
+    }
+  }
+}
+
+void Workspace::goto_definition() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  def_pending_ = true;
+  c->definition(path, document_position());
+}
+
+void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locations) {
+  (void)id;
+  if (!def_pending_) return;
+  def_pending_ = false;
+  if (locations.empty()) {
+    panel_.append("没有找到定义");
+    panel_.set_visible(true);
+    lsp_dirty_ = true;
+    return;
+  }
+  const core::LspLocation& loc = locations.front();
+  open_or_focus(loc.path);
+  Tab* t = active();
+  if (!t) return;
+  const int row = loc.range.start.line;
+  const size_t lb = t->doc->line_begin(std::clamp(row, 0, t->doc->line_count() - 1));
+  const std::string line = t->doc->text().substr(lb, t->doc->line_end(row) - lb);
+  t->view->goto_position(row, utf16_to_byte(line, loc.range.start.character));
+  lsp_dirty_ = true;
+}
+
 void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
   lsp_cpp_ = cpp;
   lsp_py_ = python;
@@ -778,6 +952,12 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_change = [this] { lsp_dirty_ = true; };
     c->on_diagnostics = [this](const std::string& path, std::vector<core::LspDiagnostic> diags) {
       lsp_on_diagnostics(path, std::move(diags));
+    };
+    c->on_completion = [this](int id, std::vector<core::LspCompletion> items) {
+      on_lsp_completion(id, std::move(items));
+    };
+    c->on_definition = [this](int id, std::vector<core::LspLocation> locations) {
+      on_lsp_definition(id, std::move(locations));
     };
     c->on_log = [](const std::string& message) {
       if (message.empty()) return;

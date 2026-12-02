@@ -20,6 +20,7 @@ enum class Key {
   Enter,
   Tab,
   Escape,
+  F12,  // 转到定义（后面加调试时再补 F5）
 };
 
 struct KeyEvent {

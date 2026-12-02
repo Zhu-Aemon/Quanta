@@ -102,6 +102,17 @@ class Workspace {
   void lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags);
   void draw_lsp_status(Painter& p);
 
+  // 补全弹窗与转到定义
+  void request_completion(bool manual);
+  void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
+  void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
+  bool completion_key(const KeyEvent& ev);
+  void accept_completion();
+  void close_completion();
+  void draw_completion(Painter& p);
+  void goto_definition();
+  core::LspPosition document_position() const;
+
   const Theme* theme_;
   Clipboard* clipboard_ = nullptr;
   MenuBar menu_;
@@ -118,6 +129,16 @@ class Workspace {
   double lsp_change_ms_ = 0;         // 最近一次编辑时刻，用于防抖
   unsigned lsp_observed_version_ = 0;  // 上次 tick 看到的版本，用来判定"停止输入"
   bool lsp_dirty_ = false;
+
+  struct CompletionPopup {
+    bool active = false;
+    bool pending = false;  // 已发请求，等结果
+    int selected = 0;
+    double x = 0;
+    double y = 0;
+    std::vector<core::LspCompletion> items;
+  } comp_;
+  bool def_pending_ = false;
   bool root_set_ = false;
   double editor_x_ = 0;
   double last_x_ = -1;

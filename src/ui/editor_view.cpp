@@ -180,6 +180,32 @@ void EditorView::draw(Painter& p) {
   p.restore();
 }
 
+void EditorView::cursor_screen(double& x, double& y) const {
+  x = text_x_ + width_between(doc_.line_begin(row_), cursor_offset());
+  y = top_ + (row_ - scroll_) * lh_;
+}
+
+std::string EditorView::word_before_caret() const {
+  const std::string& text = doc_.text();
+  const size_t end = cursor_offset();
+  const size_t lb = doc_.line_begin(row_);
+  size_t b = end;
+  while (b > lb) {
+    const unsigned char c = static_cast<unsigned char>(text[b - 1]);
+    if (std::isalnum(c) || c == '_' || c == '~') {
+      --b;
+    } else {
+      break;
+    }
+  }
+  return text.substr(b, end - b);
+}
+
+void EditorView::goto_position(int row, size_t column) {
+  set_cursor(row, column, false);
+  ensure_visible();
+}
+
 size_t EditorView::cursor_column() const {
   return core::codepoint_count(doc_.text(), doc_.line_begin(row_), cursor_offset()) + 1;
 }

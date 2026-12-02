@@ -46,6 +46,12 @@ class EditorView {
 
   int cursor_row() const { return row_; }
   size_t cursor_column() const;
+  /// 光标在视图内的像素位置（相对编辑区左上角），补全弹窗要用。
+  void cursor_screen(double& x, double& y) const;
+  /// 光标前那段标识符（可能为空），用作补全前缀。
+  std::string word_before_caret() const;
+  /// 把光标移到指定行列（补全/跳转定位用）。
+  void goto_position(int row, size_t column);
 
   // 查找 / 替换 / 剪贴板需要的接口
   size_t caret() const { return doc_.offset(row_, col_); }
