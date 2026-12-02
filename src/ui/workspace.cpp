@@ -2957,6 +2957,9 @@ void Workspace::key(const KeyEvent& ev) {
       else
         toggle_breakpoint();
       return;
+    case Key::F1:
+      show_commands();
+      return;
     case Key::F3:
       find_repeat(ev.shift ? -1 : 1);
       return;

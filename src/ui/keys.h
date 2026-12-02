@@ -20,6 +20,7 @@ enum class Key {
   Enter,
   Tab,
   Escape,
+  F1,   // 命令面板
   F2,   // 重命名符号
   F3,   // 查找下一个（Shift = 上一个）
   F5,   // 启动 / 继续调试
