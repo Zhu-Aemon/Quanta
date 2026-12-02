@@ -3128,6 +3128,10 @@ void Workspace::key(const KeyEvent& ev) {
     diff_.key(ev);
     return;
   }
+  if (ev.key == Key::F6 && !picker_.active() && !settings_.active() && !find_.active()) {
+    focus_cycle(ev.shift ? -1 : 1);
+    return;
+  }
   // 命令面板/设置/查找浮层开着时，按键先归浮层，不能漏给终端
   if (term_focus_ && term_.visible() && !picker_.active() && !settings_.active() &&
       !find_.active()) {
@@ -4312,6 +4316,24 @@ void Workspace::evaluate_expression() {
     ++manual_evals_;
     dap_->evaluate(expr);
   });
+}
+
+void Workspace::focus_cycle(int dir) {
+  std::vector<int> order{0};
+  if (sidebar_.visible()) order.push_back(1);
+  if (term_.visible()) order.push_back(2);
+  const int cur = term_focus_ ? 2 : (sidebar_focus_ ? 1 : 0);
+  size_t idx = 0;
+  for (size_t i = 0; i < order.size(); ++i) {
+    if (order[i] == cur) idx = i;
+  }
+  const size_t step = dir > 0 ? 1 : order.size() - 1;
+  const int next = order[(idx + step) % order.size()];
+  term_focus_ = next == 2;
+  sidebar_focus_ = next == 1;
+  sidebar_.set_focused(next == 1);
+  if (next == 1) sidebar_.focus_row();
+  lsp_dirty_ = true;
 }
 
 void Workspace::open_debug_console() {

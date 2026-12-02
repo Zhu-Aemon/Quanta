@@ -346,6 +346,8 @@ class Workspace {
   void evaluate_expression();
   /// Ctrl+Shift+Y：调试控制台（在调试面板里反复求值表达式）。
   void open_debug_console();
+  /// F6 / Shift+F6：在编辑器、侧栏、终端之间循环焦点。
+  void focus_cycle(int dir);
   void find_references();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。

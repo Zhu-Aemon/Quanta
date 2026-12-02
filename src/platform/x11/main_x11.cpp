@@ -172,6 +172,7 @@ ui::Key key_from_keysym(KeySym sym) {
     case XK_F2: return ui::Key::F2;
     case XK_F3: return ui::Key::F3;
     case XK_F5: return ui::Key::F5;
+    case XK_F6: return ui::Key::F6;
     case XK_F8: return ui::Key::F8;
     case XK_F9: return ui::Key::F9;
     case XK_F10: return ui::Key::F10;
