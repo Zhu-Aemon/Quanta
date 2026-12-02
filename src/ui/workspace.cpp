@@ -170,6 +170,7 @@ void Workspace::build_menus() {
                           }});
 
   Menu view{"视图", {}};
+
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
   view.entries.push_back({"拆分编辑器", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
@@ -184,6 +185,11 @@ void Workspace::build_menus() {
                            sidebar_.set_focused(true);
                            sidebar_.focus_row();
                            layout_views();
+                         }});
+  view.entries.push_back({"在文件树中定位", "Ctrl+Shift+E", [this] {
+                           sidebar_.set_visible(true);
+                           layout_views();
+                           if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
                          }});
   view.entries.push_back({"禅模式", "Ctrl+K Z", [this] { toggle_zen(); }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
@@ -1793,6 +1799,13 @@ void Workspace::right_click(double x, double y) {
                            active_ = std::min(active_, idx);
                          }
                        }});
+      items.push_back({"在文件树中定位", [this, idx] {
+                         if (idx < static_cast<int>(tabs_.size())) {
+                           sidebar_.set_visible(true);
+                           layout_views();
+                           sidebar_.reveal(absolute_path(tabs_[static_cast<size_t>(idx)].doc->path()));
+                         }
+                       }});
       if (!tabs_[i].doc->path().empty())
         items.push_back({"复制路径", [this, idx] {
                            if (clipboard_) clipboard_->set(tabs_[static_cast<size_t>(idx)].doc->path());
@@ -2468,7 +2481,8 @@ void Workspace::key(const KeyEvent& ev) {
           sidebar_.set_visible(true);
           sidebar_focus_ = true;
           sidebar_.set_focused(true);
-          sidebar_.focus_row();
+          if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+          else sidebar_.focus_row();
           layout_views();
         }
         return;

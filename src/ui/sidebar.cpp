@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <system_error>
 
 namespace ui {
 
@@ -146,6 +148,46 @@ void Sidebar::set_expanded(const std::vector<std::string>& paths) {
   walk(root_);
   dirty_ = true;
   scroll_ = 0;
+}
+
+bool Sidebar::reveal(const std::string& path) {
+  if (!root_.dir) return false;
+  if (!root_.loaded) core::fs_load(root_);
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path target = fs::absolute(path, ec).lexically_normal();
+  if (ec) return false;
+  fs::path base = fs::absolute(root_.path, ec).lexically_normal();
+  if (ec) return false;
+  // 逐级展开：root/sub/a.txt → 打开 root/sub
+  fs::path cur = base;
+  const fs::path rel = target.lexically_relative(base);
+  if (rel.empty()) return false;
+  for (const fs::path& part : rel) {
+    if (part == rel.filename() && part.has_extension()) break;  // 最后一段是文件本身
+    cur /= part;
+    std::function<core::FsNode*(core::FsNode&)> find = [&](core::FsNode& n) -> core::FsNode* {
+      for (core::FsNode& c : n.children) {
+        if (c.dir && c.path == cur.string()) return &c;
+      }
+      return nullptr;
+    };
+    core::FsNode* node = find(root_);
+    if (!node) return false;
+    node->expanded = true;
+    core::fs_load(*node);
+  }
+  dirty_ = true;
+  rebuild();
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    if (rows_[i].node->path != target.string()) continue;
+    focused_ = true;
+    focused_row_ = static_cast<int>(i);
+    select_only(static_cast<int>(i));
+    clamp_scroll();
+    return true;
+  }
+  return false;
 }
 
 void Sidebar::clamp_scroll() {
