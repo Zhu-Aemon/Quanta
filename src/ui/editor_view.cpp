@@ -956,6 +956,35 @@ void EditorView::insert_line_above() {
   set_cursor(row_, 0, false);
 }
 
+void EditorView::block_begin() {
+  block_row_ = row_;
+  block_col_ = cursor_offset() - doc_.line_begin(row_);
+}
+
+void EditorView::block_extend(double y) {
+  if (block_row_ < 0) return;
+  rebuild_segs();
+  const int idx = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
+                             std::max(0, visual_total() - 1));
+  const int target = segs_[static_cast<size_t>(idx)].row;
+  const auto clamp_col = [this](int r) {
+    return std::min(block_col_, doc_.line_end(r) - doc_.line_begin(r));
+  };
+  const size_t pri = doc_.offset(target, clamp_col(target));
+  std::vector<std::pair<size_t, size_t>> keep;
+  const int lo = std::min(block_row_, target);
+  const int hi = std::max(block_row_, target);
+  for (int r = lo; r <= hi; ++r) {
+    if (r == target) continue;
+    const size_t off = doc_.offset(r, clamp_col(r));
+    if (off != pri) keep.push_back({off, off});
+  }
+  std::sort(keep.begin(), keep.end());
+  set_cursor(target, clamp_col(target), false);
+  extra_sel_ = std::move(keep);
+  ensure_visible();
+}
+
 void EditorView::goto_matching_bracket() {
   const std::string& t = doc_.text();
   const size_t cur = cursor_offset();

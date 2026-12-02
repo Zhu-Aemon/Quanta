@@ -312,6 +312,7 @@ class Workspace {
   int hot_tab_ = -1;
   Rect plus_;
   bool dragging_ = false;
+  bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool quit_ = false;
 
   int w_ = 0;

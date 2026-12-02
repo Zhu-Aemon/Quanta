@@ -1976,10 +1976,12 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     }
     return;
   }
-  // Alt+点击加光标、Ctrl+点击跳定义都不该带出拖选
-  dragging_ = !alt && !ctrl;
+  // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
+  dragging_ = !ctrl;
+  block_drag_ = alt;
   if (Tab* t = active()) {
     t->view->click(x - editor_x_, y - editor_top_, shift, alt);
+    if (alt) t->view->block_begin();
     if (ctrl) goto_definition();
   }
 }
@@ -2006,13 +2008,19 @@ void Workspace::mouse_move(double x, double y) {
       if (inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
   }
   if (dragging_)
-    if (Tab* t = active()) t->view->drag(x - editor_x_, y - editor_top_);
+    if (Tab* t = active()) {
+      if (block_drag_)
+        t->view->block_extend(y - editor_top_);
+      else
+        t->view->drag(x - editor_x_, y - editor_top_);
+    }
 }
 
 void Workspace::mouse_up(double x, double y) {
   (void)x;
   (void)y;
   dragging_ = false;
+  block_drag_ = false;
 }
 
 void Workspace::scroll(double rows) {

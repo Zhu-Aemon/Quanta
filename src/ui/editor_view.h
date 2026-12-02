@@ -67,6 +67,9 @@ class EditorView {
   void add_cursor(int dir);
   /// Ctrl+Shift+\\：跳到与光标处（或紧邻的）括号配对的另一个括号。
   void goto_matching_bracket();
+  /// Alt+拖动：记住按下点，往下拖时每行同一列各放一个光标（竖列选择）。
+  void block_begin();
+  void block_extend(double y);
   void select_all();
 
   void scroll_rows(int rows);
@@ -200,6 +203,8 @@ class EditorView {
 
   /// 主选区之外的选区（Ctrl+D 累加），按起点升序。
   std::vector<std::pair<size_t, size_t>> extra_sel_;
+  int block_row_ = -1;   // Alt+拖动的锚点行，-1 表示没在列选
+  size_t block_col_ = 0;
 
   /// 缩略图宽度：窗口太窄时不画。
   double minimap_width() const { return w_ > 620 ? 92.0 : 0.0; }
