@@ -408,8 +408,10 @@ int main(int argc, char** argv) {
             break;
           case ClientMessage:
             if (static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
-              if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
-              running = false;
+              if (app.ws->dirty())
+                app.ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
+              else
+                running = false;
             }
             break;
             default:

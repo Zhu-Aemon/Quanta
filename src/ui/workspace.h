@@ -148,6 +148,8 @@ class Workspace {
   std::string title() const;
   bool dirty() const;
   bool quit() const { return quit_; }
+  /// 请求退出：有未保存改动时先弹确认菜单，确认后才置 quit_。
+  void request_quit();
 
  private:
   struct Tab {

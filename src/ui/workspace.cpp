@@ -136,7 +136,7 @@ void Workspace::build_menus() {
   file.entries.push_back({"", "", {}, true});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
   file.entries.push_back({"重新打开关闭的标签", "Ctrl+Shift+T", [this] { reopen_closed_tab(); }});
-  file.entries.push_back({"退出", "Ctrl+Q", [this] { quit_ = true; }});
+  file.entries.push_back({"退出", "Ctrl+Q", [this] { request_quit(); }});
 
   Menu edit{"编辑", {}};
   edit.entries.push_back({"查找…", "Ctrl+F", [this] { show_find(false); }});
@@ -2385,7 +2385,7 @@ void Workspace::key(const KeyEvent& ev) {
         return;
       case 'h': show_find(true); return;
       case 'w': close_active(); return;
-      case 'q': quit_ = true; return;
+      case 'q': request_quit(); return;
       case 'j': toggle_panel(); return;
       case 'e':
         if (ev.shift) {
@@ -2763,6 +2763,25 @@ std::string Workspace::title() const {
     return s;
   }
   return "difide";
+}
+
+void Workspace::request_quit() {
+  if (!dirty()) {
+    quit_ = true;
+    return;
+  }
+  int unsaved = 0;
+  for (const Tab& t : tabs_)
+    if (t.doc->dirty()) ++unsaved;
+  const std::string what = "有 " + std::to_string(unsaved) + " 个文件未保存";
+  ctx_.open(editor_x_ + 40, kMenuH + 30,
+            {{what + "：全部保存并退出",
+              [this] {
+                save_all();
+                quit_ = true;
+              }},
+             {"不保存，直接退出", [this] { quit_ = true; }},
+             {"取消", [] {}}});
 }
 
 bool Workspace::dirty() const {
