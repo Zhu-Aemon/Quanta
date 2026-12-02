@@ -134,6 +134,7 @@ char code_from_keysym(KeySym sym) {
   if (sym == XK_slash) return '/';
   if (sym == XK_question) return '/';  // Ctrl+Shift+/
   if (sym == XK_minus) return '-';
+  if (sym == XK_underscore) return '-';  // Ctrl+Shift+-
   if (sym == XK_equal) return '=';
   if (sym == XK_bracketleft) return '[';
   if (sym == XK_bracketright) return ']';

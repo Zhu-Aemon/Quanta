@@ -195,6 +195,7 @@ void Workspace::build_menus() {
                           }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"撤销光标位置", "Ctrl+U", [this] { cursor_undo(); }});
+  edit.entries.push_back({"前进到下一个位置", "Ctrl+Alt+Shift+-", [this] { cursor_redo(); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
   edit.entries.push_back({"复制", "Ctrl+C", [this] { copy_selection(false); }});
@@ -2931,7 +2932,16 @@ void Workspace::key(const KeyEvent& ev) {
         show_code_actions();
         return;
       case '=': zoom(1); return;
-      case '-': zoom(-1); return;
+      case '-':
+        if (ev.alt) {
+          if (ev.shift)
+            cursor_redo();
+          else
+            cursor_undo();
+          return;
+        }
+        zoom(-1);
+        return;
       case '0': zoom(0); return;
       case 'o':
         if (ev.shift)
@@ -4020,8 +4030,35 @@ void Workspace::remember_cursor() {
 
 void Workspace::cursor_undo() {
   if (cursor_stack_.empty()) return;
+  if (Tab* cur = active()) {
+    CursorSpot here;
+    here.path = absolute_path(cur->doc->path());
+    here.row = cur->view->cursor_row();
+    here.col = cur->view->cursor_column();
+    cursor_fwd_.push_back(std::move(here));
+    if (cursor_fwd_.size() > 64) cursor_fwd_.erase(cursor_fwd_.begin());
+  }
   const CursorSpot spot = cursor_stack_.back();
   cursor_stack_.pop_back();
+  if (!spot.path.empty()) open_or_focus(spot.path);
+  Tab* t = active();
+  if (!t) return;
+  t->view->goto_position(std::clamp(spot.row, 0, t->doc->line_count() - 1), spot.col);
+  lsp_dirty_ = true;
+}
+
+void Workspace::cursor_redo() {
+  if (cursor_fwd_.empty()) return;
+  if (Tab* cur = active()) {
+    CursorSpot here;
+    here.path = absolute_path(cur->doc->path());
+    here.row = cur->view->cursor_row();
+    here.col = cur->view->cursor_column();
+    cursor_stack_.push_back(std::move(here));
+    if (cursor_stack_.size() > 64) cursor_stack_.erase(cursor_stack_.begin());
+  }
+  const CursorSpot spot = cursor_fwd_.back();
+  cursor_fwd_.pop_back();
   if (!spot.path.empty()) open_or_focus(spot.path);
   Tab* t = active();
   if (!t) return;

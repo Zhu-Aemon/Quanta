@@ -230,6 +230,7 @@ class Workspace {
   /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
   void remember_cursor();
   void cursor_undo();
+  void cursor_redo();
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
@@ -343,6 +344,7 @@ class Workspace {
     size_t col = 0;
   };
   std::vector<CursorSpot> cursor_stack_;
+  std::vector<CursorSpot> cursor_fwd_;
   int split_tab_ = -1;  // 右侧组的标签；-1 表示未分屏
   bool focus_right_ = false;
   double split_x_ = 0;
