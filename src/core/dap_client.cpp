@@ -84,10 +84,14 @@ void DapClient::stop() {
 }
 
 void DapClient::launch(const std::string& program, const std::string& cwd,
-                       const std::string& stop_on_entry) {
+                       const std::string& stop_on_entry,
+                       const std::vector<std::string>& args,
+                       const std::vector<std::pair<std::string, std::string>>& env) {
   pending_program_ = program;
   pending_cwd_ = cwd;
   pending_stop_on_entry_ = stop_on_entry;
+  pending_args_ = args;
+  pending_env_ = env;
   pending_launch_ = true;
   // initialize 的响应回来之前不能发 launch，先记下来
   if (requests_.empty()) {
@@ -96,6 +100,16 @@ void DapClient::launch(const std::string& program, const std::string& cwd,
     args.set("program", Json(pending_program_));
     args.set("cwd", Json(pending_cwd_));
     args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
+    if (!pending_args_.empty()) {
+      Json list = Json::array();
+      for (const std::string& a : pending_args_) list.push(Json(a));
+      args.set("args", std::move(list));
+    }
+    if (!pending_env_.empty()) {
+      Json obj = Json::object();
+      for (const auto& [k, v] : pending_env_) obj.set(k, Json(v));
+      args.set("env", std::move(obj));
+    }
     args.set("console", Json("internalConsole"));
     args.set("justMyCode", Json(false));
     send_request("launch", std::move(args));
@@ -269,6 +283,16 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
       args.set("program", Json(pending_program_));
       args.set("cwd", Json(pending_cwd_));
       args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
+      if (!pending_args_.empty()) {
+        Json list = Json::array();
+        for (const std::string& a : pending_args_) list.push(Json(a));
+        args.set("args", std::move(list));
+      }
+      if (!pending_env_.empty()) {
+        Json obj = Json::object();
+        for (const auto& [k, v] : pending_env_) obj.set(k, Json(v));
+        args.set("env", std::move(obj));
+      }
       args.set("console", Json("internalConsole"));
       args.set("justMyCode", Json(false));
       send_request("launch", std::move(args));

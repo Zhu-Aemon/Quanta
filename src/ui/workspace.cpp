@@ -1333,14 +1333,58 @@ void Workspace::debug_start_or_continue() {
   if (!t->doc->path().empty() && t->doc->dirty()) t->doc->save();
   const std::string path = absolute_path(t->doc->path());
   const std::string ext = std::filesystem::path(path).extension().string();
+  // .vscode/launch.json：取第一个配置里的 program / args / env / cwd / stopOnEntry
+  const std::string fdir = std::filesystem::path(path).parent_path().string();
+  const std::string lroot = root_dir_.empty() ? fdir : root_dir_;
+  std::string cfg_program, cfg_cwd, cfg_stop = "false";
+  std::vector<std::string> cfg_args;
+  std::vector<std::pair<std::string, std::string>> cfg_env;
+  {
+    std::ifstream in(lroot + "/.vscode/launch.json");
+    if (in) {
+      std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      std::string err;
+      const core::Json json = core::Json::parse(text, &err);
+      const core::Json* list = json.find("configurations");
+      if (list && list->array_items() && !list->array_items()->empty()) {
+        const core::Json& cfg = list->array_items()->front();
+        const std::string folder = std::filesystem::absolute(lroot).string();
+        const std::string base = std::filesystem::path(path).filename().string();
+        auto expand = [&](std::string v) {
+          const std::pair<const char*, const std::string*> vars[] = {
+              {"${workspaceFolder}", &folder}, {"${fileDirname}", &fdir},
+              {"${fileBasename}", &base},      {"${file}", &path}};
+          for (const auto& [key, value] : vars) {
+            for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
+              v.replace(at, std::string(key).size(), *value);
+          }
+          return v;
+        };
+        if (const core::Json* v = cfg.find("program"); v && v->is_string())
+          cfg_program = expand(v->str());
+        if (const core::Json* v = cfg.find("cwd"); v && v->is_string()) cfg_cwd = expand(v->str());
+        if (const core::Json* v = cfg.find("stopOnEntry"); v && v->is_bool())
+          cfg_stop = v->boolean() ? "true" : "false";
+        if (const core::Json* v = cfg.find("args"); v && v->array_items())
+          for (const core::Json& a : *v->array_items())
+            if (a.is_string()) cfg_args.push_back(expand(a.str()));
+        if (const core::Json* v = cfg.find("env"); v && v->object_items())
+          for (const auto& [k, val] : *v->object_items())
+            if (val.is_string()) cfg_env.emplace_back(k, expand(val.str()));
+      }
+    }
+  }
   std::string command;
   std::string program = path;
   if (ext == ".py") {
     command = "python3 -m debugpy.adapter";
+    if (!cfg_program.empty()) program = cfg_program;
   } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::string stem = std::filesystem::path(path).stem().string();
-    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .difide/ 里
-    program = (std::filesystem::path(path).parent_path() / ".difide" / stem).string();
+    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .difide/ 里；launch.json 可另行指定
+    program = cfg_program.empty()
+                  ? (std::filesystem::path(path).parent_path() / ".difide" / stem).string()
+                  : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
     const bool missing = !std::filesystem::exists(program);
@@ -1389,9 +1433,9 @@ void Workspace::debug_start_or_continue() {
   panel_.clear();
   panel_.append("$ " + command + "\n");
   panel_.append("启动 " + program + "\n\n");
-  const std::string cwd = std::filesystem::path(path).parent_path().string();
+  const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
   dap_->start(command, cwd);
-  dap_->launch(program, cwd, "false");
+  dap_->launch(program, cwd, cfg_stop, cfg_args, cfg_env);
   debug_active_ = true;
   debug_paused_ = false;
   debug_path_ = path;
