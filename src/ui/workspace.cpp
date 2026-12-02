@@ -4513,6 +4513,7 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
       hover_pending_ = -1;
       if (text.empty()) return;
       hover_text_ = std::move(text);
+      peek_show_ = false;
       hover_box_ = Rect{};
       lsp_dirty_ = true;
     };
