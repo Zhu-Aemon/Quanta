@@ -27,10 +27,17 @@ class Picker {
   void set_prompt(std::string hint) { prompt_ = std::move(hint); }
   /// 设了提交回调后，回车不执行选中项而是把当前查询串交给它（项目搜索用）。
   void set_submit(std::function<void(const std::string&)> submit) { submit_ = std::move(submit); }
+  /// 查询串一变就回调：快速打开里用它做 > / @ / # / : 前缀切换。
+  void set_on_query(std::function<void(const std::string&)> cb) { on_query_ = std::move(cb); }
+  /// 首字符落在这些字符里就算模式前缀：不参与过滤，也不显示在输入框里。
+  void set_prefix_chars(std::string chars) { prefix_chars_ = std::move(chars); }
+  /// 换一套候选，保留当前查询（前缀切换时用）。
+  void set_items(std::vector<Item> items);
   void close();
   bool active() const { return active_; }
   const std::string& title() const { return title_; }
 
+  void set_title(std::string title) { title_ = std::move(title); }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void place(const Rect& area) { area_ = area; }
   void draw(Painter& p, const Theme& t);
@@ -43,6 +50,7 @@ class Picker {
 
  private:
   void refilter();
+  std::string needle() const;
   Rect box() const;
   int row_at(double y) const;
 
@@ -54,6 +62,8 @@ class Picker {
   int selected_ = 0;
   int first_ = 0;
   std::function<void(const std::string&)> submit_;
+  std::function<void(const std::string&)> on_query_;
+  std::string prefix_chars_;
   std::string prompt_;
 
   Rect area_;

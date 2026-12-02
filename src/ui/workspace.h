@@ -223,8 +223,13 @@ class Workspace {
   void copy_selection(bool cut);
   void paste_clipboard();
   void show_find(bool replace);
-  /// Ctrl+P：按文件名/路径模糊查找并打开
+  /// Ctrl+P：按文件名/路径模糊查找并打开；首字符 > @ # : 切换到命令/符号/工作区符号/行号
   void quick_open();
+  void quick_open_mode(const std::string& query);
+  std::vector<Picker::Item> file_items();
+  std::vector<Picker::Item> command_items();
+  std::vector<Picker::Item> symbol_items();
+  std::vector<Picker::Item> workspace_symbol_items();
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void toggle_comment();
   void show_goto_line();
@@ -382,6 +387,7 @@ class Workspace {
   bool term_focus_ = false;
   bool term_pending_ = false;
   bool term_kill_ = false;
+  char quick_mode_ = 0;  // 快速打开当前的前缀模式（0 表示文件模式）
   ProcessHost* proc_ = nullptr;
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧

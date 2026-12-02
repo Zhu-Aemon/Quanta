@@ -2439,20 +2439,71 @@ std::string Workspace::root_for(const std::string& path) const {
   return best;
 }
 
-void Workspace::quick_open() {
+std::vector<Picker::Item> Workspace::file_items() {
   static const std::unordered_set<std::string> kBinaryExt{
       ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".png", ".jpg", ".jpeg", ".gif", ".ico",
       ".pdf", ".zip", ".gz", ".tar", ".xz", ".pyc", ".xwd", ".bin", ".woff", ".ttf"};
   std::vector<Picker::Item> items;
-  for (std::string& path : list_project_files()) {
+  for (std::string path : list_project_files()) {
     if (kBinaryExt.count(std::filesystem::path(path).extension().string()) != 0) continue;
     std::error_code ec;
     const std::string rel = std::filesystem::relative(path, root_for(path), ec).string();
     items.push_back(Picker::Item{ec ? path : rel, std::filesystem::path(path).filename().string(),
                                  [this, path] { open_or_focus(path); }});
   }
-  if (items.empty()) return;
-  picker_.open("文件", std::move(items));
+  return items;
+}
+
+void Workspace::quick_open() {
+  quick_mode_ = 0;
+  auto items = file_items();
+  const bool none = items.empty();
+  picker_.open("快速打开", std::move(items));
+  if (none) picker_.set_prompt("工作区里没有可打开的文件，先打开文件夹");
+  picker_.set_prefix_chars(">@#:");
+  picker_.set_on_query([this](const std::string& q) { quick_open_mode(q); });
+}
+
+void Workspace::quick_open_mode(const std::string& q) {
+  const char first = q.empty() ? 0 : q.front();
+  const char mode = (first == '>' || first == '@' || first == '#' || first == ':') ? first : 0;
+  if (mode == quick_mode_) return;
+  quick_mode_ = mode;
+  picker_.set_title(mode == '>'   ? "命令"
+                    : mode == '@' ? "符号"
+                    : mode == '#' ? "工作区符号"
+                    : mode == ':' ? "转到行"
+                                  : "快速打开");
+  picker_.set_submit(nullptr);
+  picker_.set_prompt("");
+  switch (mode) {
+    case '>': picker_.set_items(command_items()); break;
+    case '@': picker_.set_items(symbol_items()); break;
+    case '#': picker_.set_items(workspace_symbol_items()); break;
+    case ':': {
+      picker_.set_items({});
+      picker_.set_prompt("输入行号后回车");
+      picker_.set_submit([this](const std::string& text) {
+        if (text.empty() || text.front() != ':') return;
+        int row = 0;
+        for (size_t i = 1; i < text.size(); ++i) {
+          const char ch = text[i];
+          if (ch < '0' || ch > '9') return;
+          row = row * 10 + (ch - '0');
+          if (row > 1000000) return;
+        }
+        Tab* t = active();
+        if (!t || row < 1) return;
+        const size_t line = std::min<size_t>(static_cast<size_t>(row - 1),
+                                             static_cast<size_t>(t->doc->line_count() - 1));
+        remember_cursor();
+        t->view->goto_position(line, 0);
+        lsp_dirty_ = true;
+      });
+      break;
+    }
+    default: picker_.set_items(file_items()); break;
+  }
 }
 
 void Workspace::project_search() {
@@ -2811,7 +2862,7 @@ void Workspace::show_goto_line() {
   });
 }
 
-void Workspace::show_commands() {
+std::vector<Picker::Item> Workspace::command_items() {
   std::vector<Picker::Item> items;
   for (const Menu& menu : menu_.menus()) {
     for (const MenuEntry& e : menu.entries) {
@@ -2819,8 +2870,12 @@ void Workspace::show_commands() {
       items.push_back(Picker::Item{menu.title + "：" + e.label, e.accel, e.run});
     }
   }
-  if (items.empty()) return;
-  picker_.open("命令", std::move(items));
+  return items;
+}
+
+void Workspace::show_commands() {
+  if (command_items().empty()) return;
+  picker_.open("命令", command_items());
 }
 
 void Workspace::find_action(FindAction a) {
@@ -4203,9 +4258,9 @@ void Workspace::find_references() {
   c->references(path, document_position());
 }
 
-void Workspace::show_symbols() {
+std::vector<Picker::Item> Workspace::symbol_items() {
   Tab* t = active();
-  if (!t) return;
+  if (!t) return {};
   std::vector<Picker::Item> items;
   for (const EditorView::Symbol& s : t->view->outline()) {
     Picker::Item item;
@@ -4225,6 +4280,11 @@ void Workspace::show_symbols() {
     };
     items.push_back(std::move(item));
   }
+  return items;
+}
+
+void Workspace::show_symbols() {
+  auto items = symbol_items();
   if (items.empty()) {
     panel_.set_visible(true);
     panel_.append("这个文件里没认出符号\n");
@@ -4302,7 +4362,7 @@ std::string symbol_in_line(const std::string& line, const std::string& ext) {
 
 }  // namespace
 
-void Workspace::workspace_symbols() {
+std::vector<Picker::Item> Workspace::workspace_symbol_items() {
   static const std::set<std::string> kCodeExt{".c",    ".cc",  ".cpp",  ".cxx", ".h",    ".hh",
                                               ".hpp",  ".hxx", ".py",   ".pyw", ".js",   ".mjs",
                                               ".ts",   ".tsx", ".jsx",  ".java", ".go",  ".rs"};
@@ -4340,6 +4400,11 @@ void Workspace::workspace_symbols() {
       if (--budget <= 0) break;
     }
   }
+  return items;
+}
+
+void Workspace::workspace_symbols() {
+  auto items = workspace_symbol_items();
   if (items.empty()) {
     panel_.set_visible(true);
     panel_.append("没在项目里认出符号\n");

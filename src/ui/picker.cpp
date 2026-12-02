@@ -50,6 +50,8 @@ bool fuzzy(const std::string& hay, const std::string& needle, long& score) {
 void Picker::open(std::string title, std::vector<Item> items) {
   active_ = true;
   submit_ = nullptr;  // 上一次的提交模式和提示都不带进来
+  on_query_ = nullptr;
+  prefix_chars_.clear();
   prompt_.clear();
   title_ = std::move(title);
   items_ = std::move(items);
@@ -73,14 +75,27 @@ void Picker::set_metrics(double advance, double advance_wide, double line_height
   asc_ = ascent;
 }
 
+std::string Picker::needle() const {
+  if (!query_.empty() && query_.front() != 0 &&
+      prefix_chars_.find(query_.front()) != std::string::npos)
+    return query_.substr(1);
+  return query_;
+}
+
+void Picker::set_items(std::vector<Item> items) {
+  items_ = std::move(items);
+  refilter();
+}
+
 void Picker::refilter() {
   std::vector<std::pair<long, size_t>> scored;
   scored.reserve(items_.size());
+  const std::string q = needle();
   for (size_t i = 0; i < items_.size(); ++i) {
     long score = 0;
-    if (fuzzy(items_[i].label, query_, score)) {
+    if (fuzzy(items_[i].label, q, score)) {
       scored.emplace_back(score, i);
-    } else if (!items_[i].detail.empty() && fuzzy(items_[i].detail, query_, score)) {
+    } else if (!items_[i].detail.empty() && fuzzy(items_[i].detail, q, score)) {
       scored.emplace_back(score - 3, i);  // 只在说明里命中的排后面
     }
   }
@@ -125,8 +140,9 @@ void Picker::draw(Painter& p, const Theme& t) {
   const double qx = x;
   p.save();
   p.clip(Rect{qx, b.y + 2, b.w - (qx - b.x) - 14, kInputH - 4});
-  p.text(qx, in_y, query_, t.text_primary);
-  const double cx = qx + p.text_width(query_);
+  const std::string shown = needle();
+  p.text(qx, in_y, shown, t.text_primary);
+  const double cx = qx + p.text_width(shown);
   p.fill(Rect{cx + 1, b.y + 8, 1.5, kInputH - 16}, t.accent);
   p.restore();
   p.fill(Rect{b.x + 1, b.y + kInputH, b.w - 2, 1}, t.hairline);
@@ -167,8 +183,10 @@ bool Picker::key(const KeyEvent& ev) {
       return true;
     case Key::Enter: {
       if (submit_) {
+        auto submit = submit_;
         const std::string q = query_;
-        if (!q.empty()) submit_(q);
+        close();  // 提交型面板先收起，回调里要重开也没问题
+        if (!q.empty() && submit) submit(q);
         return true;
       }
       std::function<void()> run;
@@ -200,6 +218,7 @@ bool Picker::key(const KeyEvent& ev) {
       if (!query_.empty()) {
         query_.pop_back();
         refilter();
+        if (on_query_) on_query_(query_);
       }
       return true;
     default:
@@ -211,6 +230,7 @@ void Picker::text(std::string_view s) {
   if (!active_ || s.empty()) return;
   query_ += std::string(s);
   refilter();
+  if (on_query_) on_query_(query_);
 }
 
 void Picker::mouse_move(double x, double y) {
