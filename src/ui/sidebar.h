@@ -36,6 +36,15 @@ class Sidebar {
   bool hit(double x, double y, std::string& out, bool& is_dir);
   /// 新建/删除/重命名后重读目录，保留已展开状态。
   void reload();
+  /// 展开状态：导出当前所有展开的目录，或按路径列表恢复。
+  std::vector<std::string> expanded_paths() const;
+  void set_expanded(const std::vector<std::string>& paths);
+  /// 取走一次“展开状态变了”的标记（用于持久化）。
+  bool take_expanded_changed() {
+    const bool was = expanded_changed_;
+    expanded_changed_ = false;
+    return was;
+  }
   /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪。
   void set_marks(std::map<std::string, char> marks) { marks_ = std::move(marks); }
   /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
@@ -54,6 +63,8 @@ class Sidebar {
 
  private:
   std::map<std::string, char> marks_;
+  std::vector<std::string> want_expanded_;
+  bool expanded_changed_ = false;
   struct Row {
     core::FsNode* node = nullptr;
     int depth = 0;

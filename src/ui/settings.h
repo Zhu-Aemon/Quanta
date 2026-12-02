@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "core/json.h"
 #include "ui/keys.h"
@@ -34,6 +35,9 @@ class Settings {
   int font_px() const { return font_px_; }
   void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
   bool wrap() const { return wrap_; }
+  /// 资源管理器里展开过的目录（跨会话记住）。
+  const std::vector<std::string>& expanded() const { return expanded_; }
+  void set_expanded(std::vector<std::string> v) { expanded_ = std::move(v); }
   /// 取走一次“有设置变了”的标记。
   bool take_changed() {
     const bool was = changed_;
@@ -54,6 +58,7 @@ class Settings {
   int indent_ = 4;
   int font_px_ = 15;
   bool wrap_ = false;
+  std::vector<std::string> expanded_;
   int index_ = 0;
   int hot_ = -1;
 };

@@ -119,6 +119,39 @@ void Sidebar::rebuild() {
   clamp_scroll();
 }
 
+std::vector<std::string> Sidebar::expanded_paths() const {
+  std::vector<std::string> out;
+  std::function<void(const core::FsNode&)> walk = [&](const core::FsNode& n) {
+    for (const core::FsNode& c : n.children) {
+      if (!c.dir || !c.expanded) continue;
+      out.push_back(c.path);
+      walk(c);
+    }
+  };
+  walk(root_);
+  return out;
+}
+
+void Sidebar::set_expanded(const std::vector<std::string>& paths) {
+  want_expanded_ = paths;
+  if (paths.empty() || !root_.dir) return;
+  std::function<void(core::FsNode&)> walk = [&](core::FsNode& n) {
+    for (core::FsNode& c : n.children) {
+      if (!c.dir) continue;
+      const bool want = std::find(want_expanded_.begin(), want_expanded_.end(), c.path) !=
+                        want_expanded_.end();
+      if (!want) continue;
+      c.expanded = true;
+      core::fs_load(c);
+      walk(c);
+    }
+  };
+  if (!root_.loaded) core::fs_load(root_);
+  walk(root_);
+  dirty_ = true;
+  scroll_ = 0;
+}
+
 void Sidebar::clamp_scroll() {
   const double list_h = std::max(0.0, area_.h - kHeaderH);
   const int visible = static_cast<int>(list_h / row_h());
@@ -181,12 +214,14 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
         n->expanded = true;
         core::fs_load(*n);
         dirty_ = true;
+        expanded_changed_ = true;
       }
       break;
     case Key::Left:
       if (n->dir && n->expanded) {
         n->expanded = false;
         dirty_ = true;
+        expanded_changed_ = true;
       }
       break;
     case Key::Enter:
@@ -194,6 +229,7 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
         n->expanded = !n->expanded;
         if (n->expanded) core::fs_load(*n);
         dirty_ = true;
+        expanded_changed_ = true;
       } else {
         out = n->path;
       }
@@ -230,6 +266,7 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
     n->expanded = !n->expanded;
     if (n->expanded) core::fs_load(*n);
     dirty_ = true;
+    expanded_changed_ = true;
     return true;
   }
   out = n->path;

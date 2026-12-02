@@ -447,6 +447,7 @@ void Workspace::load_settings() {
   settings_.load(j);
   settings_.take_changed();
   apply_settings_now();
+  sidebar_.set_expanded(settings_.expanded());
 }
 
 void Workspace::save_settings() {
@@ -1347,6 +1348,10 @@ void Workspace::run_task() {
 }
 
 void Workspace::draw(Painter& p) {
+  if (sidebar_.take_expanded_changed()) {
+    settings_.set_expanded(sidebar_.expanded_paths());
+    save_settings();
+  }
   // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
   layout_views();
   p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);

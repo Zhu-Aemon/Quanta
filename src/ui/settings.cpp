@@ -140,6 +140,12 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("word_wrap")) {
     if (v->is_bool()) wrap_ = v->boolean();
   }
+  expanded_.clear();
+  if (const core::Json* v = j.find("expanded")) {
+    if (const core::Json::Array* arr = v->array_items())
+      for (const core::Json& e : *arr)
+        if (e.is_string()) expanded_.push_back(e.str());
+  }
 }
 
 core::Json Settings::save() const {
@@ -149,6 +155,9 @@ core::Json Settings::save() const {
   j.set("indent", core::Json(indent_));
   j.set("font_size", core::Json(font_px_));
   j.set("word_wrap", core::Json(wrap_));
+  core::Json dirs = core::Json::array();
+  for (const std::string& p : expanded_) dirs.push(core::Json(p));
+  j.set("expanded", std::move(dirs));
   return j;
 }
 
