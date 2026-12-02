@@ -288,6 +288,9 @@ void Workspace::layout_views() {
   problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, menu_h, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
+  diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  diff_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+                   static_cast<double>(editor_h)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
   scm_.resize(Rect{0, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -1201,6 +1204,7 @@ void Workspace::draw(Painter& p) {
     draw_bottom_tabs(p, *theme_);
   }
   find_.draw(p, *theme_);
+  diff_.draw(p, *theme_);
   draw_completion(p);
   picker_.draw(p, *theme_);
   ctx_.draw(p, *theme_);
@@ -1716,6 +1720,10 @@ void Workspace::key(const KeyEvent& ev) {
     ctx_.key(ev);
     return;
   }
+  if (diff_.visible()) {
+    diff_.key(ev);
+    return;
+  }
   if (term_focus_ && term_.visible()) {
     if (ev.ctrl && ev.code == '`') {
       toggle_terminal();
@@ -1778,6 +1786,10 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (chord && ev.ctrl && (ev.code == 's' || ev.code == 'S')) {
       show_shortcuts();
+      return;
+    }
+    if (chord && ev.ctrl && (ev.code == 'd' || ev.code == 'D')) {
+      compare_with_saved();
       return;
     }
     if (chord && !ev.ctrl && (ev.code == 'z' || ev.code == 'Z')) {
@@ -2120,6 +2132,14 @@ void Workspace::text(std::string_view s) {
 }
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
+  if (diff_.visible()) {
+    if (x >= editor_x_ && y >= editor_top_) {
+      last_x_ = x;
+      last_y_ = y;
+      return;  // 差异视图只读：点一下不破坏它
+    }
+    diff_.close();
+  }
   if (prompt_.active()) {
     prompt_.close();
     return;
@@ -2329,6 +2349,10 @@ void Workspace::mouse_up(double x, double y) {
 }
 
 void Workspace::scroll(double rows) {
+  if (diff_.visible()) {
+    diff_.scroll(rows);
+    return;
+  }
   if (debug_panel_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
     debug_panel_.scroll(rows);
     return;
@@ -2661,6 +2685,21 @@ void Workspace::workspace_symbols() {
     return;
   }
   picker_.open("工作区符号", std::move(items));
+}
+
+void Workspace::compare_with_saved() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  std::ifstream in(path);
+  if (!in) {
+    panel_.set_visible(true);
+    panel_.append("文件还没保存到磁盘，没有可比较的版本\n");
+    layout_views();
+    return;
+  }
+  const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  diff_.open(std::filesystem::path(path).filename().string(), disk, t->doc->text());
 }
 
 void Workspace::show_shortcuts() {

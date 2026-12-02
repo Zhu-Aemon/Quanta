@@ -21,6 +21,7 @@
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
 #include "ui/debug_panel.h"
+#include "ui/diff_view.h"
 #include "ui/scm.h"
 #include "ui/outline.h"
 #include "ui/problems.h"
@@ -182,6 +183,7 @@ class Workspace {
   void show_symbols();
   void workspace_symbols();
   void show_shortcuts();
+  void compare_with_saved();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
   void prompt_new(const std::string& dir, bool folder);
@@ -271,6 +273,7 @@ class Workspace {
   Terminal term_;
   Scm scm_;
   DebugPanel debug_panel_;
+  DiffView diff_;
   std::vector<core::DapFrame> frames_;
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
