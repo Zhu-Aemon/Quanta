@@ -340,6 +340,10 @@ void Workspace::build_menus() {
                          }});
   view.entries.push_back({"禅模式", "Ctrl+K Z", [this] { toggle_zen(); }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
+  view.entries.push_back({"切换活动栏", "", [this] {
+                            activity_hidden_ = !activity_hidden_;
+                            layout_views();
+                          }});
   view.entries.push_back({"切换状态栏", "", [this] {
                             status_hidden_ = !status_hidden_;
                             for (auto& tab : tabs_) tab.view->set_status_visible(!status_hidden_);
@@ -531,7 +535,7 @@ void Workspace::layout_views() {
   editor_top_ = zen_ ? 0.0 : kMenuH + kTabH + kBreadcrumbH;
   const bool side_view = !zen_ && (scm_.visible() || debug_panel_.visible() || outline_.visible());
   sidebar_.set_visible(!zen_ && !side_view);
-  const double side_x = zen_ ? 0.0 : kActivityW;  // 最左侧活动栏的宽度
+  const double side_x = (zen_ || activity_hidden_) ? 0.0 : kActivityW;  // 最左侧活动栏的宽度
   editor_x_ = side_view ? Scm::kWidth + side_x : sidebar_.width() + side_x;
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
@@ -2280,7 +2284,7 @@ void Workspace::draw(Painter& p) {
     timeline_path_ = active_path;
     refresh_timeline();
   }
-  if (!zen_) draw_activity(p);
+  if (!zen_ && !activity_hidden_) draw_activity(p);
   sidebar_.draw(p, *theme_, active_path);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   scm_.draw(p, *theme_);
@@ -2535,7 +2539,7 @@ void Workspace::draw_toasts(Painter& p) {
 }
 
 int Workspace::activity_hit(double x, double y) const {
-  if (x < 0 || x > kActivityW) return -1;
+  if (activity_hidden_ || x < 0 || x > kActivityW) return -1;
   for (int i = 0; i < 5; ++i)
     if (inside(activity_boxes_[i], x, y)) return i;
   return -1;

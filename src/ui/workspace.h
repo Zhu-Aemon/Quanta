@@ -422,6 +422,7 @@ class Workspace {
   int term_split_ = -1;
   bool panel_max_ = false;
   bool status_hidden_ = false;
+  bool activity_hidden_ = false;
   double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
   Scm scm_;
