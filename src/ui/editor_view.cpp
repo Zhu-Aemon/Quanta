@@ -807,6 +807,67 @@ void EditorView::delete_forward() {
   }
 }
 
+void EditorView::move_lines(int dir) {
+  const int last = doc_.line_count() - 1;
+  int a = row_;
+  int b = row_;
+  if (has_selection()) {
+    const size_t lo = std::min(anchor_, cursor_offset());
+    const size_t hi = std::max(anchor_, cursor_offset());
+    a = doc_.row_of(lo);
+    b = doc_.row_of(hi);
+    // 选区正好停在行首时，那一行不算被选中
+    if (b > a && hi == doc_.line_begin(b)) --b;
+  }
+  if (dir < 0 && a == 0) return;
+  if (dir > 0 && b >= last) return;
+
+  const size_t begin = doc_.line_begin(dir < 0 ? a - 1 : a);
+  const size_t end = doc_.line_end(dir < 0 ? b : b + 1);
+  std::string block = doc_.text().substr(begin, end - begin);
+  const bool trailing = !block.empty() && block.back() == '\n';
+  if (trailing) block.pop_back();
+
+  std::vector<std::string> parts;
+  size_t p = 0;
+  while (true) {
+    const size_t q = block.find('\n', p);
+    if (q == std::string::npos) {
+      parts.push_back(block.substr(p));
+      break;
+    }
+    parts.push_back(block.substr(p, q - p));
+    p = q + 1;
+  }
+  if (parts.empty()) return;
+  if (dir < 0) {
+    const std::string moved = parts.front();
+    parts.erase(parts.begin());
+    parts.push_back(moved);
+  } else {
+    const std::string moved = parts.back();
+    parts.pop_back();
+    parts.insert(parts.begin(), moved);
+  }
+  std::string joined;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i) joined.push_back('\n');
+    joined += parts[i];
+  }
+  if (trailing) joined.push_back('\n');
+  if (joined == doc_.text().substr(begin, end - begin)) return;
+
+  const int new_row = row_ + dir;
+  const size_t new_col = col_;
+  doc_.splice(begin, end, joined);
+  selecting_ = false;
+  extra_sel_.clear();
+  row_ = std::min(new_row, doc_.line_count() - 1);
+  col_ = std::min(new_col, doc_.line_end(row_) - doc_.line_begin(row_));
+  ensure_visible();
+  refresh_spans();
+}
+
 bool EditorView::undo() {
   if (!doc_.undo()) return false;
   set_cursor(std::min(row_, doc_.line_count() - 1), col_, false);

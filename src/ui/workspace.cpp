@@ -1207,8 +1207,20 @@ void Workspace::editor_key(const KeyEvent& ev) {
   switch (ev.key) {
     case Key::Left: v.move(-1, 0, ev.shift); return;
     case Key::Right: v.move(1, 0, ev.shift); return;
-    case Key::Up: v.move(0, -1, ev.shift); return;
-    case Key::Down: v.move(0, 1, ev.shift); return;
+    case Key::Up:
+      if (ev.alt) {
+        v.move_lines(-1);
+        return;
+      }
+      v.move(0, -1, ev.shift);
+      return;
+    case Key::Down:
+      if (ev.alt) {
+        v.move_lines(1);
+        return;
+      }
+      v.move(0, 1, ev.shift);
+      return;
     case Key::Home: v.to_line_start(ev.shift); return;
     case Key::End: v.to_line_end(ev.shift); return;
     case Key::PageUp: v.page(-1, ev.shift); return;

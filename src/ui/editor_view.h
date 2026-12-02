@@ -47,6 +47,8 @@ class EditorView {
   void to_line_start(bool extend);
   void to_line_end(bool extend);
   void page(int direction, bool extend);
+  /// Alt+↑/↓：把当前行（或选中的整行块）与相邻行交换，cursor 跟着走。
+  void move_lines(int dir);
   void select_all();
 
   void scroll_rows(int rows);
