@@ -83,7 +83,7 @@ void make_device(App& app, int width, int height) {
   app.cr = cairo_create(app.surface);
   app.width = width;
   app.height = height;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, kFontPx);
+  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px());
   app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
                       app.painter->ascent());
   app.ws->resize(width, height);
@@ -240,6 +240,7 @@ int main(int argc, char** argv) {
 
   App app;
   app.ws = std::make_unique<ui::Workspace>(theme);
+  app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
   app.ws->set_formatter([](const std::string& path, const std::string& text) -> std::string {
     const std::string ext = std::filesystem::path(path).extension().string();
@@ -364,10 +365,17 @@ int main(int argc, char** argv) {
                                  (ev.xbutton.state & ControlMask) != 0);
             else if (ev.xbutton.button == Button3)
               app.ws->right_click(ev.xbutton.x, ev.xbutton.y);
-            else if (ev.xbutton.button == Button4)
-              app.ws->scroll(-3);
-            else if (ev.xbutton.button == Button5)
-              app.ws->scroll(3);
+            else if (ev.xbutton.button == Button4) {
+              if (ev.xbutton.state & ControlMask)
+                app.ws->zoom(1);
+              else
+                app.ws->scroll(-3);
+            } else if (ev.xbutton.button == Button5) {
+              if (ev.xbutton.state & ControlMask)
+                app.ws->zoom(-1);
+              else
+                app.ws->scroll(3);
+            }
             break;
           case ButtonRelease:
             if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);

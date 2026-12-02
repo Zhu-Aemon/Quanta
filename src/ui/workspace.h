@@ -103,6 +103,10 @@ class Workspace {
   }
   /// Ctrl+Shift+I：格式化当前文件。
   void format_document();
+  /// 编辑器字号（Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+滚轮），平台层据此重建画笔。
+  int font_px() const { return font_px_; }
+  void zoom(int delta);
+  std::function<void()> on_zoom;
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
@@ -287,6 +291,7 @@ class Workspace {
   } comp_;
   bool def_pending_ = false;
   bool rename_pending_ = false;
+  int font_px_ = 15;
   bool root_set_ = false;
   Picker picker_;
   ContextMenu ctx_;

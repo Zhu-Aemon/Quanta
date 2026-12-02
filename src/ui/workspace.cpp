@@ -328,6 +328,15 @@ void Workspace::format_document() {
   layout_views();
 }
 
+void Workspace::zoom(int delta) {
+  constexpr int kMin = 9;
+  constexpr int kMax = 32;
+  const int px = delta == 0 ? 15 : std::clamp(font_px_ + delta, kMin, kMax);
+  if (px == font_px_) return;
+  font_px_ = px;
+  if (on_zoom) on_zoom();
+}
+
 void Workspace::apply_settings() {
   if (!settings_.take_changed()) return;
   set_theme(settings_.dark() ? solarized_dark() : solarized_light());
@@ -1658,6 +1667,9 @@ void Workspace::key(const KeyEvent& ev) {
       case 'm':
         if (ev.shift) toggle_problems();
         return;
+      case '=': zoom(1); return;
+      case '-': zoom(-1); return;
+      case '0': zoom(0); return;
       case 'o':
         if (ev.shift)
           toggle_outline();
