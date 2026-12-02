@@ -1,0 +1,79 @@
+#include "ui/outline.h"
+
+#include <algorithm>
+
+namespace ui {
+
+void Outline::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
+  (void)ascent;
+  adv_ = advance;
+  adv_wide_ = advance_wide;
+  lh_ = line_height;
+}
+
+void Outline::resize(Rect area) { area_ = area; }
+
+void Outline::set_entries(std::vector<Entry> entries) {
+  entries_ = std::move(entries);
+  first_row_ = 0;
+  hot_row_ = -1;
+}
+
+void Outline::clear() {
+  entries_.clear();
+  first_row_ = 0;
+  hot_row_ = -1;
+}
+
+int Outline::row_at(double y) const {
+  const double top = area_.y + kHeaderH;
+  if (y < top || y >= area_.bottom()) return -1;
+  const int index = static_cast<int>((y - top) / lh_) + first_row_;
+  return (index >= 0 && index < static_cast<int>(entries_.size())) ? index : -1;
+}
+
+void Outline::mouse_move(double x, double y) {
+  (void)x;
+  hot_row_ = visible_ ? row_at(y) : -1;
+}
+
+void Outline::scroll(int delta) {
+  if (!visible_) return;
+  const int visible_rows = std::max(1, static_cast<int>((area_.h - kHeaderH) / lh_));
+  const int max_first = std::max(0, static_cast<int>(entries_.size()) - visible_rows);
+  first_row_ = std::clamp(first_row_ + delta, 0, max_first);
+}
+
+int Outline::mouse_down(double x, double y) {
+  if (!visible_ || x < area_.x || x >= area_.right() || y < area_.y) return -1;
+  const int index = row_at(y);
+  if (index < 0) return -1;
+  return entries_[static_cast<size_t>(index)].row;
+}
+
+void Outline::draw(Painter& p, const Theme& t) {
+  if (!visible_) return;
+  p.fill(area_, t.sidebar);
+  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.panel);
+  p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
+  p.text(area_.x + 14, area_.y + (kHeaderH - lh_) / 2 + p.ascent(), "大纲", t.text_primary);
+
+  const int visible_rows = std::max(1, static_cast<int>((area_.h - kHeaderH) / lh_));
+  const int end = std::min(static_cast<int>(entries_.size()), first_row_ + visible_rows);
+  for (int i = first_row_; i < end; ++i) {
+    const Entry& entry = entries_[static_cast<size_t>(i)];
+    const double y = area_.y + kHeaderH + (i - first_row_) * lh_;
+    if (i == hot_row_) p.fill(Rect{area_.x, y, area_.w, lh_}, t.hover);
+    if (entry.row == active_row_)
+      p.fill(Rect{area_.x, y, 2, lh_}, t.accent);
+    const double indent = 14 + entry.depth * 14;
+    p.text(area_.x + indent, y + p.ascent(), entry.name,
+           entry.row == active_row_ ? t.text_primary : t.text_secondary);
+  }
+  if (entries_.empty()) {
+    p.text(area_.x + 14, area_.y + kHeaderH + lh_ / 2 + p.ascent(), "无符号",
+           t.text_tertiary);
+  }
+}
+
+}  // namespace ui

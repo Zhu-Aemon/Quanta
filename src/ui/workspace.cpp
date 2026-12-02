@@ -193,7 +193,7 @@ void Workspace::resize(int width, int height) {
 
 void Workspace::layout_views() {
   editor_top_ = kMenuH + kTabH + kBreadcrumbH;
-  const bool side_view = scm_.visible() || debug_panel_.visible();
+  const bool side_view = scm_.visible() || debug_panel_.visible() || outline_.visible();
   sidebar_.set_visible(!side_view);
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
@@ -208,7 +208,9 @@ void Workspace::layout_views() {
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
   scm_.resize(Rect{0, kMenuH, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
   debug_panel_.resize(Rect{0, kMenuH, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
+  outline_.resize(Rect{0, kMenuH, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ctx_.place(Rect{0, kMenuH, static_cast<double>(w_), static_cast<double>(h_) - kMenuH});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -953,6 +955,23 @@ void Workspace::draw(Painter& p) {
   layout_views();
   p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
 
+  if (outline_.visible()) {
+    Tab* t = active();
+    const unsigned version = t ? t->doc->version() : 0;
+    if (!t || version != outline_version_ || active_ != outline_tab_) {
+      outline_version_ = version;
+      outline_tab_ = active_;
+      std::vector<Outline::Entry> entries;
+      if (t) {
+        for (const auto& sym : t->view->outline()) {
+          entries.push_back(Outline::Entry{sym.name, sym.row, sym.depth});
+        }
+      }
+      outline_.set_entries(std::move(entries));
+    }
+    if (t) outline_.set_active_row(t->view->cursor_row());
+  }
+
   // 断点要赶在编辑器自己绘制之前灌进视图，否则总慢一帧
   for (Tab& t : tabs_) {
     const auto it = breakpoints_.find(absolute_path(t.doc->path()));
@@ -966,6 +985,7 @@ void Workspace::draw(Painter& p) {
   sidebar_.draw(p, *theme_, active_path);
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
+  outline_.draw(p, *theme_);
   draw_tabs(p);
   draw_breadcrumbs(p, active());
 
@@ -1488,7 +1508,12 @@ void Workspace::key(const KeyEvent& ev) {
         settings_.open();
         return;
       case 'n': new_blank(); return;
-      case 'o': show_open_dialog(); return;
+      case 'o':
+        if (ev.shift)
+          toggle_outline();
+        else
+          show_open_dialog();
+        return;
       case 's':
         if (ev.shift)
           show_save_dialog();
@@ -1683,6 +1708,16 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     return;
   }
   if (y >= kMenuH && x < editor_x_) {
+    if (outline_.visible()) {
+      const int row = outline_.mouse_down(x, y);
+      if (row >= 0) {
+        if (Tab* t = active()) {
+          t->view->goto_position(row, 0);
+          lsp_dirty_ = true;
+        }
+      }
+      return;
+    }
     if (debug_panel_.visible()) {
       const int hit = debug_panel_.mouse_down(x, y);
       if (hit >= 0) {
@@ -1750,6 +1785,7 @@ void Workspace::mouse_move(double x, double y) {
   sidebar_.mouse_move(x, y);
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
+  outline_.mouse_move(x, y);
   hot_tab_ = -1;
   if (y >= kMenuH && y < kMenuH + kTabH) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
@@ -1769,6 +1805,10 @@ void Workspace::mouse_up(double x, double y) {
 void Workspace::scroll(double rows) {
   if (debug_panel_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
     debug_panel_.scroll(rows);
+    return;
+  }
+  if (outline_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+    outline_.scroll(rows);
     return;
   }
   if (scm_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
@@ -1978,7 +2018,19 @@ void Workspace::toggle_scm() {
   scm_.set_visible(on);
   if (on) {
     debug_panel_.set_visible(false);
+    outline_.set_visible(false);
     scm_refresh();
+  }
+  layout_views();
+}
+
+void Workspace::toggle_outline() {
+  const bool on = !outline_.visible();
+  outline_.set_visible(on);
+  if (on) {
+    scm_.set_visible(false);
+    debug_panel_.set_visible(false);
+    outline_version_ = 0;
   }
   layout_views();
 }

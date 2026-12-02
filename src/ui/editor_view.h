@@ -69,6 +69,14 @@ class EditorView {
   };
   std::vector<Crumb> breadcrumb() const;
 
+  /// 大纲视图用的符号表：文件里所有可识别的类/函数/def。
+  struct Symbol {
+    std::string name;
+    int row = 0;
+    int depth = 0;
+  };
+  std::vector<Symbol> outline() const;
+
   /// 光标前那段标识符（可能为空），用作补全前缀。
   std::string word_before_caret() const;
   /// 把光标移到指定行列（补全/跳转定位用）。

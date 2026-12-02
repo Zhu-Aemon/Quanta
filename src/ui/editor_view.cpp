@@ -86,6 +86,21 @@ std::string_view scope_of(std::string_view line) {
 
 }  // namespace
 
+std::vector<EditorView::Symbol> EditorView::outline() const {
+  std::vector<Symbol> out;
+  std::vector<int> stack;
+  for (int i = 0; i < doc_.line_count(); ++i) {
+    const std::string_view line = row_text(doc_, i);
+    const std::string_view name = scope_of(line);
+    if (name.empty()) continue;
+    const int ind = indent_of(line);
+    while (!stack.empty() && stack.back() >= ind) stack.pop_back();
+    out.push_back(Symbol{std::string(name), i, static_cast<int>(stack.size())});
+    stack.push_back(ind);
+  }
+  return out;
+}
+
 std::vector<EditorView::Crumb> EditorView::breadcrumb() const {
   std::vector<Crumb> inner;
   int limit = indent_of(row_text(doc_, row_));

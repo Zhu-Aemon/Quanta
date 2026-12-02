@@ -1,0 +1,51 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// 侧边栏的大纲视图：当前文件里的类与函数，按层级缩进，点一行跳过去。
+class Outline {
+ public:
+  struct Entry {
+    std::string name;
+    int row = 0;
+    int depth = 0;
+  };
+
+  static constexpr double kWidth = 240;
+  static constexpr double kHeaderH = 34;
+
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void resize(Rect area);
+  void set_visible(bool on) { visible_ = on; }
+  bool visible() const { return visible_; }
+  void set_entries(std::vector<Entry> entries);
+  void set_active_row(int row) { active_row_ = row; }
+  void clear();
+
+  void draw(Painter& p, const Theme& t);
+  void mouse_move(double x, double y);
+  void scroll(int delta);
+  /// 返回被点中的条目行号（0 基），没点到返回 -1。
+  int mouse_down(double x, double y);
+
+ private:
+  int row_at(double y) const;
+
+  Rect area_;
+  std::vector<Entry> entries_;
+  bool visible_ = false;
+  int first_row_ = 0;
+  int hot_row_ = -1;
+  int active_row_ = 0;
+  double adv_ = 9;
+  double adv_wide_ = 16;
+  double lh_ = 20;
+};
+
+}  // namespace ui

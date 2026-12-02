@@ -22,6 +22,7 @@
 #include "ui/output_panel.h"
 #include "ui/debug_panel.h"
 #include "ui/scm.h"
+#include "ui/outline.h"
 #include "ui/settings.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
@@ -97,6 +98,7 @@ class Workspace {
   void set_git_runner(std::function<std::string(const std::string&)> runner);
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
+  void toggle_outline();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -214,6 +216,9 @@ class Workspace {
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
+  Outline outline_;
+  unsigned outline_version_ = 0;
+  int outline_tab_ = -1;
   std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
   bool term_pending_ = false;
