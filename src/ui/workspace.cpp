@@ -1701,6 +1701,22 @@ void Workspace::project_search() {
 
 void Workspace::right_click(double x, double y) {
   if (dialog_.active()) return;
+  // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
+  if (!sidebar_.visible() || x >= editor_x_) {
+    if (Tab* t = active(); t && y >= editor_top_ && y < h_ - panel_.height() - EditorView::kStatusHeight) {
+      t->view->click(x - editor_x_, y - editor_top_, false);
+      lsp_dirty_ = true;
+      std::vector<ContextMenu::Item> items;
+      items.push_back({"剪切", [this] { copy_selection(true); }});
+      items.push_back({"复制", [this] { copy_selection(false); }});
+      items.push_back({"粘贴", [this] { paste_clipboard(); }});
+      items.push_back({"转到定义", [this] { goto_definition(); }});
+      items.push_back({"格式化文档", [this] { format_document(); }});
+      items.push_back({"命令面板", [this] { show_commands(); }});
+      ctx_.open(x, y, std::move(items));
+      return;
+    }
+  }
   std::string path;
   bool is_dir = false;
   if (!sidebar_.hit(x, y, path, is_dir)) {
