@@ -4361,10 +4361,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   if (y < editor_top_) {
     for (const auto& [box, row] : breadcrumb_hits_) {
       if (x >= box.x && x < box.right() && !(box.w <= 0)) {
-        if (Tab* t = active()) {
-          t->view->goto_position(row < 0 ? 0 : row, 0);
-          lsp_dirty_ = true;
-        }
+        // 和 VS Code 一样：点面包屑弹出符号列表，选中再跳
+        picker_.open("转到符号", symbol_items());
         return;
       }
     }
