@@ -1798,9 +1798,18 @@ void Workspace::key(const KeyEvent& ev) {
       tree_paste();
       return;
     }
+    if (ev.code == 'f' || ev.code == 'F') {
+      prompt_.open("过滤文件", sidebar_.filter(),
+                   [this](const std::string& q) { sidebar_.set_filter(q); });
+      return;
+    }
   }
   if (sidebar_focus_ && !ev.ctrl && !ev.alt) {
     if (ev.key == Key::Escape) {
+      if (!sidebar_.filter().empty()) {
+        sidebar_.set_filter({});  // 先清过滤，再退焦点
+        return;
+      }
       sidebar_focus_ = false;
       sidebar_.set_focused(false);
       return;

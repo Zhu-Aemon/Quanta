@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdint>
 #include <functional>
+#include <map>
 
 namespace ui {
 
@@ -59,8 +60,54 @@ void Sidebar::set_metrics(double advance, double advance_wide, double line_heigh
 
 void Sidebar::resize(Rect area) { area_ = area; }
 
+void Sidebar::set_filter(std::string f) {
+  if (f == filter_) return;
+  filter_ = std::move(f);
+  dirty_ = true;
+  scroll_ = 0;
+  focused_row_ = -1;
+  hot_row_ = -1;
+}
+
 void Sidebar::rebuild() {
   rows_.clear();
+  if (!filter_.empty()) {
+    // 过滤模式：先把整棵树读满，再只保留命中项和它们的祖先目录
+    std::function<void(core::FsNode&)> load_all = [&](core::FsNode& n) {
+      if (!n.dir) return;
+      if (!n.loaded) core::fs_load(n);
+      for (core::FsNode& c : n.children) load_all(c);
+    };
+    load_all(root_);
+    const auto match = [this](const std::string& name) {
+      const std::string needle = filter_;
+      auto it = std::search(name.begin(), name.end(), needle.begin(), needle.end(),
+                            [](char a, char b) {
+                              return std::tolower(static_cast<unsigned char>(a)) ==
+                                     std::tolower(static_cast<unsigned char>(b));
+                            });
+      return it != name.end();
+    };
+    std::map<const core::FsNode*, bool> hit;
+    std::function<bool(core::FsNode&)> mark = [&](core::FsNode& n) -> bool {
+      bool any = !n.dir && match(n.name);
+      for (core::FsNode& c : n.children) any = mark(c) || any;
+      hit[&n] = any;
+      return any;
+    };
+    mark(root_);
+    std::function<void(core::FsNode&, int)> walk = [&](core::FsNode& n, int depth) {
+      for (core::FsNode& c : n.children) {
+        if (!hit[&c]) continue;
+        rows_.push_back(Row{&c, depth});
+        if (c.dir) walk(c, depth + 1);
+      }
+    };
+    walk(root_, 0);
+    dirty_ = false;
+    clamp_scroll();
+    return;
+  }
   const auto walk = [&](core::FsNode& n, int depth, auto&& self) -> void {
     for (core::FsNode& c : n.children) {
       rows_.push_back(Row{&c, depth});

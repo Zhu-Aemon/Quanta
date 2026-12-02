@@ -34,6 +34,9 @@ class Sidebar {
   bool hit(double x, double y, std::string& out, bool& is_dir);
   /// 新建/删除/重命名后重读目录，保留已展开状态。
   void reload();
+  /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
+  void set_filter(std::string f);
+  const std::string& filter() const { return filter_; }
   bool visible() const { return visible_; }
   void set_visible(bool v) { visible_ = v; }
   double width() const { return visible_ ? kWidth : 0; }
@@ -55,6 +58,7 @@ class Sidebar {
   core::FsNode root_;
   std::vector<Row> rows_;
   bool dirty_ = true;
+  std::string filter_;
 
   Rect area_;
   bool visible_ = true;
