@@ -155,6 +155,9 @@ class Workspace {
   void add_tab(core::Document doc);
   void close_active();
   void next_tab();
+  void prev_tab();
+  /// Ctrl+Shift+T：重新打开最近关掉的标签。
+  void reopen_closed_tab();
   void save_active();
   void show_open_dialog();
   void show_save_dialog();
@@ -313,6 +316,7 @@ class Workspace {
   Rect plus_;
   bool dragging_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
+  std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用
   bool quit_ = false;
 
   int w_ = 0;

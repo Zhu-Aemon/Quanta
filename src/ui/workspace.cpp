@@ -129,6 +129,7 @@ void Workspace::build_menus() {
   file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
   file.entries.push_back({"", "", {}, true});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
+  file.entries.push_back({"重新打开关闭的标签", "Ctrl+Shift+T", [this] { reopen_closed_tab(); }});
   file.entries.push_back({"退出", "Ctrl+Q", [this] { quit_ = true; }});
 
   Menu edit{"编辑", {}};
@@ -759,6 +760,10 @@ void Workspace::new_blank() {
 
 void Workspace::close_active() {
   if (active_ < 0) return;
+  if (const std::string& p = tabs_[static_cast<size_t>(active_)].doc->path(); !p.empty()) {
+    closed_paths_.push_back(p);
+    if (closed_paths_.size() > 20) closed_paths_.erase(closed_paths_.begin());
+  }
   tabs_.erase(tabs_.begin() + active_);
   if (tabs_.empty())
     active_ = -1;
@@ -769,6 +774,23 @@ void Workspace::close_active() {
 void Workspace::next_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ + 1) % static_cast<int>(tabs_.size());
+}
+
+void Workspace::prev_tab() {
+  if (tabs_.size() < 2) return;
+  active_ = (active_ - 1 + static_cast<int>(tabs_.size())) % static_cast<int>(tabs_.size());
+}
+
+void Workspace::reopen_closed_tab() {
+  if (closed_paths_.empty()) {
+    panel_.set_visible(true);
+    panel_.append("没有可重新打开的标签\n");
+    layout_views();
+    return;
+  }
+  const std::string path = closed_paths_.back();
+  closed_paths_.pop_back();
+  open_path(path);
 }
 
 void Workspace::save_active() {
@@ -1770,6 +1792,10 @@ void Workspace::key(const KeyEvent& ev) {
       case 'h': show_find(true); return;
       case 'w': close_active(); return;
       case 'q': quit_ = true; return;
+      case 'j': toggle_panel(); return;
+      case 't':
+        if (ev.shift) reopen_closed_tab();
+        return;
       case 'z':
         if (Tab* t = active()) {
           if (ev.shift)
@@ -1788,7 +1814,17 @@ void Workspace::key(const KeyEvent& ev) {
     }
   }
   if (ev.ctrl && ev.key == Key::Tab) {
-    next_tab();
+    if (ev.shift)
+      prev_tab();
+    else
+      next_tab();
+    return;
+  }
+  if (ev.ctrl && (ev.key == Key::PageDown || ev.key == Key::PageUp)) {
+    if (ev.key == Key::PageUp)
+      prev_tab();
+    else
+      next_tab();
     return;
   }
   if (ev.key == Key::F12) {
