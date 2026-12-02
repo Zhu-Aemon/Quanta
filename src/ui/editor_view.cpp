@@ -124,6 +124,21 @@ std::vector<EditorView::Crumb> EditorView::breadcrumb() const {
 
 namespace {
 constexpr double kStatusH = EditorView::kStatusHeight;
+
+const char* language_label(core::Lang lang) {
+  switch (lang) {
+    case core::Lang::Cpp: return "C++";
+    case core::Lang::Python: return "Python";
+    case core::Lang::Js: return "JavaScript";
+    case core::Lang::Json: return "JSON";
+    case core::Lang::Html: return "HTML";
+    case core::Lang::Css: return "CSS";
+    case core::Lang::Markdown: return "Markdown";
+    case core::Lang::Shell: return "Shell";
+    case core::Lang::Plain: return "Plain Text";
+  }
+  return "Plain Text";
+}
 constexpr double kTopPad = 8;
 constexpr double kPadLeft = 12;
 
@@ -525,8 +540,10 @@ void EditorView::draw(Painter& p) {
   // 状态栏
   const double sb = editor_h + 17;
   p.text(kPadLeft, sb, doc_.name() + (doc_.dirty() ? " ●" : ""), t.text_secondary);
-  const std::string right = "Ln " + std::to_string(row_ + 1) + ", Col " + std::to_string(cursor_column()) +
-                            "    UTF-8    " + t.name;
+  const std::string right = "Ln " + std::to_string(row_ + 1) + ", Col " +
+                            std::to_string(cursor_column()) + "    Spaces: " +
+                            std::to_string(indent_width_) + "    UTF-8    LF    " +
+                            language_label(core::lang_of(doc_.path()));
   p.text(static_cast<double>(w_) - 14 - p.text_width(right), sb, right, t.text_tertiary);
 
   p.restore();
