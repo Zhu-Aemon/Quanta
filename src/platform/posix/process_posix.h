@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 #include "ui/process_host.h"
 
@@ -19,12 +20,14 @@ class ProcessPosix : public ui::ProcessHost {
   int poll() override;
   void kill() override;
   int fd() const override { return pipe_[0]; }
+  void write(std::string_view data) override;
 
  private:
   void close_pipe();
 
   int pid_ = -1;
   int pipe_[2] = {-1, -1};
+  int in_[2] = {-1, -1};  // 父写 in_[1]，子读 in_[0]
   int exit_code_ = -1;
   bool exited_ = false;
   std::string out_;

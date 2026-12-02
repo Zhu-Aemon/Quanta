@@ -20,6 +20,8 @@ class ProcessHost {
   virtual void kill() = 0;
   /// 供事件循环 select/poll 用的读端 fd，没有进程时返回 -1。
   virtual int fd() const = 0;
+  /// 往子进程 stdin 写数据（交互式 REPL 用）。
+  virtual void write(std::string_view data) = 0;
 };
 
 }  // namespace ui

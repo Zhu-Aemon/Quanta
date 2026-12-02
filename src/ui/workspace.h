@@ -51,6 +51,12 @@ class Workspace {
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
   void set_process_host(ProcessHost* host) { proc_ = host; }
+  /// 交互式解释器（REPL）宿主，可空。
+  void set_repl_host(ProcessHost* host) { repl_ = host; }
+  void toggle_repl();
+  void repl_tick();
+  bool repl_active() const { return repl_on_; }
+  int repl_fd() const { return repl_ ? repl_->fd() : -1; }
   /// 语言服务器由平台层创建并注入（UI 层不碰进程）。可为空。
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
 
@@ -97,6 +103,9 @@ class Workspace {
   void toggle_sidebar();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
+  void repl_key(const KeyEvent& ev);
+  void repl_submit();
+  void draw_repl_input(Painter& p);
   void layout_views();
   core::LspClient* lsp_for(const std::string& path) const;
   void lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags);
@@ -123,6 +132,13 @@ class Workspace {
   Sidebar sidebar_;
   OutputPanel panel_;
   ProcessHost* proc_ = nullptr;
+
+  // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
+  ProcessHost* repl_ = nullptr;
+  bool repl_on_ = false;
+  std::string repl_input_;
+  std::vector<std::string> repl_history_;
+  int repl_hist_ = -1;
   int last_exit_ = -2;
   core::LspClient* lsp_cpp_ = nullptr;
   core::LspClient* lsp_py_ = nullptr;

@@ -37,6 +37,7 @@ struct App {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
   platform::ProcessPosix proc;
+  platform::ProcessPosix repl;
   platform::Subprocess lsp_cpp_transport;
   platform::Subprocess lsp_py_transport;
   core::LspClient lsp_cpp;
@@ -237,6 +238,7 @@ int main(int argc, char** argv) {
   app.clipboard.bind(app.dpy, app.win);
   app.ws->set_clipboard(&app.clipboard);
   app.ws->set_process_host(&app.proc);
+  app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);
   app.lsp_py.attach(&app.lsp_py_transport);
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
@@ -322,6 +324,7 @@ int main(int argc, char** argv) {
     if (!running) break;
 
     if (app.ws->poll_process()) dirty = true;
+    app.ws->repl_tick();
     app.lsp_cpp.pump();
     app.lsp_py.pump();
     if (app.ws->lsp_tick()) dirty = true;
@@ -333,11 +336,13 @@ int main(int argc, char** argv) {
     }
 
     // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
-    struct pollfd fds[4];
+    struct pollfd fds[5];
     nfds_t nfds = 0;
     fds[nfds++] = {ConnectionNumber(app.dpy), POLLIN, 0};
     const int pfd = app.ws->process_fd();
     if (pfd >= 0) fds[nfds++] = {pfd, POLLIN, 0};
+    const int rfd = app.ws->repl_fd();
+    if (rfd >= 0) fds[nfds++] = {rfd, POLLIN, 0};
     for (const int lfd : {app.lsp_cpp.fd(), app.lsp_py.fd()})
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     ::poll(fds, nfds, 200);

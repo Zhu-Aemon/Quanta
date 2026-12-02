@@ -141,6 +141,7 @@ void Workspace::build_menus() {
   run.entries.push_back({"运行当前文件", "", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
+  run.entries.push_back({"Python 交互（REPL）", "", [this] { toggle_repl(); }});
   run.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"输出面板", "Ctrl+`", [this] { toggle_panel(); }});
@@ -225,6 +226,114 @@ void Workspace::add_tab(core::Document doc) {
 void Workspace::open_path(const std::string& path) {
   ensure_root(path);
   add_tab(core::Document::open(path));
+}
+
+void Workspace::toggle_repl() {
+  if (!repl_) {
+    panel_.set_visible(true);
+    panel_.set_title("Python 交互");
+    panel_.append("当前平台没有接进程宿主，无法启动交互式解释器\n");
+    return;
+  }
+  if (!repl_->running()) {
+    const char* cache = std::getenv("XDG_CACHE_HOME");
+    const std::string ipydir = cache ? std::string(cache) + "/ipython" : std::string("build/cache/ipython");
+    // --simple-prompt 才用纯文本提示符；不确认退出，关窗口时直接杀
+    const std::string cmd = "IPYTHONDIR=" + ipydir +
+                            " ipython3 --simple-prompt --no-banner --colors=NoColor"
+                            " --no-confirm-exit";
+    panel_.set_title("Python 交互");
+    panel_.clear();
+    panel_.set_visible(true);
+    panel_.append("$ " + cmd + "\n\n");
+    repl_->start(cmd);
+  }
+  repl_on_ = true;
+  repl_input_.clear();
+  repl_hist_ = -1;
+  lsp_dirty_ = true;
+}
+
+void Workspace::repl_tick() {
+  if (!repl_) return;
+  const std::string out = repl_->take_output();
+  if (!out.empty()) {
+    panel_.append(out);
+    lsp_dirty_ = true;
+  }
+  const int code = repl_->poll();
+  if (code >= 0 && repl_on_) {
+    panel_.append("\n[进程已退出，退出码 " + std::to_string(code) + "]\n");
+    repl_on_ = false;
+    lsp_dirty_ = true;
+  }
+}
+
+void Workspace::repl_submit() {
+  const std::string line = repl_input_;
+  repl_input_.clear();
+  repl_hist_ = -1;
+  if (line.empty()) {
+    if (repl_) repl_->write("\n");
+    return;
+  }
+  if (repl_history_.empty() || repl_history_.back() != line) repl_history_.push_back(line);
+  panel_.append(">> " + line + "\n");
+  if (repl_) repl_->write(line + "\n");
+  lsp_dirty_ = true;
+}
+
+void Workspace::repl_key(const KeyEvent& ev) {
+  switch (ev.key) {
+    case Key::Enter:
+      repl_submit();
+      return;
+    case Key::Backspace:
+      if (!repl_input_.empty()) {
+        size_t cut = repl_input_.size() - 1;
+        while (cut > 0 && (static_cast<unsigned char>(repl_input_[cut]) & 0xC0) == 0x80) --cut;
+        repl_input_.erase(cut);
+        lsp_dirty_ = true;
+      }
+      return;
+    case Key::Up:
+      if (repl_history_.empty()) return;
+      if (repl_hist_ < 0) repl_hist_ = static_cast<int>(repl_history_.size()) - 1;
+      else repl_hist_ = std::max(0, repl_hist_ - 1);
+      repl_input_ = repl_history_[static_cast<size_t>(repl_hist_)];
+      lsp_dirty_ = true;
+      return;
+    case Key::Down:
+      if (repl_hist_ < 0) return;
+      if (repl_hist_ + 1 >= static_cast<int>(repl_history_.size())) {
+        repl_hist_ = -1;
+        repl_input_.clear();
+      } else {
+        ++repl_hist_;
+        repl_input_ = repl_history_[static_cast<size_t>(repl_hist_)];
+      }
+      lsp_dirty_ = true;
+      return;
+    case Key::Escape:
+      repl_on_ = false;
+      lsp_dirty_ = true;
+      return;
+    default:
+      return;
+  }
+}
+
+void Workspace::draw_repl_input(Painter& p) {
+  if (!repl_on_ || !panel_.visible()) return;
+  const double ph = panel_.height();
+  const double top = h_ - ph;
+  const double tx = editor_x_ + 150;
+  if (tx > w_ - 20) return;
+  p.fill({tx - 8, top + 2, w_ - tx - 4, OutputPanel::kHeaderH - 4}, theme_->sidebar);
+  const std::string shown = "> " + repl_input_;
+  p.text(tx, top + 18, shown, theme_->text_primary);
+  const double cx = tx + p.text_width(shown);
+  p.fill({cx + 1, top + 6, 1.5, lh_ - 4}, theme_->accent);
 }
 
 void Workspace::open_or_focus(const std::string& path) {
@@ -404,6 +513,7 @@ void Workspace::draw(Painter& p) {
 
   panel_.set_exit(last_exit_);
   panel_.draw(p, *theme_, last_exit_);
+  draw_repl_input(p);
   find_.draw(p, *theme_);
   draw_completion(p);
 
@@ -626,6 +736,19 @@ void Workspace::replace_all_find() {
 }
 
 void Workspace::key(const KeyEvent& ev) {
+  if (ev.ctrl && ev.shift && ev.key == Key::Enter) {
+    if (repl_on_) {
+      repl_on_ = false;
+      lsp_dirty_ = true;
+    } else {
+      toggle_repl();
+    }
+    return;
+  }
+  if (repl_on_ && !ev.ctrl) {
+    repl_key(ev);
+    return;
+  }
   if (find_.active() && !ev.ctrl) {
     const FindAction a = find_.key(ev);
     find_action(a);
@@ -699,6 +822,11 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  if (repl_on_) {
+    repl_input_ += std::string(s);
+    lsp_dirty_ = true;
+    return;
+  }
   if (find_.active()) {
     find_action(find_.text(s));
     return;
