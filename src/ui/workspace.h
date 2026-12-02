@@ -99,6 +99,7 @@ class Workspace {
   void debug_step_in();
   void debug_step_out();
   void debug_stop();
+  void debug_restart();
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);

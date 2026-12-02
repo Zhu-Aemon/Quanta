@@ -369,6 +369,7 @@ void Workspace::build_menus() {
   run.entries.push_back({"清除所有监视", "", [this] { clear_watches(); }});
   run.entries.push_back({"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
   run.entries.push_back({"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
+  run.entries.push_back({"重新启动调试", "Ctrl+Shift+F5", [this] { debug_restart(); }});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
   run.entries.push_back({"Python 交互（REPL）", "", [this] { toggle_repl(); }});
   run.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
@@ -1471,6 +1472,23 @@ void Workspace::debug_stop() {
   debug_panel_.clear();
   for (Tab& t : tabs_) t.view->set_debug_row(-1);
   lsp_dirty_ = true;
+}
+
+void Workspace::debug_restart() {
+  // 没在调试就等同 F5；在调试则停掉、切回那次的文件再重起（VS Code 的 Ctrl+Shift+F5）
+  if (!debug_active_ || debug_path_.empty()) {
+    debug_start_or_continue();
+    return;
+  }
+  const std::string path = debug_path_;
+  debug_stop();
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (absolute_path(tabs_[i].doc->path()) == path) {
+      active_ = static_cast<int>(i);
+      break;
+    }
+  }
+  debug_start_or_continue();
 }
 
 void Workspace::debug_on_ready() {
@@ -3821,7 +3839,9 @@ void Workspace::key(const KeyEvent& ev) {
       goto_problem(ev.shift ? -1 : 1);
       return;
     case Key::F5:
-      if (ev.shift) {
+      if (ev.shift && ev.ctrl) {
+        debug_restart();
+      } else if (ev.shift) {
         debug_stop();
       } else if (ev.ctrl) {
         run_current(false);
@@ -3834,11 +3854,15 @@ void Workspace::key(const KeyEvent& ev) {
       else debug_step_over();
       return;
     case Key::F11:
-      // 调试时 F11 是单步进入；没在调试就是全屏切换（和 VS Code 一致）
-      if (debug_active_)
-        debug_step_in();
-      else if (on_fullscreen)
+      // 调试时 F11 是单步进入、Shift+F11 跳出；没在调试就是全屏切换（和 VS Code 一致）
+      if (debug_active_) {
+        if (ev.shift)
+          debug_step_out();
+        else
+          debug_step_in();
+      } else if (on_fullscreen) {
         on_fullscreen();
+      }
       return;
     default:
       break;
