@@ -121,6 +121,7 @@ void Prompt::open(std::string title, std::string value, std::function<void(const
   value_ = std::move(value);
   submit_ = std::move(submit);
   active_ = true;
+  fresh_ = !value_.empty();
 }
 
 void Prompt::close() {
@@ -155,6 +156,10 @@ void Prompt::draw(Painter& p, const Theme& t) {
   p.frame(input, t.accent, 1);
   p.save();
   p.clip({input.x + 6, input.y, input.w - 12, input.h});
+  if (fresh_ && !value_.empty()) {
+    const double sw = run_width(value_, adv_, adv_wide_);
+    p.fill({input.x + 8, input.y + 4, sw + 4, input.h - 8}, t.accent.with_alpha(0.35));
+  }
   p.text(input.x + 10, input.y + (input.h - lh_) / 2 + asc_, value_, t.text_primary);
   const double w = run_width(value_, adv_, adv_wide_);
   p.fill({input.x + 10 + w + 1, input.y + 6, 1.5, input.h - 12}, t.accent);
@@ -164,6 +169,10 @@ void Prompt::draw(Painter& p, const Theme& t) {
 
 void Prompt::text(std::string_view s) {
   if (!active_) return;
+  if (fresh_) {
+    value_.clear();
+    fresh_ = false;
+  }
   value_.append(s);
 }
 
@@ -174,6 +183,7 @@ bool Prompt::key(const KeyEvent& ev) {
     return true;
   }
   if (ev.key == Key::Backspace) {
+    fresh_ = false;
     // 按 UTF-8 删一整个字符
     while (!value_.empty() && (static_cast<unsigned char>(value_.back()) & 0xC0) == 0x80) value_.pop_back();
     if (!value_.empty()) value_.pop_back();

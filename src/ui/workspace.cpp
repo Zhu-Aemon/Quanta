@@ -1647,6 +1647,12 @@ void Workspace::key(const KeyEvent& ev) {
       sidebar_.set_focused(false);
       return;
     }
+    if (ev.key == Key::F2) {
+      std::string path;
+      bool is_dir = false;
+      if (sidebar_.focused_target(path, is_dir)) prompt_rename(path);
+      return;
+    }
     std::string opened;
     if (sidebar_.key(ev, opened)) {
       if (!opened.empty()) {

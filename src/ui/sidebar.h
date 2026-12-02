@@ -28,6 +28,8 @@ class Sidebar {
   bool focused() const { return focused_; }
   /// 从编辑器切到侧边栏时调用：确保有一行被选中。
   void focus_row();
+  /// 焦点行的路径与是否目录；没有焦点行返回 false。
+  bool focused_target(std::string& out, bool& is_dir) const;
   /// 右键命中：给出路径与是否目录；点空白处返回 false。
   bool hit(double x, double y, std::string& out, bool& is_dir);
   /// 新建/删除/重命名后重读目录，保留已展开状态。

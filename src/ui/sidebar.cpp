@@ -174,6 +174,15 @@ bool Sidebar::mouse_down(double x, double y, std::string& out) {
   return true;
 }
 
+bool Sidebar::focused_target(std::string& out, bool& is_dir) const {
+  if (focused_row_ < 0 || focused_row_ >= static_cast<int>(rows_.size())) return false;
+  const core::FsNode* n = rows_[static_cast<size_t>(focused_row_)].node;
+  if (!n) return false;
+  out = n->path;
+  is_dir = n->dir;
+  return true;
+}
+
 bool Sidebar::hit(double x, double y, std::string& out, bool& is_dir) {
   if (!visible_) return false;
   if (dirty_) rebuild();

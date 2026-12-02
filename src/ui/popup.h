@@ -40,6 +40,7 @@ class ContextMenu {
   double y_ = 0;
   int hot_ = 0;
   bool active_ = false;
+  bool fresh_ = false;  // 刚打开：内容处于全选状态，第一次键入整体替换
   Rect area_;
   double adv_ = 8;
   double adv_wide_ = 16;
@@ -66,6 +67,7 @@ class Prompt {
   std::string value_;
   std::function<void(const std::string&)> submit_;
   bool active_ = false;
+  bool fresh_ = false;  // 刚打开：内容处于全选状态，第一次键入整体替换
   Rect area_;
   double adv_ = 8;
   double adv_wide_ = 16;
