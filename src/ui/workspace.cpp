@@ -1480,14 +1480,7 @@ void Workspace::right_click(double x, double y) {
   items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
   items.push_back({"重命名", [this, path] { prompt_rename(path); }});
-  items.push_back({"删除", [this, path, x, y] {
-                     ctx_.open(x, y, {{"确认删除", [this, path] {
-                                         std::error_code ec;
-                                         std::filesystem::remove_all(path, ec);
-                                         sidebar_.reload();
-                                       }},
-                                      {"取消", [] {}}});
-                   }});
+  items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }});
   ctx_.open(x, y, std::move(items));
 }
 
@@ -1504,6 +1497,16 @@ void Workspace::prompt_new(const std::string& dir, bool folder) {
     sidebar_.reload();
     if (!folder) open_or_focus(p.string());
   });
+}
+
+void Workspace::confirm_delete(const std::string& path, double x, double y) {
+  const std::string name = std::filesystem::path(path).filename().string();
+  ctx_.open(x, y, {{"删除 " + name, [this, path] {
+                      std::error_code ec;
+                      std::filesystem::remove_all(path, ec);
+                      sidebar_.reload();
+                    }},
+                   {"取消", [] {}}});
 }
 
 void Workspace::prompt_rename(const std::string& path) {
@@ -1755,6 +1758,12 @@ void Workspace::key(const KeyEvent& ev) {
       std::string path;
       bool is_dir = false;
       if (sidebar_.focused_target(path, is_dir)) prompt_rename(path);
+      return;
+    }
+    if (ev.key == Key::Delete) {
+      std::string path;
+      bool is_dir = false;
+      if (sidebar_.focused_target(path, is_dir)) confirm_delete(path, 300, 320);
       return;
     }
     std::string opened;

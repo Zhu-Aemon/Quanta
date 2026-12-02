@@ -184,6 +184,7 @@ class Workspace {
   void project_search();
   void prompt_new(const std::string& dir, bool folder);
   void prompt_rename(const std::string& path);
+  void confirm_delete(const std::string& path, double x, double y);
   void run_project_search(const std::string& query);
   std::vector<std::string> list_project_files() const;
   void find_action(FindAction a);
