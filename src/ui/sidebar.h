@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/fs_tree.h"
+#include "ui/keys.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
 
@@ -20,6 +21,13 @@ class Sidebar {
   bool mouse_down(double x, double y, std::string& out);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
+  /// 打开文件时把路径写进 out 并返回 true；返回 false 表示这个键侧边栏不认。
+  bool key(const KeyEvent& ev, std::string& out);
+  void set_focused(bool f) { focused_ = f; }
+  bool focused() const { return focused_; }
+  /// 从编辑器切到侧边栏时调用：确保有一行被选中。
+  void focus_row();
   /// 右键命中：给出路径与是否目录；点空白处返回 false。
   bool hit(double x, double y, std::string& out, bool& is_dir);
   /// 新建/删除/重命名后重读目录，保留已展开状态。
@@ -50,6 +58,8 @@ class Sidebar {
   bool visible_ = true;
   int scroll_ = 0;
   int hot_row_ = -1;
+  bool focused_ = false;     // 键盘焦点是不是在文件树上
+  int focused_row_ = -1;     // 焦点行
 
   double adv_ = 8;
   double adv_wide_ = 16;

@@ -99,12 +99,70 @@ void Sidebar::mouse_move(double x, double y) {
   hot_row_ = row_at(y);
 }
 
+void Sidebar::focus_row() {
+  if (dirty_) rebuild();
+  if (rows_.empty()) {
+    focused_row_ = -1;
+    return;
+  }
+  if (focused_row_ < 0) focused_row_ = 0;
+  if (focused_row_ >= static_cast<int>(rows_.size())) focused_row_ = static_cast<int>(rows_.size()) - 1;
+  const int visible = std::max(1, static_cast<int>((area_.h - kHeaderH) / row_h()));
+  if (focused_row_ < scroll_) scroll_ = focused_row_;
+  if (focused_row_ >= scroll_ + visible) scroll_ = focused_row_ - visible + 1;
+  clamp_scroll();
+}
+
+bool Sidebar::key(const KeyEvent& ev, std::string& out) {
+  if (!visible_ || !focused_) return false;
+  if (dirty_) rebuild();
+  if (rows_.empty()) return false;
+  focus_row();
+  core::FsNode* n = rows_[static_cast<size_t>(focused_row_)].node;
+  switch (ev.key) {
+    case Key::Down:
+      focused_row_ = std::min(focused_row_ + 1, static_cast<int>(rows_.size()) - 1);
+      break;
+    case Key::Up:
+      focused_row_ = std::max(focused_row_ - 1, 0);
+      break;
+    case Key::Right:
+      if (n->dir && !n->expanded) {
+        n->expanded = true;
+        core::fs_load(*n);
+        dirty_ = true;
+      }
+      break;
+    case Key::Left:
+      if (n->dir && n->expanded) {
+        n->expanded = false;
+        dirty_ = true;
+      }
+      break;
+    case Key::Enter:
+      if (n->dir) {
+        n->expanded = !n->expanded;
+        if (n->expanded) core::fs_load(*n);
+        dirty_ = true;
+      } else {
+        out = n->path;
+      }
+      break;
+    default:
+      return false;
+  }
+  focus_row();
+  return true;
+}
+
 bool Sidebar::mouse_down(double x, double y, std::string& out) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
   if (dirty_) rebuild();
   const int i = row_at(y);
   if (i < 0) return true;  // 点在空白处也算侧边栏的
+  focused_ = true;
+  focused_row_ = i;
   core::FsNode* n = rows_[static_cast<size_t>(i)].node;
   if (n->dir) {
     n->expanded = !n->expanded;
@@ -180,6 +238,10 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
       p.fill(line, t.accent.with_alpha(0.18));
     else if (i == hot_row_)
       p.fill(line, t.hover);
+    if (focused_ && i == focused_row_) {
+      p.fill(line, t.accent.with_alpha(is_active ? 0.10 : 0.16));
+      p.fill(Rect{area_.x, y, 2, rh}, t.accent);
+    }
 
     const double x = area_.x + 12 + row.depth * 14;
     const double baseline = y + (rh - lh_) / 2 + asc_;

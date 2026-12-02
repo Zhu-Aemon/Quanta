@@ -161,6 +161,13 @@ void Workspace::build_menus() {
 
   Menu view{"视图", {}};
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"聚焦资源管理器", "Ctrl+Shift+E", [this] {
+                           sidebar_.set_visible(true);
+                           sidebar_focus_ = true;
+                           sidebar_.set_focused(true);
+                           sidebar_.focus_row();
+                           layout_views();
+                         }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
   view.entries.push_back({"自动换行", "Alt+Z", [this] {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
@@ -1634,6 +1641,22 @@ void Workspace::key(const KeyEvent& ev) {
     repl_key(ev);
     return;
   }
+  if (sidebar_focus_ && !ev.ctrl && !ev.alt) {
+    if (ev.key == Key::Escape) {
+      sidebar_focus_ = false;
+      sidebar_.set_focused(false);
+      return;
+    }
+    std::string opened;
+    if (sidebar_.key(ev, opened)) {
+      if (!opened.empty()) {
+        open_or_focus(opened);
+        sidebar_focus_ = false;
+        sidebar_.set_focused(false);
+      }
+      return;
+    }
+  }
   switch (ev.key) {
     case Key::F9:
       if (ev.shift)
@@ -1793,6 +1816,15 @@ void Workspace::key(const KeyEvent& ev) {
       case 'w': close_active(); return;
       case 'q': quit_ = true; return;
       case 'j': toggle_panel(); return;
+      case 'e':
+        if (ev.shift) {
+          sidebar_.set_visible(true);
+          sidebar_focus_ = true;
+          sidebar_.set_focused(true);
+          sidebar_.focus_row();
+          layout_views();
+        }
+        return;
       case 't':
         if (ev.shift) reopen_closed_tab();
         return;
@@ -1993,7 +2025,13 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
     std::string opened;
-    if (sidebar_.mouse_down(x, y, opened) && !opened.empty()) open_or_focus(opened);
+    sidebar_focus_ = true;
+    sidebar_.set_focused(true);
+    if (sidebar_.mouse_down(x, y, opened) && !opened.empty()) {
+      open_or_focus(opened);
+      sidebar_focus_ = false;
+      sidebar_.set_focused(false);
+    }
     return;
   }
   if (y < kMenuH + kTabH) {
@@ -2011,6 +2049,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       }
     }
     return;
+  }
+  // 点到编辑区就把键盘焦点从文件树上收回来
+  if (sidebar_focus_) {
+    sidebar_focus_ = false;
+    sidebar_.set_focused(false);
   }
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
