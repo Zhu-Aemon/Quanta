@@ -21,6 +21,22 @@ constexpr double kTabMax = 240;
 
 double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
 
+/// Ctrl+/ 用哪种行注释；HTML/Markdown 没有行注释语法，返回空表示不支持。
+const char* line_comment_prefix(const std::string& path) {
+  switch (core::lang_of(path)) {
+    case core::Lang::Python:
+    case core::Lang::Shell:
+      return "#";
+    case core::Lang::Cpp:
+    case core::Lang::Js:
+    case core::Lang::Json:
+    case core::Lang::Css:
+      return "//";
+    default:
+      return nullptr;
+  }
+}
+
 bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
 }
@@ -908,7 +924,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::Backspace: v.backspace(); return;
     case Key::Delete: v.delete_forward(); return;
     case Key::Enter: v.newline(); return;
-    case Key::Tab: v.tab(); return;
+    case Key::Tab:
+      if (ev.shift) v.outdent();
+      else v.tab();
+      return;
     default: return;
   }
 }
@@ -1113,6 +1132,17 @@ void Workspace::key(const KeyEvent& ev) {
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
       case 'v': paste_clipboard(); return;
+      case '/':
+        if (Tab* t = active()) {
+          if (const char* prefix = line_comment_prefix(t->doc->path())) {
+            t->view->toggle_comment(prefix);
+          } else {
+            panel_.set_visible(true);
+            panel_.append("当前语言不支持行注释\n");
+            layout_views();
+          }
+        }
+        return;
       case 'f': show_find(false); return;
       case 'h': show_find(true); return;
       case 'w': close_active(); return;
@@ -1172,7 +1202,12 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (Tab* t = active()) {
-    t->view->insert_text(s);
+    const unsigned char first = s.empty() ? 0 : static_cast<unsigned char>(s[0]);
+    if (s.size() == 1 && first >= 0x20 && first < 0x7f) {
+      t->view->type_char(s[0]);
+    } else {
+      t->view->insert_text(s);
+    }
     const char ch = s.empty() ? 0 : s.front();
     if (ch != 0 && completion_prefix_ok(ch)) {
       lsp_sync_now();

@@ -122,6 +122,17 @@ char code_from_keysym(KeySym sym) {
   if (sym >= XK_0 && sym <= XK_9) return static_cast<char>(sym);
   if (sym == XK_grave) return '`';
   if (sym == XK_space) return ' ';
+  if (sym == XK_slash) return '/';
+  if (sym == XK_question) return '/';  // Ctrl+Shift+/
+  if (sym == XK_minus) return '-';
+  if (sym == XK_equal) return '=';
+  if (sym == XK_bracketleft) return '[';
+  if (sym == XK_bracketright) return ']';
+  if (sym == XK_backslash) return '\\';
+  if (sym == XK_semicolon) return ';';
+  if (sym == XK_apostrophe) return '\'';
+  if (sym == XK_comma) return ',';
+  if (sym == XK_period) return '.';
   return 0;
 }
 
@@ -139,7 +150,8 @@ ui::Key key_from_keysym(KeySym sym) {
     case XK_Delete: return ui::Key::Delete;
     case XK_Return:
     case XK_KP_Enter: return ui::Key::Enter;
-    case XK_Tab: return ui::Key::Tab;
+    case XK_Tab:
+    case XK_ISO_Left_Tab: return ui::Key::Tab;  // Shift+Tab
     case XK_Escape: return ui::Key::Escape;
     case XK_F5: return ui::Key::F5;
     case XK_F8: return ui::Key::F8;

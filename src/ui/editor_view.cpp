@@ -262,7 +262,133 @@ void EditorView::insert_text(std::string_view s) {
   set_cursor_offset(off + s.size(), false);
 }
 
-void EditorView::newline() { insert_text("\n"); }
+void EditorView::newline() {
+  // 回车延续当前行缩进，上一行以 { [ ( 或 : 结尾时再进一级（C++ 的 { 与 Python 的 :）
+  const std::string& t = doc_.text();
+  const size_t off = cursor_offset();
+  const size_t lb = doc_.line_begin(row_);
+  size_t indent = 0;
+  while (lb + indent < off && (t[lb + indent] == ' ' || t[lb + indent] == '\t')) ++indent;
+  const std::string base = t.substr(lb, indent);
+  size_t last = off;
+  while (last > lb && (t[last - 1] == ' ' || t[last - 1] == '\t')) --last;
+  const char prev = last > lb ? t[last - 1] : 0;
+  const bool opens = prev == '{' || prev == ':' || prev == '[' || prev == '(';
+  const std::string pad = opens ? base + "    " : base;
+  // {|} 这种：闭合括号推到下一行，光标停在中间
+  if (prev == '{' && off < t.size() && t[off] == '}') {
+    doc_.insert(off, "\n" + pad + "\n" + base);
+    set_cursor_offset(off + 1 + pad.size(), false);
+    return;
+  }
+  insert_text("\n" + pad);
+}
+
+void EditorView::type_char(char ch) {
+  const std::string& t = doc_.text();
+  const size_t off = cursor_offset();
+  constexpr std::string_view kOpen = "([{";
+  constexpr std::string_view kClose = ")]}";
+  if (!has_selection()) {
+    const size_t ci = kClose.find(ch);
+    if (ci != std::string_view::npos && off < t.size() && t[off] == ch) {
+      set_cursor_offset(off + 1, false);  // 自己补出来的闭合符：掠过
+      return;
+    }
+    const size_t oi = kOpen.find(ch);
+    if (oi != std::string_view::npos) {
+      std::string pair(1, ch);
+      pair.push_back(kClose[oi]);
+      doc_.insert(off, pair);
+      set_cursor_offset(off + 1, false);
+      return;
+    }
+    if (ch == '"' || ch == '\'' || ch == '`') {
+      if (off < t.size() && t[off] == ch) {
+        set_cursor_offset(off + 1, false);
+        return;
+      }
+      const bool after_ident = off > 0 &&
+          (std::isalnum(static_cast<unsigned char>(t[off - 1])) != 0 || t[off - 1] == '_');
+      if (!after_ident) {  // it's / don't 这类不该补第二个引号
+        std::string pair(1, ch);
+        pair.push_back(ch);
+        doc_.insert(off, pair);
+        set_cursor_offset(off + 1, false);
+        return;
+      }
+    }
+  }
+  insert_text(std::string(1, ch));
+}
+
+void EditorView::toggle_comment(std::string_view prefix) {
+  if (prefix.empty()) return;
+  const std::string& t = doc_.text();
+  int first = row_;
+  int last = row_;
+  if (has_selection()) {
+    const size_t a = std::min(anchor_, cursor_offset());
+    const size_t b = std::max(anchor_, cursor_offset());
+    first = doc_.row_of(a);
+    last = doc_.row_of(b > a ? b - 1 : b);
+  }
+  const size_t begin = doc_.line_begin(first);
+  const size_t end = doc_.line_end(last);
+
+  bool all_commented = true;
+  bool any_content = false;
+  for (int r = first; r <= last; ++r) {
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    size_t ws = lb;
+    while (ws < le && (t[ws] == ' ' || t[ws] == '\t')) ++ws;
+    if (ws == le) continue;  // 空行不参与判定
+    any_content = true;
+    if (t.compare(ws, prefix.size(), prefix) != 0) {
+      all_commented = false;
+      break;
+    }
+  }
+  if (!any_content) all_commented = false;  // 空行也要能加注释
+
+  std::string out;
+  for (int r = first; r <= last; ++r) {
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    size_t ws = lb;
+    while (ws < le && (t[ws] == ' ' || t[ws] == '\t')) ++ws;
+    if (all_commented) {
+      if (ws < le && t.compare(ws, prefix.size(), prefix) == 0) {
+        out.append(t, lb, ws - lb);
+        size_t after = ws + prefix.size();
+        if (after < le && t[after] == ' ') ++after;
+        out.append(t, after, le - after);
+      } else {
+        out.append(t, lb, le - lb);
+      }
+    } else {
+      out.append(t, lb, ws - lb);
+      out.append(prefix);
+      out.push_back(' ');
+      out.append(t, ws, le - ws);
+    }
+    if (r != last) out.push_back('\n');
+  }
+  doc_.splice(begin, end, out);
+  set_cursor(std::min(row_, doc_.line_count() - 1), col_, false);
+}
+
+void EditorView::outdent() {
+  const std::string& t = doc_.text();
+  const size_t lb = doc_.line_begin(row_);
+  size_t n = 0;
+  while (n < 4 && lb + n < t.size() && t[lb + n] == ' ') ++n;
+  if (n == 0 && lb < t.size() && t[lb] == '\t') n = 1;
+  if (n == 0) return;
+  doc_.erase(lb, n);
+  set_cursor(std::min(row_, doc_.line_count() - 1), col_ > n ? col_ - n : 0, false);
+}
 
 void EditorView::tab() { insert_text("    "); }
 

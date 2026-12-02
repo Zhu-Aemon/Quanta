@@ -98,6 +98,16 @@ void Document::erase(size_t offset, size_t len) {
   ++version_;
 }
 
+void Document::splice(size_t begin, size_t end, std::string_view with) {
+  begin = std::min(begin, text_.size());
+  end = std::min(std::max(end, begin), text_.size());
+  checkpoint();
+  text_.replace(begin, end - begin, with);
+  rebuild_lines();
+  dirty_ = true;
+  ++version_;
+}
+
 bool Document::undo() {
   if (undo_.empty()) return false;
   redo_.push_back(text_);

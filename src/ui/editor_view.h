@@ -27,6 +27,11 @@ class EditorView {
   void draw(Painter& p);
 
   void insert_text(std::string_view s);
+  /// 键入单个可见字符：括号和引号自动成对，掠过已有闭合符。
+  void type_char(char ch);
+  /// 追加 line_comment 前缀（// 或 #），有选区时作用于选中行。
+  void toggle_comment(std::string_view prefix);
+  void outdent();
   void newline();
   void backspace();
   void delete_forward();

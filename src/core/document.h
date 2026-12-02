@@ -29,6 +29,8 @@ class Document {
 
   void insert(size_t offset, std::string_view s);
   void erase(size_t offset, size_t len);
+  /// 用 with 替换 [begin, end)，只占一步撤销。
+  void splice(size_t begin, size_t end, std::string_view with);
   void save();
   void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
 
