@@ -2370,7 +2370,7 @@ void Workspace::right_click(double x, double y) {
                        }});
       if (!tabs_[i].doc->path().empty())
         items.push_back({"复制路径", [this, idx] {
-                           if (clipboard_) clipboard_->set(tabs_[static_cast<size_t>(idx)].doc->path());
+                           if (clipboard_) clipboard_->set(absolute_path(tabs_[static_cast<size_t>(idx)].doc->path()));
                          }});
       ctx_.open(x, y, std::move(items));
       return;
@@ -2959,6 +2959,19 @@ void Workspace::key(const KeyEvent& ev) {
       for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
         if (!tabs_[static_cast<size_t>(i)].doc->dirty()) clean.push_back(i);
       close_tabs(std::move(clean));
+      key_eaten_ = true;
+      return;
+    }
+    if (chord && !ev.ctrl && (ev.code == 'r' || ev.code == 'R')) {
+      sidebar_.set_visible(true);
+      if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+      layout_views();
+      key_eaten_ = true;
+      return;
+    }
+    if (chord && !ev.ctrl && (ev.code == 'p' || ev.code == 'P')) {
+      // 复制出去多半是要贴到别处，给绝对路径才用得着
+      if (Tab* t = active(); t && clipboard_) clipboard_->set(absolute_path(t->doc->path()));
       key_eaten_ = true;
       return;
     }
