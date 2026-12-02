@@ -308,6 +308,8 @@ class Workspace {
   void goto_definition();
   /// Alt+F12：浮窗预览定义，不跳走。
   void peek_definition();
+  /// Ctrl+K Ctrl+I：在光标处主动要一次悬停提示。
+  void show_hover_at_cursor();
   /// 暂停时输入表达式，在当前栈顶帧求值。
   void evaluate_expression();
   void find_references();

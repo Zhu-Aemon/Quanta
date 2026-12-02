@@ -2774,6 +2774,10 @@ void Workspace::key(const KeyEvent& ev) {
       compare_with_saved();
       return;
     }
+    if (chord && ev.ctrl && (ev.code == 'i' || ev.code == 'I')) {
+      show_hover_at_cursor();
+      return;
+    }
     if (chord && ev.ctrl && (ev.code == 'x' || ev.code == 'X')) {
       if (Tab* t = active()) t->view->trim_trailing_whitespace();
       return;
@@ -3774,6 +3778,25 @@ void Workspace::draw_completion(Painter& p) {
       if (detail_x > label_end) p.text(detail_x, ry + 14, item.detail, theme_->text_tertiary);
     }
   }
+}
+
+void Workspace::show_hover_at_cursor() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c) return;
+  lsp_sync_now();  // 刚敲的字要先同步，否则服务器看到的是旧文本
+  const size_t off = t->view->caret();
+  const int row = t->doc->row_of(off);
+  const size_t lb = t->doc->line_begin(row);
+  const std::string before = t->doc->text().substr(lb, off > lb ? off - lb : 0);
+  core::LspPosition pos;
+  pos.line = row;
+  pos.character = byte_to_utf16(before, before.size());
+  hover_pending_ = c->hover(path, pos);
+  hover_sent_ms_ = now_ms();
+  hover_move_ms_ = 0;
 }
 
 void Workspace::peek_definition() {
