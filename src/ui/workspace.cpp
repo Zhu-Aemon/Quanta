@@ -2601,6 +2601,26 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     }
     return;
   }
+  // 状态栏里的 “Spaces: N”：点一下弹缩进宽度菜单
+  if (Tab* t = active(); t && y >= h_ - panel_.height() - EditorView::kStatusHeight &&
+                        y < h_ - panel_.height()) {
+    const Rect r = t->view->status_indent_rect();
+    const Rect abs_r{editor_x_ + r.x, editor_top_ + r.y, r.w, r.h};
+    std::fprintf(stderr, "INDENT rect %.0f..%.0f y %.0f..%.0f\n", abs_r.x, abs_r.right(), abs_r.y,
+                 abs_r.bottom());
+    if (x >= abs_r.x - 6 && x <= abs_r.right() + 6 && y >= abs_r.y && y <= abs_r.bottom()) {
+      auto pick = [this](int n) {
+        settings_.set_indent(n);
+        apply_settings_now();
+        save_settings();
+        for (Tab& tb : tabs_) tb.view->set_indent_width(n);
+      };
+      ctx_.open(x - 40, abs_r.y - 92, {{"缩进 2 个空格", [pick] { pick(2); }},
+                                       {"缩进 4 个空格", [pick] { pick(4); }},
+                                       {"缩进 8 个空格", [pick] { pick(8); }}});
+      return;
+    }
+  }
   if (y >= kMenuH && x < editor_x_) {
     if (outline_.visible()) {
       const int row = outline_.mouse_down(x, y);

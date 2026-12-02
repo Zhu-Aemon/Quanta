@@ -21,6 +21,8 @@ class EditorView {
 
   /// 底部状态条高度：WorkSpace 画状态文字时要用同一数值。
   static constexpr double kStatusHeight = 26;
+  /// 状态栏里“Spaces: N”这一段的局部矩形，供点击切换缩进用。
+  Rect status_indent_rect() const { return indent_rect_; }
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void set_theme(const Theme& theme) { theme_ = &theme; }
@@ -149,6 +151,7 @@ class EditorView {
   bool has_multi() const { return !extra_sel_.empty(); }
 
  private:
+  Rect indent_rect_;
   void set_cursor(int row, size_t col, bool extend);
   void set_cursor_offset(size_t offset, bool extend);
   void ensure_visible();

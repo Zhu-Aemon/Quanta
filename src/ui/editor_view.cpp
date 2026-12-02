@@ -540,11 +540,15 @@ void EditorView::draw(Painter& p) {
   // 状态栏
   const double sb = editor_h + 17;
   p.text(kPadLeft, sb, doc_.name() + (doc_.dirty() ? " ●" : ""), t.text_secondary);
-  const std::string right = "Ln " + std::to_string(row_ + 1) + ", Col " +
-                            std::to_string(cursor_column()) + "    Spaces: " +
-                            std::to_string(indent_width_) + "    UTF-8    LF    " +
+  const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +
+                         std::to_string(cursor_column());
+  const std::string spaces = "Spaces: " + std::to_string(indent_width_);
+  const std::string right = ln + "    " + spaces + "    UTF-8    LF    " +
                             language_label(core::lang_of(doc_.path()));
-  p.text(static_cast<double>(w_) - 14 - p.text_width(right), sb, right, t.text_tertiary);
+  const double rx = static_cast<double>(w_) - 14 - p.text_width(right);
+  p.text(rx, sb, right, t.text_tertiary);
+  indent_rect_ = Rect{rx + p.text_width(ln) + p.text_width("    "), sb - asc_,
+                      p.text_width(spaces), lh_};
 
   p.restore();
 }

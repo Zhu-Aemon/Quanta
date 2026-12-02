@@ -32,6 +32,7 @@ class Settings {
   void set_dark(bool d) { dark_ = d; }
   bool line_numbers() const { return numbers_; }
   int indent() const { return indent_; }
+  void set_indent(int n) { indent_ = n; }
   int font_px() const { return font_px_; }
   void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
   bool wrap() const { return wrap_; }
