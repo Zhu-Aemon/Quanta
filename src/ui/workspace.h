@@ -114,12 +114,14 @@ class Workspace {
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
   /// 平台层提供的一次性命令执行器（用于 git）。
   void set_git_runner(std::function<std::string(const std::string&)> runner);
-  /// 格式化器：传入路径与全文，返回格式化后的全文，失败返回空。
-  void set_formatter(std::function<std::string(const std::string&, const std::string&)> fmt) {
+  /// 格式化器：传入路径、全文、行范围（1 基，0/0 表示整文件），返回格式化后的全文。
+  void set_formatter(std::function<std::string(const std::string&, const std::string&, int, int)> fmt) {
     formatter_ = std::move(fmt);
   }
   /// Ctrl+Shift+I：格式化当前文件。
   void format_document();
+  /// Ctrl+K Ctrl+F：只格式化选区所在的行。
+  void format_selection();
   /// 编辑器字号（Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+滚轮），平台层据此重建画笔。
   int font_px() const { return font_px_; }
   void zoom(int delta);
@@ -340,7 +342,7 @@ class Workspace {
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
-  std::function<std::string(const std::string&, const std::string&)> formatter_;
+  std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
   Problems problems_view_;
   unsigned outline_version_ = 0;

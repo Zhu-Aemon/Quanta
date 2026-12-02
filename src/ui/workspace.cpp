@@ -187,6 +187,7 @@ void Workspace::build_menus() {
   edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
+  edit.entries.push_back({"格式化选区", "Ctrl+K Ctrl+F", [this] { format_selection(); }});
   edit.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
   edit.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
                             if (Tab* t = active()) t->view->goto_matching_bracket();
@@ -432,6 +433,40 @@ void Workspace::set_theme(const Theme& theme) {
   for (Tab& t : tabs_) t.view->set_theme(theme);
 }
 
+void Workspace::format_selection() {
+  Tab* t = active();
+  if (!t) return;
+  if (!t->view->has_selection()) {
+    format_document();
+    return;
+  }
+  const size_t a = std::min(t->view->selection_anchor(), t->view->cursor_offset());
+  const size_t b = std::max(t->view->selection_anchor(), t->view->cursor_offset());
+  const int first = t->doc->row_of(a) + 1;
+  const int last = t->doc->row_of(b) + 1;
+  if (!formatter_) {
+    panel_.set_visible(true);
+    panel_.append("没有可用的格式化器\n");
+    layout_views();
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  const std::string before = t->doc->text();
+  const std::string after = formatter_(path, before, first, last);
+  panel_.set_visible(true);
+  if (after.empty()) {
+    panel_.append("格式化失败：" + path + "\n");
+  } else if (after == before) {
+    panel_.append("已是格式化的结果\n");
+  } else {
+    t->doc->splice(0, before.size(), after);
+    panel_.append("已格式化 " + std::filesystem::path(path).filename().string() + " 第 " +
+                  std::to_string(first) + "-" + std::to_string(last) + " 行\n");
+    lsp_dirty_ = true;
+  }
+  layout_views();
+}
+
 void Workspace::format_document() {
   Tab* t = active();
   if (!t) return;
@@ -443,7 +478,7 @@ void Workspace::format_document() {
   }
   const std::string path = absolute_path(t->doc->path());
   const std::string before = t->doc->text();
-  const std::string after = formatter_(path, before);
+  const std::string after = formatter_(path, before, 0, 0);
   panel_.set_visible(true);
   if (after.empty()) {
     panel_.append("格式化失败：" + path + "\n");
@@ -2655,6 +2690,10 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (chord && ev.ctrl && ev.code == 'j') {
       if (Tab* t = active()) t->view->unfold_all();
+      return;
+    }
+    if (chord && ev.ctrl && (ev.code == 'f' || ev.code == 'F')) {
+      format_selection();
       return;
     }
     if (chord && ev.ctrl && (ev.code == 't' || ev.code == 'T')) {

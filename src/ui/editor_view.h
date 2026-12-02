@@ -135,6 +135,10 @@ class EditorView {
   // 查找 / 替换 / 剪贴板需要的接口
   size_t caret() const { return doc_.offset(row_, col_); }
   void select_range(size_t begin, size_t end);
+  size_t cursor_offset() const { return doc_.offset(row_, col_); }
+  bool has_selection() const { return selecting_ && anchor_ != cursor_offset(); }
+  /// 选区的另一端（光标本端用 cursor_offset()）。
+  size_t selection_anchor() const { return anchor_; }
   std::string selection_text() const;
   void delete_selection();
   size_t find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const;
@@ -184,9 +188,6 @@ class EditorView {
   double width_between(size_t begin, size_t end) const;
   size_t column_at(int row, double x) const;
   size_t offset_at(size_t begin, size_t end, double x) const;
-  size_t cursor_offset() const { return doc_.offset(row_, col_); }
-  bool has_selection() const { return selecting_ && anchor_ != cursor_offset(); }
-
   core::Document& doc_;
   const Theme* theme_;
 

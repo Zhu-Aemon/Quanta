@@ -273,12 +273,17 @@ int main(int argc, char** argv) {
     if (std::system(cmd.c_str()) == -1) std::fprintf(stderr, "OPENFAIL %s\n", dir.c_str());
   };
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
-  app.ws->set_formatter([](const std::string& path, const std::string& text) -> std::string {
+  app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
     const std::string ext = std::filesystem::path(path).extension().string();
     std::string tool;
     if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
         ext == ".hh" || ext == ".hpp" || ext == ".hxx") {
       tool = "clang-format -i ";
+      // 只格式化选区所在的行，其余原样保留
+      if (first > 0 && last >= first) {
+        tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
+               std::to_string(last) + " ";
+      }
     } else if (ext == ".py") {
       tool = "black -q ";
     } else {
