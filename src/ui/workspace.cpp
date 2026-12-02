@@ -1941,6 +1941,9 @@ void Workspace::right_click(double x, double y) {
                          std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec);
                      if (clipboard_) clipboard_->set(ec ? path : rel.string());
                    }});
+  items.push_back({"在文件管理器中显示", [this, dir] {
+                     if (open_externally) open_externally(dir);
+                   }});
   items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }});
   ctx_.open(x, y, std::move(items));
 }

@@ -8,6 +8,7 @@
 
 #include <clocale>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -261,6 +262,11 @@ int main(int argc, char** argv) {
   App app;
   app.ws = std::make_unique<ui::Workspace>(theme);
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
+  app.ws->open_externally = [](const std::string& dir) {
+    // 独立进程 + 不阻塞编辑器；没有文件管理器时 xdg-open 自己会退
+    std::string cmd = "cd '" + dir + "' && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
+    if (std::system(cmd.c_str()) == -1) std::fprintf(stderr, "OPENFAIL %s\n", dir.c_str());
+  };
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
   app.ws->set_formatter([](const std::string& path, const std::string& text) -> std::string {
     const std::string ext = std::filesystem::path(path).extension().string();
