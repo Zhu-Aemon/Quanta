@@ -434,30 +434,7 @@ void EditorView::draw(Painter& p) {
       p.fill({x1, y, std::max(adv_ * 0.5, x2 - x1), lh_}, t.selection);
     }
 
-    size_t pos = lb;
-    auto it = std::lower_bound(spans_.begin(), spans_.end(), lb,
-                               [](const core::Span& s, size_t v) { return s.end <= v; });
-    for (; it != spans_.end() && it->begin < le; ++it) {
-      const size_t b = std::max(it->begin, lb);
-      const size_t e = std::min(it->end, le);
-      if (b > pos) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, b), t.syntax_plain);
-      if (e > b) {
-        Color c = t.syntax_plain;
-        switch (it->tok) {
-          case core::Tok::Keyword: c = t.syntax_keyword; break;
-          case core::Tok::Type: c = t.syntax_type; break;
-          case core::Tok::String: c = t.syntax_string; break;
-          case core::Tok::Comment: c = t.syntax_comment; break;
-          case core::Tok::Number: c = t.syntax_number; break;
-          case core::Tok::Preproc: c = t.syntax_preproc; break;
-          case core::Tok::Function: c = t.syntax_function; break;
-          case core::Tok::Plain: break;
-        }
-        p.text(text_x_ + width_between(lb, b), baseline, slice(text, b, e), c);
-      }
-      pos = std::max(pos, e);
-    }
-    if (pos < le) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, le), t.syntax_plain);
+    draw_line_text(p, y, lb, le, text);
     if (folded_.count(r) && sg.end == doc_.line_end(r))
       p.text(text_x_ + width_between(lb, le) + adv_, baseline, "...", t.syntax_comment);
 
@@ -486,6 +463,26 @@ void EditorView::draw(Painter& p) {
     }
   }
   p.restore();
+
+  // 粘性滚动：把外层作用域的起始行固定在顶部（最多 3 行）
+  {
+    const std::vector<int> sticky = sticky_rows();
+    if (!sticky.empty()) {
+      const double sw = static_cast<double>(w_) - gutter_ - 1 - mm;
+      p.save();
+      p.clip({gutter_ + 1, 0, sw, editor_h});
+      double sy = 0;
+      for (const int r : sticky) {
+        const size_t lb = doc_.line_begin(r);
+        const size_t le = doc_.line_end(r);
+        p.fill({gutter_ + 1, sy, sw, lh_}, t.window);
+        draw_line_text(p, sy, lb, le, text);
+        p.fill({gutter_ + 1, sy + lh_ - 1, sw, 1}, t.hairline);
+        sy += lh_;
+      }
+      p.restore();
+    }
+  }
 
   // 缩略图：右侧一条密度图，当前视口淡色框住，点哪跳哪。
   if (mm > 0 && total > 1) {
@@ -1368,6 +1365,56 @@ void EditorView::replace_range(size_t begin, size_t end, std::string_view with) 
   doc_.erase(begin, end - begin);
   if (!with.empty()) doc_.insert(begin, with);
   set_cursor_offset(begin + with.size(), false);
+}
+
+void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
+                               const std::string& text) const {
+  const Theme& t = *theme_;
+  const double baseline = y + asc_;
+  size_t pos = lb;
+  auto it = std::lower_bound(spans_.begin(), spans_.end(), lb,
+                             [](const core::Span& s, size_t v) { return s.end <= v; });
+  for (; it != spans_.end() && it->begin < le; ++it) {
+    const size_t b = std::max(it->begin, lb);
+    const size_t e = std::min(it->end, le);
+    if (b > pos) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, b), t.syntax_plain);
+    if (e > b) {
+      Color c = t.syntax_plain;
+      switch (it->tok) {
+        case core::Tok::Keyword: c = t.syntax_keyword; break;
+        case core::Tok::Type: c = t.syntax_type; break;
+        case core::Tok::String: c = t.syntax_string; break;
+        case core::Tok::Comment: c = t.syntax_comment; break;
+        case core::Tok::Number: c = t.syntax_number; break;
+        case core::Tok::Preproc: c = t.syntax_preproc; break;
+        case core::Tok::Function: c = t.syntax_function; break;
+        case core::Tok::Plain: break;
+      }
+      p.text(text_x_ + width_between(lb, b), baseline, slice(text, b, e), c);
+    }
+    pos = std::max(pos, e);
+  }
+  if (pos < le) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, le), t.syntax_plain);
+}
+
+std::vector<int> EditorView::sticky_rows() const {
+  std::vector<int> out;
+  if (segs_.empty()) return out;
+  const int top_i = std::clamp(scroll_, 0, std::max(0, visual_total() - 1));
+  if (top_i >= static_cast<int>(segs_.size())) return out;
+  int limit = indent_of(row_text(doc_, segs_[static_cast<size_t>(top_i)].row));
+  for (int r = segs_[static_cast<size_t>(top_i)].row - 1; r >= 0 && out.size() < 3; --r) {
+    if (hidden(r)) continue;
+    const size_t lb = doc_.line_begin(r);
+    if (lb == doc_.line_end(r)) continue;  // 空行不算作用域
+    const int ind = indent_of(row_text(doc_, r));
+    if (ind >= limit) continue;
+    out.push_back(r);
+    limit = ind;
+    if (ind == 0) break;
+  }
+  std::reverse(out.begin(), out.end());
+  return out;
 }
 
 void EditorView::draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t) {

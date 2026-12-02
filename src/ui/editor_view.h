@@ -231,6 +231,10 @@ class EditorView {
   int fold_rev_ = 0;
 
   void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t);
+  /// 按语法 span 画一行正文（不含选区/光标），供正文和粘性滚动共用。
+  void draw_line_text(Painter& p, double y, size_t lb, size_t le, const std::string& text) const;
+  /// 当前顶部行所属的作用域链（外层缩进更小的行），粘性滚动用。
+  std::vector<int> sticky_rows() const;
 
   std::vector<size_t> matches_;
   std::vector<size_t> match_lens_;
