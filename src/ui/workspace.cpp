@@ -19,6 +19,8 @@
 #include "ui/offset_painter.h"
 
 #include <cairo.h>
+#include <jpeglib.h>
+#include <webp/decode.h>
 
 namespace ui {
 
@@ -572,7 +574,99 @@ void Workspace::add_tab(core::Document doc) {
   active_ = static_cast<int>(tabs_.size()) - 1;
 }
 
+namespace {
+
+std::string lower_ext(const std::string& path) {
+  const size_t dot = path.rfind('.');
+  if (dot == std::string::npos) return {};
+  std::string ext = path.substr(dot);
+  for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return ext;
+}
+
+std::string read_binary(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return {};
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// JPEG 解码成 cairo 的 ARGB32 内存布局（小端是 BGRA）。
+bool decode_jpeg(const std::string& path, std::vector<unsigned char>& out, int& w, int& h) {
+  const std::string bytes = read_binary(path);
+  if (bytes.empty()) return false;
+  jpeg_decompress_struct info;
+  jpeg_error_mgr err;
+  info.err = jpeg_std_error(&err);
+  jpeg_create_decompress(&info);
+  jpeg_mem_src(&info, reinterpret_cast<const unsigned char*>(bytes.data()),
+               static_cast<unsigned long>(bytes.size()));
+  if (jpeg_read_header(&info, TRUE) != JPEG_HEADER_OK) {
+    jpeg_destroy_decompress(&info);
+    return false;
+  }
+  info.out_color_space = JCS_RGB;
+  jpeg_start_decompress(&info);
+  w = static_cast<int>(info.output_width);
+  h = static_cast<int>(info.output_height);
+  const int comps = info.output_components;
+  if (w <= 0 || h <= 0 || comps < 3) {
+    jpeg_destroy_decompress(&info);
+    return false;
+  }
+  std::vector<unsigned char> rgb(static_cast<size_t>(w) * static_cast<size_t>(h) *
+                                 static_cast<size_t>(comps));
+  while (info.output_scanline < info.output_height) {
+    unsigned char* row = rgb.data() + static_cast<size_t>(info.output_scanline) *
+                                         static_cast<size_t>(w) * static_cast<size_t>(comps);
+    jpeg_read_scanlines(&info, &row, 1);
+  }
+  jpeg_finish_decompress(&info);
+  jpeg_destroy_decompress(&info);
+  const size_t pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+  out.resize(pixels * 4);
+  for (size_t i = 0; i < pixels; ++i) {
+    out[i * 4 + 0] = rgb[i * comps + 2];
+    out[i * 4 + 1] = rgb[i * comps + 1];
+    out[i * 4 + 2] = rgb[i * comps + 0];
+    out[i * 4 + 3] = 255;
+  }
+  return true;
+}
+
+bool decode_webp(const std::string& path, std::vector<unsigned char>& out, int& w, int& h) {
+  const std::string bytes = read_binary(path);
+  if (bytes.empty()) return false;
+  int dw = 0, dh = 0;
+  unsigned char* data = WebPDecodeBGRA(reinterpret_cast<const uint8_t*>(bytes.data()),
+                                      bytes.size(), &dw, &dh);
+  if (!data) return false;
+  if (dw <= 0 || dh <= 0) {
+    WebPFree(data);
+    return false;
+  }
+  w = dw;
+  h = dh;
+  out.assign(data, data + static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
+  WebPFree(data);
+  return true;
+}
+
+}  // namespace
+
 void Workspace::load_image_preview(Tab& t, const std::string& path) {
+  const std::string ext = lower_ext(path);
+  if (ext == ".jpg" || ext == ".jpeg" || ext == ".webp") {
+    std::vector<unsigned char> pixels;
+    int iw = 0, ih = 0;
+    const bool ok = ext == ".webp" ? decode_webp(path, pixels, iw, ih)
+                                   : decode_jpeg(path, pixels, iw, ih);
+    if (ok && iw > 0 && ih > 0) {
+      t.image = std::move(pixels);
+      t.image_w = iw;
+      t.image_h = ih;
+    }
+    return;
+  }
   cairo_surface_t* surface = cairo_image_surface_create_from_png(path.c_str());
   if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
     cairo_surface_destroy(surface);
@@ -610,12 +704,9 @@ void Workspace::draw_tab_image(Painter& p, const Tab& t, double x, double y, dou
 
 void Workspace::open_path(const std::string& path) {
   ensure_root(path);
-  const bool png = path.size() > 4 && [&] {
-    std::string ext = path.substr(path.size() - 4);
-    for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    return ext == ".png";
-  }();
-  if (png) {
+  const std::string ext = lower_ext(path);
+  const bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp";
+  if (image) {
     core::Document image_doc = core::Document::blank();
     image_doc.set_path(path);
     image_doc.set_read_only(true);
