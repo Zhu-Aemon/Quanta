@@ -152,6 +152,9 @@ class Workspace {
   bool ports_tick();
   /// 活动栏图标停留够久就弹出名称提示。
   bool hover_tick();
+  /// 右下角通知气泡：一次性提示（保存、格式化完成之类）。
+  void notify(std::string text);
+  bool toast_tick();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -317,6 +320,7 @@ class Workspace {
   /// 最左侧的竖条：资源管理器 / 搜索 / 源代码管理 / 运行 / 设置。
   void draw_activity(Painter& p);
   void draw_activity_tip(Painter& p);
+  void draw_toasts(Painter& p);
   int activity_hit(double x, double y) const;
   void ensure_root(const std::string& hint);
   void toggle_sidebar();
@@ -570,6 +574,11 @@ class Workspace {
   double asc_ = 14;
   Rect activity_boxes_[5];
   size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
+  struct Toast {
+    std::string text;
+    std::chrono::steady_clock::time_point at;
+  };
+  std::vector<Toast> toasts_;
   int hot_activity_ = -1;
   int tip_activity_ = -1;  // 正在显示名称提示的图标
   std::chrono::steady_clock::time_point activity_hover_at_{};

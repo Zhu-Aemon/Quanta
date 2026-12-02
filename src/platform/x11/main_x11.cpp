@@ -529,6 +529,7 @@ int main(int argc, char** argv) {
     if (app.ws->lsp_tick()) dirty = true;
     if (app.ws->ports_tick()) dirty = true;
     if (app.ws->hover_tick()) dirty = true;
+    if (app.ws->toast_tick()) dirty = true;
 
     if (dirty) {
       set_title(app, app.ws->title());

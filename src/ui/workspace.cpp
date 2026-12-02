@@ -1694,6 +1694,7 @@ void Workspace::save_active() {
   t->doc->save();
   refresh_git_marks();
   refresh_timeline();
+  notify("已保存 " + t->doc->name());
 }
 
 void Workspace::save_all() {
@@ -1704,7 +1705,7 @@ void Workspace::save_all() {
     ++saved;
   }
   refresh_git_marks();
-  if (saved > 0) panel_.append("已保存 " + std::to_string(saved) + " 个文件\n");
+  if (saved > 0) notify("已保存 " + std::to_string(saved) + " 个文件");
 }
 
 void Workspace::show_open_dialog() {
@@ -2349,6 +2350,7 @@ void Workspace::draw(Painter& p) {
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_));
   if (chrome) draw_activity_tip(p);
+  draw_toasts(p);
   settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
@@ -2489,6 +2491,41 @@ bool Workspace::hover_tick() {
     return false;
   tip_activity_ = hot_activity_;
   return true;
+}
+
+void Workspace::notify(std::string text) {
+  toasts_.push_back(Toast{std::move(text), std::chrono::steady_clock::now()});
+  if (toasts_.size() > 3) toasts_.erase(toasts_.begin());
+}
+
+bool Workspace::toast_tick() {
+  if (toasts_.empty()) return false;
+  const auto now = std::chrono::steady_clock::now();
+  const size_t before = toasts_.size();
+  toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(),
+                               [&](const Toast& t) {
+                                 return now - t.at > std::chrono::seconds(4);
+                               }),
+                toasts_.end());
+  return toasts_.size() != before;
+}
+
+void Workspace::draw_toasts(Painter& p) {
+  if (toasts_.empty() || zen_) return;
+  const Theme& t = *theme_;
+  const double lh = p.line_height();
+  const double asc = p.ascent();
+  const double tw = 330;
+  double y = static_cast<double>(h_) - 34;
+  for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
+    const double th = lh + 20;
+    const Rect box{static_cast<double>(w_) - tw - 14, y - th, tw, th};
+    p.fill(Rect{box.x + 3, box.y + 4, box.w, box.h}, Color::hex(0x000000, 0.30));
+    p.fill(box, t.elevated);
+    p.frame(box, t.accent, 1);
+    p.text(box.x + 14, box.y + (box.h - lh) / 2 + asc, it->text, t.text_primary);
+    y -= th + 8;
+  }
 }
 
 int Workspace::activity_hit(double x, double y) const {
