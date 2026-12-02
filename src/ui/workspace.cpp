@@ -1551,6 +1551,7 @@ void Workspace::prompt_new(const std::string& dir, bool folder) {
 }
 
 void Workspace::confirm_delete(const std::string& path, double x, double y) {
+  if (!root_dir_.empty() && path == root_dir_) return;  // 工作区根目录不给删
   const std::string name = std::filesystem::path(path).filename().string();
   ctx_.open(x, y, {{"删除 " + name, [this, path] {
                       std::error_code ec;
@@ -1558,6 +1559,22 @@ void Workspace::confirm_delete(const std::string& path, double x, double y) {
                       sidebar_.reload();
                     }},
                    {"取消", [] {}}});
+}
+
+void Workspace::confirm_delete_many(const std::vector<std::string>& paths, double x, double y) {
+  if (paths.empty()) return;
+  ctx_.open(x, y,
+            {{"删除 " + std::to_string(paths.size()) + " 个项目",
+              [this, paths] {
+                for (const std::string& p : paths) {
+                  if (!root_dir_.empty() && p == root_dir_) continue;
+                  std::error_code ec;
+                  std::filesystem::remove_all(p, ec);
+                }
+                sidebar_.clear_selection();
+                sidebar_.reload();
+              }},
+             {"取消", [] {}}});
 }
 
 void Workspace::tree_copy(bool cut) {
@@ -1884,9 +1901,14 @@ void Workspace::key(const KeyEvent& ev) {
       return;
     }
     if (ev.key == Key::Delete) {
-      std::string path;
-      bool is_dir = false;
-      if (sidebar_.focused_target(path, is_dir)) confirm_delete(path, 300, 320);
+      const std::vector<std::string> sel = sidebar_.selection();
+      if (sel.size() > 1) {
+        confirm_delete_many(sel, 300, 320);
+      } else {
+        std::string path;
+        bool is_dir = false;
+        if (sidebar_.focused_target(path, is_dir)) confirm_delete(path, 300, 320);
+      }
       return;
     }
     std::string opened;
@@ -2299,7 +2321,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
         tree_drag_ = false;
       }
     }
-    if (sidebar_.mouse_down(x, y, opened) && !opened.empty()) {
+    if (sidebar_.mouse_down(x, y, opened, ctrl, shift) && !opened.empty()) {
       open_or_focus(opened);
       sidebar_focus_ = false;
       sidebar_.set_focused(false);

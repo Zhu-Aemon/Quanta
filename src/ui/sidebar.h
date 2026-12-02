@@ -18,7 +18,8 @@ class Sidebar {
   void resize(Rect area);
   void draw(Painter& p, const Theme& t, const std::string& active_path);
   /// 返回 true 表示事件被侧边栏吃掉；点到文件时把路径写进 out。
-  bool mouse_down(double x, double y, std::string& out);
+  /// ctrl/shift 是有修饰键的点击：只改多选，不展开目录、不打开文件。
+  bool mouse_down(double x, double y, std::string& out, bool ctrl = false, bool shift = false);
   void mouse_move(double x, double y);
   void scroll(double rows);
   /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
@@ -37,6 +38,10 @@ class Sidebar {
   /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
   void set_filter(std::string f);
   const std::string& filter() const { return filter_; }
+  /// 多选：所有被选中的路径（含目录），至少有一个元素时表示有选区。
+  const std::vector<std::string>& selection() const { return selected_; }
+  bool is_selected(const std::string& path) const;
+  void clear_selection();
   bool visible() const { return visible_; }
   void set_visible(bool v) { visible_ = v; }
   double width() const { return visible_ ? kWidth : 0; }
@@ -54,6 +59,9 @@ class Sidebar {
   int row_at(double y) const;
   double row_h() const { return lh_ + 7; }
   void clamp_scroll();
+  void select_only(int row);
+  void toggle_row(int row);
+  void select_range(int row);
 
   core::FsNode root_;
   std::vector<Row> rows_;
@@ -66,6 +74,8 @@ class Sidebar {
   int hot_row_ = -1;
   bool focused_ = false;     // 键盘焦点是不是在文件树上
   int focused_row_ = -1;     // 焦点行
+  std::vector<std::string> selected_;  // 多选（Ctrl/Shift 点出来的）
+  int anchor_row_ = -1;                // Shift 连选的一端
 
   double adv_ = 8;
   double adv_wide_ = 16;

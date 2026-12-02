@@ -195,6 +195,7 @@ class Workspace {
   void prompt_new(const std::string& dir, bool folder);
   void prompt_rename(const std::string& path);
   void confirm_delete(const std::string& path, double x, double y);
+  void confirm_delete_many(const std::vector<std::string>& paths, double x, double y);
   /// 树内复制/剪切/粘贴：粘贴到焦点目录（或焦点文件的父目录）。
   void tree_copy(bool cut);
   void tree_paste();

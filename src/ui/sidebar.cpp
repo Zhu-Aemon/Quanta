@@ -153,6 +153,7 @@ void Sidebar::focus_row() {
     return;
   }
   if (focused_row_ < 0) focused_row_ = 0;
+  if (selected_.empty() && focused_row_ >= 0) select_only(focused_row_);
   if (focused_row_ >= static_cast<int>(rows_.size())) focused_row_ = static_cast<int>(rows_.size()) - 1;
   const int visible = std::max(1, static_cast<int>((area_.h - kHeaderH) / row_h()));
   if (focused_row_ < scroll_) scroll_ = focused_row_;
@@ -169,9 +170,11 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
   switch (ev.key) {
     case Key::Down:
       focused_row_ = std::min(focused_row_ + 1, static_cast<int>(rows_.size()) - 1);
+      select_only(focused_row_);
       break;
     case Key::Up:
       focused_row_ = std::max(focused_row_ - 1, 0);
+      select_only(focused_row_);
       break;
     case Key::Right:
       if (n->dir && !n->expanded) {
@@ -202,15 +205,27 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
   return true;
 }
 
-bool Sidebar::mouse_down(double x, double y, std::string& out) {
+bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
   if (dirty_) rebuild();
   const int i = row_at(y);
-  if (i < 0) return true;  // 点在空白处也算侧边栏的
+  if (i < 0) {
+    if (!ctrl && !shift) clear_selection();
+    return true;  // 点在空白处也算侧边栏的
+  }
   focused_ = true;
   focused_row_ = i;
   core::FsNode* n = rows_[static_cast<size_t>(i)].node;
+  if (ctrl) {
+    toggle_row(i);
+    return true;
+  }
+  if (shift) {
+    select_range(i);
+    return true;
+  }
+  select_only(i);
   if (n->dir) {
     n->expanded = !n->expanded;
     if (n->expanded) core::fs_load(*n);
@@ -219,6 +234,47 @@ bool Sidebar::mouse_down(double x, double y, std::string& out) {
   }
   out = n->path;
   return true;
+}
+
+bool Sidebar::is_selected(const std::string& path) const {
+  for (const std::string& p : selected_)
+    if (p == path) return true;
+  return false;
+}
+
+void Sidebar::clear_selection() {
+  selected_.clear();
+  anchor_row_ = -1;
+}
+
+void Sidebar::select_only(int row) {
+  if (row < 0 || row >= static_cast<int>(rows_.size())) return;
+  selected_.clear();
+  selected_.push_back(rows_[static_cast<size_t>(row)].node->path);
+  anchor_row_ = row;
+}
+
+void Sidebar::toggle_row(int row) {
+  if (row < 0 || row >= static_cast<int>(rows_.size())) return;
+  const std::string& path = rows_[static_cast<size_t>(row)].node->path;
+  for (size_t k = 0; k < selected_.size(); ++k) {
+    if (selected_[k] == path) {
+      selected_.erase(selected_.begin() + static_cast<long>(k));
+      anchor_row_ = row;
+      return;
+    }
+  }
+  selected_.push_back(path);
+  anchor_row_ = row;
+}
+
+void Sidebar::select_range(int row) {
+  if (row < 0 || row >= static_cast<int>(rows_.size())) return;
+  const int from = anchor_row_ < 0 ? row : anchor_row_;
+  const int lo = std::min(from, row);
+  const int hi = std::max(from, row);
+  selected_.clear();
+  for (int k = lo; k <= hi; ++k) selected_.push_back(rows_[static_cast<size_t>(k)].node->path);
 }
 
 bool Sidebar::focused_target(std::string& out, bool& is_dir) const {
@@ -290,7 +346,10 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     const double y = top + (i - first) * rh;
     const Rect line{area_.x, y, area_.w, rh};
     const bool is_active = !row.node->dir && row.node->path == active_path;
-    if (is_active)
+    const bool multi = is_selected(row.node->path) && (selected_.size() > 1 || !(focused_ && i == focused_row_));
+    if (multi)
+      p.fill(line, t.accent.with_alpha(0.12));
+    else if (is_active)
       p.fill(line, t.accent.with_alpha(0.18));
     else if (i == hot_row_)
       p.fill(line, t.hover);
