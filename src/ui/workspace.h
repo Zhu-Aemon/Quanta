@@ -217,6 +217,7 @@ class Workspace {
   void editor_key(const KeyEvent& ev);
   void repl_key(const KeyEvent& ev);
   void repl_submit();
+  void send_to_repl();
   void draw_repl_input(Painter& p);
   void layout_views();
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。

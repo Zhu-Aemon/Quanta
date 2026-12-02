@@ -191,6 +191,7 @@ void Workspace::build_menus() {
   Menu run{"运行", {}};
   run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
   run.entries.push_back({"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }});
+  run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
@@ -501,6 +502,50 @@ void Workspace::repl_tick() {
     repl_on_ = false;
     lsp_dirty_ = true;
   }
+}
+
+namespace {
+// JSON 字符串字面量和 Python 的字符串字面量基本兼容，够 exec() 用
+std::string quote_for_python(const std::string& text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out.push_back('\\');
+      out.push_back(c);
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else {
+      out.push_back(c);
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+}  // namespace
+
+void Workspace::send_to_repl() {
+  Tab* t = active();
+  if (!t) return;
+  if (!repl_ || !repl_->running()) {
+    toggle_repl();
+    if (!repl_ || !repl_->running()) return;
+  }
+  std::string text = t->view->selection_text();
+  if (text.empty()) {
+    const int row = t->view->cursor_row();
+    const size_t begin = t->doc->line_begin(row);
+    const size_t end = t->doc->line_end(row);
+    text = t->doc->text().substr(begin, end - begin);
+  }
+  if (text.empty()) return;
+  // 多行交给 exec()，省得往交互式解释器里一行行喂缩进
+  repl_input_ = text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")"
+                                                      : text;
+  repl_submit();
 }
 
 void Workspace::repl_submit() {
@@ -1871,6 +1916,10 @@ void Workspace::key(const KeyEvent& ev) {
       term_.key(ev);
       return;
     }
+  }
+  if (ev.ctrl && ev.alt && ev.key == Key::Enter) {
+    send_to_repl();
+    return;
   }
   if (ev.ctrl && ev.shift && ev.key == Key::Enter) {
     if (repl_on_) {
