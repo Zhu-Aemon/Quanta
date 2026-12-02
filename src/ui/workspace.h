@@ -195,6 +195,12 @@ class Workspace {
   void load_image_preview(Tab& t, const std::string& path);
   void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
   void close_active();
+  /// 关一组标签：其中有未保存的就先弹确认，不让内容默默丢掉。
+  void close_tabs(std::vector<int> idxs);
+  /// 真的删标签（不确认）：从后往前删，下标不会错位。
+  void do_close_tabs(std::vector<int> idxs);
+  /// 先存再关；碰到未命名的标签就只打开保存对话框，标签留着。
+  void save_then_close(std::vector<int> idxs);
   void next_tab();
   void prev_tab();
   /// Ctrl+Shift+T：重新打开最近关掉的标签。

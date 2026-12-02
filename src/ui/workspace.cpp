@@ -170,6 +170,11 @@ void Workspace::build_menus() {
                           }});
   file.entries.push_back({"", "", {}, true});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
+  file.entries.push_back({"关闭全部标签", "Ctrl+K W", [this] {
+                            std::vector<int> all;
+                            for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) all.push_back(i);
+                            close_tabs(std::move(all));
+                          }});
   file.entries.push_back({"重新打开关闭的标签", "Ctrl+Shift+T", [this] { reopen_closed_tab(); }});
   file.entries.push_back({"退出", "Ctrl+Q", [this] { request_quit(); }});
 
@@ -1309,15 +1314,62 @@ void Workspace::new_blank() {
 
 void Workspace::close_active() {
   if (active_ < 0) return;
-  if (const std::string& p = tabs_[static_cast<size_t>(active_)].doc->path(); !p.empty()) {
-    closed_paths_.push_back(p);
-    if (closed_paths_.size() > 20) closed_paths_.erase(closed_paths_.begin());
+  close_tabs({active_});
+}
+
+void Workspace::close_tabs(std::vector<int> idxs) {
+  if (idxs.empty()) return;
+  std::vector<int> dirty;
+  for (const int i : idxs)
+    if (i >= 0 && i < static_cast<int>(tabs_.size()) &&
+        tabs_[static_cast<size_t>(i)].doc->dirty())
+      dirty.push_back(i);
+  if (dirty.empty()) {
+    do_close_tabs(std::move(idxs));
+    return;
   }
-  tabs_.erase(tabs_.begin() + active_);
+  const std::string name = tabs_[static_cast<size_t>(dirty[0])].doc->name();
+  const std::string what =
+      dirty.size() == 1 ? "「" + (name.empty() ? std::string("未命名") : name) + "」有改动没保存"
+                        : "有 " + std::to_string(dirty.size()) + " 个文件没保存";
+  ctx_.open(editor_x_ + 40, kMenuH + 30,
+            {{what + "：保存并关闭", [this, idxs] { save_then_close(idxs); }},
+             {"不保存，直接关闭", [this, idxs] { do_close_tabs(idxs); }},
+             {"取消", [] {}}});
+}
+
+void Workspace::do_close_tabs(std::vector<int> idxs) {
+  std::sort(idxs.begin(), idxs.end());
+  idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
+  for (size_t k = idxs.size(); k-- > 0;) {
+    const int i = idxs[k];
+    if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
+    if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
+      closed_paths_.push_back(p);
+      if (closed_paths_.size() > 20) closed_paths_.erase(closed_paths_.begin());
+    }
+    tabs_.erase(tabs_.begin() + i);
+  }
   if (tabs_.empty())
     active_ = -1;
   else
-    active_ = std::min(active_, static_cast<int>(tabs_.size()) - 1);
+    active_ = std::clamp(active_, 0, static_cast<int>(tabs_.size()) - 1);
+}
+
+void Workspace::save_then_close(std::vector<int> idxs) {
+  for (const int i : idxs) {
+    if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
+    Tab& t = tabs_[static_cast<size_t>(i)];
+    if (!t.doc->dirty()) continue;
+    if (t.doc->path().empty()) {  // 未命名：打开保存对话框，标签先留着
+      active_ = i;
+      show_save_dialog();
+      return;
+    }
+    t.doc->save();
+  }
+  refresh_git_marks();
+  do_close_tabs(std::move(idxs));
 }
 
 void Workspace::next_tab() {
@@ -2291,19 +2343,17 @@ void Workspace::right_click(double x, double y) {
                          close_active();
                        }});
       items.push_back({"关闭其他", [this, idx] {
+                         std::vector<int> rest;
+                         for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
+                           if (i != idx) rest.push_back(i);
                          active_ = idx;
-                         const std::string keep = tabs_[static_cast<size_t>(idx)].doc->path();
-                         std::vector<Tab> kept;
-                         for (Tab& tab : tabs_)
-                           if (tab.doc->path() == keep) kept.push_back(std::move(tab));
-                         tabs_ = std::move(kept);
-                         active_ = 0;
+                         close_tabs(std::move(rest));
                        }});
       items.push_back({"关闭右侧", [this, idx] {
-                         if (idx + 1 < static_cast<int>(tabs_.size())) {
-                           tabs_.erase(tabs_.begin() + idx + 1, tabs_.end());
-                           active_ = std::min(active_, idx);
-                         }
+                         std::vector<int> right;
+                         for (int i = idx + 1; i < static_cast<int>(tabs_.size()); ++i)
+                           right.push_back(i);
+                         close_tabs(std::move(right));
                        }});
       items.push_back({"在文件树中定位", [this, idx] {
                          if (idx < static_cast<int>(tabs_.size())) {
@@ -2888,6 +2938,13 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (chord && !ev.ctrl && (ev.code == 's' || ev.code == 'S')) {
       save_all();
+      key_eaten_ = true;
+      return;
+    }
+    if (chord && !ev.ctrl && (ev.code == 'w' || ev.code == 'W')) {
+      std::vector<int> all;
+      for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) all.push_back(i);
+      close_tabs(std::move(all));
       key_eaten_ = true;
       return;
     }
