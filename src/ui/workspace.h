@@ -309,6 +309,9 @@ class Workspace {
   void replace_current();
   void replace_all_find();
   void draw_tabs(Painter& p);
+  /// 最左侧的竖条：资源管理器 / 搜索 / 源代码管理 / 运行 / 设置。
+  void draw_activity(Painter& p);
+  int activity_hit(double x, double y) const;
   void ensure_root(const std::string& hint);
   void toggle_sidebar();
   /// 禅模式：隐藏菜单栏、标签栏、面包屑、侧边栏和底部面板，只留正文。
@@ -546,6 +549,8 @@ class Workspace {
   double adv_wide_ = 16;
   double lh_ = 20;
   double asc_ = 14;
+  Rect activity_boxes_[5];
+  int hot_activity_ = -1;
 };
 
 }  // namespace ui

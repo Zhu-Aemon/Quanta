@@ -28,6 +28,7 @@ namespace ui {
 namespace {
 
 constexpr double kMenuH = MenuBar::kHeight;
+constexpr double kActivityW = 48;
 constexpr double kTabH = 34;
 constexpr double kBreadcrumbH = 22;
 constexpr double kTabPad = 12;
@@ -500,7 +501,8 @@ void Workspace::layout_views() {
   editor_top_ = zen_ ? 0.0 : kMenuH + kTabH + kBreadcrumbH;
   const bool side_view = !zen_ && (scm_.visible() || debug_panel_.visible() || outline_.visible());
   sidebar_.set_visible(!zen_ && !side_view);
-  editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
+  const double side_x = zen_ ? 0.0 : kActivityW;  // 最左侧活动栏的宽度
+  editor_x_ = side_view ? Scm::kWidth + side_x : sidebar_.width() + side_x;
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
   const double panel_h = zen_ ? 0.0
@@ -529,16 +531,16 @@ void Workspace::layout_views() {
   ports_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.set_width(side_w_);
-  sidebar_.resize(Rect{0, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
+  sidebar_.resize(Rect{side_x, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
   diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
   diff_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
                    static_cast<double>(editor_h)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  scm_.resize(Rect{0, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
+  scm_.resize(Rect{side_x, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  debug_panel_.resize(Rect{0, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
-  outline_.resize(Rect{0, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
+  debug_panel_.resize(Rect{side_x, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
+  outline_.resize(Rect{side_x, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
                   static_cast<double>(editor_h)});
@@ -2158,6 +2160,7 @@ void Workspace::draw(Painter& p) {
     timeline_path_ = active_path;
     refresh_timeline();
   }
+  if (!zen_) draw_activity(p);
   sidebar_.draw(p, *theme_, active_path);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   scm_.draw(p, *theme_);
@@ -2307,6 +2310,39 @@ void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
       x += 6 + sw + 6;
     }
   }
+}
+
+void Workspace::draw_activity(Painter& p) {
+  const Theme& t = *theme_;
+  p.fill(Rect{0, kMenuH, kActivityW, h_ - kMenuH}, t.sidebar);
+  p.fill(Rect{kActivityW - 1, kMenuH, 1, h_ - kMenuH}, t.border);
+  static const char* kGlyphs[4] = {"\ue5ff", "\uf002", "\ue702", "\uf188"};
+  const bool on[4] = {sidebar_.visible(), false, scm_.visible(), debug_panel_.visible()};
+  for (int i = 0; i < 4; ++i) {
+    const double y = kMenuH + 8 + i * 46;
+    activity_boxes_[i] = Rect{0, y, kActivityW, 46};
+    const Rect& b = activity_boxes_[i];
+    if (i == hot_activity_) p.fill(b, t.hover);
+    if (on[i]) {
+      p.fill(Rect{0, b.y + 8, 2, b.h - 16}, t.accent);
+      p.fill(Rect{b.x, b.y, b.w, b.h}, t.accent.with_alpha(0.10));
+    }
+    const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
+    p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i], fg);
+  }
+  // 底部齿轮：设置
+  activity_boxes_[4] = Rect{0, h_ - 48, kActivityW, 46};
+  const Rect& g = activity_boxes_[4];
+  if (hot_activity_ == 4) p.fill(g, t.hover);
+  const Color gf = hot_activity_ == 4 ? t.text_primary : t.text_tertiary;
+  p.text(g.x + (g.w - p.text_width("\uf013")) / 2, g.y + (g.h - lh_) / 2 + asc_, "\uf013", gf);
+}
+
+int Workspace::activity_hit(double x, double y) const {
+  if (x < 0 || x > kActivityW) return -1;
+  for (int i = 0; i < 5; ++i)
+    if (inside(activity_boxes_[i], x, y)) return i;
+  return -1;
 }
 
 void Workspace::draw_tabs(Painter& p) {
@@ -3938,6 +3974,26 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
   }
+  if (!zen_ && y >= kMenuH && x < kActivityW) {
+    const int hit = activity_hit(x, y);
+    if (hit == 0) {
+      scm_.set_visible(false);
+      outline_.set_visible(false);
+      debug_panel_.set_visible(false);
+      sidebar_.set_visible(true);
+      layout_views();
+    } else if (hit == 1) {
+      project_search();
+    } else if (hit == 2) {
+      toggle_scm();
+    } else if (hit == 3) {
+      toggle_debug_panel();
+    } else if (hit == 4) {
+      settings_.open();
+      apply_settings();
+    }
+    return;
+  }
   if (y >= kMenuH && x < editor_x_) {
     if (outline_.visible()) {
       const int row = outline_.mouse_down(x, y);
@@ -4080,7 +4136,7 @@ void Workspace::mouse_move(double x, double y) {
   last_x_ = x;
   last_y_ = y;
   if (side_drag_) {
-    side_w_ = std::clamp(x, Sidebar::kMinWidth, Sidebar::kMaxWidth);
+    side_w_ = std::clamp(x - kActivityW, Sidebar::kMinWidth, Sidebar::kMaxWidth);
     layout_views();
     return;
   }
@@ -4092,6 +4148,7 @@ void Workspace::mouse_move(double x, double y) {
       break;
     }
   }
+  hot_activity_ = (!zen_ && x < kActivityW) ? activity_hit(x, y) : -1;
   menu_.mouse_move(x, y);
   picker_.mouse_move(x, y);
   ctx_.mouse_move(x, y);
