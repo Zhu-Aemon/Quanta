@@ -156,6 +156,7 @@ void Workspace::build_menus() {
                             if (Tab* t = active()) t->view->goto_matching_bracket();
                           }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
+  edit.entries.push_back({"撤销光标位置", "Ctrl+U", [this] { cursor_undo(); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
   edit.entries.push_back({"复制", "Ctrl+C", [this] { copy_selection(false); }});
@@ -2041,6 +2042,10 @@ void Workspace::key(const KeyEvent& ev) {
       }
       return;
     }
+    if (!chord && ev.ctrl && !ev.alt && ev.code == 'u') {
+      cursor_undo();
+      return;
+    }
     if (chord && ev.ctrl && ev.code == 'u') {
       if (Tab* t = active()) {
         if (const char* prefix = line_comment_prefix(t->doc->path())) t->view->comment_lines(prefix, -1);
@@ -2834,6 +2839,7 @@ void Workspace::goto_definition() {
   const std::string path = absolute_path(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
+  remember_cursor();
   def_pending_ = true;
   c->definition(path, document_position());
 }
@@ -2850,6 +2856,7 @@ void Workspace::show_symbols() {
     item.run = [this, row] {
       Tab* tab = active();
       if (!tab) return;
+      remember_cursor();
       const size_t lb = tab->doc->line_begin(row);
       const std::string line = tab->doc->text().substr(lb, tab->doc->line_end(row) - lb);
       size_t col = line.find_first_not_of(" \t");
@@ -2996,6 +3003,32 @@ void Workspace::compare_with_saved() {
   }
   const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   diff_.open(std::filesystem::path(path).filename().string(), disk, t->doc->text());
+}
+
+void Workspace::remember_cursor() {
+  Tab* t = active();
+  if (!t) return;
+  CursorSpot spot;
+  spot.path = absolute_path(t->doc->path());
+  spot.row = t->view->cursor_row();
+  spot.col = t->view->cursor_column();
+  if (!cursor_stack_.empty()) {
+    const CursorSpot& last = cursor_stack_.back();
+    if (last.path == spot.path && last.row == spot.row && last.col == spot.col) return;
+  }
+  cursor_stack_.push_back(std::move(spot));
+  if (cursor_stack_.size() > 64) cursor_stack_.erase(cursor_stack_.begin());
+}
+
+void Workspace::cursor_undo() {
+  if (cursor_stack_.empty()) return;
+  const CursorSpot spot = cursor_stack_.back();
+  cursor_stack_.pop_back();
+  if (!spot.path.empty()) open_or_focus(spot.path);
+  Tab* t = active();
+  if (!t) return;
+  t->view->goto_position(std::clamp(spot.row, 0, t->doc->line_count() - 1), spot.col);
+  lsp_dirty_ = true;
 }
 
 void Workspace::show_file_history() {

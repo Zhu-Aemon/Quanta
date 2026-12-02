@@ -193,6 +193,9 @@ class Workspace {
   void workspace_symbols();
   void show_shortcuts();
   void compare_with_saved();
+  /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
+  void remember_cursor();
+  void cursor_undo();
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
@@ -288,6 +291,12 @@ class Workspace {
   Scm scm_;
   DebugPanel debug_panel_;
   DiffView diff_;
+  struct CursorSpot {
+    std::string path;
+    int row = 0;
+    size_t col = 0;
+  };
+  std::vector<CursorSpot> cursor_stack_;
   int split_tab_ = -1;  // 右侧组的标签；-1 表示未分屏
   bool focus_right_ = false;
   double split_x_ = 0;
