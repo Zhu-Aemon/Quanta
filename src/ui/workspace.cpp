@@ -3358,6 +3358,11 @@ void Workspace::key(const KeyEvent& ev) {
       term_focus_ = false;
       return;
     }
+    // 终端里 Ctrl+Shift+V 是粘贴，不能当成控制字符发给 shell
+    if (ev.ctrl && ev.shift && ev.code == 'v') {
+      if (clipboard_) input_term().text(clipboard_->get());
+      return;
+    }
     // Ctrl+S 留给保存，否则会把 XOFF 发给终端，终端当场冻住；
     // F1~F12 和 Ctrl+P / Ctrl+Shift+P 是全局快捷键，终端聚焦时也照样生效
     const bool is_fkey = ev.key >= Key::F1 && ev.key <= Key::F12;
