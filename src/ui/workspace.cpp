@@ -1,0 +1,556 @@
+#include "ui/workspace.h"
+
+#include <algorithm>
+
+#include "ui/offset_painter.h"
+
+namespace ui {
+
+namespace {
+
+constexpr double kMenuH = MenuBar::kHeight;
+constexpr double kTabH = 34;
+constexpr double kTabPad = 12;
+constexpr double kTabMin = 110;
+constexpr double kTabMax = 240;
+
+double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
+
+bool inside(const Rect& r, double x, double y) {
+  return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+}
+
+}  // namespace
+
+Workspace::Workspace(const Theme& theme) : theme_(&theme) { build_menus(); }
+
+Workspace::~Workspace() = default;
+
+void Workspace::build_menus() {
+  Menu file{"文件", {}};
+  file.entries.push_back({"新建", "Ctrl+N", [this] { new_blank(); }});
+  file.entries.push_back({"打开…", "Ctrl+O", [this] { show_open_dialog(); }});
+  file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
+  file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
+  file.entries.push_back({"", "", {}, true});
+  file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
+  file.entries.push_back({"退出", "Ctrl+Q", [this] { quit_ = true; }});
+
+  Menu edit{"编辑", {}};
+  edit.entries.push_back({"查找…", "Ctrl+F", [this] { show_find(false); }});
+  edit.entries.push_back({"替换…", "Ctrl+H", [this] { show_find(true); }});
+  edit.entries.push_back({"", "", {}, true});
+  edit.entries.push_back({"撤销", "Ctrl+Z", [this] {
+                            if (Tab* t = active()) t->view->undo();
+                          }});
+  edit.entries.push_back({"重做", "Ctrl+Shift+Z", [this] {
+                            if (Tab* t = active()) t->view->redo();
+                          }});
+  edit.entries.push_back({"", "", {}, true});
+  edit.entries.push_back({"剪切", "Ctrl+X", [this] { copy_selection(true); }});
+  edit.entries.push_back({"复制", "Ctrl+C", [this] { copy_selection(false); }});
+  edit.entries.push_back({"粘贴", "Ctrl+V", [this] { paste_clipboard(); }});
+  edit.entries.push_back({"", "", {}, true});
+  edit.entries.push_back({"全选", "Ctrl+A", [this] {
+                            if (Tab* t = active()) t->view->select_all();
+                          }});
+
+  Menu view{"视图", {}};
+  view.entries.push_back({"深色 Solarized", "", [this] { set_theme(solarized_dark()); }});
+  view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
+
+  menu_.add(std::move(file));
+  menu_.add(std::move(edit));
+  menu_.add(std::move(view));
+}
+
+void Workspace::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
+  adv_ = advance;
+  adv_wide_ = advance_wide;
+  lh_ = line_height;
+  asc_ = ascent;
+  layout_views();
+}
+
+void Workspace::resize(int width, int height) {
+  w_ = width;
+  h_ = height;
+  layout_views();
+  find_.place(w_, static_cast<int>(kMenuH + kTabH));
+}
+
+void Workspace::layout_views() {
+  const int editor_h = std::max(40, h_ - static_cast<int>(kMenuH + kTabH));
+  for (Tab& t : tabs_) {
+    t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
+    t.view->resize(w_, editor_h);
+  }
+}
+
+void Workspace::set_theme(const Theme& theme) {
+  theme_ = &theme;
+  for (Tab& t : tabs_) t.view->set_theme(theme);
+}
+
+Workspace::Tab* Workspace::active() {
+  return (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(active_)]
+                                                                   : nullptr;
+}
+
+const Workspace::Tab* Workspace::active() const {
+  return (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(active_)]
+                                                                   : nullptr;
+}
+
+void Workspace::add_tab(core::Document doc) {
+  Tab t;
+  t.doc = std::make_unique<core::Document>(std::move(doc));
+  t.view = std::make_unique<EditorView>(*t.doc, *theme_);
+  t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
+  t.view->resize(w_, std::max(40, h_ - static_cast<int>(kMenuH + kTabH)));
+  tabs_.push_back(std::move(t));
+  active_ = static_cast<int>(tabs_.size()) - 1;
+}
+
+void Workspace::open_path(const std::string& path) { add_tab(core::Document::open(path)); }
+
+void Workspace::new_blank() { add_tab(core::Document::blank()); }
+
+void Workspace::close_active() {
+  if (active_ < 0) return;
+  tabs_.erase(tabs_.begin() + active_);
+  if (tabs_.empty())
+    active_ = -1;
+  else
+    active_ = std::min(active_, static_cast<int>(tabs_.size()) - 1);
+}
+
+void Workspace::next_tab() {
+  if (tabs_.size() < 2) return;
+  active_ = (active_ + 1) % static_cast<int>(tabs_.size());
+}
+
+void Workspace::save_active() {
+  Tab* t = active();
+  if (!t) return;
+  if (t->doc->path().empty()) {
+    show_save_dialog();
+    return;
+  }
+  t->doc->save();
+}
+
+void Workspace::show_open_dialog() {
+  std::filesystem::path start = std::filesystem::current_path();
+  if (const Tab* t = active())
+    if (!t->doc->path().empty()) start = t->doc->path();
+  dialog_mode_ = FileMode::Open;
+  dialog_.open(FileMode::Open, start, "");
+}
+
+void Workspace::show_save_dialog() {
+  Tab* t = active();
+  if (!t) return;
+  std::filesystem::path start = t->doc->path().empty() ? std::filesystem::current_path()
+                                                       : std::filesystem::path(t->doc->path());
+  const std::string name = t->doc->name().empty() ? "untitled.txt" : t->doc->name();
+  dialog_mode_ = FileMode::Save;
+  dialog_.open(FileMode::Save, start, name);
+}
+
+void Workspace::consume_dialog_result() {
+  if (!dialog_.has_result()) return;
+  const std::filesystem::path p = dialog_.take_result();
+  if (dialog_mode_ == FileMode::Open) {
+    open_path(p.string());
+    return;
+  }
+  if (Tab* t = active()) t->doc->save_as(p.string());
+}
+
+void Workspace::draw(Painter& p) {
+  p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
+
+  const double lh = p.line_height();
+  const double asc = p.ascent();
+  draw_tabs(p);
+
+  if (const Tab* t = active()) {
+    OffsetPainter op(p, 0, kMenuH + kTabH);
+    t->view->draw(op);
+  } else {
+    const std::string hint = "Ctrl+N 新建  ·  Ctrl+O 打开";
+    p.text((w_ - p.text_width(hint)) / 2, baseline_in(kMenuH + kTabH, h_ - kMenuH - kTabH, lh, asc), hint,
+           theme_->text_tertiary);
+  }
+
+  find_.draw(p, *theme_);
+
+  // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
+  menu_.draw(p, *theme_, static_cast<double>(w_));
+  if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
+}
+
+void Workspace::draw_tabs(Painter& p) {
+  p.fill(Rect{0, kMenuH, static_cast<double>(w_), kTabH}, theme_->panel);
+  p.fill(Rect{0, kMenuH + kTabH - 1, static_cast<double>(w_), 1}, theme_->hairline);
+
+  const double lh = p.line_height();
+  const double asc = p.ascent();
+  double x = 0;
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    Tab& t = tabs_[i];
+    std::string name = t.doc->name();
+    if (name.empty()) name = "未命名";
+    const double w = std::clamp(p.text_width(name) + kTabPad * 2 + 30, kTabMin, kTabMax);
+    t.box = Rect{x, kMenuH, w, kTabH};
+    const bool is_active = static_cast<int>(i) == active_;
+    if (is_active) {
+      p.fill(t.box, theme_->window);
+      p.fill(Rect{x, kMenuH, w, 2}, theme_->accent);
+    } else if (static_cast<int>(i) == hot_tab_) {
+      p.fill(t.box, theme_->hover);
+    }
+    p.save();
+    p.clip(Rect{x + 1, kMenuH, w - 26, kTabH});
+    p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), name,
+           is_active ? theme_->text_primary : theme_->text_secondary);
+    p.restore();
+    if (t.doc->dirty())
+      p.text(t.box.right() - 30, baseline_in(kMenuH, kTabH, lh, asc), "●", theme_->accent);
+    p.text(t.box.right() - 18, baseline_in(kMenuH, kTabH, lh, asc), "×", theme_->text_tertiary);
+    p.fill(Rect{t.box.right() - 1, kMenuH + 8, 1, kTabH - 16}, theme_->hairline);
+    x = t.box.right();
+  }
+
+  plus_ = Rect{x + 6, kMenuH + 5, 24, kTabH - 10};
+  if (hot_tab_ == -2) p.fill(plus_, theme_->hover);
+  p.text(plus_.x + 7, baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
+}
+
+void Workspace::tab_mouse_down(double x, double y) {
+  if (inside(plus_, x, y)) {
+    new_blank();
+    return;
+  }
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    const Rect& r = tabs_[i].box;
+    if (!inside(r, x, y)) continue;
+    if (x >= r.right() - 26) {
+      active_ = static_cast<int>(i);
+      close_active();
+    } else {
+      active_ = static_cast<int>(i);
+    }
+    return;
+  }
+}
+
+void Workspace::editor_key(const KeyEvent& ev) {
+  Tab* t = active();
+  if (!t) {
+    if (!ev.text.empty()) new_blank();
+    return;
+  }
+  EditorView& v = *t->view;
+  switch (ev.key) {
+    case Key::Left: v.move(-1, 0, ev.shift); return;
+    case Key::Right: v.move(1, 0, ev.shift); return;
+    case Key::Up: v.move(0, -1, ev.shift); return;
+    case Key::Down: v.move(0, 1, ev.shift); return;
+    case Key::Home: v.to_line_start(ev.shift); return;
+    case Key::End: v.to_line_end(ev.shift); return;
+    case Key::PageUp: v.page(-1, ev.shift); return;
+    case Key::PageDown: v.page(1, ev.shift); return;
+    case Key::Backspace: v.backspace(); return;
+    case Key::Delete: v.delete_forward(); return;
+    case Key::Enter: v.newline(); return;
+    case Key::Tab: v.tab(); return;
+    default: return;
+  }
+}
+
+void Workspace::copy_selection(bool cut) {
+  Tab* t = active();
+  if (!t) return;
+  const std::string sel = t->view->selection_text();
+  if (sel.empty()) return;  // 没有选区不剪：和 VS Code 一致
+  if (clipboard_) clipboard_->set(sel);
+  if (cut) t->view->delete_selection();
+}
+
+void Workspace::paste_clipboard() {
+  Tab* t = active();
+  if (!t || !clipboard_) return;
+  std::string text = clipboard_->get();
+  if (text.empty()) return;
+  // 别的程序给的换行可能是 CRLF，统一成 LF，否则会多出 ^M
+  std::string clean;
+  clean.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\r') {
+      if (i + 1 < text.size() && text[i + 1] == '\n') continue;
+      clean.push_back('\n');
+    } else {
+      clean.push_back(text[i]);
+    }
+  }
+  t->view->insert_text(clean);
+}
+
+void Workspace::show_find(bool replace) {
+  std::string seed;
+  if (const Tab* t = active()) {
+    std::string sel = t->view->selection_text();
+    // 选区跨行时取第一行、且限长，避免搜索框里塞一整段
+    const size_t nl = sel.find('\n');
+    if (nl != std::string::npos) sel.resize(nl);
+    if (sel.size() > 80) sel.resize(80);
+    seed = sel;
+  }
+  find_.open(replace, seed);
+  find_.place(w_, static_cast<int>(kMenuH + kTabH));
+  refresh_find(true);
+}
+
+void Workspace::find_action(FindAction a) {
+  switch (a) {
+    case FindAction::Query: refresh_find(true); break;
+    case FindAction::Next: find_step(1); break;
+    case FindAction::Prev: find_step(-1); break;
+    case FindAction::ReplaceOne: replace_current(); break;
+    case FindAction::ReplaceAll: replace_all_find(); break;
+    case FindAction::Close:
+      find_hits_.clear();
+      find_cur_ = static_cast<size_t>(-1);
+      if (Tab* t = active()) t->view->clear_matches();
+      break;
+    case FindAction::Nothing: break;
+  }
+}
+
+void Workspace::refresh_find(bool move_caret) {
+  Tab* t = active();
+  if (!t) return;
+  find_hits_.clear();
+  find_cur_ = static_cast<size_t>(-1);
+  if (find_.query().empty()) {
+    t->view->clear_matches();
+    find_.set_status(0, 0);
+    return;
+  }
+  t->view->collect_matches(find_.query(), find_.case_sensitive(), find_hits_);
+  const size_t len = find_.query().size();
+  if (find_hits_.empty()) {
+    t->view->clear_matches();
+    find_.set_status(0, 0);
+    return;
+  }
+  // 从光标处往后找第一个，找不到再绕回开头
+  size_t idx = 0;
+  const size_t caret = t->view->caret();
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
+    if (find_hits_[i] >= caret) {
+      idx = i;
+      break;
+    }
+  }
+  find_cur_ = idx;
+  t->view->set_matches(find_hits_, len, idx);
+  find_.set_status(static_cast<int>(idx) + 1, static_cast<int>(find_hits_.size()));
+  if (move_caret) t->view->select_range(find_hits_[idx], find_hits_[idx] + len);
+}
+
+void Workspace::find_step(int direction) {
+  Tab* t = active();
+  if (!t || find_.query().empty()) return;
+  if (find_hits_.empty()) {
+    refresh_find(true);
+    return;
+  }
+  const size_t n = find_hits_.size();
+  if (direction > 0)
+    find_cur_ = (find_cur_ == static_cast<size_t>(-1)) ? 0 : (find_cur_ + 1) % n;
+  else
+    find_cur_ = (find_cur_ == static_cast<size_t>(-1)) ? n - 1 : (find_cur_ + n - 1) % n;
+  const size_t len = find_.query().size();
+  t->view->set_matches(find_hits_, len, find_cur_);
+  t->view->select_range(find_hits_[find_cur_], find_hits_[find_cur_] + len);
+  find_.set_status(static_cast<int>(find_cur_) + 1, static_cast<int>(n));
+}
+
+void Workspace::replace_current() {
+  Tab* t = active();
+  if (!t || find_hits_.empty() || find_cur_ == static_cast<size_t>(-1)) {
+    find_step(1);
+    return;
+  }
+  const size_t len = find_.query().size();
+  t->view->replace_range(find_hits_[find_cur_], find_hits_[find_cur_] + len, find_.replacement());
+  refresh_find(true);
+}
+
+void Workspace::replace_all_find() {
+  Tab* t = active();
+  if (!t || find_.query().empty()) return;
+  refresh_find(false);
+  if (find_hits_.empty()) return;
+  const size_t len = find_.query().size();
+  const std::string& with = find_.replacement();
+  // 从后往前替换：前面的偏移不会失效
+  for (size_t i = find_hits_.size(); i-- > 0;)
+    t->view->replace_range(find_hits_[i], find_hits_[i] + len, with);
+  refresh_find(true);
+}
+
+void Workspace::key(const KeyEvent& ev) {
+  if (find_.active() && !ev.ctrl) {
+    const FindAction a = find_.key(ev);
+    find_action(a);
+    return;  // 查找浮层开着时，方向键不移动正文光标
+  }
+  if (dialog_.active()) {
+    dialog_.key(ev);
+    consume_dialog_result();
+    return;
+  }
+  if (ev.ctrl && ev.code != 0) {
+    switch (ev.code) {
+      case 'n': new_blank(); return;
+      case 'o': show_open_dialog(); return;
+      case 's':
+        if (ev.shift)
+          show_save_dialog();
+        else
+          save_active();
+        return;
+      case 'c': copy_selection(false); return;
+      case 'x': copy_selection(true); return;
+      case 'v': paste_clipboard(); return;
+      case 'f': show_find(false); return;
+      case 'h': show_find(true); return;
+      case 'w': close_active(); return;
+      case 'q': quit_ = true; return;
+      case 'z':
+        if (Tab* t = active()) {
+          if (ev.shift)
+            t->view->redo();
+          else
+            t->view->undo();
+        }
+        return;
+      case 'y':
+        if (Tab* t = active()) t->view->redo();
+        return;
+      case 'a':
+        if (Tab* t = active()) t->view->select_all();
+        return;
+      default: return;
+    }
+  }
+  if (ev.ctrl && ev.key == Key::Tab) {
+    next_tab();
+    return;
+  }
+  if (ev.key == Key::Escape) {
+    menu_.close();
+    return;
+  }
+  if (menu_.open()) {
+    menu_.key(ev);
+    return;
+  }
+  editor_key(ev);
+}
+
+void Workspace::text(std::string_view s) {
+  if (find_.active()) {
+    find_action(find_.text(s));
+    return;
+  }
+  if (dialog_.active()) {
+    KeyEvent ev;
+    ev.text = std::string(s);
+    dialog_.key(ev);
+    consume_dialog_result();
+    return;
+  }
+  if (Tab* t = active()) t->view->insert_text(s);
+}
+
+void Workspace::mouse_down(double x, double y, bool shift) {
+  if (find_.active()) {
+    if (find_.hit(x, y)) {
+      find_action(find_.mouse_down(x, y));
+      return;
+    }
+    find_action(find_.mouse_down(x, y));  // 点浮层外：关掉，继续往下走
+  }
+  if (dialog_.active()) {
+    dialog_.mouse_down(x, y);
+    consume_dialog_result();
+    return;
+  }
+  if (y < kMenuH) {
+    menu_.mouse_down(x, y);
+    return;
+  }
+  if (menu_.open()) {
+    menu_.mouse_down(x, y);
+    return;
+  }
+  if (y < kMenuH + kTabH) {
+    tab_mouse_down(x, y);
+    return;
+  }
+  dragging_ = true;
+  if (Tab* t = active()) t->view->click(x, y - kMenuH - kTabH, shift);
+}
+
+void Workspace::mouse_move(double x, double y) {
+  menu_.mouse_move(x, y);
+  if (dialog_.active()) {
+    dialog_.mouse_move(x, y);
+    return;
+  }
+  hot_tab_ = -1;
+  if (y >= kMenuH && y < kMenuH + kTabH) {
+    if (inside(plus_, x, y)) hot_tab_ = -2;
+    for (size_t i = 0; i < tabs_.size(); ++i)
+      if (inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
+  }
+  if (dragging_)
+    if (Tab* t = active()) t->view->drag(x, y - kMenuH - kTabH);
+}
+
+void Workspace::mouse_up(double x, double y) {
+  (void)x;
+  (void)y;
+  dragging_ = false;
+}
+
+void Workspace::scroll(double rows) {
+  if (dialog_.active()) {
+    dialog_.scroll(rows);
+    return;
+  }
+  if (Tab* t = active()) t->view->scroll_rows(static_cast<int>(rows));
+}
+
+std::string Workspace::title() const {
+  if (const Tab* t = active()) {
+    std::string s = "difide — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
+    if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
+    if (t->doc->dirty()) s += " ●";
+    return s;
+  }
+  return "difide";
+}
+
+bool Workspace::dirty() const {
+  for (const Tab& t : tabs_)
+    if (t.doc->dirty()) return true;
+  return false;
+}
+
+}  // namespace ui

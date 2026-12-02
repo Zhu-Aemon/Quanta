@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace core {
+
+/// 一个打开的文件：整块 UTF-8 缓冲 + 行首索引。
+/// 编辑是一次 O(n) 的重建行索引，对几十万字符的源码足够；
+/// 撤销用整块快照，不做增量日志（M0 阶段够用）。
+class Document {
+ public:
+  static Document open(const std::string& path);
+  static Document blank();
+
+  const std::string& text() const { return text_; }
+  const std::string& path() const { return path_; }
+  std::string name() const;
+  bool dirty() const { return dirty_; }
+  unsigned version() const { return version_; }
+  int line_count() const { return static_cast<int>(lines_.size()); }
+
+  size_t line_begin(int row) const;
+  size_t line_end(int row) const;  // 不含 '\n' 与 '\r'
+  int row_of(size_t offset) const;
+  size_t offset(int row, size_t col) const;
+
+  void insert(size_t offset, std::string_view s);
+  void erase(size_t offset, size_t len);
+  void save();
+  void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
+
+  bool undo();
+  bool redo();
+
+ private:
+  void rebuild_lines();
+  void checkpoint();
+
+  std::string text_;
+  std::string path_;
+  std::vector<size_t> lines_{0};
+  std::vector<std::string> undo_;
+  std::vector<std::string> redo_;
+  bool dirty_ = false;
+  unsigned version_ = 0;
+};
+
+}  // namespace core

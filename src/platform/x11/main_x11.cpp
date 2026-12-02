@@ -1,0 +1,317 @@
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+#include <cairo-xlib.h>
+
+#include <clocale>
+#include <cstdio>
+#include <exception>
+#include <memory>
+#include <string>
+
+#include "platform/x11/clipboard_x11.h"
+#include "ui/cairo_painter.h"
+#include "ui/keys.h"
+#include "ui/theme.h"
+#include "ui/workspace.h"
+
+namespace {
+
+constexpr int kFontPx = 15;
+constexpr int kDefaultW = 1280;
+constexpr int kDefaultH = 860;
+
+struct App {
+  Display* dpy = nullptr;
+  Window win = 0;
+  Atom wm_delete = 0;
+  cairo_surface_t* surface = nullptr;
+  cairo_t* cr = nullptr;
+  std::unique_ptr<ui::CairoPainter> painter;
+  std::unique_ptr<ui::Workspace> ws;
+  platform::ClipboardX11 clipboard;
+  XIM im = nullptr;
+  XIC ic = nullptr;
+  int width = 0;
+  int height = 0;
+};
+
+void teardown_device(App& app) {
+  if (app.cr) {
+    cairo_destroy(app.cr);
+    app.cr = nullptr;
+  }
+  if (app.surface) {
+    cairo_surface_destroy(app.surface);
+    app.surface = nullptr;
+  }
+  app.painter.reset();
+}
+
+void set_title(App& app, const std::string& text) {
+  const Atom utf8 = XInternAtom(app.dpy, "UTF8_STRING", False);
+  const Atom net_wm_name = XInternAtom(app.dpy, "_NET_WM_NAME", False);
+  XChangeProperty(app.dpy, app.win, net_wm_name, utf8, 8, PropModeReplace,
+                  reinterpret_cast<const unsigned char*>(text.data()), static_cast<int>(text.size()));
+  XStoreName(app.dpy, app.win, text.c_str());
+}
+
+void make_device(App& app, int width, int height) {
+  teardown_device(app);
+  app.surface = cairo_xlib_surface_create(app.dpy, app.win,
+                                          DefaultVisual(app.dpy, DefaultScreen(app.dpy)), width, height);
+  app.cr = cairo_create(app.surface);
+  app.width = width;
+  app.height = height;
+  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, kFontPx);
+  app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
+                      app.painter->ascent());
+  app.ws->resize(width, height);
+}
+
+void render(App& app) {
+  if (!app.painter) return;
+  app.ws->draw(*app.painter);
+  cairo_surface_flush(app.surface);
+  XFlush(app.dpy);
+}
+
+/// 用同一套绘制代码离屏渲一张 PNG，用于在没有窗口的场合验证外观。
+int render_png(const ui::Theme& theme, const std::string& file, const std::string& out, int width,
+               int height) {
+  cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+  cairo_t* cr = cairo_create(img);
+  {
+    ui::CairoPainter painter(cr, width, height, kFontPx);
+    ui::Workspace ws(theme);
+    ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(), painter.ascent());
+    ws.resize(width, height);
+    if (file.empty())
+      ws.new_blank();
+    else
+      ws.open_path(file);
+    ws.draw(painter);
+  }
+  const cairo_status_t st = cairo_surface_write_to_png(img, out.c_str());
+  cairo_destroy(cr);
+  cairo_surface_destroy(img);
+  if (st != CAIRO_STATUS_SUCCESS) {
+    std::fprintf(stderr, "写 PNG 失败: %s\n", cairo_status_to_string(st));
+    return 1;
+  }
+  std::printf("已写出 %s\n", out.c_str());
+  return 0;
+}
+
+char code_from_keysym(KeySym sym) {
+  if (sym >= XK_a && sym <= XK_z) return static_cast<char>(sym);
+  if (sym >= XK_A && sym <= XK_Z) return static_cast<char>(sym - XK_A + 'a');
+  if (sym >= XK_0 && sym <= XK_9) return static_cast<char>(sym);
+  return 0;
+}
+
+ui::Key key_from_keysym(KeySym sym) {
+  switch (sym) {
+    case XK_Left: return ui::Key::Left;
+    case XK_Right: return ui::Key::Right;
+    case XK_Up: return ui::Key::Up;
+    case XK_Down: return ui::Key::Down;
+    case XK_Home: return ui::Key::Home;
+    case XK_End: return ui::Key::End;
+    case XK_Page_Up: return ui::Key::PageUp;
+    case XK_Page_Down: return ui::Key::PageDown;
+    case XK_BackSpace: return ui::Key::Backspace;
+    case XK_Delete: return ui::Key::Delete;
+    case XK_Return:
+    case XK_KP_Enter: return ui::Key::Enter;
+    case XK_Tab: return ui::Key::Tab;
+    case XK_Escape: return ui::Key::Escape;
+    default: return ui::Key::Unknown;
+  }
+}
+
+void handle_key(App& app, XKeyEvent& ev) {
+  char buf[128] = {0};
+  KeySym sym = 0;
+  int n = 0;
+  if (app.ic) {
+    // XIM：中文/日文提交的整串 UTF-8 也走这里拿（status == XLookupChars）
+    Status status = 0;
+    n = Xutf8LookupString(app.ic, &ev, buf, sizeof(buf) - 1, &sym, &status);
+    if (status == XBufferOverflow) {
+      Xutf8ResetIC(app.ic);
+      n = 0;
+      sym = 0;
+    }
+  } else {
+    n = XLookupString(&ev, buf, sizeof(buf) - 1, &sym, nullptr);
+  }
+
+  ui::KeyEvent out;
+  out.key = key_from_keysym(sym);
+  out.code = code_from_keysym(sym);
+  out.ctrl = (ev.state & ControlMask) != 0;
+  out.shift = (ev.state & ShiftMask) != 0;
+  out.alt = (ev.state & Mod1Mask) != 0;
+
+  app.ws->key(out);
+  if (!out.ctrl && !out.alt) {
+    std::string text;
+    for (int i = 0; i < n; ++i) {
+      const unsigned char c = static_cast<unsigned char>(buf[i]);
+      // 只滤掉控制字符；>= 0x80 的字节是 UTF-8 多字节序列，必须原样交给上层
+      if (c >= 0x20 && c != 0x7F) text.push_back(static_cast<char>(c));
+    }
+    if (!text.empty()) app.ws->text(text);
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string file;
+  std::string png;
+  bool light = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--png" && i + 1 < argc) {
+      png = argv[++i];
+    } else if (a == "--light") {
+      light = true;
+    } else if (a == "--dark") {
+      light = false;
+    } else if (a.rfind("--", 0) == 0) {
+      std::fprintf(stderr, "未知参数: %s\n用法: difide [--light] [--png 输出.png] [文件]\n", a.c_str());
+      return 2;
+    } else {
+      file = a;
+    }
+  }
+
+  const ui::Theme& theme = light ? ui::solarized_light() : ui::solarized_dark();
+
+  if (!png.empty()) return render_png(theme, file, png, kDefaultW, kDefaultH);
+
+  std::setvbuf(stderr, nullptr, _IONBF, 0);
+  std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
+
+  App app;
+  app.ws = std::make_unique<ui::Workspace>(theme);
+  if (file.empty())
+    app.ws->new_blank();
+  else
+    app.ws->open_path(file);
+
+  app.dpy = XOpenDisplay(nullptr);
+  if (!app.dpy) {
+    std::fprintf(stderr, "打不开 X display（DISPLAY 未设置？）\n");
+    return 1;
+  }
+  const int screen = DefaultScreen(app.dpy);
+  app.win = XCreateSimpleWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
+                                 BlackPixel(app.dpy, screen), BlackPixel(app.dpy, screen));
+  XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
+                                    PointerMotionMask | StructureNotifyMask | FocusChangeMask);
+  app.wm_delete = XInternAtom(app.dpy, "WM_DELETE_WINDOW", False);
+  XSetWMProtocols(app.dpy, app.win, &app.wm_delete, 1);
+
+  XClassHint hint{};
+  hint.res_name = const_cast<char*>("difide");
+  hint.res_class = const_cast<char*>("Difide");
+  XSetClassHint(app.dpy, app.win, &hint);
+
+  app.clipboard.bind(app.dpy, app.win);
+  app.ws->set_clipboard(&app.clipboard);
+
+  // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动
+  XSetLocaleModifiers("");
+  app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
+  if (app.im) {
+    app.ic = XCreateIC(app.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, app.win,
+                       XNFocusWindow, app.win, nullptr);
+  }
+  std::fprintf(stderr, "XIM: %s\n", app.ic ? "已启用（支持中文输入）" : "不可用，仅 ASCII 输入");
+
+  set_title(app, app.ws->title());
+  XMapWindow(app.dpy, app.win);
+  make_device(app, kDefaultW, kDefaultH);
+  render(app);
+
+  bool running = true;
+  while (running) {
+    XEvent ev;
+    XNextEvent(app.dpy, &ev);
+    try {
+      switch (ev.type) {
+        case Expose:
+          if (ev.xexpose.count == 0) {
+            make_device(app, app.width, app.height);
+            render(app);
+          }
+          break;
+        case ConfigureNotify:
+          if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
+            make_device(app, ev.xconfigure.width, ev.xconfigure.height);
+            render(app);
+          }
+          break;
+        case KeyPress: {
+          // 无修饰键才交给输入法：Ctrl/Alt 组合是应用快捷键，不能被组字状态吞掉
+          const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
+          if (app.ic && plain && XFilterEvent(&ev, app.win)) break;
+        }
+          handle_key(app, ev.xkey);
+          break;
+        case SelectionRequest:
+          app.clipboard.serve_request(ev);
+          break;
+        case FocusIn:
+          if (app.ic) XSetICFocus(app.ic);
+          break;
+        case FocusOut:
+          if (app.ic) XUnsetICFocus(app.ic);
+          break;
+        case ButtonPress:
+          if (ev.xbutton.button == Button1)
+            app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0);
+          else if (ev.xbutton.button == Button4)
+            app.ws->scroll(-3);
+          else if (ev.xbutton.button == Button5)
+            app.ws->scroll(3);
+          break;
+        case ButtonRelease:
+          if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
+          break;
+        case MotionNotify:
+          app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
+          break;
+        case ClientMessage:
+          if (static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
+            if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
+            running = false;
+          }
+          break;
+        default:
+          break;
+      }
+    } catch (const std::exception& e) {
+      // 文件读写失败是用户可见错误：打印后继续，不静默吞掉。
+      std::fprintf(stderr, "错误: %s\n", e.what());
+    }
+    if (app.ws->quit()) {
+      if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
+      running = false;
+    }
+    if (!running) break;
+    set_title(app, app.ws->title());
+    render(app);
+  }
+
+  teardown_device(app);
+  if (app.ic) XDestroyIC(app.ic);
+  if (app.im) XCloseIM(app.im);
+  XDestroyWindow(app.dpy, app.win);
+  XCloseDisplay(app.dpy);
+  return 0;
+}

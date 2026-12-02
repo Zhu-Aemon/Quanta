@@ -1,0 +1,135 @@
+#include "core/document.h"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace core {
+
+namespace {
+constexpr size_t kUndoLimit = 200;
+
+std::string read_file(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("打不开文件: " + path);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+void write_file(const std::string& path, const std::string& text) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) throw std::runtime_error("写不了文件: " + path);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  out.flush();
+  if (!out) throw std::runtime_error("写入失败: " + path);
+}
+}  // namespace
+
+Document Document::open(const std::string& path) {
+  Document d;
+  d.path_ = path;
+  d.text_ = read_file(path);
+  d.rebuild_lines();
+  return d;
+}
+
+Document Document::blank() { return Document{}; }
+
+std::string Document::name() const {
+  size_t slash = path_.find_last_of("/\\");
+  return slash == std::string::npos ? path_ : path_.substr(slash + 1);
+}
+
+void Document::rebuild_lines() {
+  lines_.clear();
+  lines_.push_back(0);
+  for (size_t i = 0; i < text_.size(); ++i)
+    if (text_[i] == '\n') lines_.push_back(i + 1);
+  // 文件以换行结尾时，末尾多出一个空行，与多数编辑器一致，保留。
+}
+
+size_t Document::line_begin(int row) const {
+  if (row < 0) return 0;
+  if (row >= line_count()) return text_.size();
+  return lines_[static_cast<size_t>(row)];
+}
+
+size_t Document::line_end(int row) const {
+  size_t end = (row + 1 >= line_count()) ? text_.size() : lines_[static_cast<size_t>(row) + 1] - 1;
+  if (end > line_begin(row) && text_[end - 1] == '\r') --end;
+  return end;
+}
+
+int Document::row_of(size_t offset) const {
+  offset = std::min(offset, text_.size());
+  auto it = std::upper_bound(lines_.begin(), lines_.end(), offset);
+  return static_cast<int>(it - lines_.begin()) - 1;
+}
+
+size_t Document::offset(int row, size_t col) const {
+  size_t begin = line_begin(row);
+  size_t end = line_end(row);
+  return std::min(begin + col, end);
+}
+
+void Document::checkpoint() {
+  undo_.push_back(text_);
+  if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
+  redo_.clear();
+}
+
+void Document::insert(size_t offset, std::string_view s) {
+  if (s.empty()) return;
+  checkpoint();
+  text_.insert(std::min(offset, text_.size()), s);
+  rebuild_lines();
+  dirty_ = true;
+  ++version_;
+}
+
+void Document::erase(size_t offset, size_t len) {
+  if (len == 0 || offset >= text_.size()) return;
+  checkpoint();
+  text_.erase(offset, std::min(len, text_.size() - offset));
+  rebuild_lines();
+  dirty_ = true;
+  ++version_;
+}
+
+bool Document::undo() {
+  if (undo_.empty()) return false;
+  redo_.push_back(text_);
+  text_ = std::move(undo_.back());
+  undo_.pop_back();
+  rebuild_lines();
+  dirty_ = true;
+  ++version_;
+  return true;
+}
+
+bool Document::redo() {
+  if (redo_.empty()) return false;
+  undo_.push_back(text_);
+  text_ = std::move(redo_.back());
+  redo_.pop_back();
+  rebuild_lines();
+  dirty_ = true;
+  ++version_;
+  return true;
+}
+
+void Document::save() {
+  if (path_.empty()) return;
+  write_file(path_, text_);
+  dirty_ = false;
+}
+
+void Document::save_as(const std::string& path) {
+  write_file(path, text_);
+  path_ = path;
+  dirty_ = false;
+}
+
+}  // namespace core

@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.20)
+project(difide LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
+
+# core 与 ui 不依赖任何平台头文件；只有 platform/ 层碰 X11。
+add_executable(difide
+  src/core/document.cpp
+  src/core/highlight.cpp
+  src/ui/theme.cpp
+  src/ui/cairo_painter.cpp
+  src/ui/editor_view.cpp
+  src/ui/menu_bar.cpp
+  src/ui/file_dialog.cpp
+    src/ui/find_bar.cpp
+  src/ui/workspace.cpp
+  src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
+
+target_include_directories(difide PRIVATE src)
+target_link_libraries(difide PRIVATE PkgConfig::CAIRO PkgConfig::X11)
+target_compile_options(difide PRIVATE -Wall -Wextra -Wno-unused-parameter)

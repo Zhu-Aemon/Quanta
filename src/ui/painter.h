@@ -1,0 +1,48 @@
+#pragma once
+
+#include <string_view>
+
+namespace ui {
+
+struct Color {
+  double r = 0, g = 0, b = 0, a = 1;
+
+  static constexpr Color hex(unsigned rgb, double alpha = 1) {
+    return Color{((rgb >> 16) & 0xFF) / 255.0, ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0, alpha};
+  }
+  constexpr Color with_alpha(double alpha) const { return Color{r, g, b, alpha}; }
+};
+
+struct Rect {
+  double x = 0, y = 0, w = 0, h = 0;
+  constexpr bool empty() const { return w <= 0 || h <= 0; }
+  constexpr double right() const { return x + w; }
+  constexpr double bottom() const { return y + h; }
+};
+
+/// 平台无关的绘制接口：只有矩形、描边、单字体文本，够画一个编辑器。
+/// 等宽字体假设：ASCII 每字 advance()，其他每字 advance_wide()。
+class Painter {
+ public:
+  virtual ~Painter() = default;
+
+  virtual int width() const = 0;
+  virtual int height() const = 0;
+
+  virtual void save() = 0;
+  virtual void restore() = 0;
+  virtual void clip(Rect r) = 0;
+
+  virtual void fill(Rect r, Color c) = 0;
+  virtual void frame(Rect r, Color c, double line_width) = 0;
+
+  /// baseline 是基线 y；文本若含非 ASCII 字符，自动切到宽字符字形绘制。
+  virtual void text(double x, double baseline, std::string_view utf8, Color c) = 0;
+  virtual double text_width(std::string_view utf8) const = 0;
+
+  virtual double advance() const = 0;
+  virtual double line_height() const = 0;
+  virtual double ascent() const = 0;
+};
+
+}  // namespace ui

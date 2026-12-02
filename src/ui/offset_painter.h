@@ -1,0 +1,41 @@
+#pragma once
+
+#include "ui/painter.h"
+
+namespace ui {
+
+/// 平移装饰器：把一个 Painter 整体挪到 (dx, dy)。
+/// 这样 EditorView 这些「从 0,0 开始画」的视图不用为布局改一行代码，
+/// 也能被嵌到菜单栏/标签栏下面。
+class OffsetPainter : public Painter {
+ public:
+  OffsetPainter(Painter& inner, double dx, double dy) : inner_(inner), dx_(dx), dy_(dy) {}
+
+  int width() const override { return inner_.width(); }
+  int height() const override { return inner_.height(); }
+
+  void save() override { inner_.save(); }
+  void restore() override { inner_.restore(); }
+  void clip(Rect r) override { inner_.clip(shift(r)); }
+
+  void fill(Rect r, Color c) override { inner_.fill(shift(r), c); }
+  void frame(Rect r, Color c, double line_width) override { inner_.frame(shift(r), c, line_width); }
+
+  void text(double x, double baseline, std::string_view utf8, Color c) override {
+    inner_.text(x + dx_, baseline + dy_, utf8, c);
+  }
+  double text_width(std::string_view utf8) const override { return inner_.text_width(utf8); }
+
+  double advance() const override { return inner_.advance(); }
+  double line_height() const override { return inner_.line_height(); }
+  double ascent() const override { return inner_.ascent(); }
+
+ private:
+  Rect shift(Rect r) const { return Rect{r.x + dx_, r.y + dy_, r.w, r.h}; }
+
+  Painter& inner_;
+  double dx_;
+  double dy_;
+};
+
+}  // namespace ui

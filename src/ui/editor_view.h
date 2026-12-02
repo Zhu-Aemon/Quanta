@@ -1,0 +1,101 @@
+#pragma once
+
+#include <cstddef>
+#include <string_view>
+#include <vector>
+
+#include "core/document.h"
+#include "core/highlight.h"
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// 编辑区：行号、光标、选区、滚动、语法着色，全部自绘。
+/// 不碰窗口系统，只认 Painter，所以能离屏渲成 PNG 做验证。
+class EditorView {
+ public:
+  EditorView(core::Document& doc, const Theme& theme);
+
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void set_theme(const Theme& theme) { theme_ = &theme; }
+  void resize(int width, int height);
+  void draw(Painter& p);
+
+  void insert_text(std::string_view s);
+  void newline();
+  void backspace();
+  void delete_forward();
+  void tab();
+  bool undo();
+  bool redo();
+  bool save();
+
+  void move(int dx, int dy, bool extend);
+  void to_line_start(bool extend);
+  void to_line_end(bool extend);
+  void page(int direction, bool extend);
+  void select_all();
+
+  void scroll_rows(int rows);
+  void click(double x, double y, bool extend);
+  void drag(double x, double y);
+
+  int cursor_row() const { return row_; }
+  size_t cursor_column() const;
+
+  // 查找 / 替换 / 剪贴板需要的接口
+  size_t caret() const { return doc_.offset(row_, col_); }
+  void select_range(size_t begin, size_t end);
+  std::string selection_text() const;
+  void delete_selection();
+  size_t find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const;
+  void collect_matches(std::string_view q, bool case_sensitive, std::vector<size_t>& out) const;
+  void set_matches(std::vector<size_t> starts, size_t len, size_t current);
+  void clear_matches();
+  void replace_range(size_t begin, size_t end, std::string_view with);
+
+ private:
+  void set_cursor(int row, size_t col, bool extend);
+  void set_cursor_offset(size_t offset, bool extend);
+  void ensure_visible();
+  void refresh_spans();
+  void layout();
+  void erase_selection();
+
+  double width_between(size_t begin, size_t end) const;
+  size_t column_at(int row, double x) const;
+  size_t cursor_offset() const { return doc_.offset(row_, col_); }
+  bool has_selection() const { return selecting_ && anchor_ != cursor_offset(); }
+
+  core::Document& doc_;
+  const Theme* theme_;
+
+  int w_ = 0;
+  int h_ = 0;
+  double adv_ = 0;
+  double adv_wide_ = 0;
+  double lh_ = 0;
+  double asc_ = 0;
+  double gutter_ = 0;
+  double text_x_ = 0;
+  double top_ = 0;
+  int rows_ = 1;
+
+  int row_ = 0;
+  size_t col_ = 0;
+  size_t anchor_ = 0;
+  bool selecting_ = false;
+  int scroll_ = 0;
+
+  void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t);
+
+  std::vector<size_t> matches_;  // 查找结果起点，升序
+  size_t match_len_ = 0;
+  size_t match_cur_ = static_cast<size_t>(-1);  // 当前匹配下标
+
+  std::vector<core::Span> spans_;
+  unsigned spans_version_ = ~0u;  // 初值必须与 version() 不同，否则首帧不高亮
+};
+
+}  // namespace ui

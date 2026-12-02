@@ -1,0 +1,62 @@
+#pragma once
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "ui/keys.h"
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+struct MenuEntry {
+  std::string label;
+  std::string accel;
+  std::function<void()> run;
+  bool separator = false;
+  bool enabled = true;
+};
+
+struct Menu {
+  std::string title;
+  std::vector<MenuEntry> entries;
+};
+
+/// 自绘菜单栏：点标题展开下拉，悬停高亮，点条目执行回调，Esc / 点别处关闭。
+/// 几何尺寸在 draw() 里算并缓存，鼠标事件只查缓存，所以事件处理不依赖字体查询。
+class MenuBar {
+ public:
+  static constexpr double kHeight = 30;
+
+  void add(Menu m) { menus_.push_back(std::move(m)); }
+  bool open() const { return open_ >= 0; }
+  void close();
+
+  void draw(Painter& p, const Theme& t, double width);
+  void mouse_move(double x, double y);
+  void mouse_down(double x, double y);
+  void key(const KeyEvent& ev);
+
+ private:
+  struct Box {
+    double x0 = 0, x1 = 0;
+  };
+  struct PopupEntry {
+    Rect rect;
+    size_t index = 0;
+  };
+
+  int title_at(double x) const;
+  int entry_at(double x, double y) const;
+
+  std::vector<Menu> menus_;
+  std::vector<Box> titles_;
+  std::vector<PopupEntry> popup_entries_;
+  Rect popup_;
+  int open_ = -1;
+  int hot_title_ = -1;
+  int hot_entry_ = -1;
+};
+
+}  // namespace ui

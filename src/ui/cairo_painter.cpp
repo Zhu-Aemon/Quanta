@@ -1,0 +1,125 @@
+#include "ui/cairo_painter.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <string>
+
+namespace ui {
+namespace {
+
+constexpr const char* kLatinFamily = "JetBrainsMono Nerd Font Mono";
+constexpr const char* kCjkFamily = "Noto Sans Mono CJK SC";
+
+/// 返回码点字节长度；非法字节按 1 处理。
+size_t utf8_len(unsigned char lead) {
+  if (lead < 0x80) return 1;
+  if ((lead & 0xE0) == 0xC0) return 2;
+  if ((lead & 0xF0) == 0xE0) return 3;
+  if ((lead & 0xF8) == 0xF0) return 4;
+  return 1;
+}
+
+bool is_wide(unsigned char lead) { return lead >= 0x80; }
+
+}  // namespace
+
+CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
+    : cr_(cr), w_(width), h_(height) {
+  cairo_select_font_face(cr_, kLatinFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  cairo_set_font_size(cr_, font_size);
+  latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+
+  cairo_font_extents_t fe{};
+  cairo_font_extents(cr_, &fe);
+  asc_ = fe.ascent;
+  lh_ = fe.height;
+
+  cairo_text_extents_t te{};
+  cairo_text_extents(cr_, "M", &te);
+  adv_ = te.x_advance;
+
+  // 宽字符按同样的字号量一次，避免全角字符错位。
+  cairo_select_font_face(cr_, kCjkFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  cairo_set_font_size(cr_, font_size);
+  cjk_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  cairo_text_extents_t tw{};
+  cairo_text_extents(cr_, "中", &tw);
+  adv_wide_ = tw.x_advance;
+  if (adv_wide_ <= 0) adv_wide_ = adv_ * 2;
+
+  cairo_set_font_face(cr_, latin_);
+}
+
+CairoPainter::~CairoPainter() {
+  if (cjk_) cairo_font_face_destroy(cjk_);
+  if (latin_) cairo_font_face_destroy(latin_);
+}
+
+void CairoPainter::save() { cairo_save(cr_); }
+void CairoPainter::restore() { cairo_restore(cr_); }
+
+void CairoPainter::clip(Rect r) {
+  cairo_new_path(cr_);
+  cairo_rectangle(cr_, r.x, r.y, r.w, r.h);
+  cairo_clip(cr_);
+}
+
+void CairoPainter::fill(Rect r, Color c) {
+  if (r.empty()) return;
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_new_path(cr_);
+  cairo_rectangle(cr_, r.x, r.y, r.w, r.h);
+  cairo_fill(cr_);
+}
+
+void CairoPainter::frame(Rect r, Color c, double line_width) {
+  if (r.empty()) return;
+  const double inset = line_width / 2.0;
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_line_width(cr_, line_width);
+  cairo_new_path(cr_);
+  cairo_rectangle(cr_, r.x + inset, r.y + inset, r.w - line_width, r.h - line_width);
+  cairo_stroke(cr_);
+}
+
+void CairoPainter::emit_run(const char* s, size_t bytes, bool wide, double x, double baseline) {
+  cairo_set_font_face(cr_, wide ? cjk_ : latin_);
+  cairo_new_path(cr_);
+  cairo_move_to(cr_, x, baseline);
+  cairo_show_text(cr_, std::string(s, bytes).c_str());
+}
+
+void CairoPainter::text(double x, double baseline, std::string_view utf8, Color c) {
+  if (utf8.empty()) return;
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+
+  const char* base = utf8.data();
+  size_t i = 0;
+  double pen = x;
+  while (i < utf8.size()) {
+    const bool wide = is_wide(static_cast<unsigned char>(base[i]));
+    size_t run = i;
+    size_t chars = 0;
+    while (run < utf8.size() && is_wide(static_cast<unsigned char>(base[run])) == wide) {
+      run += utf8_len(static_cast<unsigned char>(base[run]));
+      ++chars;
+    }
+    emit_run(base + i, run - i, wide, pen, baseline);
+    pen += (wide ? adv_wide_ : adv_) * static_cast<double>(chars);
+    i = run;
+  }
+  cairo_set_font_face(cr_, latin_);
+}
+
+double CairoPainter::text_width(std::string_view utf8) const {
+  double w = 0;
+  size_t i = 0;
+  while (i < utf8.size()) {
+    const size_t n = utf8_len(static_cast<unsigned char>(utf8[i]));
+    w += is_wide(static_cast<unsigned char>(utf8[i])) ? adv_wide_ : adv_;
+    i += n;
+  }
+  return w;
+}
+
+}  // namespace ui
