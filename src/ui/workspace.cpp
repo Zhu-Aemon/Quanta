@@ -3231,7 +3231,12 @@ void Workspace::key(const KeyEvent& ev) {
         }
         return;
       case 'h': show_find(true); return;
-      case 'w': close_active(); return;
+      case 'w':
+        if (ev.shift)
+          request_quit();
+        else
+          close_active();
+        return;
       case 'q': request_quit(); return;
       case 'j': toggle_panel(); return;
       case 'e':
