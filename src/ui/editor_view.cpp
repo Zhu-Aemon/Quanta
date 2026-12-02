@@ -1267,6 +1267,35 @@ void EditorView::trim_trailing_whitespace() {
   anchor_ = std::min(doc_.line_begin(ar) + ac, doc_.line_end(ar));
 }
 
+void EditorView::transform_selection(bool upper) {
+  std::vector<std::pair<size_t, size_t>> ranges = extra_sel_;
+  if (has_selection()) {
+    const size_t cur = cursor_offset();
+    ranges.push_back({std::min(anchor_, cur), std::max(anchor_, cur)});
+  }
+  if (ranges.empty()) return;
+  std::sort(ranges.begin(), ranges.end(),
+            [](const std::pair<size_t, size_t>& a, const std::pair<size_t, size_t>& b) {
+              return a.first > b.first;  // 从后往前改，前面的偏移不会失效
+            });
+  const std::string& text = doc_.text();
+  for (const std::pair<size_t, size_t>& r : ranges) {
+    if (r.second <= r.first || r.second > text.size()) continue;
+    std::string piece = text.substr(r.first, r.second - r.first);
+    bool changed = false;
+    for (char& ch : piece) {
+      if (upper && ch >= 'a' && ch <= 'z') {
+        ch = static_cast<char>(ch - 'a' + 'A');
+        changed = true;
+      } else if (!upper && ch >= 'A' && ch <= 'Z') {
+        ch = static_cast<char>(ch - 'A' + 'a');
+        changed = true;
+      }
+    }
+    if (changed) doc_.splice(r.first, r.second, piece);  // 长度不变，光标不动
+  }
+}
+
 void EditorView::move_lines(int dir) {
   const int last = doc_.line_count() - 1;
   int a = row_;

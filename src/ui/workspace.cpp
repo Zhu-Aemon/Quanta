@@ -199,6 +199,18 @@ void Workspace::build_menus() {
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
   edit.entries.push_back({"格式化选区", "Ctrl+K Ctrl+F", [this] { format_selection(); }});
+  edit.entries.push_back({"转换为大写", "", [this] {
+                            if (Tab* t = active()) {
+                              t->view->transform_selection(true);
+                              lsp_dirty_ = true;
+                            }
+                          }});
+  edit.entries.push_back({"转换为小写", "", [this] {
+                            if (Tab* t = active()) {
+                              t->view->transform_selection(false);
+                              lsp_dirty_ = true;
+                            }
+                          }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"撤销光标位置", "Ctrl+U", [this] { cursor_undo(); }});
   edit.entries.push_back({"前进到下一个位置", "Ctrl+Alt+Shift+-", [this] { cursor_redo(); }});
