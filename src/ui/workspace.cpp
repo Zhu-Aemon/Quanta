@@ -51,6 +51,25 @@ const char* line_comment_prefix(const std::string& path) {
   }
 }
 
+/// 块注释的定界符；不支持块注释的语言返回 false。
+bool block_comment_pair(const std::string& path, std::string& open, std::string& close) {
+  switch (core::lang_of(path)) {
+    case core::Lang::Cpp:
+    case core::Lang::Js:
+    case core::Lang::Css:
+      open = "/*";
+      close = "*/";
+      return true;
+    case core::Lang::Html:
+    case core::Lang::Markdown:
+      open = "<!--";
+      close = "-->";
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
 }
@@ -1838,6 +1857,21 @@ void Workspace::editor_key(const KeyEvent& ev) {
   EditorView& v = *t->view;
   if (ev.alt && ev.code == 'z') {
     v.set_word_wrap(!v.word_wrap());
+    return;
+  }
+  if (ev.alt && ev.shift && ev.code == 'f') {
+    format_document();
+    return;
+  }
+  if (ev.alt && ev.shift && ev.code == 'a') {
+    std::string open, close;
+    if (block_comment_pair(t->doc->path(), open, close)) {
+      v.comment_block(open, close);
+    } else {
+      panel_.set_visible(true);
+      panel_.append("当前语言不支持块注释\n");
+      layout_views();
+    }
     return;
   }
   switch (ev.key) {

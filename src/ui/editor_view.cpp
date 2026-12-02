@@ -889,6 +889,41 @@ void EditorView::comment_lines(std::string_view prefix, int mode) {
   set_cursor(std::min(row_, doc_.line_count() - 1), col_, false);
 }
 
+void EditorView::comment_block(std::string_view open, std::string_view close) {
+  if (open.empty() || close.empty()) return;
+  const std::string& t = doc_.text();
+  size_t a = 0;
+  size_t b = 0;
+  if (has_selection()) {
+    a = std::min(anchor_, cursor_offset());
+    b = std::max(anchor_, cursor_offset());
+  } else {
+    a = doc_.line_begin(row_);
+    b = doc_.line_end(row_);
+  }
+  if (b < a) std::swap(a, b);
+  const std::string body = t.substr(a, b - a);
+  const size_t os = open.size();
+  const size_t cs = close.size();
+  std::string out;
+  if (body.size() >= os + cs && body.compare(0, os, open) == 0 &&
+      body.compare(body.size() - cs, cs, close) == 0) {
+    // 已经包着：去掉定界符和它们两侧各一个空格
+    size_t inner_begin = os;
+    size_t inner_end = body.size() - cs;
+    if (inner_begin < inner_end && body[inner_begin] == ' ') ++inner_begin;
+    if (inner_end > inner_begin && body[inner_end - 1] == ' ') --inner_end;
+    out = body.substr(inner_begin, inner_end - inner_begin);
+  } else {
+    out = std::string(open) + " " + body + " " + std::string(close);
+  }
+  doc_.splice(a, b, out);
+  // 保留选区盖住整块，再按一次就能拆掉
+  anchor_ = a;
+  selecting_ = true;
+  set_cursor_offset(a + out.size(), true);
+}
+
 void EditorView::outdent() {
   const std::string& t = doc_.text();
   const size_t lb = doc_.line_begin(row_);

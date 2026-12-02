@@ -49,6 +49,8 @@ class EditorView {
   void toggle_comment(std::string_view prefix);
   /// mode：1 加注释，-1 去注释，0 切换（选中行为整块）。
   void comment_lines(std::string_view prefix, int mode);
+  /// 用 open/close 包住选区（没有选区就包当前行）；已经包着就拆掉。
+  void comment_block(std::string_view open, std::string_view close);
   void outdent();
   void newline();
   void backspace();
