@@ -185,6 +185,9 @@ class Workspace {
   void prompt_new(const std::string& dir, bool folder);
   void prompt_rename(const std::string& path);
   void confirm_delete(const std::string& path, double x, double y);
+  /// 树内复制/剪切/粘贴：粘贴到焦点目录（或焦点文件的父目录）。
+  void tree_copy(bool cut);
+  void tree_paste();
   void run_project_search(const std::string& query);
   std::vector<std::string> list_project_files() const;
   void find_action(FindAction a);
@@ -323,6 +326,8 @@ class Workspace {
   ContextMenu ctx_;
   Prompt prompt_;
   std::string root_dir_;
+  std::string clip_path_;
+  bool clip_cut_ = false;
   double editor_x_ = 0;
   double editor_top_ = 0;
   double last_x_ = -1;

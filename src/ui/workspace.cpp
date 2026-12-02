@@ -1509,6 +1509,43 @@ void Workspace::confirm_delete(const std::string& path, double x, double y) {
                    {"取消", [] {}}});
 }
 
+void Workspace::tree_copy(bool cut) {
+  std::string path;
+  bool is_dir = false;
+  if (!sidebar_.focused_target(path, is_dir)) return;
+  clip_path_ = path;
+  clip_cut_ = cut;
+}
+
+void Workspace::tree_paste() {
+  if (clip_path_.empty()) return;
+  std::string path;
+  bool is_dir = false;
+  if (!sidebar_.focused_target(path, is_dir)) return;
+  const std::filesystem::path dir =
+      is_dir ? std::filesystem::path(path) : std::filesystem::path(path).parent_path();
+  std::filesystem::path dst = dir / std::filesystem::path(clip_path_).filename();
+  std::error_code ec;
+  if (!clip_cut_) {
+    // 同名时按 “名字 copy”、“名字 copy 2” 递增，不覆盖已有文件
+    for (int n = 1; std::filesystem::exists(dst); ++n) {
+      const std::string stem = std::filesystem::path(clip_path_).stem().string();
+      const std::string ext = std::filesystem::path(clip_path_).extension().string();
+      dst = dir / (stem + " copy" + (n > 1 ? " " + std::to_string(n) : "") + ext);
+    }
+    std::filesystem::copy(clip_path_, dst,
+                          std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing,
+                          ec);
+  } else {
+    if (dir == std::filesystem::path(clip_path_).parent_path()) return;  // 原地不动
+    std::filesystem::rename(clip_path_, dst, ec);
+    clip_path_.clear();
+    clip_cut_ = false;
+  }
+  sidebar_.reload();
+}
+
 void Workspace::prompt_rename(const std::string& path) {
   const std::string name = std::filesystem::path(path).filename().string();
   prompt_.open("重命名", name, [this, path](const std::string& to) {
@@ -1745,6 +1782,20 @@ void Workspace::key(const KeyEvent& ev) {
     if (chord && !ev.ctrl && (ev.code == 's' || ev.code == 'S')) {
       save_all();
       key_eaten_ = true;
+      return;
+    }
+  }
+  if (sidebar_focus_ && ev.ctrl && !ev.alt) {
+    if (ev.code == 'c' || ev.code == 'C') {
+      tree_copy(false);
+      return;
+    }
+    if (ev.code == 'x' || ev.code == 'X') {
+      tree_copy(true);
+      return;
+    }
+    if (ev.code == 'v' || ev.code == 'V') {
+      tree_paste();
       return;
     }
   }
