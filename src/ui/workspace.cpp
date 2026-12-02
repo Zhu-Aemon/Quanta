@@ -1697,6 +1697,15 @@ void Workspace::confirm_delete_many(const std::vector<std::string>& paths, doubl
 }
 
 void Workspace::tree_copy(bool cut) {
+  // 多选时整批进剪贴板，单选沿用原路径
+  const std::vector<std::string>& picked = sidebar_.selection();
+  if (picked.size() > 1) {
+    clip_paths_ = picked;
+    clip_path_.clear();
+    clip_cut_ = cut;
+    return;
+  }
+  clip_paths_.clear();
   std::string path;
   bool is_dir = false;
   if (!sidebar_.focused_target(path, is_dir)) return;
@@ -1705,12 +1714,48 @@ void Workspace::tree_copy(bool cut) {
 }
 
 void Workspace::tree_paste() {
-  if (clip_path_.empty()) return;
+  std::vector<std::string> sources;
+  if (!clip_paths_.empty()) {
+    sources = clip_paths_;
+  } else if (!clip_path_.empty()) {
+    sources.push_back(clip_path_);
+  } else {
+    return;
+  }
   std::string path;
   bool is_dir = false;
   if (!sidebar_.focused_target(path, is_dir)) return;
   const std::filesystem::path dir =
       is_dir ? std::filesystem::path(path) : std::filesystem::path(path).parent_path();
+  if (sources.size() > 1) {
+    std::error_code ec;
+    for (const std::string& src : sources) {
+      // 不许把目录粘到它自己里面，否则 recursive 复制会无限套娃
+      const std::string prefix = src + "/";
+      if (dir.string().compare(0, prefix.size(), prefix) == 0) continue;
+      std::filesystem::path dst = dir / std::filesystem::path(src).filename();
+      for (int n = 1; std::filesystem::exists(dst) && !clip_cut_; ++n) {
+        const std::string stem = std::filesystem::path(src).stem().string();
+        const std::string ext = std::filesystem::path(src).extension().string();
+        dst = dir / (stem + " copy" + (n > 1 ? " " + std::to_string(n) : "") + ext);
+      }
+      if (clip_cut_) {
+        if (dir == std::filesystem::path(src).parent_path()) continue;
+        std::filesystem::rename(src, dst, ec);
+      } else {
+        std::filesystem::copy(src, dst,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              ec);
+      }
+    }
+    if (clip_cut_) {
+      clip_paths_.clear();
+      clip_cut_ = false;
+    }
+    sidebar_.reload();
+    return;
+  }
   std::filesystem::path dst = dir / std::filesystem::path(clip_path_).filename();
   std::error_code ec;
   if (!clip_cut_) {
@@ -2446,7 +2491,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
         tree_drag_ = false;
       }
     }
-    if (sidebar_.mouse_down(x, y, opened, ctrl, shift) && !opened.empty()) {
+    const bool hitx = sidebar_.mouse_down(x, y, opened, ctrl, shift);
+    if (hitx && !opened.empty()) {
       open_or_focus(opened);
       sidebar_focus_ = false;
       sidebar_.set_focused(false);

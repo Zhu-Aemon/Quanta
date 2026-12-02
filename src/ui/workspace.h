@@ -344,6 +344,7 @@ class Workspace {
   Prompt prompt_;
   std::string root_dir_;
   std::string clip_path_;
+  std::vector<std::string> clip_paths_;
   std::string tree_drag_path_;
   bool tree_drag_ = false;
   double tree_drag_x0_ = 0;
