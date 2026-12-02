@@ -22,6 +22,7 @@
 #include "ui/output_panel.h"
 #include "ui/debug_panel.h"
 #include "ui/scm.h"
+#include "ui/settings.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
 #include "ui/process_host.h"
@@ -69,6 +70,8 @@ class Workspace {
   void set_condition_breakpoint();
   std::vector<core::DapBreakpoint> dap_points(const std::string& path) const;
   void refresh_breakpoints();
+  /// 把设置里的值应用到所有标签页。
+  void apply_settings();
   void debug_start_or_continue();
   void debug_step_over();
   void debug_step_in();
@@ -210,6 +213,7 @@ class Workspace {
   std::vector<core::DapFrame> frames_;
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
+  Settings settings_;
   std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
   bool term_pending_ = false;

@@ -58,6 +58,9 @@ class EditorView {
   void cursor_screen(double& x, double& y) const;
   /// 行号槽里的断点（1 基行号）；调试停住的行高亮。
   void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
+  /// 设置里的“显示行号”和“缩进宽度”。
+  void set_show_numbers(bool on) { show_numbers_ = on; }
+  void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
   void set_debug_row(int row) { debug_row_ = row; }
   /// 面包屑：光标所在的外层作用域，从外到内，最后一项是当前行本身。
   struct Crumb {
@@ -123,6 +126,8 @@ class EditorView {
   double asc_ = 0;
   double gutter_ = 0;
   std::set<int> breakpoints_;
+  bool show_numbers_ = true;
+  int indent_width_ = 4;
   int debug_row_ = -1;
   double text_x_ = 0;
   double top_ = 0;

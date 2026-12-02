@@ -244,6 +244,16 @@ void Workspace::set_theme(const Theme& theme) {
   for (Tab& t : tabs_) t.view->set_theme(theme);
 }
 
+void Workspace::apply_settings() {
+  if (!settings_.take_changed()) return;
+  set_theme(settings_.dark() ? solarized_dark() : solarized_light());
+  for (Tab& t : tabs_) {
+    t.view->set_show_numbers(settings_.line_numbers());
+    t.view->set_indent_width(settings_.indent());
+  }
+  lsp_dirty_ = true;
+}
+
 Workspace::Tab* Workspace::active() {
   return (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(active_)]
                                                                    : nullptr;
@@ -259,6 +269,8 @@ void Workspace::add_tab(core::Document doc) {
   t.doc = std::make_unique<core::Document>(std::move(doc));
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
+  t.view->set_show_numbers(settings_.line_numbers());
+  t.view->set_indent_width(settings_.indent());
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, h_ - static_cast<int>(editor_top_)));
   tabs_.push_back(std::move(t));
@@ -981,6 +993,7 @@ void Workspace::draw(Painter& p) {
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   menu_.draw(p, *theme_, static_cast<double>(w_));
+  settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
 }
@@ -1454,6 +1467,11 @@ void Workspace::key(const KeyEvent& ev) {
     picker_.key(ev);
     return;
   }
+  if (settings_.active()) {
+    settings_.key(ev);
+    apply_settings();
+    return;
+  }
   if (find_.active() && !ev.ctrl) {
     const FindAction a = find_.key(ev);
     find_action(a);
@@ -1466,6 +1484,9 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (ev.ctrl && ev.code != 0) {
     switch (ev.code) {
+      case ',':
+        settings_.open();
+        return;
       case 'n': new_blank(); return;
       case 'o': show_open_dialog(); return;
       case 's':
@@ -1630,6 +1651,11 @@ void Workspace::mouse_down(double x, double y, bool shift) {
   }
   if (ctx_.active()) {
     ctx_.mouse_down(x, y);
+    return;
+  }
+  if (settings_.active()) {
+    settings_.mouse_down(x, y, w_, h_);
+    apply_settings();
     return;
   }
   if (picker_.active()) {

@@ -132,7 +132,7 @@ void EditorView::resize(int width, int height) {
 
 void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
-  gutter_ = digits * adv_ + 26;
+  gutter_ = show_numbers_ ? digits * adv_ + 26 : 10;
   rows_ = std::max(1, static_cast<int>((h_ - kStatusH - kTopPad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = kTopPad;
@@ -313,7 +313,8 @@ void EditorView::draw(Painter& p) {
     }
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
-    p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
+    if (show_numbers_)
+      p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
   }
 
   // 第二遍：选区 + 文本 + 光标
@@ -695,7 +696,7 @@ void EditorView::outdent() {
 
 void EditorView::tab() {
   if (!has_selection()) {
-    insert_text("    ");
+    insert_text(std::string(static_cast<size_t>(indent_width_), ' '));
     return;
   }
   // 跨行选中时整体加一级缩进，和 VS Code 一致

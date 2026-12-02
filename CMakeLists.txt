@@ -33,6 +33,7 @@ add_executable(difide
     src/ui/output_panel.cpp
   src/ui/terminal.cpp
   src/ui/scm.cpp
+  src/ui/settings.cpp
   src/ui/debug_panel.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp

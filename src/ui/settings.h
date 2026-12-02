@@ -1,0 +1,48 @@
+#pragma once
+
+#include <string>
+
+#include "ui/keys.h"
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// Ctrl+, 打开的设置浮层：主题、行号、缩进宽度。
+class Settings {
+ public:
+  void open() { active_ = true; }
+  void close() { active_ = false; }
+  bool active() const { return active_; }
+
+  void key(const KeyEvent& ev);
+  void draw(Painter& p, const Theme& t, double w, double h);
+  void mouse_down(double x, double y, double w, double h);
+  void mouse_move(double x, double y);
+
+  bool dark() const { return dark_; }
+  bool line_numbers() const { return numbers_; }
+  int indent() const { return indent_; }
+  /// 取走一次“有设置变了”的标记。
+  bool take_changed() {
+    const bool was = changed_;
+    changed_ = false;
+    return was;
+  }
+
+ private:
+  static constexpr int kItems = 3;
+  std::string value_text(int index) const;
+  void cycle(int index, int dir);
+  Rect panel(double w, double h) const;
+
+  bool active_ = false;
+  bool changed_ = false;
+  bool dark_ = true;
+  bool numbers_ = true;
+  int indent_ = 4;
+  int index_ = 0;
+  int hot_ = -1;
+};
+
+}  // namespace ui
