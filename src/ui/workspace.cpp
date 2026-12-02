@@ -191,9 +191,9 @@ void Workspace::resize(int width, int height) {
 }
 
 void Workspace::layout_views() {
-  const bool scm_on = scm_.visible();
-  sidebar_.set_visible(!scm_on);
-  editor_x_ = scm_on ? Scm::kWidth : sidebar_.width();
+  const bool side_view = scm_.visible() || debug_panel_.visible();
+  sidebar_.set_visible(!side_view);
+  editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   const double panel_h = std::max(panel_.height(), term_.height());
   const int editor_h = std::max(40, static_cast<int>(h_ - kMenuH - kTabH - panel_h));
@@ -205,6 +205,8 @@ void Workspace::layout_views() {
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
   scm_.resize(Rect{0, kMenuH, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
+  debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  debug_panel_.resize(Rect{0, kMenuH, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ctx_.place(Rect{0, kMenuH, static_cast<double>(w_), static_cast<double>(h_) - kMenuH});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -470,6 +472,9 @@ void Workspace::debug_stop() {
   debug_active_ = false;
   debug_paused_ = false;
   debug_row_ = -1;
+  frames_.clear();
+  vars_.clear();
+  debug_panel_.clear();
   for (Tab& t : tabs_) t.view->set_debug_row(-1);
   lsp_dirty_ = true;
 }
@@ -490,6 +495,8 @@ void Workspace::debug_on_stopped(const std::string& reason) {
 }
 
 void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
+  frames_ = frames;
+  debug_panel_.set_frames(frames);
   if (frames.empty()) return;
   const core::DapFrame& top = frames.front();
   panel_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
@@ -505,7 +512,23 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
   lsp_dirty_ = true;
 }
 
+void Workspace::debug_goto_frame(int index) {
+  if (index < 0 || index >= static_cast<int>(frames_.size())) return;
+  const core::DapFrame& f = frames_[static_cast<size_t>(index)];
+  if (f.path.empty()) return;
+  open_or_focus(f.path);
+  if (Tab* t = active()) {
+    t->view->goto_position(f.line - 1, 0);
+    t->view->set_debug_row(f.line - 1);
+    debug_row_ = f.line - 1;
+    debug_path_ = absolute_path(f.path);
+  }
+  lsp_dirty_ = true;
+}
+
 void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
+  vars_ = vars;
+  debug_panel_.set_variables(vars);
   if (vars.empty()) return;
   for (const core::DapVar& v : vars) {
     std::string line = "  " + v.name;
@@ -527,6 +550,9 @@ void Workspace::debug_on_terminated() {
   debug_active_ = false;
   debug_paused_ = false;
   debug_row_ = -1;
+  frames_.clear();
+  vars_.clear();
+  debug_panel_.clear();
   for (Tab& t : tabs_) t.view->set_debug_row(-1);
   panel_.append("\n[调试会话结束]\n");
   lsp_dirty_ = true;
@@ -870,6 +896,7 @@ void Workspace::draw(Painter& p) {
   const std::string active_path = active() ? active()->doc->path() : std::string();
   sidebar_.draw(p, *theme_, active_path);
   scm_.draw(p, *theme_);
+  debug_panel_.draw(p, *theme_);
   draw_tabs(p);
 
   if (const Tab* t = active()) {
@@ -1359,6 +1386,10 @@ void Workspace::key(const KeyEvent& ev) {
           toggle_sidebar();
         return;
       case 'd':
+        if (ev.shift) {
+          toggle_debug_panel();
+          return;
+        }
         if (Tab* t = active()) t->view->select_next_occurrence();
         return;
       case '[':
@@ -1530,6 +1561,11 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     return;
   }
   if (y >= kMenuH && x < editor_x_) {
+    if (debug_panel_.visible()) {
+      const int frame = debug_panel_.mouse_down(x, y);
+      if (frame >= 0) debug_goto_frame(frame);
+      return;
+    }
     if (scm_.visible()) {
       std::string path;
       bool unstage = false;
@@ -1567,6 +1603,7 @@ void Workspace::mouse_move(double x, double y) {
   }
   sidebar_.mouse_move(x, y);
   scm_.mouse_move(x, y);
+  debug_panel_.mouse_move(x, y);
   hot_tab_ = -1;
   if (y >= kMenuH && y < kMenuH + kTabH) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
@@ -1584,6 +1621,10 @@ void Workspace::mouse_up(double x, double y) {
 }
 
 void Workspace::scroll(double rows) {
+  if (debug_panel_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+    debug_panel_.scroll(rows);
+    return;
+  }
   if (scm_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
     scm_.scroll(rows);
     return;
@@ -1787,8 +1828,19 @@ void Workspace::set_git_runner(std::function<std::string(const std::string&)> ru
 }
 
 void Workspace::toggle_scm() {
-  scm_.set_visible(!scm_.visible());
-  if (scm_.visible()) scm_refresh();
+  const bool on = !scm_.visible();
+  scm_.set_visible(on);
+  if (on) {
+    debug_panel_.set_visible(false);
+    scm_refresh();
+  }
+  layout_views();
+}
+
+void Workspace::toggle_debug_panel() {
+  const bool on = !debug_panel_.visible();
+  debug_panel_.set_visible(on);
+  if (on) scm_.set_visible(false);
   layout_views();
 }
 

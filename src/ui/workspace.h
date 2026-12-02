@@ -20,6 +20,7 @@
 #include "ui/popup.h"
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
+#include "ui/debug_panel.h"
 #include "ui/scm.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
@@ -73,6 +74,8 @@ class Workspace {
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
   void debug_on_variables(const std::vector<core::DapVar>& vars);
+  /// 跳到调用栈第 index 帧对应的源码行。
+  void debug_goto_frame(int index);
   void debug_on_continued();
   void debug_on_terminated();
   void debug_output(const std::string& text);
@@ -87,6 +90,8 @@ class Workspace {
   void set_git_runner(std::function<std::string(const std::string&)> runner);
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
+  /// Ctrl+Shift+D：运行和调试视图。
+  void toggle_debug_panel();
   void scm_refresh();
   void scm_act(const std::string& path, bool unstage);
   void scm_commit(const std::string& message);
@@ -193,6 +198,9 @@ class Workspace {
   OutputPanel panel_;
   Terminal term_;
   Scm scm_;
+  DebugPanel debug_panel_;
+  std::vector<core::DapFrame> frames_;
+  std::vector<core::DapVar> vars_;
   std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
   bool term_pending_ = false;
