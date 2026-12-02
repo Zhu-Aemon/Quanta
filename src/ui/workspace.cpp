@@ -2901,6 +2901,18 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (ev.ctrl && ev.code != 0) {
     switch (ev.code) {
+      case '1':
+        if (split_on()) {
+          focus_right_ = false;
+          lsp_dirty_ = true;
+        }
+        return;
+      case '2':
+        if (split_on()) {
+          focus_right_ = true;
+          lsp_dirty_ = true;
+        }
+        return;
       case ',':
         settings_.open();
         return;
