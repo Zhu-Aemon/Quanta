@@ -23,6 +23,7 @@
 #include "ui/debug_panel.h"
 #include "ui/scm.h"
 #include "ui/outline.h"
+#include "ui/problems.h"
 #include "ui/settings.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
@@ -105,6 +106,8 @@ class Workspace {
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
+  void toggle_problems();
+  void refresh_problems();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -224,6 +227,7 @@ class Workspace {
   Settings settings_;
   std::function<std::string(const std::string&, const std::string&)> formatter_;
   Outline outline_;
+  Problems problems_view_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
   std::function<std::string(const std::string&)> git_run_;

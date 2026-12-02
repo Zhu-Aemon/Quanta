@@ -35,6 +35,7 @@ add_executable(difide
   src/ui/scm.cpp
   src/ui/settings.cpp
   src/ui/outline.cpp
+  src/ui/problems.cpp
   src/ui/debug_panel.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp

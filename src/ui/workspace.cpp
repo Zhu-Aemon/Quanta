@@ -197,12 +197,14 @@ void Workspace::layout_views() {
   sidebar_.set_visible(!side_view);
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
-  const double panel_h = std::max(panel_.height(), term_.height());
+  const double panel_h = std::max({panel_.height(), term_.height(), problems_view_.height()});
   const int editor_h = std::max(40, static_cast<int>(h_ - kMenuH - kTabH - panel_h));
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   term_.set_metrics(adv_, adv_wide_, lh_, asc_);
   term_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
+  problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  problems_view_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -858,7 +860,7 @@ void Workspace::apply_problem_marks() {
       if (p.row < 0 || p.row >= t.doc->line_count()) continue;
       const size_t lb = t.doc->line_begin(p.row);
       const size_t le = t.doc->line_end(p.row);
-      marks.push_back(EditorView::Mark{p.row, lb, le, p.severity});
+      marks.push_back(EditorView::Mark{p.row, lb, le, p.severity, p.message});
     }
     t.view->set_marks(std::move(marks));
   }
@@ -1011,6 +1013,10 @@ void Workspace::draw(Painter& p) {
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
+  if (problems_view_.visible()) {
+    refresh_problems();
+    problems_view_.draw(p, *theme_);
+  }
   draw_tabs(p);
   draw_breadcrumbs(p, active());
 
@@ -1536,6 +1542,9 @@ void Workspace::key(const KeyEvent& ev) {
       case 'i':
         if (ev.shift) format_document();
         return;
+      case 'm':
+        if (ev.shift) toggle_problems();
+        return;
       case 'o':
         if (ev.shift)
           toggle_outline();
@@ -1735,6 +1744,19 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     menu_.mouse_down(x, y);
     return;
   }
+  if (problems_view_.visible() && y >= h_ - static_cast<int>(problems_view_.height())) {
+    const int index = problems_view_.mouse_down(x, y);
+    if (index >= 0) {
+      const Problems::Row& row = problems_view_.rows()[static_cast<size_t>(index)];
+      open_or_focus(row.path);
+      Tab* t = active();
+      if (t && absolute_path(t->doc->path()) == row.path) {
+        t->view->goto_position(row.row, static_cast<size_t>(row.col));
+        lsp_dirty_ = true;
+      }
+    }
+    return;
+  }
   if (y >= kMenuH && x < editor_x_) {
     if (outline_.visible()) {
       const int row = outline_.mouse_down(x, y);
@@ -1814,6 +1836,7 @@ void Workspace::mouse_move(double x, double y) {
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
+  problems_view_.mouse_move(x, y);
   hot_tab_ = -1;
   if (y >= kMenuH && y < kMenuH + kTabH) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
@@ -1837,6 +1860,10 @@ void Workspace::scroll(double rows) {
   }
   if (outline_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
     outline_.scroll(rows);
+    return;
+  }
+  if (problems_view_.visible() && last_y_ >= h_ - static_cast<int>(problems_view_.height())) {
+    problems_view_.scroll(rows);
     return;
   }
   if (scm_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
@@ -2052,6 +2079,35 @@ void Workspace::toggle_scm() {
   layout_views();
 }
 
+void Workspace::toggle_problems() {
+  const bool on = !problems_view_.visible();
+  problems_view_.set_visible(on);
+  if (on) {
+    term_.set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    refresh_problems();
+  }
+  layout_views();
+}
+
+void Workspace::refresh_problems() {
+  std::vector<Problems::Row> rows;
+  for (const Tab& t : tabs_) {
+    const std::string full = absolute_path(t.doc->path());
+    const std::string name = std::filesystem::path(full).filename().string();
+    for (const EditorView::Mark& m : t.view->marks()) {
+      const size_t col = m.begin >= t.doc->line_begin(m.row) ? m.begin - t.doc->line_begin(m.row) : 0;
+      rows.push_back(Problems::Row{full, name, m.row, static_cast<int>(col), m.severity, m.message});
+    }
+  }
+  std::stable_sort(rows.begin(), rows.end(), [](const Problems::Row& a, const Problems::Row& b) {
+    if (a.path != b.path) return a.path < b.path;
+    return a.row < b.row;
+  });
+  problems_view_.set_rows(std::move(rows));
+}
+
 void Workspace::toggle_outline() {
   const bool on = !outline_.visible();
   outline_.set_visible(on);
@@ -2190,7 +2246,7 @@ void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::Ls
       const std::string line = text.substr(lb, t.doc->line_end(row) - lb);
       const size_t b = utf16_to_byte(line, d.range.start.character);
       const size_t e = utf16_to_byte(line, d.range.end.character);
-      marks.push_back(EditorView::Mark{row, lb + b, lb + std::max(b, e), d.severity});
+      marks.push_back(EditorView::Mark{row, lb + b, lb + std::max(b, e), d.severity, d.message});
     }
     break;
   }

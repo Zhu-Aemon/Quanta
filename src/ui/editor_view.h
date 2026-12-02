@@ -98,6 +98,7 @@ class EditorView {
     size_t begin = 0;
     size_t end = 0;
     int severity = 1;  // 1 错误 2 警告 3 提示
+    std::string message;
   };
   void set_marks(std::vector<Mark> marks) { marks_ = std::move(marks); }
   void clear_marks() { marks_.clear(); }
