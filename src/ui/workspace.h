@@ -128,6 +128,7 @@ class Workspace {
   int font_px() const { return font_px_; }
   void zoom(int delta);
   std::function<void()> on_zoom;
+  std::function<void()> on_fullscreen;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
   /// Ctrl+Shift+G：源代码管理视图。

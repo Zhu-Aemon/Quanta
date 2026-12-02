@@ -2880,7 +2880,11 @@ void Workspace::key(const KeyEvent& ev) {
       else debug_step_over();
       return;
     case Key::F11:
-      debug_step_in();
+      // 调试时 F11 是单步进入；没在调试就是全屏切换（和 VS Code 一致）
+      if (debug_active_)
+        debug_step_in();
+      else if (on_fullscreen)
+        on_fullscreen();
       return;
     default:
       break;

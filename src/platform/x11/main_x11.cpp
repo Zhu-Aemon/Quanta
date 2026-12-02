@@ -56,6 +56,7 @@ struct App {
   XIC ic = nullptr;
   int width = 0;
   int height = 0;
+  bool fullscreen = false;
 };
 
 void teardown_device(App& app) {
@@ -268,6 +269,22 @@ int main(int argc, char** argv) {
   });
   app.ws = std::make_unique<ui::Workspace>(theme);
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
+  app.ws->on_fullscreen = [&app] {
+    if (!app.dpy || !app.win) return;
+    const bool on = !app.fullscreen;
+    XEvent ev = {};
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = app.win;
+    ev.xclient.message_type = XInternAtom(app.dpy, "_NET_WM_STATE", False);
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = on ? 1 : 0;  // _NET_WM_STATE_ADD / _NET_WM_STATE_REMOVE
+    ev.xclient.data.l[1] = XInternAtom(app.dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    ev.xclient.data.l[2] = 0;
+    XSendEvent(app.dpy, DefaultRootWindow(app.dpy), False,
+               SubstructureNotifyMask | SubstructureRedirectMask, &ev);
+    XFlush(app.dpy);
+    app.fullscreen = on;
+  };
   app.ws->open_externally = [](const std::string& dir) {
     // 独立进程 + 不阻塞编辑器；没有文件管理器时 xdg-open 自己会退
     std::string cmd = "cd '" + dir + "' && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
