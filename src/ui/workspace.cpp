@@ -3986,24 +3986,33 @@ void Workspace::toggle_debug_panel() {
 
 void Workspace::scm_refresh() {
   if (!git_run_) return;
-  const std::string root = root_dir_.empty() ? "." : root_dir_;
-  const std::string porcelain = git_run_("git -C " + shell_quote(root) + " status --porcelain=v1 -b");
-  scm_.set_status(porcelain);
+  std::vector<std::string> roots = workspace_roots();
+  if (roots.empty()) roots.push_back(".");
   std::map<std::string, char> marks;
-  for (size_t pos = 0; pos < porcelain.size();) {
-    const size_t eol = porcelain.find('\n', pos);
-    const std::string line = porcelain.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
-    pos = eol == std::string::npos ? porcelain.size() : eol + 1;
-    if (line.size() < 4) continue;
-    if (line[0] == '#' || line[1] == '#') continue;
-    char code = 'M';
-    if (line[0] == '?' || line[1] == '?') code = 'U';
-    else if (line[0] == 'A' || line[1] == 'A') code = 'A';
-    else if (line[0] == 'D' || line[1] == 'D') code = 'D';
-    std::string rel = line.substr(3);
-    const size_t arrow = rel.find(" -> ");
-    if (arrow != std::string::npos) rel = rel.substr(arrow + 4);
-    marks[absolute_path((std::filesystem::path(root) / rel).string())] = code;
+  // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
+  const std::string head =
+      git_run_("git -C " + shell_quote(roots.front()) + " status --porcelain=v1 -b");
+  scm_.set_status(head);
+  for (const std::string& root : roots) {
+    const std::string porcelain =
+        root == roots.front()
+            ? head
+            : git_run_("git -C " + shell_quote(root) + " status --porcelain=v1");
+    for (size_t pos = 0; pos < porcelain.size();) {
+      const size_t eol = porcelain.find('\n', pos);
+      const std::string line = porcelain.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+      pos = eol == std::string::npos ? porcelain.size() : eol + 1;
+      if (line.size() < 4) continue;
+      if (line[0] == '#' || line[1] == '#') continue;
+      char code = 'M';
+      if (line[0] == '?' || line[1] == '?') code = 'U';
+      else if (line[0] == 'A' || line[1] == 'A') code = 'A';
+      else if (line[0] == 'D' || line[1] == 'D') code = 'D';
+      std::string rel = line.substr(3);
+      const size_t arrow = rel.find(" -> ");
+      if (arrow != std::string::npos) rel = rel.substr(arrow + 4);
+      marks[absolute_path((std::filesystem::path(root) / rel).string())] = code;
+    }
   }
   sidebar_.set_marks(std::move(marks));
 }
@@ -4016,7 +4025,7 @@ void Workspace::refresh_git_marks() {
     return;
   }
   const std::string full = absolute_path(t->doc->path());
-  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string root = root_for(full);
   const std::string out =
       git_run_("git -C " + shell_quote(root) + " diff -U0 -- " + shell_quote(full));
   std::map<int, char> marks;
