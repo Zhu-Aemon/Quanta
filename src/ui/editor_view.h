@@ -77,6 +77,10 @@ class EditorView {
   void trim_trailing_whitespace();
   /// 把选中文本（含每个额外选区）转成大写或小写，只动 ASCII 字母。
   void transform_selection(bool upper);
+  /// 排序选中的行（或当前行所在的行块）；ascending=false 时降序。
+  void sort_lines(bool ascending);
+  /// 交换光标前后的两个字符（在行尾时交换光标前的两个）。
+  void transpose_chars();
   /// Ctrl+Shift+K：删掉当前行（或选中的整行块）。
   void delete_lines();
   /// Ctrl+Enter / Ctrl+Shift+Enter：在下方或上方插一个空行，光标跟过去。

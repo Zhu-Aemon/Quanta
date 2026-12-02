@@ -249,6 +249,16 @@ void Workspace::build_menus() {
   edit.entries.push_back({"删除尾随空白", "Ctrl+K Ctrl+X", [this] {
                             if (Tab* t = active()) t->view->trim_trailing_whitespace();
                           }});
+  edit.entries.push_back({"", "", {}, true});
+  edit.entries.push_back({"排序行（升序）", "", [this] {
+                            if (Tab* t = active()) t->view->sort_lines(true);
+                          }});
+  edit.entries.push_back({"排序行（降序）", "", [this] {
+                            if (Tab* t = active()) t->view->sort_lines(false);
+                          }});
+  edit.entries.push_back({"转置字符", "", [this] {
+                            if (Tab* t = active()) t->view->transpose_chars();
+                          }});
 
   Menu select{"选择", {}};
   select.entries.push_back({"全选", "Ctrl+A", [this] {

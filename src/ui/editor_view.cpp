@@ -1296,6 +1296,64 @@ void EditorView::transform_selection(bool upper) {
   }
 }
 
+void EditorView::sort_lines(bool ascending) {
+  int a = row_;
+  int b = row_;
+  if (has_selection()) {
+    const size_t lo = std::min(anchor_, cursor_offset());
+    const size_t hi = std::max(anchor_, cursor_offset());
+    a = doc_.row_of(lo);
+    b = doc_.row_of(hi);
+    if (b > a && hi == doc_.line_begin(b)) --b;  // 选区停在行首时，那一行不算
+  }
+  if (b <= a) return;  // 只有一行，排了也没变化
+
+  std::vector<std::string> lines;
+  lines.reserve(static_cast<size_t>(b - a + 1));
+  for (int r = a; r <= b; ++r) {
+    const size_t b0 = doc_.line_begin(r);
+    lines.push_back(doc_.text().substr(b0, doc_.line_end(r) - b0));
+  }
+  std::sort(lines.begin(), lines.end());
+  if (!ascending) std::reverse(lines.begin(), lines.end());
+
+  std::string block;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (i != 0) block.push_back('\n');
+    block += lines[i];
+  }
+  const size_t begin = doc_.line_begin(a);
+  const size_t stop = doc_.line_end(b);
+  doc_.splice(begin, stop, block);
+  // 选区扩到整个排序块，方便接着再排一次
+  anchor_ = begin;
+  set_cursor_offset(begin + block.size(), false);
+}
+
+void EditorView::transpose_chars() {
+  const std::string& text = doc_.text();
+  if (text.empty()) return;
+  size_t cur = cursor_offset();
+  if (cur > text.size()) cur = text.size();
+  size_t left = cur;
+  size_t right = cur;
+  const bool at_eol = cur < text.size() && (text[cur] == '\n' || text[cur] == '\r');
+  if (cur > 0 && cur < text.size() && !at_eol) {
+    left = cur - 1;
+    right = cur;
+  } else if (cur >= 2) {
+    left = cur - 2;
+    right = cur - 1;
+  } else {
+    return;
+  }
+  const char a = text[left];
+  const char b = text[right];
+  if (a == b) return;
+  doc_.splice(left, right + 1, std::string{b, a});
+  set_cursor_offset(right + 1, false);
+}
+
 void EditorView::move_lines(int dir) {
   const int last = doc_.line_count() - 1;
   int a = row_;
