@@ -673,18 +673,14 @@ void Workspace::debug_start_or_continue() {
     command = "python3 -m debugpy.adapter";
   } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::string stem = std::filesystem::path(path).stem().string();
-    const std::string build_dir = std::filesystem::path(path).parent_path().string();
-    // 调试产物约定放在项目根的 build/ 下，和 Ctrl+B 的输出位置一致
-    std::error_code ec;
-    const std::string root = std::filesystem::current_path(ec).string();
-    program = root + "/build/" + stem;
+    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .difide/ 里
+    program = (std::filesystem::path(path).parent_path() / ".difide" / stem).string();
     if (!std::filesystem::exists(program)) {
       panel_.set_visible(true);
       panel_.set_title("调试");
       panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
       return;
     }
-    (void)build_dir;
     command = "gdb -q --interpreter=dap";
   } else {
     panel_.set_visible(true);

@@ -76,6 +76,10 @@ void DapClient::stop() {
   requests_.clear();
   buffer_.clear();
   pending_launch_ = false;
+  bp_pending_ = 0;
+  config_queued_ = false;
+  config_delayed_ = false;
+  pending_ready_ = false;
   top_frame_ = 0;
 }
 
@@ -100,6 +104,7 @@ void DapClient::launch(const std::string& program, const std::string& cwd,
 
 void DapClient::set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points) {
   if (!running()) return;
+  ++bp_pending_;
   Json list = Json::array();
   for (const DapBreakpoint& point : points) {
     Json bp = Json::object();
@@ -116,6 +121,12 @@ void DapClient::set_breakpoints(const std::string& path, const std::vector<DapBr
 }
 
 void DapClient::configuration_done() {
+  // 断点响应还没回来就发 configurationDone，gdb 会先跑起来，
+  // 那些还没绑定的断点就永远不生效；等断点响应到齐再宣告配置完成。
+  if (bp_pending_ > 0) {
+    config_queued_ = true;
+    return;
+  }
   send_request("configurationDone", Json::object());
 }
 
@@ -152,6 +163,16 @@ void DapClient::pause() {
 
 void DapClient::pump() {
   if (!transport_) return;
+  // gdb 的 DAP 在 configurationDone 之后才真正 exec；断点响应刚回来就宣告配置完成，
+  // pending 断点来不及绑到符号上，程序会直接跑完。给适配器留一点处理窗口。
+  if (pending_ready_ && std::chrono::steady_clock::now() >= ready_at_) {
+    pending_ready_ = false;
+    if (on_ready) on_ready();
+  }
+  if (config_delayed_ && std::chrono::steady_clock::now() >= config_at_) {
+    config_delayed_ = false;
+    send_request("configurationDone", Json::object());
+  }
   buffer_ += transport_->read_available();
   for (;;) {
     const size_t head_end = buffer_.find("\r\n\r\n");
@@ -209,6 +230,14 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   if (it == requests_.end()) return;
   const std::string command = it->second;
   requests_.erase(it);
+  if (command == "setBreakpoints") {
+    if (bp_pending_ > 0) --bp_pending_;
+    if (bp_pending_ == 0 && config_queued_) {
+      config_queued_ = false;
+      config_delayed_ = true;
+      config_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    }
+  }
   if (!success) {
     error(command + " 失败: " + message);
     return;
@@ -298,7 +327,10 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
 
 void DapClient::handle_event(const std::string& event, const Json& body) {
   if (event == "initialized") {
-    if (on_ready) on_ready();
+    // gdb 的 DAP 在 launch 还没处理完时收到 setBreakpoints 会把它丢掉，
+    // 断点永远 pending；等一会儿再让上层来设断点。
+    pending_ready_ = true;
+    ready_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
     return;
   }
   if (event == "stopped") {

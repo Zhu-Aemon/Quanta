@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -79,6 +81,12 @@ class DapClient {
   std::string pending_program_;
   std::string pending_cwd_;
   std::string pending_stop_on_entry_ = "false";
+  int bp_pending_ = 0;      // 还没回的 setBreakpoints 请求数
+  bool config_queued_ = false;
+  bool config_delayed_ = false;
+  std::chrono::steady_clock::time_point config_at_;
+  bool pending_ready_ = false;
+  std::chrono::steady_clock::time_point ready_at_;
   bool pending_launch_ = false;
   int next_seq_ = 1;
   int top_frame_ = 0;
