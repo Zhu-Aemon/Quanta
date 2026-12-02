@@ -138,7 +138,6 @@ std::vector<EditorView::Crumb> EditorView::breadcrumb() const {
 }
 
 namespace {
-constexpr double kStatusH = EditorView::kStatusHeight;
 
 const char* language_label(core::Lang lang) {
   switch (lang) {
@@ -182,7 +181,7 @@ void EditorView::resize(int width, int height) {
 void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
   gutter_ = show_numbers_ ? digits * adv_ + 26 : 10;
-  rows_ = std::max(1, static_cast<int>((h_ - kStatusH - kTopPad) / lh_));
+  rows_ = std::max(1, static_cast<int>((h_ - status_h_ - kTopPad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = kTopPad;
 }
@@ -422,7 +421,7 @@ void EditorView::draw(Painter& p) {
 
   const Theme& t = *theme_;
   const std::string& text = doc_.text();
-  const double editor_h = h_ - kStatusH;
+  const double editor_h = h_ - status_h_;
   const size_t cur = cursor_offset();
   const bool sel = has_selection();
   const size_t sel_begin = sel ? std::min(anchor_, cur) : 0;
@@ -435,7 +434,7 @@ void EditorView::draw(Painter& p) {
   // 行号槽与状态栏
   p.fill({0, 0, gutter_, editor_h}, t.sidebar);
   p.fill({gutter_, 0, 1, editor_h}, t.hairline);
-  p.fill({0, editor_h, static_cast<double>(w_), kStatusH}, t.panel);
+  if (status_h_ > 0) p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
   p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
 
   const int total = doc_.line_count();
@@ -676,8 +675,13 @@ void EditorView::draw(Painter& p) {
     p.fill({w_ - mm - 8.0, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.45));
   }
 
-  // 状态栏
+  // 状态栏（隐藏时清掉各段的命中框）
   const double sb = editor_h + 17;
+  indent_rect_ = Rect{};
+  enc_rect_ = Rect{};
+  eol_rect_ = Rect{};
+  lang_rect_ = Rect{};
+  if (status_h_ > 0) {
   p.text(kPadLeft, sb, doc_.name() + (doc_.dirty() ? " ●" : ""), t.text_secondary);
   const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +
                          std::to_string(cursor_column());
@@ -698,6 +702,7 @@ void EditorView::draw(Painter& p) {
   eol_rect_ = Rect{seg_x, sb - asc_, p.text_width(eol), lh_};
   seg_x += p.text_width(eol) + gap;
   lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang_name), lh_};
+  }
 
   p.restore();
 }
@@ -1670,9 +1675,9 @@ size_t EditorView::column_at(int row, double x) const {
 
 void EditorView::click(double x, double y, bool extend, bool add) {
   const double mm = minimap_width();
-  if (mm > 0 && x >= w_ - mm && y < h_ - kStatusH) {
+  if (mm > 0 && x >= w_ - mm && y < h_ - status_h_) {
     const int total = std::max(1, doc_.line_count());
-    const int row = std::clamp(static_cast<int>(y / (h_ - kStatusH) * total), 0, total - 1);
+    const int row = std::clamp(static_cast<int>(y / std::max(1.0, h_ - status_h_) * total), 0, total - 1);
     set_cursor(row, 0, extend);
     ensure_visible();
     return;

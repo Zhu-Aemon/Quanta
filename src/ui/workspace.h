@@ -420,7 +420,9 @@ class Workspace {
   std::vector<std::unique_ptr<Terminal>> terms_;  // 每个终端标签一个实例
   int term_active_ = 0;
   int term_split_ = -1;
-  bool panel_max_ = false;  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
+  bool panel_max_ = false;
+  bool status_hidden_ = false;
+  double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
   Scm scm_;
   DebugPanel debug_panel_;

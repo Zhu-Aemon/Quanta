@@ -340,6 +340,10 @@ void Workspace::build_menus() {
                          }});
   view.entries.push_back({"禅模式", "Ctrl+K Z", [this] { toggle_zen(); }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
+  view.entries.push_back({"切换状态栏", "", [this] {
+                            status_hidden_ = !status_hidden_;
+                            for (auto& tab : tabs_) tab.view->set_status_visible(!status_hidden_);
+                          }});
   view.entries.push_back({"切换空白字符显示", "", [this] {
                             if (Tab* t = active()) t->view->toggle_render_whitespace();
                           }});
@@ -763,6 +767,7 @@ void Workspace::apply_settings_now() {
   }
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
+    t.view->set_status_visible(!status_hidden_);
     t.view->set_indent_width(settings_.indent());
     t.view->set_word_wrap(settings_.wrap());
   }
@@ -866,6 +871,7 @@ void Workspace::add_tab(core::Document doc) {
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
   t.view->set_show_numbers(settings_.line_numbers());
+  t.view->set_status_visible(!status_hidden_);
   t.view->set_indent_width(settings_.indent());
   t.view->set_word_wrap(settings_.wrap());
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
@@ -2991,7 +2997,7 @@ void Workspace::right_click(double x, double y) {
   }
   // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
   if (!sidebar_.visible() || x >= editor_x_) {
-    if (Tab* t = active(); t && y >= editor_top_ && y < h_ - panel_.height() - EditorView::kStatusHeight) {
+    if (Tab* t = active(); t && y >= editor_top_ && y < h_ - panel_.height() - status_h()) {
       t->view->click(x - editor_x_, y - editor_top_, false);
       lsp_dirty_ = true;
       std::vector<ContextMenu::Item> items;
@@ -4158,7 +4164,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     return;
   }
   // 状态栏里的 “Spaces: N”：点一下弹缩进宽度菜单
-  if (Tab* t = active(); t && y >= h_ - panel_.height() - EditorView::kStatusHeight &&
+  if (Tab* t = active(); t && y >= h_ - panel_.height() - status_h() &&
                         y < h_ - panel_.height()) {
     const Rect r = t->view->status_indent_rect();
     const Rect abs_r{editor_x_ + r.x, editor_top_ + r.y, r.w, r.h};
@@ -5831,7 +5837,7 @@ bool Workspace::lsp_tick() {
   if (hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
       now_ms() - hover_move_ms_ > 600 && now_ms() - lsp_change_ms_ > 1500 &&
       last_x_ >= editor_x_ && last_y_ >= editor_top_ &&
-      last_y_ < h_ - panel_.height() - EditorView::kStatusHeight) {
+      last_y_ < h_ - panel_.height() - status_h()) {
     size_t off = 0;
     if (t->view->offset_at_point(local_x(last_x_), last_y_ - editor_top_, off)) {
       const int row = t->doc->row_of(off);
@@ -5896,7 +5902,7 @@ void Workspace::draw_lsp_status(Painter& p) {
   if (errors == 0 && warnings == 0) return;
   double x = editor_x_ + 240;
   // 状态栏属于编辑区底部：面板展开时要跟着上移，否则被面板盖住
-  const double baseline = h_ - panel_.height() - EditorView::kStatusHeight + 17;
+  const double baseline = h_ - panel_.height() - status_h() + 17;
   if (errors) {
     const std::string text = "✖ " + std::to_string(errors);
     p.text(x, baseline, text, theme_->syntax_error);

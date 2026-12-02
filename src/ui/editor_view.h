@@ -116,6 +116,8 @@ class EditorView {
   void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
   /// 设置里的“显示行号”和“缩进宽度”。
   void set_show_numbers(bool on) { show_numbers_ = on; }
+  void set_status_visible(bool on) { status_h_ = on ? kStatusHeight : 0; }
+  double status_h() const { return status_h_; }
   void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
   /// 选区里是否把空格/制表符画成小点（VS Code 的 renderWhitespace=selection）。
   void toggle_render_whitespace() { render_ws_ = !render_ws_; }
@@ -226,6 +228,7 @@ class EditorView {
   std::vector<int> fold_parent_;  // folds_ 的父链，嵌套折叠用
   std::set<int> breakpoints_;
   bool show_numbers_ = true;
+  double status_h_ = kStatusHeight;
   bool indent_guides_ = true;
   bool render_ws_ = true;
   int indent_width_ = 4;
