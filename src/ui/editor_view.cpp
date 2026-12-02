@@ -551,13 +551,17 @@ void EditorView::draw(Painter& p) {
   const std::string spaces = "Spaces: " + std::to_string(indent_width_);
   const std::string eol = doc_.eol() == "\r\n" ? "CRLF" : "LF";
   const std::string lang_name = language_label(lang());
-  const std::string right = ln + "    " + spaces + "    UTF-8    " + eol + "    " + lang_name;
+  const std::string enc_name = doc_.encoding();
+  const std::string right =
+      ln + "    " + spaces + "    " + enc_name + "    " + eol + "    " + lang_name;
   const double rx = static_cast<double>(w_) - 14 - p.text_width(right);
   p.text(rx, sb, right, t.text_tertiary);
   const double gap = p.text_width("    ");
   double seg_x = rx + p.text_width(ln) + gap;
   indent_rect_ = Rect{seg_x, sb - asc_, p.text_width(spaces), lh_};
-  seg_x += p.text_width(spaces) + gap + p.text_width("UTF-8") + gap;
+  seg_x += p.text_width(spaces) + gap;
+  enc_rect_ = Rect{seg_x, sb - asc_, p.text_width(enc_name), lh_};
+  seg_x += p.text_width(enc_name) + gap;
   eol_rect_ = Rect{seg_x, sb - asc_, p.text_width(eol), lh_};
   seg_x += p.text_width(eol) + gap;
   lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang_name), lh_};

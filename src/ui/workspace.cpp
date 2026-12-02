@@ -2914,6 +2914,21 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
                                        {"缩进 8 个空格", [pick] { pick(8); }}});
       return;
     }
+    // 状态栏的编码名：点一下换编码，按新编码重读磁盘（保存也按它写回）
+    const Rect enc = t->view->status_encoding_rect();
+    const Rect enc_abs{editor_x_ + enc.x, editor_top_ + enc.y, enc.w, enc.h};
+    if (x >= enc_abs.x - 6 && x <= enc_abs.right() + 6 && y >= enc_abs.y && y <= enc_abs.bottom()) {
+      auto set_enc = [this](const char* name) {
+        if (Tab* tb = active()) {
+          tb->doc->set_encoding(name);
+          lsp_dirty_ = true;
+        }
+      };
+      ctx_.open(x - 60, enc_abs.y - 100,
+                {{"UTF-8", [set_enc] { set_enc("UTF-8"); }},
+                 {"GBK（GB18030）", [set_enc] { set_enc("GBK"); }}});
+      return;
+    }
     // 状态栏的 LF/CRLF：点一下切行尾风格，下次保存按新风格落盘
     const Rect er = t->view->status_eol_rect();
     const Rect eol_abs{editor_x_ + er.x, editor_top_ + er.y, er.w, er.h};

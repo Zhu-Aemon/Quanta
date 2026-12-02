@@ -28,12 +28,70 @@ void write_file(const std::string& path, const std::string& text) {
   out.flush();
   if (!out) throw std::runtime_error("写入失败: " + path);
 }
+/// 是不是合法的 UTF-8（只看结构，不解码码点）。
+bool utf8_valid(const std::string& bytes) {
+  size_t i = 0;
+  while (i < bytes.size()) {
+    const unsigned char c = static_cast<unsigned char>(bytes[i]);
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    int need = 0;
+    if ((c & 0xE0) == 0xC0) need = 1;
+    else if ((c & 0xF0) == 0xE0) need = 2;
+    else if ((c & 0xF8) == 0xF0) need = 3;
+    else return false;
+    if (i + static_cast<size_t>(need) >= bytes.size()) return false;
+    for (int k = 1; k <= need; ++k)
+      if ((static_cast<unsigned char>(bytes[i + static_cast<size_t>(k)]) & 0xC0) != 0x80) return false;
+    i += static_cast<size_t>(need) + 1;
+  }
+  return true;
+}
+
+/// 把非法 UTF-8 字节换成 U+FFFD：按错编码打开的文件不能把渲染层喂崩。
+std::string sanitize_utf8(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  size_t i = 0;
+  while (i < in.size()) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    size_t need = 4;
+    if (c < 0x80) need = 0;
+    else if ((c & 0xE0) == 0xC0) need = 1;
+    else if ((c & 0xF0) == 0xE0) need = 2;
+    else if ((c & 0xF8) == 0xF0) need = 3;
+    bool ok = need <= 3 && i + need < in.size();
+    for (size_t k = 1; ok && k <= need; ++k)
+      if ((static_cast<unsigned char>(in[i + k]) & 0xC0) != 0x80) ok = false;
+    if (ok) {
+      out.append(in, i, need + 1);
+      i += need + 1;
+    } else {
+      out += "\xEF\xBF\xBD";
+      ++i;
+    }
+  }
+  return out;
+}
+
 }  // namespace
+
+Document::Codec Document::codec_;
 
 Document Document::open(const std::string& path) {
   Document d;
   d.path_ = path;
   d.text_ = read_file(path);
+  // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）
+  if (!utf8_valid(d.text_) && codec_) {
+    std::string conv = codec_("GB18030", d.text_, true);
+    if (!conv.empty()) {
+      d.text_ = std::move(conv);
+      d.encoding_ = "GBK";
+    }
+  }
   // 记住原来的行尾风格，落盘时照原样写回；内存里统一用 "\n"
   if (d.text_.find("\r\n") != std::string::npos) {
     d.eol_ = "\r\n";
@@ -49,11 +107,49 @@ Document Document::open(const std::string& path) {
   return d;
 }
 
+void Document::set_encoding(std::string enc) {
+  if (enc == encoding_) return;
+  if (path_.empty() || read_only_ || !codec_) {
+    encoding_ = std::move(enc);
+    return;
+  }
+  const std::string raw = read_file(path_);
+  std::string text = raw;
+  if (enc != "UTF-8") {
+    std::string conv = codec_(enc == "GBK" ? "GB18030" : enc, raw, true);
+    if (conv.empty()) return;  // 转不回来就维持原编码，别把内容弄坏
+    text = std::move(conv);
+  } else {
+    text = sanitize_utf8(raw);  // 按 UTF-8 打开别的编码：坏字节显示成 U+FFFD
+  }
+  text_ = std::move(text);
+  eol_ = text_.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+  if (eol_ == "\r\n") {
+    std::string norm;
+    norm.reserve(text_.size());
+    for (size_t i = 0; i < text_.size(); ++i) {
+      if (text_[i] == '\r' && i + 1 < text_.size() && text_[i + 1] == '\n') continue;
+      norm.push_back(text_[i]);
+    }
+    text_ = std::move(norm);
+  }
+  encoding_ = std::move(enc);
+  dirty_ = false;
+  rebuild_lines();
+  ++version_;
+}
+
 void Document::set_eol(std::string eol) {
   if (eol == eol_) return;
   eol_ = std::move(eol);
   dirty_ = true;
   ++version_;
+}
+
+std::string Document::encode_bytes(std::string bytes) const {
+  if (encoding_ == "UTF-8" || !codec_) return bytes;
+  std::string out = codec_(encoding_ == "GBK" ? "GB18030" : encoding_, bytes, false);
+  return out.empty() ? bytes : out;
 }
 
 std::string Document::disk_text() const {
@@ -192,14 +288,14 @@ void Document::snapshot() {
 void Document::save() {
   if (path_.empty() || read_only_) return;
   if (dirty_) snapshot();
-  write_file(path_, disk_text());
+  write_file(path_, encode_bytes(disk_text()));
   dirty_ = false;
 }
 
 void Document::save_as(const std::string& path) {
   if (read_only_) return;
   if (dirty_) snapshot();
-  write_file(path, disk_text());
+  write_file(path, encode_bytes(disk_text()));
   path_ = path;
   dirty_ = false;
 }

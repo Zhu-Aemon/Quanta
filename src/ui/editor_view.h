@@ -25,6 +25,8 @@ class EditorView {
   Rect status_indent_rect() const { return indent_rect_; }
   /// 状态栏 "LF/CRLF" 段，点击切行尾风格用。
   Rect status_eol_rect() const { return eol_rect_; }
+  /// 状态栏编码段，点击切文件编码用。
+  Rect status_encoding_rect() const { return enc_rect_; }
   /// 状态栏语言段，点击切语言模式用。
   Rect status_lang_rect() const { return lang_rect_; }
   /// 行号列（含左侧留白）宽度：点到这一列按 VS Code 习惯切换断点。
@@ -167,6 +169,7 @@ class EditorView {
   Rect indent_rect_;
   Rect eol_rect_;
   Rect lang_rect_;
+  Rect enc_rect_;
   bool lang_set_ = false;
   core::Lang lang_ = core::Lang::Plain;
   void set_cursor(int row, size_t col, bool extend);

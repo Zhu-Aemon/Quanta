@@ -21,6 +21,7 @@
 #include "platform/posix/process_posix.h"
 #include "platform/posix/exec.h"
 #include "platform/posix/shell.h"
+#include "platform/posix/encoding.h"
 #include "platform/posix/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
@@ -260,6 +261,10 @@ int main(int argc, char** argv) {
   std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
 
   App app;
+  // 编码转换交给 platform（iconv）；core 只认「编码名 + 字节 + 方向」这套接口
+  core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
+    return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
+  });
   app.ws = std::make_unique<ui::Workspace>(theme);
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
   app.ws->open_externally = [](const std::string& dir) {

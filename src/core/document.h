@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,6 +27,14 @@ class Document {
   void set_read_only(bool v) { read_only_ = v; }
   std::string name() const;
   bool dirty() const { return dirty_; }
+  /// 文本编码名（"UTF-8" / "GBK"），由 set_encoding 切换；切换会按新编码重读磁盘。
+  const std::string& encoding() const { return encoding_; }
+  void set_encoding(std::string enc);
+  /// 由 platform 注入的转换器：enc + 数据 + 方向（true=转成 UTF-8），失败返回空串。
+  /// core 里不直接调 iconv，Windows 上换成 MultiByteToWideChar 即可。
+  using Codec =
+      std::function<std::string(const std::string& enc, const std::string& data, bool to_utf8)>;
+  static void set_codec(Codec c) { codec_ = std::move(c); }
   /// 行尾风格："\n"（LF）或 "\r\n"（CRLF）。内部一律按 "\n" 存，落盘时再还原。
   const std::string& eol() const { return eol_; }
   void set_eol(std::string eol);
@@ -53,6 +62,7 @@ class Document {
   std::string disk_text() const;
   /// 保存前落一份旧内容到历史目录。
   void snapshot();
+  std::string encode_bytes(std::string bytes) const;
   void checkpoint();
 
   std::string text_;
@@ -63,6 +73,8 @@ class Document {
   std::vector<std::string> redo_;
   bool dirty_ = false;
   bool read_only_ = false;
+  std::string encoding_ = "UTF-8";
+  static Codec codec_;
   std::string history_dir_;
   unsigned version_ = 0;
 };

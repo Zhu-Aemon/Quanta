@@ -46,6 +46,7 @@ add_executable(difide
     src/platform/posix/subprocess.cpp
     src/platform/posix/shell.cpp
     src/platform/posix/exec.cpp
+    src/platform/posix/encoding.cpp
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(difide PRIVATE src)
