@@ -1533,7 +1533,7 @@ void Workspace::refresh_find(bool move_caret) {
     find_.set_status(0, 0);
     return;
   }
-  t->view->collect_matches(find_.query(), find_.case_sensitive(), find_hits_);
+  t->view->collect_matches(find_.query(), find_.case_sensitive(), find_.whole_word(), find_hits_);
   const size_t len = find_.query().size();
   if (find_hits_.empty()) {
     t->view->clear_matches();

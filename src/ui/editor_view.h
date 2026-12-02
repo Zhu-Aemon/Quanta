@@ -115,7 +115,8 @@ class EditorView {
   std::string selection_text() const;
   void delete_selection();
   size_t find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const;
-  void collect_matches(std::string_view q, bool case_sensitive, std::vector<size_t>& out) const;
+  void collect_matches(std::string_view q, bool case_sensitive, bool whole_word,
+                       std::vector<size_t>& out) const;
   void set_matches(std::vector<size_t> starts, size_t len, size_t current);
   void clear_matches();
 

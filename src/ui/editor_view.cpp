@@ -1278,7 +1278,8 @@ size_t EditorView::find_from(std::string_view q, size_t from, bool case_sensitiv
   return std::string::npos;
 }
 
-void EditorView::collect_matches(std::string_view q, bool case_sensitive, std::vector<size_t>& out) const {
+void EditorView::collect_matches(std::string_view q, bool case_sensitive, bool whole_word,
+                                std::vector<size_t>& out) const {
   out.clear();
   if (q.empty()) return;
   const std::string& t = doc_.text();
@@ -1286,8 +1287,15 @@ void EditorView::collect_matches(std::string_view q, bool case_sensitive, std::v
     if (case_sensitive) return a == b;
     return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
   };
-  for (size_t i = 0; i + q.size() <= t.size(); ++i)
-    if (std::equal(q.begin(), q.end(), t.begin() + static_cast<std::ptrdiff_t>(i), eq)) out.push_back(i);
+  const auto word_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+  };
+  for (size_t i = 0; i + q.size() <= t.size(); ++i) {
+    if (!std::equal(q.begin(), q.end(), t.begin() + static_cast<std::ptrdiff_t>(i), eq)) continue;
+    if (whole_word && ((i > 0 && word_char(t[i - 1])) || (i + q.size() < t.size() && word_char(t[i + q.size()]))))
+      continue;
+    out.push_back(i);
+  }
 }
 
 void EditorView::set_matches(std::vector<size_t> starts, size_t len, size_t current) {

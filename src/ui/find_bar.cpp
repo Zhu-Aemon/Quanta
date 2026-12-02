@@ -56,8 +56,9 @@ void FindBar::layout() {
   next_ = Rect{close_.x - kGap - kBtn, y, kBtn, kBtn};
   prev_ = Rect{next_.x - kGap - kBtn, y, kBtn, kBtn};
   case_ = Rect{prev_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
+  word_ = Rect{case_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
 
-  field_a_ = Rect{x, y, case_.x - kGap - x, kRowH};
+  field_a_ = Rect{x, y, word_.x - kGap - x, kRowH};
   field_b_ = Rect{0, 0, 0, 0};
   repl_one_ = Rect{0, 0, 0, 0};
   repl_all_ = Rect{0, 0, 0, 0};
@@ -109,6 +110,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
   button(prev_, "↑", false);
   button(next_, "↓", false);
   button(case_, "Aa", case_sensitive_);
+  button(word_, "ab", whole_word_);
   button(close_, "×", false);
   if (replace_mode_) {
     button(repl_one_, "替换", false);
@@ -125,7 +127,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
   }
   if (!status.empty()) {
     const double w = p.text_width(status);
-    const double x = case_.x - kGap - w;
+    const double x = word_.x - kGap - w;
     if (x > field_a_.x + 40) {
       p.fill({x - 4, field_a_.y + 4, w + 8, field_a_.h - 8}, t.panel);
       p.text(x, field_a_.y + (field_a_.h - p.line_height()) / 2 + p.ascent(), status,
@@ -198,6 +200,10 @@ FindAction FindBar::mouse_down(double x, double y) {
   if (inside(next_, x, y)) return FindAction::Next;
   if (inside(case_, x, y)) {
     case_sensitive_ = !case_sensitive_;
+    return FindAction::Query;
+  }
+  if (inside(word_, x, y)) {
+    whole_word_ = !whole_word_;
     return FindAction::Query;
   }
   if (replace_mode_ && inside(repl_one_, x, y)) return FindAction::ReplaceOne;
