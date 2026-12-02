@@ -196,15 +196,9 @@ void Workspace::build_menus() {
                             if (Tab* t = active()) t->view->redo();
                           }});
   edit.entries.push_back({"", "", {}, true});
-  edit.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
-  edit.entries.push_back({"速览定义", "Alt+F12", [this] { peek_definition(); }});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
   edit.entries.push_back({"格式化选区", "Ctrl+K Ctrl+F", [this] { format_selection(); }});
-  edit.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
-  edit.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
-                            if (Tab* t = active()) t->view->goto_matching_bracket();
-                          }});
   edit.entries.push_back({"补全提示", "Ctrl+Space", [this] { request_completion(true); }});
   edit.entries.push_back({"撤销光标位置", "Ctrl+U", [this] { cursor_undo(); }});
   edit.entries.push_back({"前进到下一个位置", "Ctrl+Alt+Shift+-", [this] { cursor_redo(); }});
@@ -243,21 +237,53 @@ void Workspace::build_menus() {
   edit.entries.push_back({"删除尾随空白", "Ctrl+K Ctrl+X", [this] {
                             if (Tab* t = active()) t->view->trim_trailing_whitespace();
                           }});
-  edit.entries.push_back({"选择当前行", "Ctrl+L", [this] {
-                            if (Tab* t = active()) t->view->select_current_line();
-                          }});
-  edit.entries.push_back({"选择所有出现", "Ctrl+Shift+L", [this] {
-                            if (Tab* t = active()) t->view->select_all_occurrences();
-                          }});
-  edit.entries.push_back({"加入下一个出现", "Ctrl+D", [this] {
-                            if (Tab* t = active()) t->view->select_next_occurrence();
-                          }});
-  edit.entries.push_back({"添加上方光标", "Ctrl+Alt+↑", [this] {
-                            if (Tab* t = active()) t->view->add_cursor(-1);
-                          }});
-  edit.entries.push_back({"添加下方光标", "Ctrl+Alt+↓", [this] {
-                            if (Tab* t = active()) t->view->add_cursor(1);
-                          }});
+
+  Menu select{"选择", {}};
+  select.entries.push_back({"全选", "Ctrl+A", [this] {
+                              if (Tab* t = active()) t->view->select_all();
+                            }});
+  select.entries.push_back({"扩展选区", "Shift+Alt+→", [this] {
+                              if (Tab* t = active()) t->view->expand_selection(1);
+                            }});
+  select.entries.push_back({"缩小选区", "Shift+Alt+←", [this] {
+                              if (Tab* t = active()) t->view->expand_selection(-1);
+                            }});
+  select.entries.push_back({"", "", {}, true});
+  select.entries.push_back({"选择当前行", "Ctrl+L", [this] {
+                              if (Tab* t = active()) t->view->select_current_line();
+                            }});
+  select.entries.push_back({"选择光标所在单词", "", [this] {
+                              if (Tab* t = active()) t->view->select_word_at_cursor();
+                            }});
+  select.entries.push_back({"选择所有出现", "Ctrl+Shift+L", [this] {
+                              if (Tab* t = active()) t->view->select_all_occurrences();
+                            }});
+  select.entries.push_back({"加入下一个出现", "Ctrl+D", [this] {
+                              if (Tab* t = active()) t->view->select_next_occurrence();
+                            }});
+  select.entries.push_back({"", "", {}, true});
+  select.entries.push_back({"添加上方光标", "Ctrl+Alt+↑", [this] {
+                              if (Tab* t = active()) t->view->add_cursor(-1);
+                            }});
+  select.entries.push_back({"添加下方光标", "Ctrl+Alt+↓", [this] {
+                              if (Tab* t = active()) t->view->add_cursor(1);
+                            }});
+
+  Menu go{"转到", {}};
+  go.entries.push_back({"转到定义", "F12", [this] { goto_definition(); }});
+  go.entries.push_back({"速览定义", "Alt+F12", [this] { peek_definition(); }});
+  go.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
+  go.entries.push_back({"转到工作区符号…", "Ctrl+T", [this] { workspace_symbols(); }});
+  go.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
+  go.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
+                          if (Tab* t = active()) t->view->goto_matching_bracket();
+                        }});
+  go.entries.push_back({"", "", {}, true});
+  go.entries.push_back({"后退", "Ctrl+Alt+-", [this] { cursor_undo(); }});
+  go.entries.push_back({"前进", "Ctrl+Alt+Shift+-", [this] { cursor_redo(); }});
+  go.entries.push_back({"", "", {}, true});
+  go.entries.push_back({"下一个问题", "F8", [this] { goto_problem(1); }});
+  go.entries.push_back({"上一个问题", "Shift+F8", [this] { goto_problem(-1); }});
 
   Menu view{"视图", {}};
 
@@ -311,6 +337,8 @@ void Workspace::build_menus() {
 
   menu_.add(std::move(file));
   menu_.add(std::move(edit));
+  menu_.add(std::move(select));
+  menu_.add(std::move(go));
   menu_.add(std::move(view));
   menu_.add(std::move(run));
 }
@@ -1681,26 +1709,37 @@ void Workspace::apply_problem_marks() {
   }
 }
 
-void Workspace::goto_next_problem() {
+void Workspace::goto_problem(int dir) {
   Tab* t = active();
   if (!t) return;
-  const std::string cur = absolute_path(t->doc->path());
-  std::vector<const Problem*> mine;
-  for (const Problem& p : problems_)
-    if (absolute_path(p.path) == cur) mine.push_back(&p);
+  // 以编辑器身上的标记为准：它已经合并了语言服务器的实时诊断和编译输出
+  std::vector<const EditorView::Mark*> mine;
+  for (const EditorView::Mark& m : t->view->marks())
+    if (m.severity <= 2) mine.push_back(&m);
   if (mine.empty()) {
     panel_.append("当前文件没有问题\n");
     return;
   }
+  std::stable_sort(mine.begin(), mine.end(),
+                   [](const EditorView::Mark* a, const EditorView::Mark* b) { return a->row < b->row; });
   const int row = t->view->cursor_row();
-  const Problem* next = nullptr;
-  for (const Problem* p : mine)
-    if (p->row > row) {
-      next = p;
-      break;
-    }
-  if (!next) next = mine.front();
-  t->view->goto_position(next->row, 0);
+  const EditorView::Mark* hit = nullptr;
+  if (dir < 0) {
+    for (auto it = mine.rbegin(); it != mine.rend(); ++it)
+      if ((*it)->row < row) {
+        hit = *it;
+        break;
+      }
+    if (!hit) hit = mine.back();
+  } else {
+    for (const EditorView::Mark* m : mine)
+      if (m->row > row) {
+        hit = m;
+        break;
+      }
+    if (!hit) hit = mine.front();
+  }
+  t->view->goto_position(hit->row, 0);
 }
 
 void Workspace::stop_process() {
@@ -3119,7 +3158,7 @@ void Workspace::key(const KeyEvent& ev) {
       find_repeat(ev.shift ? -1 : 1);
       return;
     case Key::F8:
-      goto_next_problem();
+      goto_problem(ev.shift ? -1 : 1);
       return;
     case Key::F5:
       if (ev.shift) {
@@ -5068,6 +5107,7 @@ void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::Ls
   }
   lsp_marks_[full] = std::move(marks);
   apply_problem_marks();
+  if (problems_view_.visible()) refresh_problems();
 }
 
 void Workspace::draw_lsp_status(Painter& p) {

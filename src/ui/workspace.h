@@ -308,7 +308,7 @@ class Workspace {
   };
   void collect_problems(const std::string& output);
   void apply_problem_marks();
-  void goto_next_problem();
+  void goto_problem(int dir);
 
   // 补全弹窗与转到定义
   void request_completion(bool manual, char trigger = 0);
