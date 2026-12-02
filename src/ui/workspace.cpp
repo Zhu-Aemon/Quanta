@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <unordered_set>
 
 #include "ui/offset_painter.h"
@@ -2008,7 +2009,10 @@ void Workspace::key(const KeyEvent& ev) {
         }
         return;
       case 't':
-        if (ev.shift) reopen_closed_tab();
+        if (ev.shift)
+          reopen_closed_tab();
+        else
+          workspace_symbols();
         return;
       case 'z':
         if (Tab* t = active()) {
@@ -2506,6 +2510,121 @@ void Workspace::show_symbols() {
     return;
   }
   picker_.open("符号", std::move(items));
+}
+
+namespace {
+
+bool sym_ident_start(char c) {
+  return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+bool sym_ident_char(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+/// 从一行里认一个符号名；认不出返回空。只看行首到第一个 ( 之间的标识符。
+std::string symbol_in_line(const std::string& line, const std::string& ext) {
+  const size_t i = line.find_first_not_of(" \t");
+  if (i == std::string::npos) return {};
+  if (i > 8) return {};  // 缩进太深的多半是语句，不是声明
+  if (line[i] == '/' || line[i] == '*' || line[i] == '#') return {};
+  const auto read_word = [&](size_t& p) {
+    const size_t b = p;
+    if (p >= line.size() || !sym_ident_start(line[p])) return std::string();
+    while (p < line.size() && sym_ident_char(line[p])) ++p;
+    return line.substr(b, p - b);
+  };
+  size_t p = i;
+  if (ext == ".py" || ext == ".pyw") {
+    if (line.compare(p, 4, "def ") == 0) {
+      p += 4;
+      return read_word(p);
+    }
+    if (line.compare(p, 6, "class ") == 0) {
+      p += 6;
+      return read_word(p);
+    }
+    if (line.compare(p, 6, "async ") == 0) {
+      p += 6;
+      while (p < line.size() && line[p] == ' ') ++p;
+      if (line.compare(p, 4, "def ") == 0) {
+        p += 4;
+        return read_word(p);
+      }
+    }
+    return {};
+  }
+  static const std::set<std::string> kScope{"class", "struct", "enum", "namespace", "union",
+                                            "interface", "function"};
+  const std::string first = read_word(p);
+  if (kScope.count(first) != 0) {
+    while (p < line.size() && line[p] == ' ') ++p;
+    if (p < line.size() && (line[p] == '[' || line[p] == '(' || line[p] == '<')) return {};
+    return read_word(p);
+  }
+  // C/C++ 函数定义：行内有 ( 而没有 ;，名字落在 ( 之前
+  if (line.find('(') == std::string::npos || line.find(';') != std::string::npos) return {};
+  static const std::set<std::string> kCtl{"if",      "for",    "while", "switch", "return",
+                                          "else",    "catch",  "sizeof", "new",   "delete",
+                                          "case",    "do",     "throw",  "static_assert"};
+  size_t j = line.find('(');
+  while (j > 0 && line[j - 1] == ' ') --j;
+  const size_t e = j;
+  while (j > 0 && sym_ident_char(line[j - 1])) --j;
+  const std::string name = line.substr(j, e - j);
+  if (name.empty() || kCtl.count(name) != 0) return {};
+  size_t k = j;
+  while (k > 0 && line[k - 1] == ' ') --k;
+  if (k <= i) return {};  // 行首就是名字：调用语句
+  return name;
+}
+
+}  // namespace
+
+void Workspace::workspace_symbols() {
+  static const std::set<std::string> kCodeExt{".c",    ".cc",  ".cpp",  ".cxx", ".h",    ".hh",
+                                              ".hpp",  ".hxx", ".py",   ".pyw", ".js",   ".mjs",
+                                              ".ts",   ".tsx", ".jsx",  ".java", ".go",  ".rs"};
+  const std::string root = root_dir_.empty() ? std::filesystem::current_path().string() : root_dir_;
+  std::vector<Picker::Item> items;
+  int budget = 2000;
+  for (const std::string& path : list_project_files()) {
+    if (budget <= 0) break;
+    const std::string ext = std::filesystem::path(path).extension().string();
+    if (kCodeExt.count(ext) == 0) continue;
+    std::ifstream in(path);
+    if (!in) continue;
+    std::error_code ec;
+    const std::string rel = std::filesystem::relative(path, root, ec).string();
+    std::string line;
+    int row = 0;
+    while (std::getline(in, line)) {
+      ++row;
+      if (row > 4000) break;
+      std::string name = symbol_in_line(line, ext);
+      if (name.empty()) continue;
+      Picker::Item item;
+      item.label = std::move(name);
+      item.detail = (ec ? path : rel) + ":" + std::to_string(row);
+      const std::string target = path;
+      const int at = row - 1;
+      item.run = [this, target, at] {
+        open_or_focus(target);
+        if (Tab* tab = active()) {
+          tab->view->goto_position(static_cast<size_t>(at), 0);
+          lsp_dirty_ = true;
+        }
+      };
+      items.push_back(std::move(item));
+      if (--budget <= 0) break;
+    }
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("没在项目里认出符号\n");
+    layout_views();
+    return;
+  }
+  picker_.open("工作区符号", std::move(items));
 }
 
 void Workspace::rename_symbol() {
