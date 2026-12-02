@@ -98,12 +98,13 @@ void DapClient::launch(const std::string& program, const std::string& cwd,
   }
 }
 
-void DapClient::set_breakpoints(const std::string& path, const std::vector<int>& lines) {
+void DapClient::set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points) {
   if (!running()) return;
   Json list = Json::array();
-  for (const int line : lines) {
+  for (const DapBreakpoint& point : points) {
     Json bp = Json::object();
-    bp.set("line", Json(line));
+    bp.set("line", Json(point.line));
+    if (!point.condition.empty()) bp.set("condition", Json(point.condition));
     list.push(std::move(bp));
   }
   Json src = Json::object();

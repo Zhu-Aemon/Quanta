@@ -11,6 +11,11 @@ void DebugPanel::set_metrics(double advance, double advance_wide, double line_he
   asc_ = ascent;
 }
 
+void DebugPanel::set_breakpoints(std::vector<BreakpointRow> rows) {
+  breaks_ = std::move(rows);
+  scroll_ = 0;
+}
+
 void DebugPanel::set_frames(std::vector<core::DapFrame> frames) {
   frames_ = std::move(frames);
   scroll_ = 0;
@@ -28,20 +33,16 @@ void DebugPanel::clear() {
   hot_ = -1;
 }
 
-int DebugPanel::total_rows() const {
-  // 变量区 1 行标题 + N 行；空一行；调用栈 1 行标题 + M 行
-  return 1 + static_cast<int>(vars_.size()) + 1 + 1 + static_cast<int>(frames_.size());
+int DebugPanel::row_at(double y) const {
+  const Rect b = body();
+  if (y < b.y || y >= b.bottom()) return -1;
+  return static_cast<int>((y - b.y) / row_h()) + scroll_;
 }
 
 void DebugPanel::mouse_move(double x, double y) {
   (void)x;
   if (!visible_) return;
-  const Rect b = body();
-  if (y < b.y || y >= b.bottom()) {
-    hot_ = -1;
-    return;
-  }
-  const int idx = static_cast<int>((y - b.y) / row_h()) + scroll_;
+  const int idx = row_at(y);
   hot_ = (idx >= 0 && idx < total_rows()) ? idx : -1;
 }
 
@@ -54,13 +55,14 @@ void DebugPanel::scroll(double rows) {
 int DebugPanel::mouse_down(double x, double y) {
   (void)x;
   if (!visible_) return -1;
-  const Rect b = body();
-  if (y < b.y || y >= b.bottom()) return -1;
-  const int idx = static_cast<int>((y - b.y) / row_h()) + scroll_;
-  const int vars_block = 1 + static_cast<int>(vars_.size()) + 1;
-  const int frame_idx = idx - vars_block;
-  if (frame_idx < 0 || frame_idx >= static_cast<int>(frames_.size())) return -1;
-  return frame_idx;
+  const int idx = row_at(y);
+  if (idx < 0 || idx >= total_rows()) return -1;
+  if (idx >= 1 && idx < head_rows()) return -(idx - 1) - 1;
+  if (idx >= frames_first_row()) {
+    const int frame = idx - frames_first_row();
+    if (frame < static_cast<int>(frames_.size())) return frame;
+  }
+  return -1;
 }
 
 void DebugPanel::draw(Painter& p, const Theme& t) {
@@ -80,36 +82,44 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
   for (int i = scroll_; i < total_rows() && i < scroll_ + visible_rows; ++i, ++row) {
     const double y = b.y + row * rh;
     const double baseline = y + (rh - lh_) / 2 + asc_;
-    const bool is_hot = i == hot_;
-    if (is_hot) p.fill(Rect{area_.x, y, area_.w, rh}, t.hover);
+    if (i == hot_) p.fill(Rect{area_.x, y, area_.w, rh}, t.hover);
 
-    int k = i;
-    if (k == 0) {
+    if (i == 0) {
+      p.text(area_.x + 12, baseline, "断点", t.text_tertiary);
+      continue;
+    }
+    if (i < head_rows()) {
+      const BreakpointRow& bp = breaks_[static_cast<size_t>(i - 1)];
+      p.fill(Rect{area_.x + 6, baseline - 6, 6, 6}, t.syntax_error);
+      p.text(area_.x + 20, baseline, bp.name + ":" + std::to_string(bp.line),
+             t.text_primary.with_alpha(0.9));
+      if (!bp.condition.empty())
+        p.text(area_.x + 20, baseline + lh_, bp.condition, t.syntax_comment);
+      continue;
+    }
+    if (i == vars_title_row()) {
       p.text(area_.x + 12, baseline, "变量", t.text_tertiary);
       continue;
     }
-    k -= 1;
-    if (k < static_cast<int>(vars_.size())) {
-      const core::DapVar& v = vars_[static_cast<size_t>(k)];
-      double x = area_.x + 18;
+    if (i >= vars_first_row() && i < frames_title_row()) {
+      const core::DapVar& v = vars_[static_cast<size_t>(i - vars_first_row())];
+      const double x = area_.x + 18;
       p.text(x, baseline, v.name, t.text_primary.with_alpha(0.9));
-      x += adv_ * static_cast<double>(v.name.size()) + adv_;
-      p.text(x, baseline, "= " + v.value, t.syntax_string);
+      p.text(x + adv_ * static_cast<double>(v.name.size()) + adv_, baseline, "= " + v.value,
+             t.syntax_string);
       continue;
     }
-    k -= static_cast<int>(vars_.size());
-    if (k == 0) {
+    if (i == frames_title_row()) {
       p.text(area_.x + 12, baseline, "调用栈", t.text_tertiary);
       continue;
     }
-    k -= 1;
-    if (k < static_cast<int>(frames_.size())) {
-      const core::DapFrame& f = frames_[static_cast<size_t>(k)];
+    const int fi = i - frames_first_row();
+    if (fi >= 0 && fi < static_cast<int>(frames_.size())) {
+      const core::DapFrame& f = frames_[static_cast<size_t>(fi)];
       p.text(area_.x + 18, baseline, f.name.empty() ? "?" : f.name,
-             k == 0 ? t.text_primary : t.text_secondary);
-      const std::string where = ":" + std::to_string(f.line);
-      p.text(area_.x + 18 + adv_ * static_cast<double>(f.name.size() + 1), baseline, where,
-             t.text_tertiary);
+             fi == 0 ? t.text_primary : t.text_secondary);
+      p.text(area_.x + 18 + adv_ * static_cast<double>(f.name.size() + 1), baseline,
+             ":" + std::to_string(f.line), t.text_tertiary);
     }
   }
   p.restore();

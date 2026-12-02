@@ -19,6 +19,11 @@ struct DapFrame {
   int line = 1;  // 1 基
 };
 
+struct DapBreakpoint {
+  int line = 1;
+  std::string condition;
+};
+
 struct DapVar {
   std::string name;
   std::string value;
@@ -42,7 +47,7 @@ class DapClient {
   /// 发起启动会话；等 initialized 事件到达后由 UI 补断点再 configuration_done()。
   void launch(const std::string& program, const std::string& cwd,
               const std::string& stop_on_entry = "false");
-  void set_breakpoints(const std::string& path, const std::vector<int>& lines);
+  void set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points);
   void configuration_done();
   void continue_();
   void next();

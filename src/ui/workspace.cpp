@@ -376,6 +376,43 @@ void Workspace::draw_repl_input(Painter& p) {
   p.fill({cx + 1, top + 6, 1.5, lh_ - 4}, theme_->accent);
 }
 
+std::vector<core::DapBreakpoint> Workspace::dap_points(const std::string& path) const {
+  std::vector<core::DapBreakpoint> points;
+  const auto it = breakpoints_.find(path);
+  if (it == breakpoints_.end()) return points;
+  const auto cit = bp_conditions_.find(path);
+  for (const int line : it->second) {
+    core::DapBreakpoint point;
+    point.line = line;
+    if (cit != bp_conditions_.end()) {
+      const auto lit = cit->second.find(line);
+      if (lit != cit->second.end()) point.condition = lit->second;
+    }
+    points.push_back(std::move(point));
+  }
+  return points;
+}
+
+void Workspace::refresh_breakpoints() {
+  std::vector<BreakpointRow> rows;
+  for (const auto& [path, lines] : breakpoints_) {
+    for (const int line : lines) {
+      BreakpointRow row;
+      row.path = path;
+      row.name = std::filesystem::path(path).filename().string();
+      row.line = line;
+      const auto cit = bp_conditions_.find(path);
+      if (cit != bp_conditions_.end()) {
+        const auto lit = cit->second.find(line);
+        if (lit != cit->second.end()) row.condition = lit->second;
+      }
+      rows.push_back(std::move(row));
+    }
+  }
+  bp_rows_ = rows;
+  debug_panel_.set_breakpoints(std::move(rows));
+}
+
 void Workspace::toggle_breakpoint() {
   Tab* t = active();
   if (!t) return;
@@ -385,15 +422,33 @@ void Workspace::toggle_breakpoint() {
   if (lines.count(line)) {
     lines.erase(line);
     if (lines.empty()) breakpoints_.erase(path);
+    const auto cit = bp_conditions_.find(path);
+    if (cit != bp_conditions_.end()) cit->second.erase(line);
   } else {
     lines.insert(line);
   }
-  if (debug_active_) {
-    const auto it = breakpoints_.find(path);
-    dap_->set_breakpoints(path, it == breakpoints_.end() ? std::vector<int>()
-                                                        : std::vector<int>(it->second.begin(), it->second.end()));
-  }
+  if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+  refresh_breakpoints();
   lsp_dirty_ = true;
+}
+
+void Workspace::set_condition_breakpoint() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const int line = t->view->cursor_row() + 1;
+  prompt_.open("断点条件", "", [this, path, line](const std::string& cond) {
+    breakpoints_[path].insert(line);
+    if (cond.empty()) {
+      const auto cit = bp_conditions_.find(path);
+      if (cit != bp_conditions_.end()) cit->second.erase(line);
+    } else {
+      bp_conditions_[path][line] = cond;
+    }
+    if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+    refresh_breakpoints();
+    lsp_dirty_ = true;
+  });
 }
 
 void Workspace::debug_start_or_continue() {
@@ -482,7 +537,7 @@ void Workspace::debug_stop() {
 void Workspace::debug_on_ready() {
   if (!dap_) return;
   for (const auto& [path, lines] : breakpoints_) {
-    dap_->set_breakpoints(path, std::vector<int>(lines.begin(), lines.end()));
+    dap_->set_breakpoints(path, dap_points(path));
   }
   dap_->configuration_done();
 }
@@ -1335,7 +1390,10 @@ void Workspace::key(const KeyEvent& ev) {
   }
   switch (ev.key) {
     case Key::F9:
-      toggle_breakpoint();
+      if (ev.shift)
+        set_condition_breakpoint();
+      else
+        toggle_breakpoint();
       return;
     case Key::F8:
       goto_next_problem();
@@ -1562,8 +1620,20 @@ void Workspace::mouse_down(double x, double y, bool shift) {
   }
   if (y >= kMenuH && x < editor_x_) {
     if (debug_panel_.visible()) {
-      const int frame = debug_panel_.mouse_down(x, y);
-      if (frame >= 0) debug_goto_frame(frame);
+      const int hit = debug_panel_.mouse_down(x, y);
+      if (hit >= 0) {
+        debug_goto_frame(hit);
+      } else if (hit <= -1) {
+        const int bp_index = -hit - 1;
+        if (bp_index >= 0 && bp_index < static_cast<int>(bp_rows_.size())) {
+          const BreakpointRow& row = bp_rows_[static_cast<size_t>(bp_index)];
+          open_or_focus(row.path);
+          if (Tab* tab = active()) {
+            tab->view->goto_position(row.line - 1, 0);
+            lsp_dirty_ = true;
+          }
+        }
+      }
       return;
     }
     if (scm_.visible()) {

@@ -65,6 +65,10 @@ class Workspace {
   void toggle_repl();
   void set_dap_client(core::DapClient* dap) { dap_ = dap; }
   void toggle_breakpoint();
+  /// Shift+F9：给当前行设置条件断点。
+  void set_condition_breakpoint();
+  std::vector<core::DapBreakpoint> dap_points(const std::string& path) const;
+  void refresh_breakpoints();
   void debug_start_or_continue();
   void debug_step_over();
   void debug_step_in();
@@ -201,6 +205,7 @@ class Workspace {
   DebugPanel debug_panel_;
   std::vector<core::DapFrame> frames_;
   std::vector<core::DapVar> vars_;
+  std::vector<BreakpointRow> bp_rows_;
   std::function<std::string(const std::string&)> git_run_;
   bool term_focus_ = false;
   bool term_pending_ = false;
@@ -209,6 +214,7 @@ class Workspace {
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
   core::DapClient* dap_ = nullptr;
   std::map<std::string, std::set<int>> breakpoints_;
+  std::map<std::string, std::map<int, std::string>> bp_conditions_;
   bool debug_active_ = false;
   bool debug_paused_ = false;
   int debug_row_ = -1;
