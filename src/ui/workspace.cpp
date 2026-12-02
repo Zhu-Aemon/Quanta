@@ -367,6 +367,13 @@ void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
   root_dir_ = std::filesystem::path(hint).parent_path().string();
   if (root_dir_.empty()) root_dir_ = ".";
+  sidebar_.set_actions(
+      [this] { prompt_new(root_dir_, false); }, [this] { prompt_new(root_dir_, true); },
+      [this] {
+        sidebar_.reload();
+        scm_refresh();
+      },
+      [this] { sidebar_.collapse_all(); });
   sidebar_.set_root(hint);
   root_set_ = true;
   load_settings();

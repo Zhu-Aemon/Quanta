@@ -10,6 +10,10 @@ namespace ui {
 
 namespace {
 
+bool inside(const Rect& r, double x, double y) {
+  return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+}
+
 struct IconStyle {
   const char* glyph;
   uint32_t color;
@@ -59,6 +63,28 @@ void Sidebar::set_metrics(double advance, double advance_wide, double line_heigh
 }
 
 void Sidebar::resize(Rect area) { area_ = area; }
+
+void Sidebar::set_actions(std::function<void()> new_file, std::function<void()> new_folder,
+                          std::function<void()> refresh, std::function<void()> collapse_all) {
+  act_new_file_ = std::move(new_file);
+  act_new_folder_ = std::move(new_folder);
+  act_refresh_ = std::move(refresh);
+  act_collapse_ = std::move(collapse_all);
+}
+
+void Sidebar::collapse_all() {
+  std::function<void(core::FsNode&)> walk = [&](core::FsNode& n) {
+    for (core::FsNode& c : n.children) {
+      if (!c.dir) continue;
+      c.expanded = false;
+      walk(c);
+    }
+  };
+  walk(root_);
+  dirty_ = true;
+  scroll_ = 0;
+  expanded_changed_ = true;
+}
 
 void Sidebar::set_filter(std::string f) {
   if (f == filter_) return;
@@ -174,8 +200,17 @@ void Sidebar::scroll(double rows) {
 void Sidebar::mouse_move(double x, double y) {
   if (!visible_ || x < area_.x || x > area_.right()) {
     hot_row_ = -1;
+    hot_action_ = -1;
     return;
   }
+  hot_action_ = -1;
+  if (y < area_.y + kHeaderH) {
+    for (int i = 0; i < 4; ++i)
+      if (inside(action_boxes_[i], x, y)) hot_action_ = i;
+    hot_row_ = -1;
+    return;
+  }
+  hot_action_ = -1;
   hot_row_ = row_at(y);
 }
 
@@ -244,6 +279,18 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
 bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
+  if (y < area_.y + kHeaderH) {
+    for (int i = 0; i < 4; ++i) {
+      if (!inside(action_boxes_[i], x, y)) continue;
+      std::function<void()>* act = &act_new_file_;
+      if (i == 1) act = &act_new_folder_;
+      else if (i == 2) act = &act_refresh_;
+      else if (i == 3) act = &act_collapse_;
+      if (*act) (*act)();
+      return true;
+    }
+    return true;
+  }
   if (dirty_) rebuild();
   const int i = row_at(y);
   if (i < 0) {
@@ -369,7 +416,21 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
   const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
+  static const char* kGlyphs[4] = {"\uea60", "\ue5ff+", "\uea9a", "\ueaf0"};
+  const double bw = 20;
+  for (int i = 0; i < 4; ++i) {
+    action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 2),
+                            area_.y + (kHeaderH - bw) / 2, bw, bw};
+    const Rect& b = action_boxes_[i];
+    if (i == hot_action_) p.fill(b, t.hover);
+    p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i],
+           i == hot_action_ ? t.text_primary : t.text_tertiary);
+  }
+  const double title_w = area_.w - 24 - 4 * (bw + 2);
+  p.save();
+  p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, title_w), kHeaderH});
   p.text(area_.x + 14, hb, root_.name, t.text_secondary);
+  p.restore();
 
   const double rh = row_h();
   const double top = area_.y + kHeaderH;

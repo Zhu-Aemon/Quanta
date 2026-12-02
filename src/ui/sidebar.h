@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -27,6 +28,11 @@ class Sidebar {
   /// 打开文件时把路径写进 out 并返回 true；返回 false 表示这个键侧边栏不认。
   bool key(const KeyEvent& ev, std::string& out);
   void set_focused(bool f) { focused_ = f; }
+  /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
+  void set_actions(std::function<void()> new_file, std::function<void()> new_folder,
+                   std::function<void()> refresh, std::function<void()> collapse_all);
+  /// 收起所有展开的目录。
+  void collapse_all();
   bool focused() const { return focused_; }
   /// 从编辑器切到侧边栏时调用：确保有一行被选中。
   void focus_row();
@@ -63,6 +69,9 @@ class Sidebar {
 
  private:
   std::map<std::string, char> marks_;
+  std::function<void()> act_new_file_, act_new_folder_, act_refresh_, act_collapse_;
+  Rect action_boxes_[4];
+  int hot_action_ = -1;
   std::vector<std::string> want_expanded_;
   bool expanded_changed_ = false;
   struct Row {
