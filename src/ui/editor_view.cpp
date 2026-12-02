@@ -1,5 +1,6 @@
 #include "ui/editor_view.h"
 
+#include "ui/emmet.h"
 #include "ui/snippets.h"
 
 #include <algorithm>
@@ -552,6 +553,32 @@ bool EditorView::try_expand_snippet(const std::string& ext) {
     const size_t target = begin + caret_offset;
     select_range(target, target);
     return true;
+  }
+  // Emmet 缩写里有 # . > + * { } 这些符号，得从光标一路扫到行首或空白
+  const std::string& full = doc_.text();
+  size_t abbr_begin = caret();
+  const size_t line_start = doc_.line_begin(row_);
+  while (abbr_begin > line_start) {
+    const char c = full[abbr_begin - 1];
+    const bool ok = std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '#' ||
+                    c == '.' || c == '>' || c == '+' || c == '*' || c == '{' || c == '}' ||
+                    c == '-' || c == '[' || c == ']' || c == '=' || c == '"' || c == ':';
+    if (!ok) break;
+    --abbr_begin;
+  }
+  // 缩写左边界可能粘着上一句的 } 或 ) 之类，从短到长逐个起点试，取第一个能展开的
+  const size_t abbr_end = caret();
+  for (size_t start = abbr_begin; start + 1 < abbr_end; ++start) {
+    const std::string candidate = full.substr(start, abbr_end - start);
+    if (candidate == prefix) continue;
+    std::string emmet;
+    if (expand_emmet(candidate, ext, indent_width_, &emmet)) {
+      const bool css = ext == ".css" || ext == ".scss" || ext == ".less";
+      if (css && (abbr_end >= full.size() || full[abbr_end] != ';')) emmet.push_back(';');
+      replace_range(start, abbr_end, emmet);
+      select_range(start, start);
+      return true;
+    }
   }
   return false;
 }
