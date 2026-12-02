@@ -196,6 +196,7 @@ class Workspace {
   void toggle_sidebar();
   /// 禅模式：隐藏菜单栏、标签栏、面包屑、侧边栏和底部面板，只留正文。
   void toggle_zen();
+  void pick_theme();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
   void repl_key(const KeyEvent& ev);

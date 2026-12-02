@@ -21,6 +21,8 @@ class Settings {
   void mouse_move(double x, double y);
 
   bool dark() const { return dark_; }
+  /// 主题命令切换时同步设置面板里的选中项。
+  void set_dark(bool d) { dark_ = d; }
   bool line_numbers() const { return numbers_; }
   int indent() const { return indent_; }
   /// 取走一次“有设置变了”的标记。

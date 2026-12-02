@@ -306,6 +306,20 @@ void Workspace::layout_views() {
   }
 }
 
+void Workspace::pick_theme() {
+  const bool dark = theme_ == &solarized_dark();
+  std::vector<Picker::Item> items;
+  items.push_back({"深色 Solarized", dark ? "当前" : "", [this] {
+                     settings_.set_dark(true);
+                     set_theme(solarized_dark());
+                   }});
+  items.push_back({"浅色 Solarized", dark ? "" : "当前", [this] {
+                     settings_.set_dark(false);
+                     set_theme(solarized_light());
+                   }});
+  picker_.open("选择颜色主题", std::move(items));
+}
+
 void Workspace::toggle_zen() {
   zen_ = !zen_;
   if (zen_) {
@@ -1714,6 +1728,10 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (chord && ev.ctrl && ev.code == 'j') {
       if (Tab* t = active()) t->view->unfold_all();
+      return;
+    }
+    if (chord && ev.ctrl && (ev.code == 't' || ev.code == 'T')) {
+      pick_theme();
       return;
     }
     if (chord && !ev.ctrl && (ev.code == 'z' || ev.code == 'Z')) {
