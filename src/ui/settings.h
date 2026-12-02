@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "core/json.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
@@ -20,11 +21,19 @@ class Settings {
   void mouse_down(double x, double y, double w, double h);
   void mouse_move(double x, double y);
 
+  /// 从 .difide/settings.json 读回来的值覆盖当前设置（不触发保存）。
+  void load(const core::Json& j);
+  /// 导出成 JSON，交给工作区写盘。
+  core::Json save() const;
+
   bool dark() const { return dark_; }
   /// 主题命令切换时同步设置面板里的选中项。
   void set_dark(bool d) { dark_ = d; }
   bool line_numbers() const { return numbers_; }
   int indent() const { return indent_; }
+  int font_px() const { return font_px_; }
+  void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
+  bool wrap() const { return wrap_; }
   /// 取走一次“有设置变了”的标记。
   bool take_changed() {
     const bool was = changed_;
@@ -33,7 +42,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 3;
+  static constexpr int kItems = 5;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect panel(double w, double h) const;
@@ -43,6 +52,8 @@ class Settings {
   bool dark_ = true;
   bool numbers_ = true;
   int indent_ = 4;
+  int font_px_ = 15;
+  bool wrap_ = false;
   int index_ = 0;
   int hot_ = -1;
 };

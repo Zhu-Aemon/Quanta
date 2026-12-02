@@ -211,6 +211,7 @@ void Workspace::set_metrics(double advance, double advance_wide, double line_hei
   adv_wide_ = advance_wide;
   lh_ = line_height;
   asc_ = ascent;
+  metrics_ready_ = true;
   layout_views();
 }
 
@@ -364,6 +365,7 @@ void Workspace::ensure_root(const std::string& hint) {
   if (root_dir_.empty()) root_dir_ = ".";
   sidebar_.set_root(hint);
   root_set_ = true;
+  load_settings();
   layout_views();
 }
 
@@ -403,17 +405,53 @@ void Workspace::zoom(int delta) {
   const int px = delta == 0 ? 15 : std::clamp(font_px_ + delta, kMin, kMax);
   if (px == font_px_) return;
   font_px_ = px;
+  settings_.set_font_px(px);
+  save_settings();
   if (on_zoom) on_zoom();
 }
 
 void Workspace::apply_settings() {
   if (!settings_.take_changed()) return;
+  apply_settings_now();
+  save_settings();
+}
+
+void Workspace::apply_settings_now() {
   set_theme(settings_.dark() ? solarized_dark() : solarized_light());
+  if (settings_.font_px() != font_px_) {
+    font_px_ = settings_.font_px();
+    // 启动初期还没建好绘图设备，此时只记下字号，等 make_device 用 font_px() 建字体
+    if (metrics_ready_ && on_zoom) on_zoom();
+  }
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
     t.view->set_indent_width(settings_.indent());
+    t.view->set_word_wrap(settings_.wrap());
   }
   lsp_dirty_ = true;
+}
+
+void Workspace::load_settings() {
+  const std::string path = root_dir_ + "/.difide/settings.json";
+  std::ifstream in(path);
+  if (!in) return;
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json j = core::Json::parse(text, &err);
+  if (!err.empty() || !j.is_object()) return;
+  settings_.load(j);
+  settings_.take_changed();
+  apply_settings_now();
+}
+
+void Workspace::save_settings() {
+  if (root_dir_.empty()) return;
+  const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".difide";
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  std::ofstream out(dir / "settings.json", std::ios::trunc);
+  if (!out) return;
+  out << settings_.save().dump() << '\n';
 }
 
 Workspace::Tab* Workspace::active() {
@@ -451,6 +489,7 @@ void Workspace::add_tab(core::Document doc) {
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
   t.view->set_show_numbers(settings_.line_numbers());
   t.view->set_indent_width(settings_.indent());
+  t.view->set_word_wrap(settings_.wrap());
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, h_ - static_cast<int>(editor_top_)));
   tabs_.push_back(std::move(t));

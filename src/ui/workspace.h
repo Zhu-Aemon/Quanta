@@ -81,6 +81,9 @@ class Workspace {
   void refresh_breakpoints();
   /// 把设置里的值应用到所有标签页。
   void apply_settings();
+  void apply_settings_now();
+  void load_settings();
+  void save_settings();
   void debug_start_or_continue();
   void debug_step_over();
   void debug_step_in();
@@ -338,6 +341,7 @@ class Workspace {
   bool def_pending_ = false;
   bool rename_pending_ = false;
   int font_px_ = 15;
+  bool metrics_ready_ = false;
   bool root_set_ = false;
   Picker picker_;
   ContextMenu ctx_;

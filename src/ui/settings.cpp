@@ -1,10 +1,14 @@
 #include "ui/settings.h"
 
+#include <algorithm>
+
+#include "ui/theme.h"
+
 namespace ui {
 
 namespace {
 constexpr double kPanelW = 460;
-constexpr double kPanelH = 236;
+constexpr double kPanelH = 296;
 constexpr double kPadX = 20;
 constexpr double kTitleH = 44;
 constexpr double kRowH = 40;
@@ -19,6 +23,8 @@ std::string Settings::value_text(int index) const {
     case 0: return dark_ ? "深色" : "浅色";
     case 1: return numbers_ ? "显示" : "隐藏";
     case 2: return std::to_string(indent_);
+    case 3: return std::to_string(font_px_) + " px";
+    case 4: return wrap_ ? "开" : "关";
     default: return {};
   }
 }
@@ -34,6 +40,10 @@ void Settings::cycle(int index, int dir) {
         indent_ = indent_ == 2 ? 8 : (indent_ == 4 ? 2 : 4);
       }
       break;
+    case 3:
+      font_px_ = std::clamp(font_px_ + dir, 12, 32);
+      break;
+    case 4: wrap_ = !wrap_; break;
     default: return;
   }
   changed_ = true;
@@ -98,7 +108,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.text(box.x + kPadX, box.y + (kTitleH - lh) / 2 + asc, "设置", t.text_primary);
   p.fill(Rect{box.x, box.y + kTitleH - 1, box.w, 1}, t.hairline);
 
-  static const char* kNames[kItems] = {"主题", "行号", "缩进宽度"};
+  static const char* kNames[kItems] = {"主题", "行号", "缩进宽度", "字号", "自动换行"};
   for (int i = 0; i < kItems; ++i) {
     const double y = box.y + kTitleH + i * kRowH;
     if (i == index_) p.fill(Rect{box.x + 1, y, box.w - 2, kRowH}, t.hover);
@@ -111,6 +121,35 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
 
   const std::string hint = "↑↓ 选择   ←→ 切换   Esc 关闭";
   p.text(box.x + kPadX, box.bottom() - 14, hint, t.text_tertiary);
+}
+
+void Settings::load(const core::Json& j) {
+  if (const core::Json* v = j.find("dark")) {
+    if (v->is_bool()) dark_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("line_numbers")) {
+    if (v->is_bool()) numbers_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("indent")) {
+    if (v->is_number()) indent_ = static_cast<int>(v->number());
+    if (indent_ != 2 && indent_ != 4 && indent_ != 8) indent_ = 4;
+  }
+  if (const core::Json* v = j.find("font_size")) {
+    if (v->is_number()) set_font_px(static_cast<int>(v->number()));
+  }
+  if (const core::Json* v = j.find("word_wrap")) {
+    if (v->is_bool()) wrap_ = v->boolean();
+  }
+}
+
+core::Json Settings::save() const {
+  core::Json j = core::Json::object();
+  j.set("dark", core::Json(dark_));
+  j.set("line_numbers", core::Json(numbers_));
+  j.set("indent", core::Json(indent_));
+  j.set("font_size", core::Json(font_px_));
+  j.set("word_wrap", core::Json(wrap_));
+  return j;
 }
 
 }  // namespace ui
