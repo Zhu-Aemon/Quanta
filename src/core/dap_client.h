@@ -1,0 +1,83 @@
+#pragma once
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/json.h"
+#include "core/lsp_transport.h"
+
+namespace core {
+
+struct DapFrame {
+  int id = 0;
+  std::string name;
+  std::string path;
+  int line = 1;  // 1 基
+};
+
+struct DapVar {
+  std::string name;
+  std::string value;
+  std::string type;
+};
+
+/// 极简 DAP 客户端：initialize/launch/断点/继续/单步/栈与变量。
+/// 与 LspClient 一样单线程，由事件循环在 fd 可读时调 pump()。
+class DapClient {
+ public:
+  void attach(std::unique_ptr<LspTransport> transport) {
+    owned_ = std::move(transport);
+    transport_ = owned_.get();
+  }
+  bool start(const std::string& command, const std::string& cwd);
+  void stop();
+  bool running() const { return transport_ && transport_->alive(); }
+  int fd() const { return transport_ ? transport_->fd() : -1; }
+  void pump();
+
+  /// 发起启动会话；等 initialized 事件到达后由 UI 补断点再 configuration_done()。
+  void launch(const std::string& program, const std::string& cwd,
+              const std::string& stop_on_entry = "false");
+  void set_breakpoints(const std::string& path, const std::vector<int>& lines);
+  void configuration_done();
+  void continue_();
+  void next();
+  void step_in();
+  void step_out();
+  void pause();
+
+  std::function<void()> on_ready;
+  std::function<void(const std::string& path, int line, const std::string& reason)> on_stopped;
+  std::function<void()> on_continued;
+  std::function<void(const std::string& text)> on_output;
+  std::function<void()> on_terminated;
+  std::function<void(const std::vector<DapFrame>&)> on_stack;
+  std::function<void(const std::vector<DapVar>&)> on_variables;
+  std::function<void(const std::string& text)> on_log;
+
+ private:
+  void post(const Json& message);
+  void handle(const Json& message);
+  void handle_response(int request_seq, const Json& body, bool success, const std::string& message);
+  void handle_event(const std::string& event, const Json& body);
+  int send_request(const std::string& command, Json arguments);
+  void error(const std::string& text);
+
+  core::LspTransport* transport_ = nullptr;
+  std::unique_ptr<core::LspTransport> owned_;
+  std::map<int, std::string> requests_;  // seq -> command
+  std::string buffer_;
+  std::string pending_program_;
+  std::string pending_cwd_;
+  std::string pending_stop_on_entry_ = "false";
+  bool pending_launch_ = false;
+  int next_seq_ = 1;
+  int top_frame_ = 0;
+  bool terminated_ = false;
+};
+
+}  // namespace core

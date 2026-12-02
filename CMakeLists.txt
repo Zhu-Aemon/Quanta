@@ -20,6 +20,7 @@ add_executable(difide
   src/core/highlight.cpp
     src/core/json.cpp
     src/core/lsp_client.cpp
+    src/core/dap_client.cpp
   src/ui/theme.cpp
   src/ui/cairo_painter.cpp
   src/ui/editor_view.cpp

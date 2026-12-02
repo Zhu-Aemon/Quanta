@@ -33,6 +33,7 @@ struct Theme {
   Color syntax_number;
   Color syntax_preproc;
   Color syntax_function;
+  Color syntax_error;
 };
 
 const Theme& solarized_dark();

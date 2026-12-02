@@ -91,6 +91,8 @@ void EditorView::draw(Painter& p) {
   for (int r = first; r < last; ++r) {
     const double y = top_ + (r - first) * lh_;
     if (r == row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1, lh_}, t.elevated);
+    if (r == debug_row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1, lh_}, t.syntax_type.with_alpha(0.22));
+    if (breakpoints_.count(r + 1)) p.fill({gutter_ - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
     p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
@@ -149,7 +151,7 @@ void EditorView::draw(Painter& p) {
       double x1 = text_x_ + width_between(lb, b);
       double x2 = text_x_ + width_between(lb, e);
       if (x2 - x1 < adv_ * 0.5) x2 = x1 + adv_ * 0.6;
-      const Color color = m.severity <= 1 ? t.syntax_string : (m.severity == 2 ? t.syntax_type : t.accent);
+      const Color color = m.severity <= 1 ? t.syntax_error : (m.severity == 2 ? t.syntax_type : t.accent);
       p.fill({x1, y + lh_ - 2.5, x2 - x1, 1.5}, color);
     }
 

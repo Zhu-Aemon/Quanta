@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -48,6 +49,9 @@ class EditorView {
   size_t cursor_column() const;
   /// 光标在视图内的像素位置（相对编辑区左上角），补全弹窗要用。
   void cursor_screen(double& x, double& y) const;
+  /// 行号槽里的断点（1 基行号）；调试停住的行高亮。
+  void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
+  void set_debug_row(int row) { debug_row_ = row; }
   /// 光标前那段标识符（可能为空），用作补全前缀。
   std::string word_before_caret() const;
   /// 把光标移到指定行列（补全/跳转定位用）。
@@ -98,6 +102,8 @@ class EditorView {
   double lh_ = 0;
   double asc_ = 0;
   double gutter_ = 0;
+  std::set<int> breakpoints_;
+  int debug_row_ = -1;
   double text_x_ = 0;
   double top_ = 0;
   int rows_ = 1;

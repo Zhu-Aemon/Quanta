@@ -29,6 +29,7 @@ const Theme& solarized_dark() {
       .syntax_number = Color::hex(0xD33682),
       .syntax_preproc = Color::hex(0xCB4B16),
       .syntax_function = Color::hex(0x268BD2),
+      .syntax_error = Color::hex(0xDC322F),
   };
   return t;
 }
@@ -56,6 +57,7 @@ const Theme& solarized_light() {
       .syntax_number = Color::hex(0xD33682),
       .syntax_preproc = Color::hex(0xCB4B16),
       .syntax_function = Color::hex(0x268BD2),
+      .syntax_error = Color::hex(0xDC322F),
   };
   return t;
 }

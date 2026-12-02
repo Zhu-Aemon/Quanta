@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@
 #include "ui/find_bar.h"
 #include "ui/keys.h"
 #include "ui/menu_bar.h"
+#include "core/dap_client.h"
 #include "ui/output_panel.h"
 #include "ui/painter.h"
 #include "ui/process_host.h"
@@ -54,6 +56,22 @@ class Workspace {
   /// 交互式解释器（REPL）宿主，可空。
   void set_repl_host(ProcessHost* host) { repl_ = host; }
   void toggle_repl();
+  void set_dap_client(core::DapClient* dap) { dap_ = dap; }
+  void toggle_breakpoint();
+  void debug_start_or_continue();
+  void debug_step_over();
+  void debug_step_in();
+  void debug_step_out();
+  void debug_stop();
+  void debug_on_ready();
+  void debug_on_stopped(const std::string& reason);
+  void debug_on_stack(const std::vector<core::DapFrame>& frames);
+  void debug_on_variables(const std::vector<core::DapVar>& vars);
+  void debug_on_continued();
+  void debug_on_terminated();
+  void debug_output(const std::string& text);
+  void debug_log(const std::string& text);
+  bool debugging() const { return debug_active_; }
   void repl_tick();
   bool repl_active() const { return repl_on_; }
   int repl_fd() const { return repl_ ? repl_->fd() : -1; }
@@ -134,6 +152,14 @@ class Workspace {
   ProcessHost* proc_ = nullptr;
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
+  core::DapClient* dap_ = nullptr;
+  std::map<std::string, std::set<int>> breakpoints_;
+  bool debug_active_ = false;
+  bool debug_paused_ = false;
+  int debug_row_ = -1;
+  std::string debug_path_;
+  std::string debug_build_dir_;
+
   ProcessHost* repl_ = nullptr;
   bool repl_on_ = false;
   std::string repl_input_;

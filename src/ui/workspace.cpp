@@ -336,6 +336,174 @@ void Workspace::draw_repl_input(Painter& p) {
   p.fill({cx + 1, top + 6, 1.5, lh_ - 4}, theme_->accent);
 }
 
+void Workspace::toggle_breakpoint() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  std::set<int>& lines = breakpoints_[path];
+  const int line = t->view->cursor_row() + 1;
+  if (lines.count(line)) {
+    lines.erase(line);
+    if (lines.empty()) breakpoints_.erase(path);
+  } else {
+    lines.insert(line);
+  }
+  if (debug_active_) {
+    const auto it = breakpoints_.find(path);
+    dap_->set_breakpoints(path, it == breakpoints_.end() ? std::vector<int>()
+                                                        : std::vector<int>(it->second.begin(), it->second.end()));
+  }
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_start_or_continue() {
+  if (debug_active_ && dap_) {
+    if (debug_paused_) {
+      debug_paused_ = false;
+      dap_->continue_();
+    }
+    return;
+  }
+  if (!dap_) {
+    panel_.set_visible(true);
+    panel_.set_title("调试");
+    panel_.append("当前平台没有接调试客户端\n");
+    return;
+  }
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const std::string ext = std::filesystem::path(path).extension().string();
+  std::string command;
+  std::string program = path;
+  if (ext == ".py") {
+    command = "python3 -m debugpy.adapter";
+  } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
+    const std::string stem = std::filesystem::path(path).stem().string();
+    const std::string build_dir = std::filesystem::path(path).parent_path().string();
+    // 调试产物约定放在项目根的 build/ 下，和 Ctrl+B 的输出位置一致
+    std::error_code ec;
+    const std::string root = std::filesystem::current_path(ec).string();
+    program = root + "/build/" + stem;
+    if (!std::filesystem::exists(program)) {
+      panel_.set_visible(true);
+      panel_.set_title("调试");
+      panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
+      return;
+    }
+    (void)build_dir;
+    command = "gdb -q --interpreter=dap";
+  } else {
+    panel_.set_visible(true);
+    panel_.set_title("调试");
+    panel_.append("暂不支持调试 " + ext + " 文件\n");
+    return;
+  }
+
+  panel_.set_visible(true);
+  panel_.set_title("调试");
+  panel_.clear();
+  panel_.append("$ " + command + "\n");
+  panel_.append("启动 " + program + "\n\n");
+  const std::string cwd = std::filesystem::path(path).parent_path().string();
+  dap_->start(command, cwd);
+  dap_->launch(program, cwd, "false");
+  debug_active_ = true;
+  debug_paused_ = false;
+  debug_path_ = path;
+  debug_row_ = -1;
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_step_over() {
+  if (dap_ && debug_active_ && debug_paused_) dap_->next();
+}
+
+void Workspace::debug_step_in() {
+  if (dap_ && debug_active_ && debug_paused_) dap_->step_in();
+}
+
+void Workspace::debug_step_out() {
+  if (dap_ && debug_active_ && debug_paused_) dap_->step_out();
+}
+
+void Workspace::debug_stop() {
+  if (dap_ && debug_active_) dap_->stop();
+  debug_active_ = false;
+  debug_paused_ = false;
+  debug_row_ = -1;
+  for (Tab& t : tabs_) t.view->set_debug_row(-1);
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_on_ready() {
+  if (!dap_) return;
+  for (const auto& [path, lines] : breakpoints_) {
+    dap_->set_breakpoints(path, std::vector<int>(lines.begin(), lines.end()));
+  }
+  dap_->configuration_done();
+}
+
+void Workspace::debug_on_stopped(const std::string& reason) {
+  debug_paused_ = true;
+  panel_.set_visible(true);
+  if (!reason.empty()) panel_.append("[停住: " + reason + "]\n");
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
+  if (frames.empty()) return;
+  const core::DapFrame& top = frames.front();
+  panel_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
+  if (!top.path.empty()) {
+    open_or_focus(top.path);
+    if (Tab* t = active()) {
+      t->view->goto_position(top.line - 1, 0);
+      t->view->set_debug_row(top.line - 1);
+      debug_row_ = top.line - 1;
+      debug_path_ = absolute_path(top.path);
+    }
+  }
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
+  if (vars.empty()) return;
+  for (const core::DapVar& v : vars) {
+    std::string line = "  " + v.name;
+    if (!v.type.empty()) line += " : " + v.type;
+    line += " = " + v.value;
+    panel_.append(line + "\n");
+  }
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_on_continued() {
+  debug_paused_ = false;
+  for (Tab& t : tabs_) t.view->set_debug_row(-1);
+  debug_row_ = -1;
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_on_terminated() {
+  debug_active_ = false;
+  debug_paused_ = false;
+  debug_row_ = -1;
+  for (Tab& t : tabs_) t.view->set_debug_row(-1);
+  panel_.append("\n[调试会话结束]\n");
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_output(const std::string& text) {
+  panel_.append(text);
+  lsp_dirty_ = true;
+}
+
+void Workspace::debug_log(const std::string& text) {
+  panel_.append("[dap] " + text + "\n");
+  lsp_dirty_ = true;
+}
+
 void Workspace::open_or_focus(const std::string& path) {
   // LSP 回来的路径是绝对的，标签里记的是用户输入的相对路径，比较前统一
   const std::string full = absolute_path(path);
@@ -492,7 +660,16 @@ void Workspace::run_current(bool compile_only) {
 }
 
 void Workspace::draw(Painter& p) {
+  // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
+  layout_views();
   p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
+
+  // 断点要赶在编辑器自己绘制之前灌进视图，否则总慢一帧
+  for (Tab& t : tabs_) {
+    const auto it = breakpoints_.find(absolute_path(t.doc->path()));
+    t.view->set_breakpoints(it == breakpoints_.end() ? std::set<int>() : it->second);
+    t.view->set_debug_row(debug_row_);
+  }
 
   const double lh = p.line_height();
   const double asc = p.ascent();
@@ -748,6 +925,24 @@ void Workspace::key(const KeyEvent& ev) {
   if (repl_on_ && !ev.ctrl) {
     repl_key(ev);
     return;
+  }
+  switch (ev.key) {
+    case Key::F9:
+      toggle_breakpoint();
+      return;
+    case Key::F5:
+      if (ev.shift) debug_stop();
+      else debug_start_or_continue();
+      return;
+    case Key::F10:
+      if (ev.shift) debug_step_out();
+      else debug_step_over();
+      return;
+    case Key::F11:
+      debug_step_in();
+      return;
+    default:
+      break;
   }
   if (find_.active() && !ev.ctrl) {
     const FindAction a = find_.key(ev);

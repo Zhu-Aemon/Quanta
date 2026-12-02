@@ -40,6 +40,7 @@ struct App {
   platform::ProcessPosix repl;
   platform::Subprocess lsp_cpp_transport;
   platform::Subprocess lsp_py_transport;
+  core::DapClient dap;
   core::LspClient lsp_cpp;
   core::LspClient lsp_py;
   XIM im = nullptr;
@@ -140,6 +141,10 @@ ui::Key key_from_keysym(KeySym sym) {
     case XK_KP_Enter: return ui::Key::Enter;
     case XK_Tab: return ui::Key::Tab;
     case XK_Escape: return ui::Key::Escape;
+    case XK_F5: return ui::Key::F5;
+    case XK_F9: return ui::Key::F9;
+    case XK_F10: return ui::Key::F10;
+    case XK_F11: return ui::Key::F11;
     case XK_F12: return ui::Key::F12;
     default: return ui::Key::Unknown;
   }
@@ -241,6 +246,18 @@ int main(int argc, char** argv) {
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);
   app.lsp_py.attach(&app.lsp_py_transport);
+  app.dap.attach(std::make_unique<platform::Subprocess>());
+  app.dap.on_log = [&](const std::string& text) { app.ws->debug_log(text); };
+  app.dap.on_ready = [&] { app.ws->debug_on_ready(); };
+  app.dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    app.ws->debug_on_stopped(reason);
+  };
+  app.dap.on_stack = [&](const std::vector<core::DapFrame>& frames) { app.ws->debug_on_stack(frames); };
+  app.dap.on_variables = [&](const std::vector<core::DapVar>& vars) { app.ws->debug_on_variables(vars); };
+  app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
+  app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
+  app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
+  app.ws->set_dap_client(&app.dap);
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动
@@ -327,6 +344,7 @@ int main(int argc, char** argv) {
     app.ws->repl_tick();
     app.lsp_cpp.pump();
     app.lsp_py.pump();
+    app.dap.pump();
     if (app.ws->lsp_tick()) dirty = true;
 
     if (dirty) {
@@ -336,13 +354,15 @@ int main(int argc, char** argv) {
     }
 
     // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
-    struct pollfd fds[5];
+    struct pollfd fds[6];
     nfds_t nfds = 0;
     fds[nfds++] = {ConnectionNumber(app.dpy), POLLIN, 0};
     const int pfd = app.ws->process_fd();
     if (pfd >= 0) fds[nfds++] = {pfd, POLLIN, 0};
     const int rfd = app.ws->repl_fd();
     if (rfd >= 0) fds[nfds++] = {rfd, POLLIN, 0};
+    const int dfd = app.dap.fd();
+    if (dfd >= 0) fds[nfds++] = {dfd, POLLIN, 0};
     for (const int lfd : {app.lsp_cpp.fd(), app.lsp_py.fd()})
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     ::poll(fds, nfds, 200);

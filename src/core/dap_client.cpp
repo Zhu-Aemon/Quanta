@@ -1,0 +1,327 @@
+#include "core/dap_client.h"
+
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+#include <thread>
+
+namespace core {
+
+void DapClient::error(const std::string& text) {
+  if (on_log) on_log(text);
+  else std::fprintf(stderr, "[dap] %s\n", text.c_str());
+}
+
+void DapClient::post(const Json& message) {
+  if (!transport_ || !transport_->alive()) return;
+  const std::string body = message.dump();
+  transport_->write("Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+}
+
+int DapClient::send_request(const std::string& command, Json arguments) {
+  const int seq = next_seq_++;
+  requests_[seq] = command;
+  Json msg = Json::object();
+  msg.set("seq", Json(seq));
+  msg.set("type", Json("request"));
+  msg.set("command", Json(command));
+  msg.set("arguments", std::move(arguments));
+  post(msg);
+  return seq;
+}
+
+bool DapClient::start(const std::string& command, const std::string& cwd) {
+  if (!transport_) throw std::runtime_error("DapClient 没有绑定传输层");
+  stop();
+  requests_.clear();
+  buffer_.clear();
+  next_seq_ = 1;
+  top_frame_ = 0;
+  if (!transport_->start(command, cwd)) return false;
+
+  Json args = Json::object();
+  args.set("clientID", Json("difide"));
+  args.set("adapterID", Json("difide"));
+  args.set("linesStartAt1", Json(true));
+  args.set("columnsStartAt1", Json(true));
+  args.set("pathFormat", Json("path"));
+  send_request("initialize", std::move(args));
+  return true;
+}
+
+void DapClient::stop() {
+  if (transport_ && transport_->alive()) {
+    // 先要 adapter 主动杀掉被调试进程：debugpy 会把它放进独立会话，
+    // 直接对 adapter 所在的进程组发信号打不到它，会留下孤儿。
+    terminated_ = false;
+    const int terminate_seq = send_request("terminate", Json::object());
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+    while (std::chrono::steady_clock::now() < deadline && requests_.count(terminate_seq)) {
+      pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    // 等被调试进程真的退出（terminated 事件），否则 launcher 一被杀它就成孤儿
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+    while (std::chrono::steady_clock::now() < deadline && !terminated_) {
+      pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    Json args = Json::object();
+    args.set("terminateDebuggee", Json(true));
+    send_request("disconnect", std::move(args));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    transport_->stop();
+  }
+  requests_.clear();
+  buffer_.clear();
+  pending_launch_ = false;
+  top_frame_ = 0;
+}
+
+void DapClient::launch(const std::string& program, const std::string& cwd,
+                       const std::string& stop_on_entry) {
+  pending_program_ = program;
+  pending_cwd_ = cwd;
+  pending_stop_on_entry_ = stop_on_entry;
+  pending_launch_ = true;
+  // initialize 的响应回来之前不能发 launch，先记下来
+  if (requests_.empty()) {
+    pending_launch_ = false;
+    Json args = Json::object();
+    args.set("program", Json(pending_program_));
+    args.set("cwd", Json(pending_cwd_));
+    args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
+    args.set("console", Json("internalConsole"));
+    args.set("justMyCode", Json(false));
+    send_request("launch", std::move(args));
+  }
+}
+
+void DapClient::set_breakpoints(const std::string& path, const std::vector<int>& lines) {
+  if (!running()) return;
+  Json list = Json::array();
+  for (const int line : lines) {
+    Json bp = Json::object();
+    bp.set("line", Json(line));
+    list.push(std::move(bp));
+  }
+  Json src = Json::object();
+  src.set("path", Json(path));
+  Json args = Json::object();
+  args.set("source", std::move(src));
+  args.set("breakpoints", std::move(list));
+  send_request("setBreakpoints", std::move(args));
+}
+
+void DapClient::configuration_done() {
+  send_request("configurationDone", Json::object());
+}
+
+void DapClient::continue_() { send_request("continue", Json::object()); }
+
+void DapClient::next() {
+  Json args = Json::object();
+  args.set("threadId", Json(1));
+  send_request("next", std::move(args));
+}
+
+void DapClient::step_in() {
+  Json args = Json::object();
+  args.set("threadId", Json(1));
+  send_request("stepIn", std::move(args));
+}
+
+void DapClient::step_out() {
+  Json args = Json::object();
+  args.set("threadId", Json(1));
+  send_request("stepOut", std::move(args));
+}
+
+void DapClient::pause() {
+  Json args = Json::object();
+  args.set("threadId", Json(1));
+  send_request("pause", std::move(args));
+}
+
+void DapClient::pump() {
+  if (!transport_) return;
+  buffer_ += transport_->read_available();
+  for (;;) {
+    const size_t head_end = buffer_.find("\r\n\r\n");
+    if (head_end == std::string::npos) break;
+    const size_t colon = buffer_.find(':');
+    if (colon == std::string::npos || colon > head_end) {
+      buffer_.clear();
+      break;
+    }
+    size_t length = 0;
+    try {
+      length = static_cast<size_t>(std::stoul(buffer_.substr(colon + 1, head_end - colon - 1)));
+    } catch (const std::exception&) {
+      buffer_.clear();
+      break;
+    }
+    const size_t body_start = head_end + 4;
+    if (buffer_.size() < body_start + length) break;
+    std::string body = buffer_.substr(body_start, length);
+    buffer_.erase(0, body_start + length);
+    Json message;
+    try {
+      message = Json::parse(body);
+    } catch (const std::exception& e) {
+      error(std::string("消息解析失败: ") + e.what());
+      continue;
+    }
+    handle(message);
+  }
+}
+
+void DapClient::handle(const Json& message) {
+  const Json* type = message.find("type");
+  if (!type || !type->is_string()) return;
+
+  if (type->str() == "response") {
+    const Json* seq = message.find("request_seq");
+    const Json* success = message.find("success");
+    const Json* msg = message.find("message");
+    const Json* body = message.find("body");
+    handle_response(seq ? static_cast<int>(seq->number()) : 0, body ? *body : Json(),
+                    success ? success->boolean() : false, msg ? msg->str() : std::string());
+    return;
+  }
+  if (type->str() == "event") {
+    const Json* event = message.find("event");
+    const Json* body = message.find("body");
+    if (event && event->is_string()) handle_event(event->str(), body ? *body : Json());
+  }
+}
+
+void DapClient::handle_response(int request_seq, const Json& body, bool success,
+                                const std::string& message) {
+  auto it = requests_.find(request_seq);
+  if (it == requests_.end()) return;
+  const std::string command = it->second;
+  requests_.erase(it);
+  if (!success) {
+    error(command + " 失败: " + message);
+    return;
+  }
+
+  if (command == "initialize") {
+    if (pending_launch_) {
+      pending_launch_ = false;
+      Json args = Json::object();
+      args.set("program", Json(pending_program_));
+      args.set("cwd", Json(pending_cwd_));
+      args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
+      args.set("console", Json("internalConsole"));
+      args.set("justMyCode", Json(false));
+      send_request("launch", std::move(args));
+    }
+    return;
+  }
+
+  if (command == "stackTrace") {
+    std::vector<DapFrame> frames;
+    const Json* list = body.find("stackFrames");
+    if (list && list->is_array()) {
+      for (size_t i = 0; i < list->size(); ++i) {
+        const Json& f = (*list)[i];
+        DapFrame frame;
+        if (const Json* id = f.find("id")) frame.id = static_cast<int>(id->number());
+        if (const Json* n = f.find("name")) frame.name = n->str();
+        if (const Json* l = f.find("line")) frame.line = static_cast<int>(l->number());
+        if (const Json* src = f.find("source")) {
+          if (const Json* p = src->find("path")) frame.path = p->str();
+        }
+        frames.push_back(std::move(frame));
+      }
+    }
+    if (!frames.empty()) {
+      top_frame_ = frames.front().id;
+      if (on_stack) on_stack(frames);
+      Json args = Json::object();
+      args.set("frameId", Json(top_frame_));
+      send_request("scopes", std::move(args));
+    }
+    return;
+  }
+
+  if (command == "scopes") {
+    int variables_reference = -1;
+    const Json* list = body.find("scopes");
+    if (list && list->is_array()) {
+      for (size_t i = 0; i < list->size(); ++i) {
+        const Json& s = (*list)[i];
+        const Json* vr = s.find("variablesReference");
+        const Json* name = s.find("name");
+        if (!vr) continue;
+        if (name && name->is_string() && name->str() == "Local") {
+          variables_reference = static_cast<int>(vr->number());
+          break;
+        }
+        if (variables_reference < 0) variables_reference = static_cast<int>(vr->number());
+      }
+    }
+    if (variables_reference > 0) {
+      Json args = Json::object();
+      args.set("variablesReference", Json(variables_reference));
+      send_request("variables", std::move(args));
+    }
+    return;
+  }
+
+  if (command == "variables") {
+    std::vector<DapVar> out;
+    const Json* list = body.find("variables");
+    if (list && list->is_array()) {
+      for (size_t i = 0; i < list->size(); ++i) {
+        const Json& v = (*list)[i];
+        DapVar item;
+        if (const Json* n = v.find("name")) item.name = n->str();
+        if (const Json* val = v.find("value")) item.value = val->str();
+        if (const Json* t = v.find("type")) item.type = t->str();
+        out.push_back(std::move(item));
+      }
+    }
+    if (on_variables) on_variables(out);
+    return;
+  }
+}
+
+void DapClient::handle_event(const std::string& event, const Json& body) {
+  if (event == "initialized") {
+    if (on_ready) on_ready();
+    return;
+  }
+  if (event == "stopped") {
+    const Json* thread = body.find("threadId");
+    const Json* reason = body.find("reason");
+    const int thread_id = thread ? static_cast<int>(thread->number()) : 1;
+    Json args = Json::object();
+    args.set("threadId", Json(thread_id));
+    send_request("stackTrace", std::move(args));
+    if (on_stopped) {
+      // 具体位置等 stackTrace 回来再报，这里先给出原因
+      on_stopped(std::string(), 0, reason && reason->is_string() ? reason->str() : std::string());
+    }
+    return;
+  }
+  if (event == "continued") {
+    if (on_continued) on_continued();
+    return;
+  }
+  if (event == "output") {
+    const Json* text = body.find("output");
+    if (text && text->is_string() && on_output) on_output(text->str());
+    return;
+  }
+  if (event == "terminated" || event == "exited") {
+    terminated_ = true;
+    if (on_terminated) on_terminated();
+    return;
+  }
+}
+
+}  // namespace core
