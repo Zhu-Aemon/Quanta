@@ -753,9 +753,14 @@ void Workspace::refresh_breakpoints() {
 void Workspace::toggle_breakpoint() {
   Tab* t = active();
   if (!t) return;
+  toggle_breakpoint_at(t->view->cursor_row() + 1);
+}
+
+void Workspace::toggle_breakpoint_at(int line) {
+  Tab* t = active();
+  if (!t) return;
   const std::string path = absolute_path(t->doc->path());
   std::set<int>& lines = breakpoints_[path];
-  const int line = t->view->cursor_row() + 1;
   if (lines.count(line)) {
     lines.erase(line);
     if (lines.empty()) breakpoints_.erase(path);
@@ -2734,8 +2739,6 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
                         y < h_ - panel_.height()) {
     const Rect r = t->view->status_indent_rect();
     const Rect abs_r{editor_x_ + r.x, editor_top_ + r.y, r.w, r.h};
-    std::fprintf(stderr, "INDENT rect %.0f..%.0f y %.0f..%.0f\n", abs_r.x, abs_r.right(), abs_r.y,
-                 abs_r.bottom());
     if (x >= abs_r.x - 6 && x <= abs_r.right() + 6 && y >= abs_r.y && y <= abs_r.bottom()) {
       auto pick = [this](int n) {
         settings_.set_indent(n);
@@ -2838,7 +2841,15 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   dragging_ = !ctrl;
   block_drag_ = alt;
   if (Tab* t = active()) {
-    t->view->click(local_x(x), y - editor_top_, shift, alt);
+    // 行号列：按 VS Code 习惯点一下就切换该行断点
+    const double lx = local_x(x);
+    const double ly = y - editor_top_;
+    if (lx >= 0 && lx < t->view->gutter_width()) {
+      size_t off = 0;
+      if (t->view->offset_at_point(lx, ly, off)) toggle_breakpoint_at(t->doc->row_of(off) + 1);
+      return;
+    }
+    t->view->click(lx, ly, shift, alt);
     const double click_now = now_ms();
     if (click_now - last_click_ms_ < 400 && std::fabs(x - last_click_x_) < 4 &&
         std::fabs(y - last_click_y_) < 4) {

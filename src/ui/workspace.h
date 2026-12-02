@@ -79,6 +79,8 @@ class Workspace {
   void toggle_repl();
   void set_dap_client(core::DapClient* dap) { dap_ = dap; }
   void toggle_breakpoint();
+  /// 指定行（1 起）切换断点，行号列点击和 F9 共用。
+  void toggle_breakpoint_at(int line);
   /// Shift+F9：给当前行设置条件断点。
   void set_condition_breakpoint();
   std::vector<core::DapBreakpoint> dap_points(const std::string& path) const;
