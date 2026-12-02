@@ -369,6 +369,8 @@ void Workspace::build_menus() {
 
   Menu menu_term{"终端", {}};
   menu_term.entries.push_back({"新建终端", "Ctrl+Shift+`", [this] { term_new_tab(); }});
+  menu_term.entries.push_back({"拆分终端", "Ctrl+Shift+5", [this] { toggle_term_split(); }});
+  menu_term.entries.push_back({"切换终端", "Ctrl+`", [this] { toggle_terminal(); }});
   menu_term.entries.push_back({"关闭终端标签", "", [this] { term_close_tab(term_active_); }});
   menu_term.entries.push_back({"清空终端", "", [this] { term().clear(); }});
   menu_term.entries.push_back({"终止终端", "", [this] {
