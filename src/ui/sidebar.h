@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,8 @@ class Sidebar {
   bool hit(double x, double y, std::string& out, bool& is_dir);
   /// 新建/删除/重命名后重读目录，保留已展开状态。
   void reload();
+  /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪。
+  void set_marks(std::map<std::string, char> marks) { marks_ = std::move(marks); }
   /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
   void set_filter(std::string f);
   const std::string& filter() const { return filter_; }
@@ -50,6 +53,7 @@ class Sidebar {
   static constexpr double kHeaderH = 34;
 
  private:
+  std::map<std::string, char> marks_;
   struct Row {
     core::FsNode* node = nullptr;
     int depth = 0;

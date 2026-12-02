@@ -373,6 +373,15 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
       p.text(x + 10, baseline, icon.glyph, Color::hex(icon.color));
       p.text(x + 24, baseline, row.node->name,
              is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
+      const auto mark = marks_.find(row.node->path);
+      if (mark != marks_.end()) {
+        const Color color = mark->second == 'M' ? t.syntax_type
+                            : mark->second == 'D' ? t.syntax_error
+                            : mark->second == 'A' ? t.syntax_string
+                                                  : t.accent;
+        const std::string letter(1, mark->second);
+        p.text(area_.right() - 16, baseline, letter, color);
+      }
     }
   }
   p.restore();

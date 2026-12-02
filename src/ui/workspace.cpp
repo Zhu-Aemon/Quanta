@@ -371,6 +371,7 @@ void Workspace::ensure_root(const std::string& hint) {
   root_set_ = true;
   load_settings();
   layout_views();
+  scm_refresh();
 }
 
 void Workspace::set_theme(const Theme& theme) {
@@ -1012,6 +1013,7 @@ void Workspace::open_folder(const std::string& path) {
   sidebar_.reload();
   load_settings();
   layout_views();
+  scm_refresh();
 }
 
 void Workspace::consume_dialog_result() {
@@ -1701,6 +1703,39 @@ void Workspace::project_search() {
 
 void Workspace::right_click(double x, double y) {
   if (dialog_.active()) return;
+  // 标签栏右键：关闭 / 关闭其他 / 关闭右侧
+  if (y >= kMenuH && y < editor_top_) {
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      if (!inside(tabs_[i].box, x, y)) continue;
+      const int idx = static_cast<int>(i);
+      std::vector<ContextMenu::Item> items;
+      items.push_back({"关闭", [this, idx] {
+                         active_ = idx;
+                         close_active();
+                       }});
+      items.push_back({"关闭其他", [this, idx] {
+                         active_ = idx;
+                         const std::string keep = tabs_[static_cast<size_t>(idx)].doc->path();
+                         std::vector<Tab> kept;
+                         for (Tab& tab : tabs_)
+                           if (tab.doc->path() == keep) kept.push_back(std::move(tab));
+                         tabs_ = std::move(kept);
+                         active_ = 0;
+                       }});
+      items.push_back({"关闭右侧", [this, idx] {
+                         if (idx + 1 < static_cast<int>(tabs_.size())) {
+                           tabs_.erase(tabs_.begin() + idx + 1, tabs_.end());
+                           active_ = std::min(active_, idx);
+                         }
+                       }});
+      if (!tabs_[i].doc->path().empty())
+        items.push_back({"复制路径", [this, idx] {
+                           if (clipboard_) clipboard_->set(tabs_[static_cast<size_t>(idx)].doc->path());
+                         }});
+      ctx_.open(x, y, std::move(items));
+      return;
+    }
+  }
   // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
   if (!sidebar_.visible() || x >= editor_x_) {
     if (Tab* t = active(); t && y >= editor_top_ && y < h_ - panel_.height() - EditorView::kStatusHeight) {
@@ -3444,7 +3479,25 @@ void Workspace::toggle_debug_panel() {
 void Workspace::scm_refresh() {
   if (!git_run_) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
-  scm_.set_status(git_run_("git -C " + shell_quote(root) + " status --porcelain=v1 -b"));
+  const std::string porcelain = git_run_("git -C " + shell_quote(root) + " status --porcelain=v1 -b");
+  scm_.set_status(porcelain);
+  std::map<std::string, char> marks;
+  for (size_t pos = 0; pos < porcelain.size();) {
+    const size_t eol = porcelain.find('\n', pos);
+    const std::string line = porcelain.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+    pos = eol == std::string::npos ? porcelain.size() : eol + 1;
+    if (line.size() < 4) continue;
+    if (line[0] == '#' || line[1] == '#') continue;
+    char code = 'M';
+    if (line[0] == '?' || line[1] == '?') code = 'U';
+    else if (line[0] == 'A' || line[1] == 'A') code = 'A';
+    else if (line[0] == 'D' || line[1] == 'D') code = 'D';
+    std::string rel = line.substr(3);
+    const size_t arrow = rel.find(" -> ");
+    if (arrow != std::string::npos) rel = rel.substr(arrow + 4);
+    marks[absolute_path((std::filesystem::path(root) / rel).string())] = code;
+  }
+  sidebar_.set_marks(std::move(marks));
 }
 
 void Workspace::refresh_git_marks() {
