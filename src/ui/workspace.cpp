@@ -19,6 +19,7 @@ namespace {
 
 constexpr double kMenuH = MenuBar::kHeight;
 constexpr double kTabH = 34;
+constexpr double kBreadcrumbH = 22;
 constexpr double kTabPad = 12;
 constexpr double kTabMin = 110;
 constexpr double kTabMax = 240;
@@ -186,11 +187,12 @@ void Workspace::resize(int width, int height) {
   w_ = width;
   h_ = height;
   layout_views();
-  find_.place(Rect{editor_x_, kMenuH + kTabH, static_cast<double>(w_) - editor_x_,
+  find_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
                    static_cast<double>(h_) - kMenuH - kTabH});
 }
 
 void Workspace::layout_views() {
+  editor_top_ = kMenuH + kTabH + kBreadcrumbH;
   const bool side_view = scm_.visible() || debug_panel_.visible();
   sidebar_.set_visible(!side_view);
   editor_x_ = side_view ? Scm::kWidth : sidebar_.width();
@@ -224,7 +226,7 @@ void Workspace::layout_views() {
 void Workspace::toggle_sidebar() {
   sidebar_.set_visible(!sidebar_.visible());
   layout_views();
-  find_.place(Rect{editor_x_, kMenuH + kTabH, static_cast<double>(w_) - editor_x_,
+  find_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
                    static_cast<double>(h_) - kMenuH - kTabH});
 }
 
@@ -258,7 +260,7 @@ void Workspace::add_tab(core::Document doc) {
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
-                 std::max(40, h_ - static_cast<int>(kMenuH + kTabH)));
+                 std::max(40, h_ - static_cast<int>(editor_top_)));
   tabs_.push_back(std::move(t));
   active_ = static_cast<int>(tabs_.size()) - 1;
 }
@@ -953,13 +955,14 @@ void Workspace::draw(Painter& p) {
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   draw_tabs(p);
+  draw_breadcrumbs(p, active());
 
   if (const Tab* t = active()) {
-    OffsetPainter op(p, editor_x_, kMenuH + kTabH);
+    OffsetPainter op(p, editor_x_, editor_top_);
     t->view->draw(op);
   } else {
     const std::string hint = "Ctrl+N 新建  ·  Ctrl+O 打开";
-    p.text((w_ - p.text_width(hint)) / 2, baseline_in(kMenuH + kTabH, h_ - kMenuH - kTabH, lh, asc), hint,
+    p.text((w_ - p.text_width(hint)) / 2, baseline_in(editor_top_, h_ - editor_top_, lh, asc), hint,
            theme_->text_tertiary);
   }
 
@@ -982,9 +985,44 @@ void Workspace::draw(Painter& p) {
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
 }
 
+std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) const {
+  std::vector<std::pair<std::string, int>> items;
+  if (!t) return items;
+  items.emplace_back(t->doc->name(), -1);
+  for (const auto& crumb : t->view->breadcrumb()) {
+    if (!crumb.name.empty()) items.emplace_back(crumb.name, crumb.row);
+  }
+  return items;
+}
+
+void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
+  breadcrumb_hits_.clear();
+  const double top = kMenuH + kTabH;
+  const double width = static_cast<double>(w_) - editor_x_;
+  p.fill(Rect{editor_x_, top, width, kBreadcrumbH}, theme_->window);
+  p.fill(Rect{editor_x_, top, width, 1}, theme_->hairline);
+  if (!t) return;
+  const auto items = breadcrumb_items(t);
+  const double baseline = top + (kBreadcrumbH - lh_) / 2 + asc_;
+  double x = editor_x_ + 12;
+  for (size_t i = 0; i < items.size(); ++i) {
+    const bool last = i + 1 == items.size();
+    p.text(x, baseline, items[i].first,
+           last ? theme_->text_primary : theme_->text_secondary);
+    const double tw = p.text_width(items[i].first);
+    breadcrumb_hits_.emplace_back(Rect{x - 4, top, tw + 8, kBreadcrumbH}, items[i].second);
+    x += tw;
+    if (!last) {
+      const double sw = p.text_width("›");
+      p.text(x + 6, baseline, "›", theme_->text_tertiary);
+      x += 6 + sw + 6;
+    }
+  }
+}
+
 void Workspace::draw_tabs(Painter& p) {
   p.fill(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_, kTabH}, theme_->panel);
-  p.fill(Rect{editor_x_, kMenuH + kTabH - 1, static_cast<double>(w_) - editor_x_, 1}, theme_->hairline);
+  p.fill(Rect{editor_x_, editor_top_ - 1, static_cast<double>(w_) - editor_x_, 1}, theme_->hairline);
 
   const double lh = p.line_height();
   const double asc = p.ascent();
@@ -1103,7 +1141,7 @@ void Workspace::show_find(bool replace) {
     seed = sel;
   }
   find_.open(replace, seed);
-  find_.place(Rect{editor_x_, kMenuH + kTabH, static_cast<double>(w_) - editor_x_,
+  find_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
                    static_cast<double>(h_) - kMenuH - kTabH});
   refresh_find(true);
 }
@@ -1657,8 +1695,20 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     tab_mouse_down(x, y);
     return;
   }
+  if (y < editor_top_) {
+    for (const auto& [box, row] : breadcrumb_hits_) {
+      if (x >= box.x && x < box.right() && !(box.w <= 0)) {
+        if (Tab* t = active()) {
+          t->view->goto_position(row < 0 ? 0 : row, 0);
+          lsp_dirty_ = true;
+        }
+        return;
+      }
+    }
+    return;
+  }
   dragging_ = true;
-  if (Tab* t = active()) t->view->click(x - editor_x_, y - kMenuH - kTabH, shift);
+  if (Tab* t = active()) t->view->click(x - editor_x_, y - editor_top_, shift);
 }
 
 void Workspace::mouse_move(double x, double y) {
@@ -1681,7 +1731,7 @@ void Workspace::mouse_move(double x, double y) {
       if (inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
   }
   if (dragging_)
-    if (Tab* t = active()) t->view->drag(x - editor_x_, y - kMenuH - kTabH);
+    if (Tab* t = active()) t->view->drag(x - editor_x_, y - editor_top_);
 }
 
 void Workspace::mouse_up(double x, double y) {
@@ -1748,7 +1798,7 @@ void Workspace::request_completion(bool manual, char trigger) {
   double cy = 0;
   t->view->cursor_screen(cx, cy);
   comp_.x = editor_x_ + cx;
-  comp_.y = kMenuH + kTabH + cy + lh_ + 2;
+  comp_.y = editor_top_ + cy + lh_ + 2;
   comp_.pending = true;
   comp_.selected = 0;
   c->completion(path, document_position(), trigger);

@@ -128,6 +128,10 @@ class Workspace {
   };
 
   Tab* active();
+  /// 面包屑每段的文字与目标行（-1 表示文件本身）。
+  std::vector<std::pair<std::string, int>> breadcrumb_items(Tab* t) const;
+  void draw_breadcrumbs(Painter& p, Tab* t);
+  std::vector<std::pair<Rect, int>> breadcrumb_hits_;
   const Tab* active() const;
   void add_tab(core::Document doc);
   void close_active();
@@ -253,6 +257,7 @@ class Workspace {
   Prompt prompt_;
   std::string root_dir_;
   double editor_x_ = 0;
+  double editor_top_ = 0;
   double last_x_ = -1;
   double last_y_ = -1;
   std::vector<size_t> find_hits_;

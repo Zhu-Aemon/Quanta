@@ -8,6 +8,101 @@
 #include "core/text.h"
 
 namespace ui {
+
+namespace {
+
+std::string_view row_text(const core::Document& doc, int row) {
+  if (row < 0 || row >= doc.line_count()) return {};
+  const size_t b = doc.line_begin(row);
+  const size_t e = doc.line_end(row);
+  return std::string_view(doc.text()).substr(b, e - b);
+}
+
+int indent_of(std::string_view line) {
+  int n = 0;
+  for (const char ch : line) {
+    if (ch == ' ') {
+      ++n;
+    } else if (ch == '\t') {
+      n += 4;
+    } else {
+      break;
+    }
+  }
+  return n;
+}
+
+bool ident_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+         ch == '_';
+}
+
+std::string_view first_word(std::string_view line) {
+  size_t i = 0;
+  while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+  size_t j = i;
+  while (j < line.size() && ident_char(line[j])) ++j;
+  return line.substr(i, j - i);
+}
+
+bool is_control(std::string_view word) {
+  static const char* kWords[] = {"if",   "for",  "while", "switch", "catch", "do",
+                                 "else", "return", "case",  "sizeof", "new",  "delete"};
+  for (const char* w : kWords) {
+    if (word == w) return true;
+  }
+  return false;
+}
+
+/// 从一行里认出它开启的作用域名（类、命名空间、函数、def），认不出返回空。
+std::string_view scope_of(std::string_view line) {
+  const std::string_view word = first_word(line);
+  if (word.empty() || is_control(word)) return {};
+  const bool keyword = word == "class" || word == "struct" || word == "namespace" ||
+                       word == "enum" || word == "union" || word == "interface" ||
+                       word == "def" || word == "function" || word == "func" || word == "fn";
+  if (keyword) {
+    size_t i = line.find(word) + word.size();
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    size_t j = i;
+    while (j < line.size() && (ident_char(line[j]) || line[j] == ':')) ++j;
+    if (j == i) return {};
+    return line.substr(i, j - i);
+  }
+  // C 风格函数：形如 "int add(int a, int b) {"
+  const size_t paren = line.find('(');
+  if (paren == std::string_view::npos) return {};
+  const size_t close = line.find(')', paren);
+  if (close == std::string_view::npos) return {};
+  if (line.find('{', close) == std::string_view::npos) return {};
+  if (line.find('=', paren) != std::string_view::npos) return {};  // 调用而非定义
+  size_t end = paren;
+  while (end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t')) --end;
+  size_t begin = end;
+  while (begin > 0 && ident_char(line[begin - 1])) --begin;
+  if (begin == end) return {};
+  return line.substr(begin, end - begin);
+}
+
+}  // namespace
+
+std::vector<EditorView::Crumb> EditorView::breadcrumb() const {
+  std::vector<Crumb> inner;
+  int limit = indent_of(row_text(doc_, row_));
+  for (int i = row_ - 1; i >= 0 && inner.size() < 5; --i) {
+    const std::string_view line = row_text(doc_, i);
+    const int ind = indent_of(line);
+    if (ind >= limit) continue;
+    const std::string_view name = scope_of(line);
+    if (name.empty()) continue;
+    inner.push_back(Crumb{std::string(name), i});
+    limit = ind;
+  }
+  std::vector<Crumb> out(inner.rbegin(), inner.rend());
+  out.push_back(Crumb{"", row_});
+  return out;
+}
+
 namespace {
 constexpr double kStatusH = EditorView::kStatusHeight;
 constexpr double kTopPad = 8;

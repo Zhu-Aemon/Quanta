@@ -59,6 +59,13 @@ class EditorView {
   /// 行号槽里的断点（1 基行号）；调试停住的行高亮。
   void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
   void set_debug_row(int row) { debug_row_ = row; }
+  /// 面包屑：光标所在的外层作用域，从外到内，最后一项是当前行本身。
+  struct Crumb {
+    std::string name;
+    int row = 0;
+  };
+  std::vector<Crumb> breadcrumb() const;
+
   /// 光标前那段标识符（可能为空），用作补全前缀。
   std::string word_before_caret() const;
   /// 把光标移到指定行列（补全/跳转定位用）。
