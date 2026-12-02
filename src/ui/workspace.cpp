@@ -1775,6 +1775,10 @@ void Workspace::key(const KeyEvent& ev) {
       pick_theme();
       return;
     }
+    if (chord && ev.ctrl && (ev.code == 's' || ev.code == 'S')) {
+      show_shortcuts();
+      return;
+    }
     if (chord && !ev.ctrl && (ev.code == 'z' || ev.code == 'Z')) {
       toggle_zen();
       key_eaten_ = true;
@@ -2625,6 +2629,30 @@ void Workspace::workspace_symbols() {
     return;
   }
   picker_.open("工作区符号", std::move(items));
+}
+
+void Workspace::show_shortcuts() {
+  std::vector<Picker::Item> items;
+  for (const Menu& m : menu_.menus())
+    for (const MenuEntry& e : m.entries) {
+      if (e.separator || e.accel.empty()) continue;
+      Picker::Item item;
+      item.label = e.label;
+      item.detail = m.title + " · " + e.accel;
+      items.push_back(std::move(item));
+    }
+  // 菜单里没有、但日常也常用的几个
+  static const struct {
+    const char* label;
+    const char* accel;
+  } kExtra[] = {
+      {"快速打开文件", "Ctrl+P"},         {"命令面板", "Ctrl+Shift+P"},
+      {"转到行", "Ctrl+G"},               {"查找", "Ctrl+F"},
+      {"替换", "Ctrl+H"},                 {"项目内搜索", "Ctrl+Shift+F"},
+      {"工作区符号", "Ctrl+T"},           {"键盘快捷方式", "Ctrl+K Ctrl+S"},
+  };
+  for (const auto& x : kExtra) items.push_back(Picker::Item{x.label, std::string("通用 · ") + x.accel, {}});
+  picker_.open("键盘快捷方式", std::move(items));
 }
 
 void Workspace::rename_symbol() {

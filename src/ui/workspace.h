@@ -181,6 +181,7 @@ class Workspace {
   /// Ctrl+Shift+O：当前文件的符号列表，回车跳过去。
   void show_symbols();
   void workspace_symbols();
+  void show_shortcuts();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
   void prompt_new(const std::string& dir, bool folder);
