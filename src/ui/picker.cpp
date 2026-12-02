@@ -49,6 +49,7 @@ bool fuzzy(const std::string& hay, const std::string& needle, long& score) {
 
 void Picker::open(std::string title, std::vector<Item> items) {
   active_ = true;
+  submit_ = nullptr;  // 上一次的提交模式不带进来
   title_ = std::move(title);
   items_ = std::move(items);
   query_.clear();
@@ -131,7 +132,8 @@ void Picker::draw(Painter& p, const Theme& t) {
 
   const int visible = std::min<int>(kMaxRows, static_cast<int>(hits_.size()));
   if (hits_.empty()) {
-    p.text(b.x + 12, b.y + kInputH + 6 + (kRowH - lh_) / 2 + asc_, "没有匹配项", t.text_tertiary);
+    p.text(b.x + 12, b.y + kInputH + 6 + (kRowH - lh_) / 2 + asc_,
+           items_.empty() ? "输入关键字后回车" : "没有匹配项", t.text_tertiary);
     return;
   }
   const double top = b.y + kInputH + 6;
@@ -162,6 +164,11 @@ bool Picker::key(const KeyEvent& ev) {
       close();
       return true;
     case Key::Enter: {
+      if (submit_) {
+        const std::string q = query_;
+        if (!q.empty()) submit_(q);
+        return true;
+      }
       std::function<void()> run;
       if (!hits_.empty() && selected_ >= 0 && selected_ < static_cast<int>(hits_.size()))
         run = items_[hits_[static_cast<size_t>(selected_)]].run;

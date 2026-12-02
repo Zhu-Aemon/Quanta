@@ -116,6 +116,10 @@ class Workspace {
   void quick_open();
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void show_commands();
+  /// Ctrl+Shift+F：先收查询串，再在整个项目里找
+  void project_search();
+  void run_project_search(const std::string& query);
+  std::vector<std::string> list_project_files() const;
   void find_action(FindAction a);
   void refresh_find(bool move_caret);
   void find_step(int direction);

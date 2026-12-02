@@ -4,8 +4,10 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <unordered_set>
 
 #include "ui/offset_painter.h"
@@ -983,11 +985,11 @@ void Workspace::show_find(bool replace) {
   refresh_find(true);
 }
 
-void Workspace::quick_open() {
+std::vector<std::string> Workspace::list_project_files() const {
   namespace fs = std::filesystem;
   static const std::unordered_set<std::string> kSkip{
       "node_modules", "__pycache__", ".git", ".svn", ".hg", ".cache", "venv", ".venv"};
-  std::vector<Picker::Item> items;
+  std::vector<std::string> out;
   std::error_code ec;
   const std::string root = root_dir_.empty() ? fs::current_path(ec).string() : root_dir_;
   fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -1003,20 +1005,74 @@ void Workspace::quick_open() {
       continue;
     }
     if (!e.is_regular_file(ec)) continue;
-    std::string rel = fs::relative(e.path(), root, ec).string();
-    if (ec || rel.empty()) {
-      ec.clear();
-      continue;
-    }
-    const std::string full = e.path().string();
-    items.push_back(Picker::Item{rel, e.path().filename().string(),
-                                 [this, full] { open_or_focus(full); }});
+    out.push_back(e.path().string());
     --budget;
   }
-  std::sort(items.begin(), items.end(),
-            [](const Picker::Item& a, const Picker::Item& b) { return a.label < b.label; });
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+void Workspace::quick_open() {
+  static const std::unordered_set<std::string> kBinaryExt{
+      ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".png", ".jpg", ".jpeg", ".gif", ".ico",
+      ".pdf", ".zip", ".gz", ".tar", ".xz", ".pyc", ".xwd", ".bin", ".woff", ".ttf"};
+  std::vector<Picker::Item> items;
+  for (std::string& path : list_project_files()) {
+    if (kBinaryExt.count(std::filesystem::path(path).extension().string()) != 0) continue;
+    std::error_code ec;
+    const std::string rel = std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec).string();
+    items.push_back(Picker::Item{ec ? path : rel, std::filesystem::path(path).filename().string(),
+                                 [this, path] { open_or_focus(path); }});
+  }
   if (items.empty()) return;
   picker_.open("文件", std::move(items));
+}
+
+void Workspace::project_search() {
+  picker_.open("搜索", {});
+  picker_.set_submit([this](const std::string& q) { run_project_search(q); });
+}
+
+void Workspace::run_project_search(const std::string& query) {
+  if (query.empty()) return;
+  constexpr int kMax = 200;
+  std::vector<Picker::Item> items;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  for (const std::string& path : list_project_files()) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) continue;
+    char probe[1024];
+    in.read(probe, sizeof(probe));
+    if (std::memchr(probe, '\0', static_cast<size_t>(in.gcount())) != nullptr) continue;  // 二进制
+    in.clear();
+    in.seekg(0);
+    std::string line;
+    int row = 0;
+    while (std::getline(in, line)) {
+      ++row;
+      const size_t hit = line.find(query);
+      if (hit == std::string::npos) continue;
+      if (static_cast<int>(items.size()) >= kMax) break;
+      std::string shown = line.size() > 300 ? line.substr(0, 300) : line;
+      const size_t ws = shown.find_first_not_of(" \t");
+      if (ws != std::string::npos && ws > 0) shown.erase(0, ws);
+      std::error_code ec;
+      std::string rel = std::filesystem::relative(path, root, ec).string();
+      if (ec) rel = path;
+      items.push_back(Picker::Item{rel + ":" + std::to_string(row) + "  " + shown,
+                                   std::to_string(row),
+                                   [this, path, row, hit] {
+                                     open_or_focus(path);
+                                     if (Tab* t = active()) t->view->goto_position(row - 1, hit);
+                                   }});
+    }
+  }
+  if (items.empty()) {
+    picker_.open("搜索：" + query + "（无结果）", {});
+    picker_.set_submit([this](const std::string& q) { run_project_search(q); });
+    return;
+  }
+  picker_.open("搜索：" + query + "（" + std::to_string(items.size()) + " 条）", std::move(items));
 }
 
 void Workspace::show_commands() {
@@ -1206,7 +1262,10 @@ void Workspace::key(const KeyEvent& ev) {
         if (ev.shift) show_commands();
         else quick_open();
         return;
-      case 'f': show_find(false); return;
+      case 'f':
+        if (ev.shift) project_search();
+        else show_find(false);
+        return;
       case 'h': show_find(true); return;
       case 'w': close_active(); return;
       case 'q': quit_ = true; return;
