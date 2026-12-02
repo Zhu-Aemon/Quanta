@@ -645,6 +645,13 @@ void Workspace::ensure_root(const std::string& hint) {
         scm_refresh();
       },
       [this] { sidebar_.collapse_all(); });
+  sidebar_.set_open_handler([this](int i) {
+    if (i < 0 || i >= static_cast<int>(tabs_.size())) return;
+    active_ = i;
+    focus_right_ = false;
+    lsp_dirty_ = true;
+    layout_views();
+  });
   sidebar_.set_timeline_handler([this](const std::string& key) {
     if (key.rfind("git:", 0) == 0) {
       const std::string rest = key.substr(4);
@@ -2219,6 +2226,18 @@ void Workspace::draw(Painter& p) {
   }
   // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
   layout_views();
+  // 资源管理器顶部的“打开的编辑器”跟着标签走
+  {
+    size_t sig = tabs_.size() * 131 + static_cast<size_t>(active_);
+    for (const auto& t : tabs_) sig = sig * 131 + std::hash<std::string>{}(t.doc->path());
+    if (sig != open_ed_sig_) {
+      open_ed_sig_ = sig;
+      std::vector<std::string> paths;
+      paths.reserve(tabs_.size());
+      for (const auto& t : tabs_) paths.push_back(t.doc->path());
+      sidebar_.set_open_editors(std::move(paths));
+    }
+  }
   p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
 
   if (outline_.visible()) {

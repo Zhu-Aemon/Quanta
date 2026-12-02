@@ -569,6 +569,7 @@ class Workspace {
   double lh_ = 20;
   double asc_ = 14;
   Rect activity_boxes_[5];
+  size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
   int hot_activity_ = -1;
   int tip_activity_ = -1;  // 正在显示名称提示的图标
   std::chrono::steady_clock::time_point activity_hover_at_{};

@@ -33,6 +33,10 @@ class Sidebar {
   /// 键盘输入字母时跳到下一个以该字母开头的条目。
   void jump_to_letter(std::string_view s);
   void set_focused(bool f) { focused_ = f; }
+  /// 资源管理器顶部的“打开的编辑器”列表（文件路径）。空表示不显示这一块。
+  void set_open_editors(std::vector<std::string> paths);
+  /// 点“打开的编辑器”里的第 i 项时回调，由 Workspace 切到对应标签。
+  void set_open_handler(std::function<void(int)> h) { open_handler_ = std::move(h); }
   /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
   void set_actions(std::function<void()> new_file, std::function<void()> new_folder,
                    std::function<void()> refresh, std::function<void()> collapse_all);
@@ -109,6 +113,9 @@ class Sidebar {
   int timeline_row_at(double y) const;
   void clamp_timeline();
   double row_h() const { return lh_ + 7; }
+  double open_block_h() const;   // 顶部“打开的编辑器”占的高度
+  double tree_top() const;       // 文件树第一行的 y
+  int open_row_at(double y) const;
   void clamp_scroll();
   void select_only(int row);
   void toggle_row(int row);
@@ -125,6 +132,11 @@ class Sidebar {
   bool visible_ = true;
   int scroll_ = 0;
   int hot_row_ = -1;
+  std::vector<std::string> open_editors_;
+  std::function<void(int)> open_handler_;
+  bool open_collapsed_ = false;
+  int hot_open_ = -1;
+  static constexpr double kOpenHeaderH = 22;
   bool focused_ = false;     // 键盘焦点是不是在文件树上
   int focused_row_ = -1;     // 焦点行
   std::vector<std::string> selected_;  // 多选（Ctrl/Shift 点出来的）
