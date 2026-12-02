@@ -241,6 +241,8 @@ void Workspace::build_menus() {
   run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
+  run.entries.push_back({"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
+  run.entries.push_back({"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
   run.entries.push_back({"Python 交互（REPL）", "", [this] { toggle_repl(); }});
   run.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
@@ -1027,6 +1029,22 @@ void Workspace::set_condition_breakpoint() {
   });
 }
 
+void Workspace::toggle_exception_breakpoints(int which) {
+  bool& flag = which == 1 ? exc_caught_ : exc_uncaught_;
+  flag = !flag;
+  debug_panel_.set_exception_flags(exc_uncaught_, exc_caught_);
+  if (dap_ && debug_active_) {
+    std::vector<std::string> filters;
+    if (exc_uncaught_) filters.push_back("uncaught");
+    if (exc_caught_) filters.push_back("caught");
+    dap_->set_exception_breakpoints(filters);
+  }
+  panel_.set_visible(true);
+  panel_.append(std::string(which == 1 ? "已捕获" : "未捕获") + "异常断点：" +
+                (flag ? "开\n" : "关\n"));
+  layout_views();
+}
+
 void Workspace::set_logpoint() {
   Tab* t = active();
   if (!t) return;
@@ -1126,6 +1144,10 @@ void Workspace::debug_on_ready() {
   for (const auto& [path, lines] : breakpoints_) {
     dap_->set_breakpoints(path, dap_points(path));
   }
+  std::vector<std::string> filters;
+  if (exc_uncaught_) filters.push_back("uncaught");
+  if (exc_caught_) filters.push_back("caught");
+  dap_->set_exception_breakpoints(filters);
   dap_->configuration_done();
 }
 
@@ -3242,6 +3264,20 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
     if (debug_panel_.visible()) {
+      const int exc = debug_panel_.mouse_exception(x, y);
+      if (exc == 0 || exc == 1) {
+        bool& flag = exc == 0 ? exc_uncaught_ : exc_caught_;
+        flag = !flag;
+        debug_panel_.set_exception_flags(exc_uncaught_, exc_caught_);
+        if (dap_ && debug_active_) {
+          std::vector<std::string> filters;
+          if (exc_uncaught_) filters.push_back("uncaught");
+          if (exc_caught_) filters.push_back("caught");
+          dap_->set_exception_breakpoints(filters);
+        }
+        lsp_dirty_ = true;
+        return;
+      }
       const int hit = debug_panel_.mouse_down(x, y);
       if (hit >= 0) {
         debug_goto_frame(hit);

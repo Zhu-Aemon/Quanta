@@ -27,6 +27,10 @@ class DebugPanel {
   void set_visible(bool v) { visible_ = v; }
 
   void set_breakpoints(std::vector<BreakpointRow> rows);
+  /// 异常断点两行的勾选状态（未捕获 / 已捕获）。
+  void set_exception_flags(bool uncaught, bool caught);
+  /// 点了哪一行异常断点：0 未捕获、1 已捕获；不是异常行返回 -1。
+  int mouse_exception(double x, double y);
   void set_frames(std::vector<core::DapFrame> frames);
   void set_variables(std::vector<core::DapVar> vars);
   void clear();
@@ -43,7 +47,9 @@ class DebugPanel {
  private:
   double row_h() const { return lh_ + 6; }
   int head_rows() const { return 1 + static_cast<int>(breaks_.size()); }
-  int vars_title_row() const { return head_rows(); }
+  int exc_uncaught_row() const { return head_rows(); }
+  int exc_caught_row() const { return head_rows() + 1; }
+  int vars_title_row() const { return head_rows() + 2; }
   int vars_first_row() const { return vars_title_row() + 1; }
   int frames_title_row() const { return vars_first_row() + static_cast<int>(vars_.size()); }
   int frames_first_row() const { return frames_title_row() + 1; }
@@ -54,6 +60,8 @@ class DebugPanel {
   std::vector<BreakpointRow> breaks_;
   std::vector<core::DapFrame> frames_;
   std::vector<core::DapVar> vars_;
+  bool exc_uncaught_ = false;
+  bool exc_caught_ = false;
   Rect area_;
   bool visible_ = false;
   int scroll_ = 0;

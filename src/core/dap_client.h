@@ -52,6 +52,8 @@ class DapClient {
   void launch(const std::string& program, const std::string& cwd,
               const std::string& stop_on_entry = "false");
   void set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points);
+  /// filters 取 "uncaught" / "caught"，空表示都不在异常处停下。
+  void set_exception_breakpoints(const std::vector<std::string>& filters);
   void configuration_done();
   void continue_();
   void next();

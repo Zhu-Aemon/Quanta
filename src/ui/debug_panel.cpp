@@ -65,6 +65,20 @@ int DebugPanel::mouse_down(double x, double y) {
   return -1;
 }
 
+void DebugPanel::set_exception_flags(bool uncaught, bool caught) {
+  exc_uncaught_ = uncaught;
+  exc_caught_ = caught;
+}
+
+int DebugPanel::mouse_exception(double x, double y) {
+  if (!visible_) return -1;
+  const int idx = row_at(y);
+  if (idx != exc_uncaught_row() && idx != exc_caught_row()) return -1;
+  const Rect b = body();
+  if (x < b.x || x > b.x + b.w) return -1;
+  return idx == exc_uncaught_row() ? 0 : 1;
+}
+
 void DebugPanel::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
   p.fill(area_, t.sidebar);
@@ -98,6 +112,15 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
         p.text(area_.x + 20, baseline + lh_, bp.log_message, t.syntax_comment);
       else if (!bp.condition.empty())
         p.text(area_.x + 20, baseline + lh_, bp.condition, t.syntax_comment);
+      continue;
+    }
+    if (i == exc_uncaught_row() || i == exc_caught_row()) {
+      const bool on = i == exc_uncaught_row() ? exc_uncaught_ : exc_caught_;
+      const Rect box{area_.x + 14, baseline - 8, 11, 11};
+      p.fill(box, on ? t.accent : t.elevated);
+      if (on) p.text(box.x + 2, baseline - 1, "v", t.window);
+      p.text(area_.x + 32, baseline, i == exc_uncaught_row() ? "未捕获异常" : "已捕获异常",
+             t.text_primary.with_alpha(0.9));
       continue;
     }
     if (i == vars_title_row()) {

@@ -84,6 +84,7 @@ class Workspace {
   /// Shift+F9：给当前行设置条件断点。
   void set_condition_breakpoint();
   void set_logpoint();
+  void toggle_exception_breakpoints(int which);
   std::vector<core::DapBreakpoint> dap_points(const std::string& path) const;
   void refresh_breakpoints();
   /// 把设置里的值应用到所有标签页。
@@ -359,6 +360,8 @@ class Workspace {
   std::map<std::string, std::map<int, std::string>> bp_logs_;
   bool debug_active_ = false;
   bool debug_paused_ = false;
+  bool exc_uncaught_ = false;  // 未捕获异常处停下
+  bool exc_caught_ = false;    // 已捕获异常处停下
   int debug_row_ = -1;
   std::string debug_path_;
   std::string debug_build_dir_;

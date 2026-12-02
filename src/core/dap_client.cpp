@@ -121,6 +121,15 @@ void DapClient::set_breakpoints(const std::string& path, const std::vector<DapBr
   send_request("setBreakpoints", std::move(args));
 }
 
+void DapClient::set_exception_breakpoints(const std::vector<std::string>& filters) {
+  if (!running()) return;
+  Json list = Json::array();
+  for (const std::string& f : filters) list.push(Json(f));
+  Json args = Json::object();
+  args.set("filters", std::move(list));
+  send_request("setExceptionBreakpoints", std::move(args));
+}
+
 void DapClient::configuration_done() {
   // 断点响应还没回来就发 configurationDone，gdb 会先跑起来，
   // 那些还没绑定的断点就永远不生效；等断点响应到齐再宣告配置完成。
