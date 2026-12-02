@@ -189,6 +189,8 @@ class Workspace {
   bool term_wants_kill(int idx);
   /// Ctrl+Shift+`：新开一个终端标签。
   void term_new_tab();
+  void sync_term_views();
+  void toggle_term_split();
   /// 关闭第 idx 个终端标签；shell 由平台层按 id 回收。
   void term_close_tab(int idx);
   /// 标签的稳定 id：关掉中间的标签后，平台层的 shell 不会串到别的标签上。
@@ -397,8 +399,20 @@ class Workspace {
   OutputPanel panel_;
   Terminal& term() { return *terms_[static_cast<size_t>(term_active_)]; }
   const Terminal& term() const { return *terms_[static_cast<size_t>(term_active_)]; }
+  /// 终端左右分屏：right 那一半是 terms_[term_split_]。
+  bool term_split_on() const {
+    return term_split_ >= 0 && term_split_ < static_cast<int>(terms_.size()) &&
+           term_split_ != term_active_;
+  }
+  int term_focus_index() const {
+    return term_split_on() && term_focus_right_ ? term_split_ : term_active_;
+  }
+  /// 键盘实际打进去的那个终端。
+  Terminal& input_term() { return *terms_[static_cast<size_t>(term_focus_index())]; }
   std::vector<std::unique_ptr<Terminal>> terms_;  // 每个终端标签一个实例
   int term_active_ = 0;
+  int term_split_ = -1;  // 分屏时右半边的终端
+  bool term_focus_right_ = false;
   Scm scm_;
   DebugPanel debug_panel_;
   DiffView diff_;

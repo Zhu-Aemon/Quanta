@@ -422,8 +422,14 @@ void Workspace::activate_bottom(int which) {
   if (which < terms) {
     const bool already = which == term_active_ && term().visible();
     if (!already) {
-      for (int i = 0; i < terms; ++i) terms_[static_cast<size_t>(i)]->set_visible(i == which);
-      term_active_ = which;
+      if (which == term_split_) {  // 点的是右半边那个：左右换个位置
+        const int old = term_active_;
+        term_active_ = which;
+        term_split_ = old;
+      } else {
+        term_active_ = which;
+      }
+      sync_term_views();
     }
     panel_.set_visible(false);
     problems_view_.set_visible(false);
@@ -524,6 +530,13 @@ void Workspace::layout_views() {
   for (auto& tm : terms_) {
     tm->set_metrics(adv_, adv_wide_, lh_, asc_);
     tm->resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  }
+  if (term_split_on()) {  // 左右各占一半
+    const double full = static_cast<double>(w_) - editor_x_;
+    const double half = std::floor((full - 1) / 2);
+    term().resize(Rect{editor_x_, body_y, half, body_h});
+    terms_[static_cast<size_t>(term_split_)]->resize(
+        Rect{editor_x_ + half + 1, body_y, full - half - 1, body_h});
   }
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
@@ -1924,6 +1937,8 @@ void Workspace::stop_process() {
 
 void Workspace::toggle_panel() {
   for (auto& tm : terms_) tm->set_visible(false);
+  term_split_ = -1;
+  term_focus_right_ = false;
   term_focus_ = false;
   panel_.toggle();
   layout_views();
@@ -1932,6 +1947,11 @@ void Workspace::toggle_panel() {
 void Workspace::toggle_terminal() {
   if (term().visible()) {
     term().set_visible(false);
+    if (term_split_ >= 0) {  // 分屏时两侧一起收起
+      terms_[static_cast<size_t>(term_split_)]->set_visible(false);
+      term_split_ = -1;
+      term_focus_right_ = false;
+    }
     term_focus_ = false;
     layout_views();
     return;
@@ -1943,15 +1963,48 @@ void Workspace::toggle_terminal() {
   layout_views();
 }
 
+void Workspace::sync_term_views() {
+  const bool split = term_split_on();
+  for (size_t i = 0; i < terms_.size(); ++i) {
+    const int idx = static_cast<int>(i);
+    terms_[i]->set_visible(idx == term_active_ || (split && idx == term_split_));
+  }
+}
+
+void Workspace::toggle_term_split() {
+  if (term_split_ >= 0) {  // 再按一次：并回一个
+    term_split_ = -1;
+    term_focus_right_ = false;
+    sync_term_views();
+    layout_views();
+    return;
+  }
+  if (!term().visible()) {
+    term().set_visible(true);
+    if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
+  }
+  if (terms_.size() < 2) {
+    const int left = term_active_;
+    term_new_tab();  // 会把焦点挪到新标签上
+    term_split_ = term_active_;
+    term_active_ = left;
+  } else {
+    term_split_ = (term_active_ + 1) % static_cast<int>(terms_.size());
+  }
+  term_focus_right_ = true;
+  term_focus_ = true;
+  sync_term_views();
+  layout_views();
+}
+
 void Workspace::term_new_tab() {
   terms_.push_back(std::make_unique<Terminal>());
   term_pending_.push_back(1);
   term_kill_.push_back(0);
   term_ids_.push_back(term_next_id_++);
   term_active_ = static_cast<int>(terms_.size()) - 1;
-  for (size_t i = 0; i < terms_.size(); ++i) {
-    terms_[i]->set_visible(i == static_cast<size_t>(term_active_));
-  }
+  term_split_ = -1;
+  sync_term_views();
   panel_.set_visible(false);
   problems_view_.set_visible(false);
   term_focus_ = true;
@@ -1972,9 +2025,15 @@ void Workspace::term_close_tab(int idx) {
   term_kill_.erase(term_kill_.begin() + idx);
   term_ids_.erase(term_ids_.begin() + idx);
   if (term_active_ >= term_tab_count()) term_active_ = term_tab_count() - 1;
-  for (int i = 0; i < term_tab_count(); ++i) {
-    terms_[static_cast<size_t>(i)]->set_visible(i == term_active_);
+  if (term_split_ == idx)
+    term_split_ = -1;
+  else if (term_split_ > idx)
+    --term_split_;
+  if (term_split_ == term_active_) {
+    term_split_ = -1;
+    term_focus_right_ = false;
   }
+  sync_term_views();
   layout_views();
 }
 
@@ -2213,10 +2272,17 @@ void Workspace::draw(Painter& p) {
 
   panel_.set_exit(last_exit_);
   if (!zen_) {
-    if (term().visible())
-      term().draw(p, *theme_);
-    else
+    if (term().visible()) {
+      for (auto& tm : terms_)
+        if (tm->visible()) tm->draw(p, *theme_);
+      if (term_split_on()) {
+        const Rect& left = term().area();
+        p.fill(Rect{left.right(), h_ - bottom_h_ + kBottomTabH, 1, bottom_h_ - kBottomTabH},
+               theme_->hairline);
+      }
+    } else {
       panel_.draw(p, *theme_, last_exit_);
+    }
     draw_repl_input(p);
     draw_bottom_tabs(p, *theme_);
   }
@@ -3275,6 +3341,10 @@ void Workspace::key(const KeyEvent& ev) {
     return;
   }
   // 命令面板/设置/查找浮层开着时，按键先归浮层，不能漏给终端
+  if (ev.ctrl && ev.shift && ev.code == '5' && !picker_.active() && !settings_.active()) {
+    toggle_term_split();  // Ctrl+Shift+5：终端左右分屏
+    return;
+  }
   if (term_focus_ && term().visible() && !picker_.active() && !settings_.active() &&
       !find_.active()) {
     if (ev.ctrl && ev.code == '`') {
@@ -3293,7 +3363,7 @@ void Workspace::key(const KeyEvent& ev) {
     const bool is_fkey = ev.key >= Key::F1 && ev.key <= Key::F12;
     const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
     if (!is_fkey && !is_palette && !(ev.ctrl && ev.code == 's')) {
-      term().key(ev);
+      input_term().key(ev);
       return;
     }
   }
@@ -3792,7 +3862,7 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (term_focus_ && term().visible()) {
-    term().text(s);
+    input_term().text(s);
     return;
   }
   if (repl_on_) {
@@ -3891,6 +3961,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       activate_bottom(hit.which);
       return;
     }
+  }
+  if (term().visible() && term_split_on() && y >= h_ - bottom_h_ + kBottomTabH) {
+    term_focus_right_ = x >= term().area().right();
+    term_focus_ = true;
+    return;
   }
   if (problems_view_.visible() && y >= h_ - static_cast<int>(bottom_h_) + static_cast<int>(kBottomTabH)) {
     const int index = problems_view_.mouse_down(x, y);

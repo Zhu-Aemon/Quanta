@@ -21,6 +21,7 @@ class Terminal {
   }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area) { area_ = area; }
+  const Rect& area() const { return area_; }
   double height() const { return visible_ ? kHeight : 0; }
 
   /// 解析一段原始输出（含 ANSI 控制序列）。
