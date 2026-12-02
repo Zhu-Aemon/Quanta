@@ -1,6 +1,8 @@
 #include "core/document.h"
 
 #include <algorithm>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -9,6 +11,7 @@ namespace core {
 
 namespace {
 constexpr size_t kUndoLimit = 200;
+constexpr size_t kHistoryLimit = 20;
 
 std::string read_file(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
@@ -159,14 +162,43 @@ bool Document::redo() {
   return true;
 }
 
+void Document::snapshot() {
+  if (history_dir_.empty() || path_.empty()) return;
+  std::error_code ec;
+  std::filesystem::create_directories(history_dir_, ec);
+  if (ec) return;
+  std::ifstream in(path_, std::ios::binary);
+  if (!in) return;  // 新文件第一次保存，没有旧版本可存
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  const std::string old = ss.str();
+  if (old.empty()) return;
+  const std::string name = std::to_string(static_cast<long long>(std::time(nullptr))) + ".txt";
+  std::ofstream out(std::filesystem::path(history_dir_) / name, std::ios::binary);
+  if (!out) return;
+  out.write(old.data(), static_cast<std::streamsize>(old.size()));
+  out.close();
+  std::vector<std::filesystem::path> files;
+  for (const auto& entry : std::filesystem::directory_iterator(history_dir_, ec)) {
+    if (entry.is_regular_file(ec)) files.push_back(entry.path());
+  }
+  if (files.size() <= kHistoryLimit) return;
+  std::sort(files.begin(), files.end());
+  for (size_t i = 0; i + kHistoryLimit < files.size(); ++i) {
+    std::filesystem::remove(files[i], ec);
+  }
+}
+
 void Document::save() {
   if (path_.empty() || read_only_) return;
+  if (dirty_) snapshot();
   write_file(path_, disk_text());
   dirty_ = false;
 }
 
 void Document::save_as(const std::string& path) {
   if (read_only_) return;
+  if (dirty_) snapshot();
   write_file(path, disk_text());
   path_ = path;
   dirty_ = false;

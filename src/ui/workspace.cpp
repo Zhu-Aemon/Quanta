@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -534,6 +535,13 @@ void Workspace::toggle_split() {
 }
 
 void Workspace::add_tab(core::Document doc) {
+  if (!doc.path().empty() && !root_dir_.empty()) {
+    std::error_code ec;
+    std::string key = std::filesystem::relative(doc.path(), root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(doc.path()).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    doc.set_history_dir(root_dir_ + "/.difide/history/" + key);
+  }
   Tab t;
   t.doc = std::make_unique<core::Document>(std::move(doc));
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
@@ -3488,18 +3496,51 @@ void Workspace::cursor_undo() {
 void Workspace::show_file_history() {
   Tab* t = active();
   if (!t) return;
-  if (!git_run_) {
+  const std::string full = absolute_path(t->doc->path());
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  std::vector<Picker::Item> items;
+  // 本地快照排在前面：这些是没提交过的保存记录，回到旧版本最快
+  if (!root_dir_.empty() && !t->doc->path().empty()) {
+    std::error_code ec;
+    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    const std::filesystem::path dir =
+        std::filesystem::path(root_dir_) / ".difide" / "history" / key;
+    std::vector<std::filesystem::path> snaps;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
+    }
+    std::sort(snaps.begin(), snaps.end());
+    for (auto it = snaps.rbegin(); it != snaps.rend(); ++it) {
+      long long secs = 0;
+      try {
+        secs = std::stoll(it->stem().string());
+      } catch (const std::exception&) {
+        continue;
+      }
+      const std::time_t when = static_cast<std::time_t>(secs);
+      std::tm tm_buf{};
+      localtime_r(&when, &tm_buf);
+      char stamp[32] = {0};
+      std::strftime(stamp, sizeof(stamp), "%m-%d %H:%M:%S", &tm_buf);
+      const std::string snapshot_path = it->string();
+      items.push_back({std::string("本地快照  ") + stamp, "保存前的内容",
+                       [this, snapshot_path] { open_path(snapshot_path); }});
+    }
+  }
+  if (!git_run_ && items.empty()) {
     panel_.set_visible(true);
-    panel_.append("没有可用的 git\n");
+    panel_.append("没有可用的 git，也没有本地快照\n");
     layout_views();
     return;
   }
-  const std::string full = absolute_path(t->doc->path());
-  const std::string root = root_dir_.empty() ? "." : root_dir_;
-  const std::string out = git_run_("git -C " + shell_quote(root) +
-                                   " log --follow --date=short --format=%h%x09%ad%x09%s -n 50 -- " +
-                                   shell_quote(full));
-  std::vector<Picker::Item> items;
+  std::string out;
+  if (git_run_) {
+    out = git_run_("git -C " + shell_quote(root) +
+                   " log --follow --date=short --format=%h%x09%ad%x09%s -n 50 -- " +
+                   shell_quote(full));
+  }
   size_t pos = 0;
   while (pos < out.size()) {
     size_t eol = out.find('\n', pos);
@@ -3525,7 +3566,7 @@ void Workspace::show_file_history() {
     layout_views();
     return;
   }
-  picker_.open("文件历史", std::move(items));
+  picker_.open("文件历史：" + t->doc->name(), std::move(items));
 }
 
 void Workspace::show_commit_diff(const std::string& sha, const std::string& full,

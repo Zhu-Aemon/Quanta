@@ -19,6 +19,8 @@ class Document {
   const std::string& path() const { return path_; }
   /// 图片预览这类「有路径但没有文本」的标签用它挂名字。
   void set_path(std::string path) { path_ = std::move(path); }
+  /// 本地历史目录：每次保存前把磁盘上的旧版本复制进去（由 Workspace 按文件分配）。
+  void set_history_dir(std::string dir) { history_dir_ = std::move(dir); }
   /// 只读文档（图片预览）：save 直接跳过，免得把二进制文件清空。
   bool read_only() const { return read_only_; }
   void set_read_only(bool v) { read_only_ = v; }
@@ -49,6 +51,8 @@ class Document {
   void rebuild_lines();
   /// 落盘用的文本：把 "\n" 按当前 eol() 展开。
   std::string disk_text() const;
+  /// 保存前落一份旧内容到历史目录。
+  void snapshot();
   void checkpoint();
 
   std::string text_;
@@ -59,6 +63,7 @@ class Document {
   std::vector<std::string> redo_;
   bool dirty_ = false;
   bool read_only_ = false;
+  std::string history_dir_;
   unsigned version_ = 0;
 };
 
