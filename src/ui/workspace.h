@@ -14,7 +14,9 @@
 #include "ui/find_bar.h"
 #include "ui/keys.h"
 #include "ui/menu_bar.h"
+#include "ui/output_panel.h"
 #include "ui/painter.h"
+#include "ui/process_host.h"
 #include "ui/sidebar.h"
 #include "ui/theme.h"
 
@@ -47,6 +49,15 @@ class Workspace {
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
+  void set_process_host(ProcessHost* host) { proc_ = host; }
+
+  /// 编译当前文件；run=true 时编译成功接着跑。
+  void run_current(bool compile_only);
+  void stop_process();
+  bool process_running() const;
+  int process_fd() const;
+  bool poll_process();  // 有新输出或进程结束返回 true（需要重绘）
+  void toggle_panel();
   std::string title() const;
   bool dirty() const;
   bool quit() const { return quit_; }
@@ -89,6 +100,9 @@ class Workspace {
   FileDialog dialog_;
   FindBar find_;
   Sidebar sidebar_;
+  OutputPanel panel_;
+  ProcessHost* proc_ = nullptr;
+  int last_exit_ = -2;
   bool root_set_ = false;
   double editor_x_ = 0;
   double last_x_ = -1;

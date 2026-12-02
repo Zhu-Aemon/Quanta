@@ -4,12 +4,15 @@
 #include <X11/keysym.h>
 #include <cairo-xlib.h>
 
+#include <poll.h>
+
 #include <clocale>
 #include <cstdio>
 #include <exception>
 #include <memory>
 #include <string>
 
+#include "platform/posix/process_posix.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
 #include "ui/keys.h"
@@ -31,6 +34,7 @@ struct App {
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
+  platform::ProcessPosix proc;
   XIM im = nullptr;
   XIC ic = nullptr;
   int width = 0;
@@ -108,6 +112,7 @@ char code_from_keysym(KeySym sym) {
   if (sym >= XK_a && sym <= XK_z) return static_cast<char>(sym);
   if (sym >= XK_A && sym <= XK_Z) return static_cast<char>(sym - XK_A + 'a');
   if (sym >= XK_0 && sym <= XK_9) return static_cast<char>(sym);
+  if (sym == XK_grave) return '`';
   return 0;
 }
 
@@ -223,6 +228,7 @@ int main(int argc, char** argv) {
 
   app.clipboard.bind(app.dpy, app.win);
   app.ws->set_clipboard(&app.clipboard);
+  app.ws->set_process_host(&app.proc);
 
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动
   XSetLocaleModifiers("");
@@ -239,73 +245,94 @@ int main(int argc, char** argv) {
   render(app);
 
   bool running = true;
+  bool dirty = true;
   while (running) {
-    XEvent ev;
-    XNextEvent(app.dpy, &ev);
-    try {
-      switch (ev.type) {
-        case Expose:
-          if (ev.xexpose.count == 0) {
-            make_device(app, app.width, app.height);
-            render(app);
+    // 把队列里的 X 事件一次处理完，再轮询子进程，最后统一重绘一次
+    while (running && XPending(app.dpy) > 0) {
+      XEvent ev;
+      XNextEvent(app.dpy, &ev);
+      try {
+        switch (ev.type) {
+          case Expose:
+            if (ev.xexpose.count == 0) make_device(app, app.width, app.height);
+            break;
+          case ConfigureNotify:
+            if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height)
+              make_device(app, ev.xconfigure.width, ev.xconfigure.height);
+            break;
+          case KeyPress: {
+            // 无修饰键才交给输入法：Ctrl/Alt 组合是应用快捷键，不能被组字状态吞掉
+            const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
+            if (app.ic && plain && XFilterEvent(&ev, app.win)) break;
+            handle_key(app, ev.xkey);
+            break;
           }
-          break;
-        case ConfigureNotify:
-          if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
-            make_device(app, ev.xconfigure.width, ev.xconfigure.height);
-            render(app);
-          }
-          break;
-        case KeyPress: {
-          // 无修饰键才交给输入法：Ctrl/Alt 组合是应用快捷键，不能被组字状态吞掉
-          const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
-          if (app.ic && plain && XFilterEvent(&ev, app.win)) break;
+          case SelectionRequest:
+            app.clipboard.serve_request(ev);
+            break;
+          case FocusIn:
+            if (app.ic) XSetICFocus(app.ic);
+            break;
+          case FocusOut:
+            if (app.ic) XUnsetICFocus(app.ic);
+            break;
+          case ButtonPress:
+            if (ev.xbutton.button == Button1)
+              app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0);
+            else if (ev.xbutton.button == Button4)
+              app.ws->scroll(-3);
+            else if (ev.xbutton.button == Button5)
+              app.ws->scroll(3);
+            break;
+          case ButtonRelease:
+            if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
+            break;
+          case MotionNotify:
+            app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
+            break;
+          case ClientMessage:
+            if (static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
+              if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
+              running = false;
+            }
+            break;
+            default:
+              break;
         }
-          handle_key(app, ev.xkey);
-          break;
-        case SelectionRequest:
-          app.clipboard.serve_request(ev);
-          break;
-        case FocusIn:
-          if (app.ic) XSetICFocus(app.ic);
-          break;
-        case FocusOut:
-          if (app.ic) XUnsetICFocus(app.ic);
-          break;
-        case ButtonPress:
-          if (ev.xbutton.button == Button1)
-            app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0);
-          else if (ev.xbutton.button == Button4)
-            app.ws->scroll(-3);
-          else if (ev.xbutton.button == Button5)
-            app.ws->scroll(3);
-          break;
-        case ButtonRelease:
-          if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
-          break;
-        case MotionNotify:
-          app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
-          break;
-        case ClientMessage:
-          if (static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
-            if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
-            running = false;
-          }
-          break;
-        default:
-          break;
+      } catch (const std::exception& e) {
+        // 文件读写失败是用户可见错误：打印后继续，不静默吞掉。
+        std::fprintf(stderr, "错误: %s\n", e.what());
       }
-    } catch (const std::exception& e) {
-      // 文件读写失败是用户可见错误：打印后继续，不静默吞掉。
-      std::fprintf(stderr, "错误: %s\n", e.what());
-    }
-    if (app.ws->quit()) {
-      if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
-      running = false;
+      if (app.ws->quit()) {
+        if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
+        running = false;
+      }
+      dirty = true;
     }
     if (!running) break;
-    set_title(app, app.ws->title());
-    render(app);
+
+    if (app.ws->poll_process()) dirty = true;
+
+    if (dirty) {
+      set_title(app, app.ws->title());
+      render(app);
+      dirty = false;
+    }
+
+    // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
+    struct pollfd fds[2];
+    fds[0].fd = ConnectionNumber(app.dpy);
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    nfds_t nfds = 1;
+    const int pfd = app.ws->process_fd();
+    if (pfd >= 0) {
+      fds[1].fd = pfd;
+      fds[1].events = POLLIN;
+      fds[1].revents = 0;
+      nfds = 2;
+    }
+    ::poll(fds, nfds, 200);
   }
 
   teardown_device(app);

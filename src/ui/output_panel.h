@@ -1,0 +1,52 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "ui/painter.h"
+#include "ui/theme.h"
+
+namespace ui {
+
+/// 底部输出面板：显示编译器/程序输出，跟着滚动到底，也能手动往上翻。
+class OutputPanel {
+ public:
+  void append(std::string_view text);
+  void clear();
+  bool empty() const { return lines_.empty(); }
+  bool visible() const { return visible_; }
+  void set_visible(bool v) { visible_ = v; }
+  void toggle() { visible_ = !visible_; }
+  void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void resize(Rect area);
+  double height() const { return visible_ ? kHeight : 0; }
+  void draw(Painter& p, const Theme& t, int exit_code);
+  void scroll(double rows);
+  const std::string& title() const { return title_; }
+  void set_title(std::string tab_title) { title_ = std::move(tab_title); }
+
+  static constexpr double kHeight = 220;
+  static constexpr double kHeaderH = 26;
+
+ private:
+  void clamp_scroll();
+
+  std::vector<std::string> lines_;
+  std::string title_ = "输出";
+  std::string partial_;  // 还没收到换行的半行
+  bool visible_ = false;
+  int scroll_ = 0;
+  int exit_code_ = -2;  // -2 未运行、-1 运行中、>=0 退出码
+
+  Rect area_;
+  double adv_ = 8;
+  double adv_wide_ = 16;
+  double lh_ = 20;
+  double asc_ = 14;
+
+ public:
+  void set_exit(int code) { exit_code_ = code; }
+  int exit_code() const { return exit_code_; }
+};
+
+}  // namespace ui

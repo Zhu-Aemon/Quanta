@@ -1,6 +1,8 @@
 #include "ui/workspace.h"
 
 #include <algorithm>
+#include <exception>
+#include <filesystem>
 
 #include "ui/offset_painter.h"
 
@@ -18,6 +20,22 @@ double baseline_in(double top, double h, double lh, double asc) { return top + (
 
 bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+}
+
+}  // namespace
+
+namespace {
+
+std::string shell_quote(const std::string& s) {
+  std::string out = "'";
+  for (const char c : s) {
+    if (c == '\'')
+      out += "'\\''";
+    else
+      out.push_back(c);
+  }
+  out += "'";
+  return out;
 }
 
 }  // namespace
@@ -61,9 +79,19 @@ void Workspace::build_menus() {
   view.entries.push_back({"深色 Solarized", "", [this] { set_theme(solarized_dark()); }});
   view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
 
+  Menu run{"运行", {}};
+  run.entries.push_back({"编译当前文件", "Ctrl+Shift+B", [this] { run_current(true); }});
+  run.entries.push_back({"运行当前文件", "", [this] { run_current(false); }});
+  run.entries.push_back({"", "", {}, true});
+  run.entries.push_back({"停止", "", [this] { stop_process(); }});
+  run.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
+  run.entries.push_back({"", "", {}, true});
+  run.entries.push_back({"输出面板", "Ctrl+`", [this] { toggle_panel(); }});
+
   menu_.add(std::move(file));
   menu_.add(std::move(edit));
   menu_.add(std::move(view));
+  menu_.add(std::move(run));
 }
 
 void Workspace::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -85,7 +113,10 @@ void Workspace::resize(int width, int height) {
 void Workspace::layout_views() {
   editor_x_ = sidebar_.width();
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
-  const int editor_h = std::max(40, h_ - static_cast<int>(kMenuH + kTabH));
+  const double panel_h = panel_.height();
+  const int editor_h = std::max(40, static_cast<int>(h_ - kMenuH - kTabH - panel_h));
+  panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  panel_.resize(Rect{editor_x_, h_ - panel_h, static_cast<double>(w_) - editor_x_, panel_h});
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   for (Tab& t : tabs_) {
@@ -206,6 +237,92 @@ void Workspace::consume_dialog_result() {
   if (Tab* t = active()) t->doc->save_as(p.string());
 }
 
+
+bool Workspace::process_running() const { return proc_ && proc_->running(); }
+
+int Workspace::process_fd() const { return proc_ ? proc_->fd() : -1; }
+
+bool Workspace::poll_process() {
+  if (!proc_) return false;
+  bool changed = false;
+  const std::string out = proc_->take_output();
+  if (!out.empty()) {
+    panel_.append(out);
+    changed = true;
+  }
+  const int code = proc_->poll();
+  if (code >= 0 && code != last_exit_) {
+    last_exit_ = code;
+    if (!out.empty() && out.back() != '\n') panel_.append("\n");
+    changed = true;
+  }
+  return changed;
+}
+
+void Workspace::stop_process() {
+  if (!proc_ || !proc_->running()) return;
+  proc_->kill();
+  panel_.append("[已停止]\n");
+  last_exit_ = -1;
+  layout_views();
+}
+
+void Workspace::toggle_panel() {
+  panel_.toggle();
+  layout_views();
+}
+
+void Workspace::run_current(bool compile_only) {
+  Tab* t = active();
+  panel_.set_visible(true);
+  panel_.clear();
+  last_exit_ = -1;
+  layout_views();
+  if (!t) {
+    panel_.append("没有打开的文件\n");
+    return;
+  }
+  panel_.set_title("输出 · " + t->doc->name());
+  if (!proc_) {
+    panel_.append("当前平台没有接进程宿主，无法编译运行\n");
+    return;
+  }
+  const std::string& path = t->doc->path();
+  if (path.empty()) {
+    panel_.append("请先保存文件（Ctrl+S），再编译或运行\n");
+    return;
+  }
+  if (t->doc->dirty()) {
+    t->doc->save();  // 运行的就是屏幕上看到的内容，避免跑旧代码
+    panel_.append("已保存 " + t->doc->name() + "\n");
+  }
+
+  const std::filesystem::path p(path);
+  const std::string ext = p.extension().string();
+  const std::string q = shell_quote(path);
+  std::string cmd;
+  if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
+    const std::filesystem::path bin_dir = p.parent_path() / ".difide";
+    const std::filesystem::path bin = bin_dir / p.stem();
+    cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
+          " && g++ -std=c++17 -O0 -g -Wall -Wextra -o " + shell_quote(bin.string()) + " " + q;
+    if (!compile_only) cmd += " && " + shell_quote(bin.string());
+  } else if (ext == ".py") {
+    cmd = compile_only ? "python3 -m py_compile " + q : "python3 -u " + q;
+  } else {
+    panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
+    return;
+  }
+
+  panel_.append("$ " + cmd + "\n\n");
+  try {
+    proc_->start(cmd);
+  } catch (const std::exception& e) {
+    panel_.append(std::string("启动失败: ") + e.what() + "\n");
+  }
+  layout_views();
+}
+
 void Workspace::draw(Painter& p) {
   p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
 
@@ -224,6 +341,8 @@ void Workspace::draw(Painter& p) {
            theme_->text_tertiary);
   }
 
+  panel_.set_exit(last_exit_);
+  panel_.draw(p, *theme_, last_exit_);
   find_.draw(p, *theme_);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
@@ -465,7 +584,13 @@ void Workspace::key(const KeyEvent& ev) {
         else
           save_active();
         return;
-      case 'b': toggle_sidebar(); return;
+      case 'b':
+        if (ev.shift)
+          run_current(true);
+        else
+          toggle_sidebar();
+        return;
+      case '`': toggle_panel(); return;
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
       case 'v': paste_clipboard(); return;

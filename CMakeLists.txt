@@ -25,8 +25,10 @@ add_executable(difide
   src/ui/file_dialog.cpp
     src/ui/sidebar.cpp
     src/ui/find_bar.cpp
+    src/ui/output_panel.cpp
   src/ui/workspace.cpp
-  src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
+  src/platform/posix/process_posix.cpp
+    src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(difide PRIVATE src)
 target_link_libraries(difide PRIVATE PkgConfig::CAIRO PkgConfig::X11)
