@@ -150,6 +150,8 @@ class Workspace {
   void refresh_timeline();
   /// 端口面板可见时每 1.5 秒重扫一次；返回 true 表示需要重画。
   bool ports_tick();
+  /// 活动栏图标停留够久就弹出名称提示。
+  bool hover_tick();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -313,6 +315,7 @@ class Workspace {
   void draw_tabs(Painter& p);
   /// 最左侧的竖条：资源管理器 / 搜索 / 源代码管理 / 运行 / 设置。
   void draw_activity(Painter& p);
+  void draw_activity_tip(Painter& p);
   int activity_hit(double x, double y) const;
   void ensure_root(const std::string& hint);
   void toggle_sidebar();
@@ -565,6 +568,8 @@ class Workspace {
   double asc_ = 14;
   Rect activity_boxes_[5];
   int hot_activity_ = -1;
+  int tip_activity_ = -1;  // 正在显示名称提示的图标
+  std::chrono::steady_clock::time_point activity_hover_at_{};
 };
 
 }  // namespace ui

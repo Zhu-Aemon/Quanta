@@ -2294,6 +2294,7 @@ void Workspace::draw(Painter& p) {
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_));
+  if (chrome) draw_activity_tip(p);
   settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
@@ -2402,6 +2403,38 @@ void Workspace::draw_activity(Painter& p) {
   if (hot_activity_ == 4) p.fill(g, t.hover);
   const Color gf = hot_activity_ == 4 ? t.text_primary : t.text_tertiary;
   p.text(g.x + (g.w - p.text_width("\uf013")) / 2, g.y + (g.h - lh_) / 2 + asc_, "\uf013", gf);
+}
+
+void Workspace::draw_activity_tip(Painter& p) {
+  if (tip_activity_ < 0 || tip_activity_ > 4 || tip_activity_ >= 5) return;
+  static const char* kTips[5] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
+                                 "源代码管理   Ctrl+Shift+G", "运行和调试   Ctrl+Shift+D",
+                                 "设置   Ctrl+,"};
+  const Rect& b = activity_boxes_[tip_activity_];
+  const double tw = p.text_width(kTips[tip_activity_]);
+  const double th = p.line_height() + 12;
+  Rect box{kActivityW + 6, b.y + 6, tw + 20, th};
+  if (box.y + box.h > h_ - 4) box.y = h_ - 4 - box.h;
+  p.fill(Rect{box.x + 1, box.y + 2, box.w, box.h}, Color{0, 0, 0}.with_alpha(0.35));
+  p.fill(box, theme_->elevated);
+  p.frame(box, theme_->border, 1);
+  p.text(box.x + 10, box.y + (box.h - p.line_height()) / 2 + p.ascent(),
+         kTips[tip_activity_], theme_->text_primary);
+}
+
+bool Workspace::hover_tick() {
+  if (zen_ || hot_activity_ < 0) {
+    if (tip_activity_ >= 0) {
+      tip_activity_ = -1;
+      return true;
+    }
+    return false;
+  }
+  if (tip_activity_ == hot_activity_) return false;
+  if (std::chrono::steady_clock::now() - activity_hover_at_ < std::chrono::milliseconds(600))
+    return false;
+  tip_activity_ = hot_activity_;
+  return true;
 }
 
 int Workspace::activity_hit(double x, double y) const {
@@ -4228,7 +4261,13 @@ void Workspace::mouse_move(double x, double y) {
       break;
     }
   }
-  hot_activity_ = (!zen_ && x < kActivityW) ? activity_hit(x, y) : -1;
+  {
+    const int hit = (!zen_ && x < kActivityW) ? activity_hit(x, y) : -1;
+    if (hit != hot_activity_) {
+      hot_activity_ = hit;
+      activity_hover_at_ = std::chrono::steady_clock::now();
+    }
+  }
   menu_.mouse_move(x, y);
   picker_.mouse_move(x, y);
   ctx_.mouse_move(x, y);
