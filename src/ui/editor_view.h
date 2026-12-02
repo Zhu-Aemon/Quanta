@@ -85,6 +85,8 @@ class EditorView {
   void clear_marks() { marks_.clear(); }
   const std::vector<Mark>& marks() const { return marks_; }
   void replace_range(size_t begin, size_t end, std::string_view with);
+  /// 折叠（expand=false）或展开（expand=true）光标所在行。
+  void fold_current(bool expand);
 
  private:
   void set_cursor(int row, size_t col, bool extend);
@@ -114,6 +116,26 @@ class EditorView {
   double text_x_ = 0;
   double top_ = 0;
   int rows_ = 1;
+
+  /// 按缩进算可折叠区间：起点行 → 结束行（不含），升序不重叠。
+  void refresh_folds();
+  /// 该行是否被某个已折叠的区间盖住。
+  bool hidden(int row) const;
+  /// 可见行的第 index 个对应哪个文件行。
+  int row_for_index(int index) const;
+  /// 从 row 往 dir 方向找下一个可见行。
+  int next_visible_row(int row, int dir) const;
+  /// 该行是不是一个折叠点（区间起点）。
+  bool has_fold(int row) const;
+  /// 折叠、展开该行。
+  void toggle_fold(int row);
+  /// 展开该行所在的折叠：优先该行自身，其次包住它的外层。
+  void unfold_at(int row);
+  int row() const { return row_; }
+
+  std::vector<std::pair<int, int>> folds_;
+  std::set<int> folded_;
+  size_t folds_version_ = static_cast<size_t>(-1);
 
   /// 缩略图宽度：窗口太窄时不画。
   double minimap_width() const { return w_ > 620 ? 92.0 : 0.0; }

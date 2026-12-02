@@ -128,6 +128,8 @@ char code_from_keysym(KeySym sym) {
   if (sym == XK_equal) return '=';
   if (sym == XK_bracketleft) return '[';
   if (sym == XK_bracketright) return ']';
+  if (sym == XK_braceleft) return '[';   // Ctrl+Shift+[
+  if (sym == XK_braceright) return ']';  // Ctrl+Shift+]
   if (sym == XK_backslash) return '\\';
   if (sym == XK_semicolon) return ';';
   if (sym == XK_apostrophe) return '\'';

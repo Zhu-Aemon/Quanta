@@ -61,6 +61,101 @@ void EditorView::refresh_spans() {
   spans_version_ = doc_.version();
 }
 
+void EditorView::refresh_folds() {
+  if (folds_version_ == doc_.version()) return;
+  folds_version_ = doc_.version();
+  folds_.clear();
+  const int total = doc_.line_count();
+  const std::string& text = doc_.text();
+  std::vector<int> indent(static_cast<size_t>(total), 0);
+  std::vector<char> blank(static_cast<size_t>(total), 1);
+  for (int r = 0; r < total; ++r) {
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    int n = 0;
+    bool has = false;
+    for (size_t i = lb; i < le; ++i) {
+      const char ch = text[i];
+      if (ch == ' ') ++n;
+      else if (ch == '\t') n += 4;
+      else { has = true; break; }
+    }
+    indent[static_cast<size_t>(r)] = n;
+    blank[static_cast<size_t>(r)] = has ? 0 : 1;
+  }
+  int r = 0;
+  while (r < total) {
+    if (blank[static_cast<size_t>(r)]) { ++r; continue; }
+    int end = r + 1;
+    while (end < total && (blank[static_cast<size_t>(end)] || indent[static_cast<size_t>(end)] > indent[static_cast<size_t>(r)]))
+      ++end;
+    if (end > r + 1) folds_.push_back({r, end});
+    r = end;
+  }
+  std::set<int> keep;
+  for (const int row : folded_)
+    if (has_fold(row)) keep.insert(row);
+  folded_ = std::move(keep);
+}
+
+bool EditorView::hidden(int row) const {
+  auto it = std::upper_bound(folds_.begin(), folds_.end(), row,
+                             [](int r, const std::pair<int, int>& f) { return r < f.first; });
+  if (it == folds_.begin()) return false;
+  --it;
+  return row > it->first && row < it->second && folded_.count(it->first) != 0;
+}
+
+bool EditorView::has_fold(int row) const {
+  auto it = std::lower_bound(folds_.begin(), folds_.end(), std::pair<int, int>{row, -1});
+  return it != folds_.end() && it->first == row;
+}
+
+void EditorView::toggle_fold(int row) {
+  if (folded_.count(row)) folded_.erase(row);
+  else if (has_fold(row)) folded_.insert(row);
+  ensure_visible();
+}
+
+void EditorView::fold_current(bool expand) {
+  refresh_folds();
+  if (expand) unfold_at(row_);
+  else if (has_fold(row_)) toggle_fold(row_);
+}
+
+void EditorView::unfold_at(int row) {
+  refresh_folds();
+  if (has_fold(row) && folded_.count(row)) {
+    folded_.erase(row);
+    ensure_visible();
+    return;
+  }
+  for (auto it = folds_.rbegin(); it != folds_.rend(); ++it)
+    if (it->first <= row && row < it->second) {
+      folded_.erase(it->first);
+      return;
+    }
+}
+
+int EditorView::row_for_index(int index) const {
+  const int total = doc_.line_count();
+  const int first = std::clamp(scroll_, 0, std::max(0, total - 1));
+  int k = 0;
+  for (int r = first; r < total; ++r) {
+    if (hidden(r)) continue;
+    if (k == index) return r;
+    ++k;
+  }
+  return std::max(0, total - 1);
+}
+
+int EditorView::next_visible_row(int row, int dir) const {
+  const int total = doc_.line_count();
+  for (int r = row + dir; r >= 0 && r < total; r += dir)
+    if (!hidden(r)) return r;
+  return row;
+}
+
 void EditorView::draw(Painter& p) {
   if (w_ <= 0 || h_ <= 0 || adv_ <= 0) return;
   refresh_spans();
@@ -86,8 +181,14 @@ void EditorView::draw(Painter& p) {
 
   const int total = doc_.line_count();
   const double mm = minimap_width();
-  const int first = std::clamp(scroll_, 0, std::max(0, total - 1));
-  const int last = std::min(total, first + rows_);
+  refresh_folds();
+  std::vector<int> vis;
+  vis.reserve(static_cast<size_t>(rows_));
+  for (int r = std::clamp(scroll_, 0, std::max(0, total - 1)); r < total; ++r) {
+    if (hidden(r)) continue;
+    if (static_cast<int>(vis.size()) >= rows_) break;
+    vis.push_back(r);
+  }
   const auto is_bracket = [](char c) {
     return c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}';
   };
@@ -105,11 +206,16 @@ void EditorView::draw(Painter& p) {
   }
 
   // 第一遍：当前行底色 + 行号
-  for (int r = first; r < last; ++r) {
-    const double y = top_ + (r - first) * lh_;
+  for (size_t i = 0; i < vis.size(); ++i) {
+    const int r = vis[i];
+    const double y = top_ + static_cast<double>(i) * lh_;
     if (r == row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.elevated);
     if (r == debug_row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.syntax_type.with_alpha(0.22));
     if (breakpoints_.count(r + 1)) p.fill({gutter_ - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
+    if (has_fold(r)) {
+      p.text(8, y + asc_, folded_.count(r) ? ">" : "v",
+             folded_.count(r) ? t.accent : t.text_tertiary);
+    }
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
     p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
@@ -118,8 +224,9 @@ void EditorView::draw(Painter& p) {
   // 第二遍：选区 + 文本 + 光标
   p.save();
   p.clip({gutter_ + 1, 0, static_cast<double>(w_) - gutter_ - 1 - mm, editor_h});
-  for (int r = first; r < last; ++r) {
-    const double y = top_ + (r - first) * lh_;
+  for (size_t i = 0; i < vis.size(); ++i) {
+    const int r = vis[i];
+    const double y = top_ + static_cast<double>(i) * lh_;
     const double baseline = y + asc_;
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
@@ -159,6 +266,7 @@ void EditorView::draw(Painter& p) {
       pos = std::max(pos, e);
     }
     if (pos < le) p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, le), t.syntax_plain);
+    if (folded_.count(r)) p.text(text_x_ + width_between(lb, le) + adv_, baseline, "...", t.syntax_comment);
 
     // 括号配对：光标旁边的括号和它配对的那个各描一个框
     if (r == b1_row || r == b2_row) {
@@ -261,6 +369,13 @@ size_t EditorView::cursor_column() const {
 }
 
 void EditorView::ensure_visible() {
+  if (hidden(row_)) {
+    for (auto it = folds_.rbegin(); it != folds_.rend(); ++it)
+      if (it->first < row_ && row_ < it->second) {
+        folded_.erase(it->first);
+        break;
+      }
+  }
   const int total = doc_.line_count();
   const int max_scroll = std::max(0, total - rows_);
   scroll_ = std::clamp(scroll_, 0, max_scroll);
@@ -544,7 +659,13 @@ bool EditorView::save() {
 void EditorView::move(int dx, int dy, bool extend) {
   const std::string& t = doc_.text();
   if (dy != 0) {
-    const int target = std::clamp(row_ + dy, 0, doc_.line_count() - 1);
+    refresh_folds();
+    int target = row_;
+    for (int step = 0; step < std::abs(dy); ++step) {
+      const int next = next_visible_row(target, dy > 0 ? 1 : -1);
+      if (next == target) break;
+      target = next;
+    }
     const size_t len = doc_.line_end(target) - doc_.line_begin(target);
     set_cursor(target, std::min(col_, len), extend);
     return;
@@ -608,7 +729,13 @@ void EditorView::click(double x, double y, bool extend) {
     ensure_visible();
     return;
   }
-  const int row = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0, doc_.line_count() - 1);
+  refresh_folds();
+  const int idx = std::clamp(static_cast<int>(std::floor((y - top_) / lh_)), 0, std::max(0, rows_ - 1));
+  const int row = row_for_index(idx);
+  if (x <= 22 && has_fold(row)) {
+    toggle_fold(row);
+    return;
+  }
   set_cursor(row, column_at(row, x), extend);
 }
 

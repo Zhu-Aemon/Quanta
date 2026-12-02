@@ -1309,6 +1309,12 @@ void Workspace::key(const KeyEvent& ev) {
         else
           toggle_sidebar();
         return;
+      case '[':
+        if (Tab* t = active()) t->view->fold_current(false);
+        return;
+      case ']':
+        if (Tab* t = active()) t->view->fold_current(true);
+        return;
       case '`': toggle_panel(); return;
       case ' ': request_completion(true); return;
       case 'c': copy_selection(false); return;
