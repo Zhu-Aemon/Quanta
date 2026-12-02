@@ -27,6 +27,8 @@ class Sidebar {
   /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
   /// 打开文件时把路径写进 out 并返回 true；返回 false 表示这个键侧边栏不认。
   bool key(const KeyEvent& ev, std::string& out);
+  /// 键盘输入字母时跳到下一个以该字母开头的条目。
+  void jump_to_letter(std::string_view s);
   void set_focused(bool f) { focused_ = f; }
   /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
   void set_actions(std::function<void()> new_file, std::function<void()> new_folder,

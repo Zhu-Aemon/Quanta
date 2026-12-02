@@ -246,6 +246,24 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
   return true;
 }
 
+void Sidebar::jump_to_letter(std::string_view s) {
+  if (!visible_ || !focused_ || s.empty()) return;
+  if (dirty_) rebuild();
+  if (rows_.empty()) return;
+  const char want = static_cast<char>(std::tolower(static_cast<unsigned char>(s[0])));
+  const int count = static_cast<int>(rows_.size());
+  for (int k = 1; k <= count; ++k) {
+    const int i = (focused_row_ + k) % count;
+    const std::string& name = rows_[static_cast<size_t>(i)].node->name;
+    if (!name.empty() && static_cast<char>(std::tolower(static_cast<unsigned char>(name[0]))) == want) {
+      focused_row_ = i;
+      select_only(i);
+      clamp_scroll();
+      return;
+    }
+  }
+}
+
 bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;

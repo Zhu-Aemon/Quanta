@@ -2500,6 +2500,11 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  if (sidebar_focus_ && !dialog_.active() && !prompt_.active() && !picker_.active() &&
+      !settings_.active()) {
+    sidebar_.jump_to_letter(s);
+    return;
+  }
   if (term_focus_ && term_.visible()) {
     term_.text(s);
     return;
