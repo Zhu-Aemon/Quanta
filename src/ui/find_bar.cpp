@@ -138,6 +138,15 @@ void FindBar::draw(Painter& p, const Theme& t) {
   }
 }
 
+void FindBar::remember() {
+  if (query_.empty()) return;
+  if (!history_.empty() && history_.back() == query_) return;
+  history_.erase(std::remove(history_.begin(), history_.end(), query_), history_.end());
+  history_.push_back(query_);
+  if (history_.size() > 20) history_.erase(history_.begin());
+  hist_ = -1;
+}
+
 FindAction FindBar::key(const KeyEvent& ev) {
   if (!active_) return FindAction::Nothing;
   if (ev.alt && (ev.code == 'r' || ev.code == 'R')) {
@@ -150,6 +159,20 @@ FindAction FindBar::key(const KeyEvent& ev) {
       return FindAction::Close;
     case Key::Enter:
       return ev.shift ? FindAction::Prev : FindAction::Next;
+    case Key::Up:
+    case Key::Down: {
+      if (!editable() || history_.empty()) return FindAction::Nothing;
+      const int last = static_cast<int>(history_.size()) - 1;
+      if (ev.key == Key::Up) {
+        hist_ = hist_ < 0 ? last : std::max(0, hist_ - 1);
+      } else {
+        hist_ = hist_ < 0 ? 0 : std::min(last, hist_ + 1);
+      }
+      query_ = history_[static_cast<size_t>(hist_)];
+      focus_ = 0;
+      fresh_ = false;
+      return FindAction::Query;
+    }
     case Key::Tab:
       focus_ = (focus_ + 1) % (replace_mode_ ? 2 : 1);
       return FindAction::Nothing;

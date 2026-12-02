@@ -2165,8 +2165,14 @@ void Workspace::show_commands() {
 void Workspace::find_action(FindAction a) {
   switch (a) {
     case FindAction::Query: refresh_find(true); break;
-    case FindAction::Next: find_step(1); break;
-    case FindAction::Prev: find_step(-1); break;
+    case FindAction::Next:
+      find_.remember();
+      find_step(1);
+      break;
+    case FindAction::Prev:
+      find_.remember();
+      find_step(-1);
+      break;
     case FindAction::ReplaceOne: replace_current(); break;
     case FindAction::ReplaceAll: replace_all_find(); break;
     case FindAction::Close:
