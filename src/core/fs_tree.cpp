@@ -1,0 +1,71 @@
+#include "core/fs_tree.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <system_error>
+
+namespace core {
+
+namespace {
+
+std::string lower(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+bool by_name(const FsNode& a, const FsNode& b) { return lower(a.name) < lower(b.name); }
+
+}  // namespace
+
+void fs_load(FsNode& node) {
+  if (!node.dir || node.loaded) return;
+  node.loaded = true;
+
+  std::error_code ec;
+  std::filesystem::directory_iterator it(node.path, ec);
+  if (ec) return;  // 读不了就当空目录，右键菜单可以去别处
+  const std::filesystem::directory_iterator end;
+
+  std::vector<FsNode> dirs;
+  std::vector<FsNode> files;
+  for (; it != end; it.increment(ec)) {
+    if (ec) break;
+    const std::string name = it->path().filename().string();
+    if (name.empty() || name.front() == '.') continue;  // 隐藏文件不显示，和 VS Code 默认一致
+    std::error_code ec2;
+    const bool is_dir = it->is_directory(ec2);
+    if (ec2) continue;
+    FsNode child;
+    child.name = name;
+    child.path = it->path().string();
+    child.dir = is_dir;
+    (is_dir ? dirs : files).push_back(std::move(child));
+  }
+  std::sort(dirs.begin(), dirs.end(), by_name);
+  std::sort(files.begin(), files.end(), by_name);
+  node.children.reserve(dirs.size() + files.size());
+  for (FsNode& d : dirs) node.children.push_back(std::move(d));
+  for (FsNode& f : files) node.children.push_back(std::move(f));
+}
+
+FsNode fs_root(const std::string& path) {
+  std::error_code ec;
+  std::filesystem::path p = path.empty() ? std::filesystem::current_path(ec) : std::filesystem::path(path);
+  if (!path.empty()) p = std::filesystem::absolute(p, ec);
+  if (ec || p.empty()) p = std::filesystem::current_path(ec);
+  std::error_code ec2;
+  if (!std::filesystem::is_directory(p, ec2)) p = p.parent_path();
+  if (p.empty() || p == p.root_path()) p = std::filesystem::current_path(ec2);
+
+  FsNode root;
+  root.path = p.string();
+  root.name = p.filename().string();
+  if (root.name.empty()) root.name = p.string();
+  root.dir = true;
+  root.expanded = true;
+  fs_load(root);
+  return root;
+}
+
+}  // namespace core

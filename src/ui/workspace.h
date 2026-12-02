@@ -15,6 +15,7 @@
 #include "ui/keys.h"
 #include "ui/menu_bar.h"
 #include "ui/painter.h"
+#include "ui/sidebar.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -41,6 +42,7 @@ class Workspace {
   void scroll(double rows);
 
   void open_path(const std::string& path);
+  void open_or_focus(const std::string& path);
   void new_blank();
 
   void set_theme(const Theme& theme);
@@ -75,6 +77,8 @@ class Workspace {
   void replace_current();
   void replace_all_find();
   void draw_tabs(Painter& p);
+  void ensure_root(const std::string& hint);
+  void toggle_sidebar();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
   void layout_views();
@@ -84,6 +88,11 @@ class Workspace {
   MenuBar menu_;
   FileDialog dialog_;
   FindBar find_;
+  Sidebar sidebar_;
+  bool root_set_ = false;
+  double editor_x_ = 0;
+  double last_x_ = -1;
+  double last_y_ = -1;
   std::vector<size_t> find_hits_;
   size_t find_cur_ = static_cast<size_t>(-1);
   FileMode dialog_mode_ = FileMode::Open;

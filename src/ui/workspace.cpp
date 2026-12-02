@@ -56,6 +56,8 @@ void Workspace::build_menus() {
                           }});
 
   Menu view{"视图", {}};
+  view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"深色 Solarized", "", [this] { set_theme(solarized_dark()); }});
   view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
 
@@ -76,15 +78,34 @@ void Workspace::resize(int width, int height) {
   w_ = width;
   h_ = height;
   layout_views();
-  find_.place(w_, static_cast<int>(kMenuH + kTabH));
+  find_.place(Rect{editor_x_, kMenuH + kTabH, static_cast<double>(w_) - editor_x_,
+                   static_cast<double>(h_) - kMenuH - kTabH});
 }
 
 void Workspace::layout_views() {
+  editor_x_ = sidebar_.width();
+  const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   const int editor_h = std::max(40, h_ - static_cast<int>(kMenuH + kTabH));
+  sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  sidebar_.resize(Rect{0, kMenuH, Sidebar::kWidth, std::max(0.0, h_ - kMenuH)});
   for (Tab& t : tabs_) {
     t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
-    t.view->resize(w_, editor_h);
+    t.view->resize(editor_w, editor_h);
   }
+}
+
+void Workspace::toggle_sidebar() {
+  sidebar_.set_visible(!sidebar_.visible());
+  layout_views();
+  find_.place(Rect{editor_x_, kMenuH + kTabH, static_cast<double>(w_) - editor_x_,
+                   static_cast<double>(h_) - kMenuH - kTabH});
+}
+
+void Workspace::ensure_root(const std::string& hint) {
+  if (root_set_) return;
+  sidebar_.set_root(hint);
+  root_set_ = true;
+  layout_views();
 }
 
 void Workspace::set_theme(const Theme& theme) {
@@ -107,14 +128,31 @@ void Workspace::add_tab(core::Document doc) {
   t.doc = std::make_unique<core::Document>(std::move(doc));
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
-  t.view->resize(w_, std::max(40, h_ - static_cast<int>(kMenuH + kTabH)));
+  t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
+                 std::max(40, h_ - static_cast<int>(kMenuH + kTabH)));
   tabs_.push_back(std::move(t));
   active_ = static_cast<int>(tabs_.size()) - 1;
 }
 
-void Workspace::open_path(const std::string& path) { add_tab(core::Document::open(path)); }
+void Workspace::open_path(const std::string& path) {
+  ensure_root(path);
+  add_tab(core::Document::open(path));
+}
 
-void Workspace::new_blank() { add_tab(core::Document::blank()); }
+void Workspace::open_or_focus(const std::string& path) {
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (tabs_[i].doc->path() == path) {
+      active_ = static_cast<int>(i);
+      return;
+    }
+  }
+  open_path(path);
+}
+
+void Workspace::new_blank() {
+  ensure_root("");
+  add_tab(core::Document::blank());
+}
 
 void Workspace::close_active() {
   if (active_ < 0) return;
@@ -173,10 +211,12 @@ void Workspace::draw(Painter& p) {
 
   const double lh = p.line_height();
   const double asc = p.ascent();
+  const std::string active_path = active() ? active()->doc->path() : std::string();
+  sidebar_.draw(p, *theme_, active_path);
   draw_tabs(p);
 
   if (const Tab* t = active()) {
-    OffsetPainter op(p, 0, kMenuH + kTabH);
+    OffsetPainter op(p, editor_x_, kMenuH + kTabH);
     t->view->draw(op);
   } else {
     const std::string hint = "Ctrl+N 新建  ·  Ctrl+O 打开";
@@ -192,12 +232,12 @@ void Workspace::draw(Painter& p) {
 }
 
 void Workspace::draw_tabs(Painter& p) {
-  p.fill(Rect{0, kMenuH, static_cast<double>(w_), kTabH}, theme_->panel);
-  p.fill(Rect{0, kMenuH + kTabH - 1, static_cast<double>(w_), 1}, theme_->hairline);
+  p.fill(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_, kTabH}, theme_->panel);
+  p.fill(Rect{editor_x_, kMenuH + kTabH - 1, static_cast<double>(w_) - editor_x_, 1}, theme_->hairline);
 
   const double lh = p.line_height();
   const double asc = p.ascent();
-  double x = 0;
+  double x = editor_x_;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
     std::string name = t.doc->name();
@@ -309,7 +349,8 @@ void Workspace::show_find(bool replace) {
     seed = sel;
   }
   find_.open(replace, seed);
-  find_.place(w_, static_cast<int>(kMenuH + kTabH));
+  find_.place(Rect{editor_x_, kMenuH + kTabH, static_cast<double>(w_) - editor_x_,
+                   static_cast<double>(h_) - kMenuH - kTabH});
   refresh_find(true);
 }
 
@@ -424,6 +465,7 @@ void Workspace::key(const KeyEvent& ev) {
         else
           save_active();
         return;
+      case 'b': toggle_sidebar(); return;
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
       case 'v': paste_clipboard(); return;
@@ -499,20 +541,28 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     menu_.mouse_down(x, y);
     return;
   }
+  if (y >= kMenuH && x < editor_x_) {
+    std::string opened;
+    if (sidebar_.mouse_down(x, y, opened) && !opened.empty()) open_or_focus(opened);
+    return;
+  }
   if (y < kMenuH + kTabH) {
     tab_mouse_down(x, y);
     return;
   }
   dragging_ = true;
-  if (Tab* t = active()) t->view->click(x, y - kMenuH - kTabH, shift);
+  if (Tab* t = active()) t->view->click(x - editor_x_, y - kMenuH - kTabH, shift);
 }
 
 void Workspace::mouse_move(double x, double y) {
+  last_x_ = x;
+  last_y_ = y;
   menu_.mouse_move(x, y);
   if (dialog_.active()) {
     dialog_.mouse_move(x, y);
     return;
   }
+  sidebar_.mouse_move(x, y);
   hot_tab_ = -1;
   if (y >= kMenuH && y < kMenuH + kTabH) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
@@ -520,7 +570,7 @@ void Workspace::mouse_move(double x, double y) {
       if (inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
   }
   if (dragging_)
-    if (Tab* t = active()) t->view->drag(x, y - kMenuH - kTabH);
+    if (Tab* t = active()) t->view->drag(x - editor_x_, y - kMenuH - kTabH);
 }
 
 void Workspace::mouse_up(double x, double y) {
@@ -530,6 +580,11 @@ void Workspace::mouse_up(double x, double y) {
 }
 
 void Workspace::scroll(double rows) {
+  if (sidebar_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+    sidebar_.scroll(rows);
+    return;
+  }
+  if (rows == 0) return;
   if (dialog_.active()) {
     dialog_.scroll(rows);
     return;

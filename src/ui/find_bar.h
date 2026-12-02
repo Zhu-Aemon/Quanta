@@ -27,7 +27,7 @@ class FindBar {
   /// 结果计数显示用；index 从 1 开始，0 表示没有当前项。
   void set_status(int index, int total);
 
-  void place(int width, int top);
+  void place(Rect area);  // 贴在 area 的右上角
   void draw(Painter& p, const Theme& t);
 
   FindAction key(const KeyEvent& ev);

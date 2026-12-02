@@ -40,9 +40,9 @@ void FindBar::set_status(int index, int total) {
   total_ = total;
 }
 
-void FindBar::place(int width, int top) {
+void FindBar::place(Rect area) {
   const double h = replace_mode_ ? kPad * 3 + kRowH * 2 : kPad * 2 + kRowH;
-  box_ = Rect{static_cast<double>(width) - kBarW - 18, static_cast<double>(top) + 8, kBarW, h};
+  box_ = Rect{area.right() - kBarW - 18, area.y + 8, kBarW, h};
   layout();
 }
 

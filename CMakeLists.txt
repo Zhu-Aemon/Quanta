@@ -16,12 +16,14 @@ pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 # core 与 ui 不依赖任何平台头文件；只有 platform/ 层碰 X11。
 add_executable(difide
   src/core/document.cpp
+    src/core/fs_tree.cpp
   src/core/highlight.cpp
   src/ui/theme.cpp
   src/ui/cairo_painter.cpp
   src/ui/editor_view.cpp
   src/ui/menu_bar.cpp
   src/ui/file_dialog.cpp
+    src/ui/sidebar.cpp
     src/ui/find_bar.cpp
   src/ui/workspace.cpp
   src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
