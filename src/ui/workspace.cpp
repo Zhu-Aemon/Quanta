@@ -189,7 +189,8 @@ void Workspace::build_menus() {
   view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
 
   Menu run{"运行", {}};
-  run.entries.push_back({"编译当前文件", "Ctrl+Shift+B", [this] { run_current(true); }});
+  run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
+  run.entries.push_back({"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
@@ -1164,6 +1165,80 @@ void Workspace::run_current(bool compile_only) {
   layout_views();
 }
 
+void Workspace::run_task() {
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string file = root + "/.vscode/tasks.json";
+  std::ifstream in(file);
+  if (!in) {
+    panel_.set_visible(true);
+    panel_.clear();
+    panel_.set_title("任务");
+    panel_.append("没有 .vscode/tasks.json，写一个就能在这里跑\n");
+    layout_views();
+    return;
+  }
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json json = core::Json::parse(text, &err);
+  const core::Json* list = json.find("tasks");
+  if (!list || !list->array_items()) {
+    panel_.set_visible(true);
+    panel_.clear();
+    panel_.set_title("任务");
+    panel_.append("tasks.json 里没有 tasks 数组" + (err.empty() ? "" : "：" + err) + "\n");
+    layout_views();
+    return;
+  }
+  const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
+  const std::string folder = std::filesystem::absolute(root).string();
+  std::vector<Picker::Item> items;
+  for (const core::Json& task : *list->array_items()) {
+    const core::Json* label = task.find("label");
+    const core::Json* command = task.find("command");
+    if (!command || !command->is_string()) continue;
+    std::string cmd = command->str();
+    if (const core::Json* args = task.find("args"); args && args->array_items()) {
+      for (const core::Json& a : *args->array_items())
+        if (a.is_string()) cmd += " " + shell_quote(a.str());
+    }
+    auto expand = [&](std::string v) {
+      const std::pair<const char*, const std::string*> vars[] = {
+          {"${workspaceFolder}", &folder}, {"${file}", &file_path}};
+      for (const auto& [key, value] : vars) {
+        for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
+          v.replace(at, std::string(key).size(), *value);
+      }
+      return v;
+    };
+    cmd = expand(cmd);
+    const std::string name = label && label->is_string() ? label->str() : cmd;
+    items.push_back({name, cmd, [this, cmd, name] {
+                       panel_.set_visible(true);
+                       panel_.clear();
+                       panel_.set_title("任务 · " + name);
+                       panel_.append("$ " + cmd + "\n\n");
+                       last_exit_ = -1;
+                       if (proc_) {
+                         try {
+                           proc_->start(cmd);
+                         } catch (const std::exception& e) {
+                           panel_.append(std::string("启动失败: ") + e.what() + "\n");
+                         }
+                       } else {
+                         panel_.append("当前平台没有接进程宿主\n");
+                       }
+                       layout_views();
+                     }});
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("tasks.json 里没有带 command 的任务\n");
+    layout_views();
+    return;
+  }
+  picker_.open("运行任务", items);
+}
+
 void Workspace::draw(Painter& p) {
   // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
   layout_views();
@@ -2002,6 +2077,8 @@ void Workspace::key(const KeyEvent& ev) {
         return;
       case 'b':
         if (ev.shift)
+          run_task();
+        else if (ev.alt)
           run_current(true);
         else
           toggle_sidebar();

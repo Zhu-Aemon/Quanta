@@ -190,6 +190,7 @@ class Workspace {
   void workspace_symbols();
   void show_shortcuts();
   void compare_with_saved();
+  void run_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
   void prompt_new(const std::string& dir, bool folder);
