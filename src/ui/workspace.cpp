@@ -1785,9 +1785,15 @@ void Workspace::right_click(double x, double y) {
   std::string path;
   bool is_dir = false;
   if (!sidebar_.hit(x, y, path, is_dir)) {
-    // 点在资源管理器空白处：以项目根目录为目标
-    path = root_dir_.empty() ? "." : root_dir_;
-    is_dir = true;
+    // 点在资源管理器空白处：只给新建与刷新，不摆重命名/删除这种对根目录无意义的项
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    ctx_.open(x, y, {{"新建文件", [this, root] { prompt_new(root, false); }},
+                     {"新建文件夹", [this, root] { prompt_new(root, true); }},
+                     {"刷新", [this] {
+                        sidebar_.reload();
+                        scm_refresh();
+                      }}});
+    return;
   }
   const std::filesystem::path target(path);
   const std::string dir = is_dir ? target.string() : target.parent_path().string();
