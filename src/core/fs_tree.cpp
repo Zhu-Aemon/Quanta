@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <string_view>
 #include <system_error>
+#include <unordered_set>
 
 namespace core {
 
@@ -15,6 +17,11 @@ std::string lower(std::string s) {
 }
 
 bool by_name(const FsNode& a, const FsNode& b) { return lower(a.name) < lower(b.name); }
+
+/// 依赖和缓存目录：展开一次能上千个文件，默认不展示。
+const std::unordered_set<std::string_view> kIgnoreDirs{
+    "node_modules", "__pycache__", "dist", "venv", "target", ".git", ".svn", ".hg",
+};
 
 }  // namespace
 
@@ -36,6 +43,7 @@ void fs_load(FsNode& node) {
     std::error_code ec2;
     const bool is_dir = it->is_directory(ec2);
     if (ec2) continue;
+    if (is_dir && kIgnoreDirs.count(name) != 0) continue;
     FsNode child;
     child.name = name;
     child.path = it->path().string();
