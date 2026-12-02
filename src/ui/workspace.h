@@ -256,6 +256,7 @@ class Workspace {
   void find_action(FindAction a);
   void refresh_find(bool move_caret);
   void find_step(int direction);
+  void find_repeat(int direction);
   void replace_current();
   void replace_all_find();
   void draw_tabs(Painter& p);

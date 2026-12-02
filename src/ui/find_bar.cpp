@@ -159,6 +159,7 @@ FindAction FindBar::key(const KeyEvent& ev) {
       close();
       return FindAction::Close;
     case Key::Enter:
+    case Key::F3:  // 查找框里按 F3 也能继续找下一个
       return ev.shift ? FindAction::Prev : FindAction::Next;
     case Key::Up:
     case Key::Down: {

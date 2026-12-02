@@ -2663,6 +2663,45 @@ void Workspace::refresh_find(bool move_caret) {
   if (move_caret) t->view->select_range(find_hits_[idx], find_hits_[idx] + cur_len);
 }
 
+/// F3 / Shift+F3：沿上次的查询继续找。查找栏关着时命中已清空，这里重算一遍，
+/// 再按光标位置挑「后面第一个 / 前面最后一个」，到头就绕回另一端。
+void Workspace::find_repeat(int direction) {
+  Tab* t = active();
+  if (!t) return;
+  if (find_.query().empty()) {
+    show_find(false);
+    return;
+  }
+  find_.remember();
+  if (!find_hits_.empty() && find_cur_ != static_cast<size_t>(-1)) {
+    find_step(direction);  // 查找栏开着：在已有命中结果里走一步
+    return;
+  }
+  const size_t caret = t->view->caret();
+  refresh_find(false);  // 只算命中，不动光标
+  if (find_hits_.empty()) return;
+  const size_t n = find_hits_.size();
+  size_t idx = direction > 0 ? 0 : n - 1;
+  if (direction > 0) {
+    for (size_t i = 0; i < n; ++i)
+      if (find_hits_[i] > caret) {
+        idx = i;
+        break;
+      }
+  } else {
+    for (size_t i = n; i-- > 0;)
+      if (find_hits_[i] < caret) {
+        idx = i;
+        break;
+      }
+  }
+  find_cur_ = idx;
+  const size_t len = idx < find_lens_.size() ? find_lens_[idx] : find_.query().size();
+  t->view->set_matches(find_hits_, find_lens_, idx);
+  t->view->select_range(find_hits_[idx], find_hits_[idx] + len);
+  find_.set_status(static_cast<int>(idx) + 1, static_cast<int>(n));
+}
+
 void Workspace::find_step(int direction) {
   Tab* t = active();
   if (!t || find_.query().empty()) return;
@@ -2917,6 +2956,9 @@ void Workspace::key(const KeyEvent& ev) {
         set_logpoint();
       else
         toggle_breakpoint();
+      return;
+    case Key::F3:
+      find_repeat(ev.shift ? -1 : 1);
       return;
     case Key::F8:
       goto_next_problem();
