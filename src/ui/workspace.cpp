@@ -13,6 +13,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <set>
 #include <unordered_set>
 
@@ -2522,6 +2523,21 @@ void Workspace::find_step(int direction) {
   find_.set_status(static_cast<int>(find_cur_) + 1, static_cast<int>(n));
 }
 
+/// 正则替换时把 $1/$& 这类引用展开成捕获到的文本；非正则模式原样返回。
+static std::string expand_groups(const std::string& pattern, const std::string& subject,
+                                 const std::string& with, bool case_sensitive) {
+  std::regex re;
+  try {
+    re = std::regex(pattern, case_sensitive ? std::regex::ECMAScript
+                                            : (std::regex::ECMAScript | std::regex::icase));
+  } catch (const std::regex_error&) {
+    return with;
+  }
+  std::smatch m;
+  if (std::regex_match(subject, m, re)) return m.format(with);
+  return with;
+}
+
 void Workspace::replace_current() {
   Tab* t = active();
   if (!t || find_hits_.empty() || find_cur_ == static_cast<size_t>(-1)) {
@@ -2530,7 +2546,12 @@ void Workspace::replace_current() {
   }
   const size_t len =
       find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
-  t->view->replace_range(find_hits_[find_cur_], find_hits_[find_cur_] + len, find_.replacement());
+  std::string with = find_.replacement();
+  if (find_.regex() && with.find('$') != std::string::npos) {
+    const std::string subject = t->doc->text().substr(find_hits_[find_cur_], len);
+    with = expand_groups(find_.query(), subject, with, find_.case_sensitive());
+  }
+  t->view->replace_range(find_hits_[find_cur_], find_hits_[find_cur_] + len, with);
   refresh_find(true);
 }
 
@@ -2540,10 +2561,16 @@ void Workspace::replace_all_find() {
   refresh_find(false);
   if (find_hits_.empty()) return;
   const std::string& with = find_.replacement();
+  const bool groups = find_.regex() && with.find('$') != std::string::npos;
   // 从后往前替换：前面的偏移不会失效
   for (size_t i = find_hits_.size(); i-- > 0;) {
     const size_t len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
-    t->view->replace_range(find_hits_[i], find_hits_[i] + len, with);
+    std::string repl = with;
+    if (groups) {
+      const std::string subject = t->doc->text().substr(find_hits_[i], len);
+      repl = expand_groups(find_.query(), subject, with, find_.case_sensitive());
+    }
+    t->view->replace_range(find_hits_[i], find_hits_[i] + len, repl);
   }
   refresh_find(true);
 }
@@ -2577,7 +2604,7 @@ void Workspace::key(const KeyEvent& ev) {
       return;
     }
   }
-  if (ev.ctrl && ev.alt && ev.key == Key::Enter) {
+  if (ev.ctrl && ev.alt && ev.key == Key::Enter && !find_.active()) {
     send_to_repl();
     return;
   }
@@ -2753,7 +2780,7 @@ void Workspace::key(const KeyEvent& ev) {
     apply_settings();
     return;
   }
-  if (find_.active() && !ev.ctrl) {
+  if (find_.active() && (!ev.ctrl || (ev.ctrl && ev.alt && ev.key == Key::Enter))) {
     const FindAction a = find_.key(ev);
     find_action(a);
     return;  // 查找浮层开着时，方向键不移动正文光标

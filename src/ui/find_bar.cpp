@@ -149,6 +149,7 @@ void FindBar::remember() {
 
 FindAction FindBar::key(const KeyEvent& ev) {
   if (!active_) return FindAction::Nothing;
+  if (ev.ctrl && ev.alt && ev.key == Key::Enter) return FindAction::ReplaceAll;
   if (ev.alt && (ev.code == 'r' || ev.code == 'R')) {
     regex_ = !regex_;
     return FindAction::Query;
