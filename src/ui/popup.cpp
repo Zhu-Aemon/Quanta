@@ -69,6 +69,10 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
   p.frame(b, t.hairline, 1);
   for (size_t i = 0; i < items_.size(); ++i) {
     const double y = b.y + kPadY + static_cast<double>(i) * row_h();
+    if (items_[i].separator) {
+      p.fill({b.x + kPadX, y + row_h() / 2, b.w - kPadX * 2, 1}, t.hairline);
+      continue;
+    }
     if (static_cast<int>(i) == hot_) p.fill({b.x + 1, y, b.w - 2, row_h()}, t.selection);
     p.text(b.x + kPadX, y + (row_h() - lh_) / 2 + asc_, items_[i].label,
            static_cast<int>(i) == hot_ ? t.text_primary : t.text_secondary);
@@ -98,12 +102,13 @@ bool ContextMenu::key(const KeyEvent& ev) {
     close();
     return true;
   }
-  if (ev.key == Key::Up) {
-    hot_ = std::max(0, hot_ - 1);
-    return true;
-  }
-  if (ev.key == Key::Down) {
-    hot_ = std::min(static_cast<int>(items_.size()) - 1, hot_ + 1);
+  if (ev.key == Key::Up || ev.key == Key::Down) {
+    const int step = ev.key == Key::Down ? 1 : -1;
+    const int n = static_cast<int>(items_.size());
+    int i = hot_ + step;
+    // 分隔线不可选，跳过去
+    while (i >= 0 && i < n && items_[static_cast<size_t>(i)].separator) i += step;
+    if (i >= 0 && i < n) hot_ = i;
     return true;
   }
   if (ev.key == Key::Enter) {

@@ -17,6 +17,7 @@ class ContextMenu {
   struct Item {
     std::string label;
     std::function<void()> run;
+    bool separator = false;
   };
 
   void open(double x, double y, std::vector<Item> items);
