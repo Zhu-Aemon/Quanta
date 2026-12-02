@@ -2857,6 +2857,27 @@ void Workspace::project_search() {
 
 void Workspace::right_click(double x, double y) {
   if (dialog_.active()) return;
+  // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
+  if (term().visible() && x >= editor_x_ && y >= h_ - bottom_h_ + kBottomTabH) {
+    term_focus_ = true;
+    if (term_split_on() && x > term().area().right()) term_focus_right_ = true;
+    else if (term_split_on()) term_focus_right_ = false;
+    std::vector<ContextMenu::Item> items;
+    items.push_back({"粘贴", [this] {
+                       if (clipboard_) input_term().text(clipboard_->get());
+                     }});
+    items.push_back({"清屏", [this] {
+                       for (auto& tm : terms_)
+                         if (tm->visible()) tm->clear();
+                     }});
+    items.push_back({"", nullptr, true});
+    items.push_back({"新建终端", [this] { term_new_tab(); }});
+    items.push_back({"拆分终端", [this] { toggle_term_split(); }});
+    items.push_back({"", nullptr, true});
+    items.push_back({"关闭面板", [this] { hide_bottom(); }});
+    ctx_.open(x, y, std::move(items));
+    return;
+  }
   // 标签栏右键：关闭 / 关闭其他 / 关闭右侧
   if (y >= kMenuH && y < editor_top_) {
     for (size_t i = 0; i < tabs_.size(); ++i) {
