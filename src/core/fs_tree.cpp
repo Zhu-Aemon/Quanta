@@ -39,7 +39,8 @@ void fs_load(FsNode& node) {
   for (; it != end; it.increment(ec)) {
     if (ec) break;
     const std::string name = it->path().filename().string();
-    if (name.empty() || name.front() == '.') continue;  // 隐藏文件不显示，和 VS Code 默认一致
+    // 只按 kIgnoreDirs 过滤目录；.gitignore/.vscode 这类点文件照 VS Code 一样显示
+    if (name.empty()) continue;
     std::error_code ec2;
     const bool is_dir = it->is_directory(ec2);
     if (ec2) continue;
