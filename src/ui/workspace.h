@@ -16,6 +16,7 @@
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/keys.h"
+#include "ui/md_preview.h"
 #include "ui/menu_bar.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
@@ -197,6 +198,8 @@ class Workspace {
   void show_commands();
   /// Ctrl+R：最近打开过的文件（跨会话记住前 15 个）。
   void show_recent();
+  /// Ctrl+Shift+V：当前文件的 Markdown 预览，再按一次关掉。
+  void toggle_markdown_preview();
   /// Ctrl+Shift+O：当前文件的符号列表，回车跳过去。
   void show_symbols();
   void workspace_symbols();
@@ -411,6 +414,7 @@ class Workspace {
   bool zen_panel_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
   std::vector<std::string> closed_paths_;  // 最近关掉的标签，Ctrl+Shift+T 用
   std::vector<std::string> recent_paths_;  // 最近打开过的文件，Ctrl+R 用
+  MdPreview md_;                          // Markdown 预览覆盖层
   bool quit_ = false;
   int tab_drag_ = -1;          // 正在拖动的标签下标，-1 表示没在拖
   bool side_drag_ = false;     // 正在拖侧栏边界

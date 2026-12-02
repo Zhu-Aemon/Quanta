@@ -40,6 +40,7 @@ add_executable(difide
   src/ui/diff_view.cpp
     src/ui/snippets.cpp
     src/ui/emmet.cpp
+    src/ui/md_preview.cpp
   src/ui/workspace.cpp
   src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp

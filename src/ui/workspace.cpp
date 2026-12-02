@@ -187,6 +187,7 @@ void Workspace::build_menus() {
                            sidebar_.focus_row();
                            layout_views();
                          }});
+  view.entries.push_back({"Markdown 预览", "Ctrl+Shift+V", [this] { toggle_markdown_preview(); }});
   view.entries.push_back({"在文件树中定位", "Ctrl+Shift+E", [this] {
                            sidebar_.set_visible(true);
                            layout_views();
@@ -316,6 +317,9 @@ void Workspace::layout_views() {
   outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
   debug_panel_.resize(Rect{0, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
   outline_.resize(Rect{0, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
+  md_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  md_.resize(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+                  static_cast<double>(editor_h)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ctx_.place(Rect{0, menu_h, static_cast<double>(w_), static_cast<double>(h_) - menu_h});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -1469,6 +1473,7 @@ void Workspace::draw(Painter& p) {
            theme_->text_tertiary);
   }
 
+  if (md_.visible()) md_.draw(p, *theme_);
   draw_lsp_status(p);
 
   panel_.set_exit(last_exit_);
@@ -2055,6 +2060,20 @@ void Workspace::run_project_search(const std::string& query) {
   picker_.open("搜索：" + query + "（" + std::to_string(items.size()) + " 条）", std::move(items));
 }
 
+void Workspace::toggle_markdown_preview() {
+  if (md_.visible()) {
+    md_.hide();
+    layout_views();
+    return;
+  }
+  const Tab* t = active();
+  if (!t) return;
+  md_.set_title(t->doc->name().empty() ? "Markdown 预览" : t->doc->name());
+  md_.set_text(t->doc->text());
+  md_.show();
+  layout_views();
+}
+
 void Workspace::show_recent() {
   if (recent_paths_.empty()) return;
   std::vector<Picker::Item> items;
@@ -2450,7 +2469,10 @@ void Workspace::key(const KeyEvent& ev) {
       case ' ': request_completion(true); return;
       case 'c': copy_selection(false); return;
       case 'x': copy_selection(true); return;
-      case 'v': paste_clipboard(); return;
+      case 'v':
+        if (ev.shift) toggle_markdown_preview();
+        else paste_clipboard();
+        return;
       case '/':
         if (Tab* t = active()) {
           if (const char* prefix = line_comment_prefix(t->doc->path())) {
@@ -2565,6 +2587,11 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (ev.key == Key::Escape) {
     menu_.close();
+    if (md_.visible()) {
+      md_.hide();
+      layout_views();
+      return;
+    }
     if (zen_) {
       toggle_zen();
       return;
@@ -2935,6 +2962,10 @@ void Workspace::mouse_up(double x, double y) {
 void Workspace::scroll(double rows) {
   if (diff_.visible()) {
     diff_.scroll(rows);
+    return;
+  }
+  if (md_.visible() && md_.in_scratch(last_x_, last_y_)) {
+    md_.scroll(static_cast<int>(rows * lh_));
     return;
   }
   if (debug_panel_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
