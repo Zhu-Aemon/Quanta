@@ -239,9 +239,15 @@ double EditorView::width_between(size_t begin, size_t end) const {
   return w;
 }
 
+void EditorView::set_lang(core::Lang lang) {
+  lang_set_ = true;
+  lang_ = lang;
+  spans_version_ = static_cast<unsigned>(-1);  // 语言变了，着色必须重算
+}
+
 void EditorView::refresh_spans() {
   if (spans_version_ == doc_.version()) return;
-  core::highlight(doc_.text(), core::lang_of(doc_.path()), spans_);
+  core::highlight(doc_.text(), lang(), spans_);
   spans_version_ = doc_.version();
 }
 
@@ -544,8 +550,8 @@ void EditorView::draw(Painter& p) {
                          std::to_string(cursor_column());
   const std::string spaces = "Spaces: " + std::to_string(indent_width_);
   const std::string eol = doc_.eol() == "\r\n" ? "CRLF" : "LF";
-  const std::string lang = language_label(core::lang_of(doc_.path()));
-  const std::string right = ln + "    " + spaces + "    UTF-8    " + eol + "    " + lang;
+  const std::string lang_name = language_label(lang());
+  const std::string right = ln + "    " + spaces + "    UTF-8    " + eol + "    " + lang_name;
   const double rx = static_cast<double>(w_) - 14 - p.text_width(right);
   p.text(rx, sb, right, t.text_tertiary);
   const double gap = p.text_width("    ");
@@ -554,7 +560,7 @@ void EditorView::draw(Painter& p) {
   seg_x += p.text_width(spaces) + gap + p.text_width("UTF-8") + gap;
   eol_rect_ = Rect{seg_x, sb - asc_, p.text_width(eol), lh_};
   seg_x += p.text_width(eol) + gap;
-  lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang), lh_};
+  lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang_name), lh_};
 
   p.restore();
 }

@@ -2765,6 +2765,28 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
                                          {"CRLF（\\r\\n）", [set_eol] { set_eol("\r\n"); }}});
       return;
     }
+    // 状态栏的语言模式：点一下临时换高亮语言，不影响磁盘上的文件
+    const Rect lr = t->view->status_lang_rect();
+    const Rect lang_abs{editor_x_ + lr.x, editor_top_ + lr.y, lr.w, lr.h};
+    if (x >= lang_abs.x - 6 && x <= lang_abs.right() + 6 && y >= lang_abs.y && y <= lang_abs.bottom()) {
+      auto set_lang = [this](core::Lang l) {
+        if (Tab* tb = active()) {
+          tb->view->set_lang(l);
+          lsp_dirty_ = true;
+        }
+      };
+      ctx_.open(x - 120, lang_abs.y - 300,
+                {{"C++", [set_lang] { set_lang(core::Lang::Cpp); }},
+                 {"Python", [set_lang] { set_lang(core::Lang::Python); }},
+                 {"JavaScript", [set_lang] { set_lang(core::Lang::Js); }},
+                 {"JSON", [set_lang] { set_lang(core::Lang::Json); }},
+                 {"HTML", [set_lang] { set_lang(core::Lang::Html); }},
+                 {"CSS", [set_lang] { set_lang(core::Lang::Css); }},
+                 {"Markdown", [set_lang] { set_lang(core::Lang::Markdown); }},
+                 {"Shell", [set_lang] { set_lang(core::Lang::Shell); }},
+                 {"Plain Text", [set_lang] { set_lang(core::Lang::Plain); }}});
+      return;
+    }
   }
   if (y >= kMenuH && x < editor_x_) {
     if (outline_.visible()) {

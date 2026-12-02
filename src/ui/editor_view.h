@@ -34,6 +34,9 @@ class EditorView {
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void set_theme(const Theme& theme) { theme_ = &theme; }
+  /// 手动指定语言（状态栏切换语言模式用）；不调用就按扩展名猜。
+  void set_lang(core::Lang lang);
+  core::Lang lang() const { return lang_set_ ? lang_ : core::lang_of(doc_.path()); }
   void resize(int width, int height);
   void draw(Painter& p);
 
@@ -164,6 +167,8 @@ class EditorView {
   Rect indent_rect_;
   Rect eol_rect_;
   Rect lang_rect_;
+  bool lang_set_ = false;
+  core::Lang lang_ = core::Lang::Plain;
   void set_cursor(int row, size_t col, bool extend);
   void set_cursor_offset(size_t offset, bool extend);
   void ensure_visible();
