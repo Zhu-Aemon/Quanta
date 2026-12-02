@@ -512,6 +512,12 @@ void EditorView::draw(Painter& p) {
   // 第二遍：选区 + 文本 + 光标
   p.save();
   p.clip({gutter_ + 1, 0, static_cast<double>(w_) - gutter_ - 1 - mm, editor_h});
+  // 配对括号不在同一行时，用一条竖线把开括号连到闭括号（VS Code 的 bracketPairGuides）
+  if (b1_seg >= top_i && b2_seg > b1_seg && b2_seg < top_i + shown) {
+    const double gy1 = top_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
+    const double gy2 = top_ + static_cast<double>(b2_seg - top_i) * lh_;
+    if (gy2 > gy1) p.fill({b1_x + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.4));
+  }
   for (int i = 0; i < shown; ++i) {
     const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
     const int r = sg.row;
