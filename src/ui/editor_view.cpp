@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cmath>
 
 #include "core/text.h"
@@ -84,6 +85,7 @@ void EditorView::draw(Painter& p) {
   p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
 
   const int total = doc_.line_count();
+  const double mm = minimap_width();
   const int first = std::clamp(scroll_, 0, std::max(0, total - 1));
   const int last = std::min(total, first + rows_);
   const auto is_bracket = [](char c) {
@@ -105,8 +107,8 @@ void EditorView::draw(Painter& p) {
   // 第一遍：当前行底色 + 行号
   for (int r = first; r < last; ++r) {
     const double y = top_ + (r - first) * lh_;
-    if (r == row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1, lh_}, t.elevated);
-    if (r == debug_row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1, lh_}, t.syntax_type.with_alpha(0.22));
+    if (r == row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.elevated);
+    if (r == debug_row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.syntax_type.with_alpha(0.22));
     if (breakpoints_.count(r + 1)) p.fill({gutter_ - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
@@ -115,7 +117,7 @@ void EditorView::draw(Painter& p) {
 
   // 第二遍：选区 + 文本 + 光标
   p.save();
-  p.clip({gutter_ + 1, 0, static_cast<double>(w_) - gutter_ - 1, editor_h});
+  p.clip({gutter_ + 1, 0, static_cast<double>(w_) - gutter_ - 1 - mm, editor_h});
   for (int r = first; r < last; ++r) {
     const double y = top_ + (r - first) * lh_;
     const double baseline = y + asc_;
@@ -184,6 +186,30 @@ void EditorView::draw(Painter& p) {
   }
   p.restore();
 
+  // 缩略图：右侧一条密度图，当前视口淡色框住，点哪跳哪。
+  if (mm > 0 && total > 1) {
+    const Rect map{w_ - mm, 0, mm, editor_h};
+    p.fill(map, t.window);
+    p.fill({map.x, 0, 1, editor_h}, t.hairline);
+    const double rh = std::max(0.7, editor_h / total);
+    const double usable = mm - 12;
+    const int stride = std::max(1, static_cast<int>(1.0 / rh));
+    for (int r = 0; r < total; r += stride) {
+      const size_t lb = doc_.line_begin(r);
+      const size_t le = doc_.line_end(r);
+      if (le <= lb) continue;
+      double cols = 0;
+      for (size_t i = lb; i < le; ++i)
+        cols += core::utf8_wide(static_cast<unsigned char>(text[i])) ? 1.5 : 1.0;
+      const double bar = std::clamp(cols * adv_ * 0.16, 1.5, usable);
+      p.fill({map.x + 6, r * rh, bar, std::min(2.0, rh)}, t.syntax_plain.with_alpha(0.55));
+    }
+    const double vy = std::clamp(scroll_ * rh, 0.0, std::max(0.0, editor_h - 2));
+    const double vh = std::clamp(rows_ * rh, 2.0, editor_h - vy);
+    p.fill({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.10));
+    p.frame({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.35), 1);
+  }
+
   // 滚动条
   if (total > rows_) {
     const double track_y = top_;
@@ -191,7 +217,7 @@ void EditorView::draw(Painter& p) {
     const double thumb_h = std::max(28.0, track_h * rows_ / total);
     const double max_scroll = static_cast<double>(total - rows_);
     const double thumb_y = track_y + (track_h - thumb_h) * (scroll_ / max_scroll);
-    p.fill({w_ - 12.0, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.45));
+    p.fill({w_ - mm - 8.0, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.45));
   }
 
   // 状态栏
@@ -574,6 +600,14 @@ size_t EditorView::column_at(int row, double x) const {
 }
 
 void EditorView::click(double x, double y, bool extend) {
+  const double mm = minimap_width();
+  if (mm > 0 && x >= w_ - mm && y < h_ - kStatusH) {
+    const int total = std::max(1, doc_.line_count());
+    const int row = std::clamp(static_cast<int>(y / (h_ - kStatusH) * total), 0, total - 1);
+    set_cursor(row, 0, extend);
+    ensure_visible();
+    return;
+  }
   const int row = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0, doc_.line_count() - 1);
   set_cursor(row, column_at(row, x), extend);
 }

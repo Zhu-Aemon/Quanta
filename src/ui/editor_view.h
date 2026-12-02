@@ -115,6 +115,9 @@ class EditorView {
   double top_ = 0;
   int rows_ = 1;
 
+  /// 缩略图宽度：窗口太窄时不画。
+  double minimap_width() const { return w_ > 620 ? 92.0 : 0.0; }
+
   int row_ = 0;
   size_t col_ = 0;
   size_t anchor_ = 0;
