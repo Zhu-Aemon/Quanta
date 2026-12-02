@@ -4202,7 +4202,26 @@ void Workspace::middle_click(double x, double y) {
 }
 
 void Workspace::mouse_up(double x, double y) {
+  const int dragged = tab_drag_;
   tab_drag_ = -1;
+  // 标签拖进编辑区：落到右半边就分屏，落到左半边就并回单栏
+  if (dragged >= 0 && dragged < static_cast<int>(tabs_.size()) && x >= editor_x_ && y > editor_top_) {
+    if (x >= split_x_ && static_cast<int>(tabs_.size()) > 1) {
+      if (dragged == active_) {
+        // 拖的是当前标签：左组换成别的，当前标签落到右侧
+        active_ = (active_ + 1) % static_cast<int>(tabs_.size());
+        focus_right_ = false;
+      } else {
+        focus_right_ = true;
+      }
+      split_tab_ = dragged;
+      layout_views();
+    } else if (split_tab_ >= 0) {
+      split_tab_ = -1;
+      focus_right_ = false;
+      layout_views();
+    }
+  }
   if (side_drag_) {
     side_drag_ = false;
     settings_.set_sidebar_width(side_w_);
