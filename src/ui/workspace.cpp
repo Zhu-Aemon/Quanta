@@ -161,7 +161,7 @@ void Workspace::build_menus() {
 
   Menu run{"运行", {}};
   run.entries.push_back({"编译当前文件", "Ctrl+Shift+B", [this] { run_current(true); }});
-  run.entries.push_back({"运行当前文件", "", [this] { run_current(false); }});
+  run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"停止", "", [this] { stop_process(); }});
   run.entries.push_back({"Python 交互（REPL）", "", [this] { toggle_repl(); }});
@@ -402,6 +402,10 @@ void Workspace::repl_key(const KeyEvent& ev) {
       lsp_dirty_ = true;
       return;
     default:
+      if (!ev.text.empty()) {
+        repl_input_ += ev.text;
+        lsp_dirty_ = true;
+      }
       return;
   }
 }
@@ -1501,8 +1505,13 @@ void Workspace::key(const KeyEvent& ev) {
       goto_next_problem();
       return;
     case Key::F5:
-      if (ev.shift) debug_stop();
-      else debug_start_or_continue();
+      if (ev.shift) {
+        debug_stop();
+      } else if (ev.ctrl) {
+        run_current(false);
+      } else {
+        debug_start_or_continue();
+      }
       return;
     case Key::F10:
       if (ev.shift) debug_step_out();
