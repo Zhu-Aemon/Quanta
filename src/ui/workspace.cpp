@@ -1082,6 +1082,8 @@ void Workspace::debug_start_or_continue() {
   }
   Tab* t = active();
   if (!t) return;
+  // 调试跑的是磁盘上的文件，先落盘，免得调的是旧代码（和 Ctrl+F5 一个规矩）
+  if (!t->doc->path().empty() && t->doc->dirty()) t->doc->save();
   const std::string path = absolute_path(t->doc->path());
   const std::string ext = std::filesystem::path(path).extension().string();
   std::string command;
