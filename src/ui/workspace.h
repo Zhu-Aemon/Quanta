@@ -193,6 +193,7 @@ class Workspace {
   void term_new_tab();
   void sync_term_views();
   void toggle_term_split();
+  void hide_bottom();
   /// 关闭第 idx 个终端标签；shell 由平台层按 id 回收。
   void term_close_tab(int idx);
   /// 标签的稳定 id：关掉中间的标签后，平台层的 shell 不会串到别的标签上。
@@ -414,7 +415,8 @@ class Workspace {
   Terminal& input_term() { return *terms_[static_cast<size_t>(term_focus_index())]; }
   std::vector<std::unique_ptr<Terminal>> terms_;  // 每个终端标签一个实例
   int term_active_ = 0;
-  int term_split_ = -1;  // 分屏时右半边的终端
+  int term_split_ = -1;
+  bool panel_max_ = false;  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
   Scm scm_;
   DebugPanel debug_panel_;

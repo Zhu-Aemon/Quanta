@@ -418,6 +418,15 @@ void Workspace::resize(int width, int height) {
 }
 
 void Workspace::activate_bottom(int which) {
+  if (which == 1003) {  // 最大化 / 还原面板
+    panel_max_ = !panel_max_;
+    layout_views();
+    return;
+  }
+  if (which == 1004) {  // 收起面板
+    hide_bottom();
+    return;
+  }
   const int terms = term_tab_count();
   if (which < terms) {
     const bool already = which == term_active_ && term().visible();
@@ -500,6 +509,15 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
     bottom_hits_.push_back({x, tw, keys[i]});
     x += tw + 2;
   }
+  // 右侧：最大化 / 收起
+  const double by = top + (kBottomTabH - lh_) / 2 + asc_;
+  double bx = static_cast<double>(w_) - 8 - 22;
+  p.text(bx + (22 - p.text_width("\uf00d")) / 2, by, "\uf00d", t.text_secondary);
+  bottom_hits_.push_back({bx, 22, 1004});
+  bx -= 22;
+  p.text(bx + (22 - p.text_width(panel_max_ ? "\uf066" : "\uf065")) / 2, by,
+         panel_max_ ? "\uf066" : "\uf065", t.text_secondary);
+  bottom_hits_.push_back({bx, 22, 1003});
 }
 
 void Workspace::layout_views() {
@@ -511,9 +529,11 @@ void Workspace::layout_views() {
   editor_x_ = side_view ? Scm::kWidth + side_x : sidebar_.width() + side_x;
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
-  const double panel_h = zen_ ? 0.0
-                              : std::max({panel_.height(), term().height(), problems_view_.height(),
-                                          ports_view_.height()});
+  const double panel_h =
+      zen_ ? 0.0
+           : (panel_max_ ? std::max(0.0, h_ - editor_top_)
+                         : std::max({panel_.height(), term().height(), problems_view_.height(),
+                                     ports_view_.height()}));
   bottom_h_ = panel_h;
   const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
   const double body_y = h_ - panel_h + tab_h;
@@ -1935,11 +1955,24 @@ void Workspace::stop_process() {
   layout_views();
 }
 
+void Workspace::hide_bottom() {
+  for (auto& tm : terms_) tm->set_visible(false);
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  term_split_ = -1;
+  term_focus_right_ = false;
+  term_focus_ = false;
+  panel_max_ = false;
+  layout_views();
+}
+
 void Workspace::toggle_panel() {
   for (auto& tm : terms_) tm->set_visible(false);
   term_split_ = -1;
   term_focus_right_ = false;
   term_focus_ = false;
+  panel_max_ = false;
   panel_.toggle();
   layout_views();
 }
