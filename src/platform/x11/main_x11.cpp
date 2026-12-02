@@ -234,7 +234,7 @@ void handle_key(App& app, XKeyEvent& ev) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string file;
+  std::vector<std::string> files;
   std::string png;
   bool light = false;
   for (int i = 1; i < argc; ++i) {
@@ -246,16 +246,16 @@ int main(int argc, char** argv) {
     } else if (a == "--dark") {
       light = false;
     } else if (a.rfind("--", 0) == 0) {
-      std::fprintf(stderr, "未知参数: %s\n用法: difide [--light] [--png 输出.png] [文件]\n", a.c_str());
+      std::fprintf(stderr, "未知参数: %s\n用法: difide [--light] [--png 输出.png] [文件…]\n", a.c_str());
       return 2;
     } else {
-      file = a;
+      files.push_back(a);
     }
   }
 
   const ui::Theme& theme = light ? ui::solarized_light() : ui::solarized_dark();
 
-  if (!png.empty()) return render_png(theme, file, png, kDefaultW, kDefaultH);
+  if (!png.empty()) return render_png(theme, files.empty() ? std::string() : files.front(), png, kDefaultW, kDefaultH);
 
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
@@ -306,10 +306,11 @@ int main(int argc, char** argv) {
     std::filesystem::remove(tmp);
     return result;
   });
-  if (file.empty())
+  if (files.empty()) {
     app.ws->new_blank();
-  else
-    app.ws->open_path(file);
+  } else {
+    for (const std::string& f : files) app.ws->open_path(f);
+  }
 
   app.dpy = XOpenDisplay(nullptr);
   if (!app.dpy) {
