@@ -239,6 +239,10 @@ class Workspace {
   void tree_paste();
   void run_project_search(const std::string& query);
   std::vector<std::string> list_project_files() const;
+  /// 工作区所有根（第一个根 + 追加的文件夹）。
+  std::vector<std::string> workspace_roots() const;
+  /// 某文件属于哪个根（多根时取最长的匹配前缀）。
+  std::string root_for(const std::string& path) const;
   void find_action(FindAction a);
   void refresh_find(bool move_caret);
   void find_step(int direction);

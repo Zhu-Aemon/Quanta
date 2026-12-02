@@ -1880,25 +1880,46 @@ std::vector<std::string> Workspace::list_project_files() const {
       "node_modules", "__pycache__", ".git", ".svn", ".hg", ".cache", "venv", ".venv"};
   std::vector<std::string> out;
   std::error_code ec;
-  const std::string root = root_dir_.empty() ? fs::current_path(ec).string() : root_dir_;
-  fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-  int budget = 5000;
-  for (; it != end && budget > 0; it.increment(ec)) {
-    if (ec) {
-      ec.clear();
-      continue;
+  std::vector<std::string> roots = workspace_roots();
+  if (roots.empty()) roots.push_back(fs::current_path(ec).string());
+  const int budget = 5000 / static_cast<int>(roots.size());
+  for (const std::string& root : roots) {
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec),
+        end;
+    int left = budget;
+    for (; it != end && left > 0; it.increment(ec)) {
+      if (ec) {
+        ec.clear();
+        continue;
+      }
+      const fs::directory_entry& e = *it;
+      if (e.is_directory(ec)) {
+        if (kSkip.count(e.path().filename().string()) != 0) it.disable_recursion_pending();
+        continue;
+      }
+      if (!e.is_regular_file(ec)) continue;
+      out.push_back(e.path().string());
+      --left;
     }
-    const fs::directory_entry& e = *it;
-    if (e.is_directory(ec)) {
-      if (kSkip.count(e.path().filename().string()) != 0) it.disable_recursion_pending();
-      continue;
-    }
-    if (!e.is_regular_file(ec)) continue;
-    out.push_back(e.path().string());
-    --budget;
+    ec.clear();
   }
   std::sort(out.begin(), out.end());
   return out;
+}
+
+std::vector<std::string> Workspace::workspace_roots() const {
+  std::vector<std::string> all;
+  if (!root_dir_.empty()) all.push_back(root_dir_);
+  all.insert(all.end(), extra_roots_.begin(), extra_roots_.end());
+  return all;
+}
+
+std::string Workspace::root_for(const std::string& path) const {
+  std::string best;
+  for (const std::string& r : workspace_roots())
+    if (path.rfind(r, 0) == 0 && r.size() >= best.size()) best = r;
+  if (best.empty()) best = root_dir_.empty() ? "." : root_dir_;
+  return best;
 }
 
 void Workspace::quick_open() {
@@ -1909,7 +1930,7 @@ void Workspace::quick_open() {
   for (std::string& path : list_project_files()) {
     if (kBinaryExt.count(std::filesystem::path(path).extension().string()) != 0) continue;
     std::error_code ec;
-    const std::string rel = std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec).string();
+    const std::string rel = std::filesystem::relative(path, root_for(path), ec).string();
     items.push_back(Picker::Item{ec ? path : rel, std::filesystem::path(path).filename().string(),
                                  [this, path] { open_or_focus(path); }});
   }
@@ -2164,7 +2185,6 @@ void Workspace::run_project_search(const std::string& query) {
   if (query.empty()) return;
   constexpr int kMax = 200;
   std::vector<Picker::Item> items;
-  const std::string root = root_dir_.empty() ? "." : root_dir_;
   for (const std::string& path : list_project_files()) {
     std::ifstream in(path, std::ios::binary);
     if (!in) continue;
@@ -2184,7 +2204,7 @@ void Workspace::run_project_search(const std::string& query) {
       const size_t ws = shown.find_first_not_of(" \t");
       if (ws != std::string::npos && ws > 0) shown.erase(0, ws);
       std::error_code ec;
-      std::string rel = std::filesystem::relative(path, root, ec).string();
+      std::string rel = std::filesystem::relative(path, root_for(path), ec).string();
       if (ec) rel = path;
       items.push_back(Picker::Item{rel + ":" + std::to_string(row) + "  " + shown,
                                    std::to_string(row),
