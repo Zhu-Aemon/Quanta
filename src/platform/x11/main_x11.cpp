@@ -175,6 +175,19 @@ ui::Key key_from_keysym(KeySym sym) {
   }
 }
 
+/// 纯修饰键：Shift/Ctrl/Alt/Super/CapsLock 自己按下时不要当成编辑器按键。
+bool is_modifier_keysym(KeySym sym) {
+  switch (sym) {
+    case XK_Shift_L: case XK_Shift_R: case XK_Control_L: case XK_Control_R:
+    case XK_Alt_L: case XK_Alt_R: case XK_Super_L: case XK_Super_R:
+    case XK_Meta_L: case XK_Meta_R: case XK_Hyper_L: case XK_Hyper_R:
+    case XK_Caps_Lock: case XK_Num_Lock: case XK_Scroll_Lock:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void handle_key(App& app, XKeyEvent& ev) {
   char buf[128] = {0};
   KeySym sym = 0;
@@ -191,6 +204,11 @@ void handle_key(App& app, XKeyEvent& ev) {
   } else {
     n = XLookupString(&ev, buf, sizeof(buf) - 1, &sym, nullptr);
   }
+
+  // 修饰键自己按下的那次（以及 XIM 的空事件）既没有键值也没有字符，
+  // 传下去会把「Ctrl+K 等第二个键」这类组合键状态冲掉。
+  if (sym == 0 && n <= 0) return;
+  if (is_modifier_keysym(sym)) return;
 
   ui::KeyEvent out;
   out.key = key_from_keysym(sym);
