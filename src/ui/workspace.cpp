@@ -2769,12 +2769,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     const double click_now = now_ms();
     if (click_now - last_click_ms_ < 400 && std::fabs(x - last_click_x_) < 4 &&
         std::fabs(y - last_click_y_) < 4) {
-      t->view->select_word_at_cursor();
-      last_click_ms_ = 0;
+      if (last_click_count_ >= 2) {
+        t->view->select_current_line();
+        last_click_count_ = 0;
+        last_click_ms_ = 0;
+      } else {
+        t->view->select_word_at_cursor();
+        last_click_count_ = 2;
+      }
     } else {
       last_click_ms_ = click_now;
       last_click_x_ = x;
       last_click_y_ = y;
+      last_click_count_ = 1;
     }
     if (alt) t->view->block_begin();
     if (ctrl) goto_definition();

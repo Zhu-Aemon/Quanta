@@ -353,6 +353,7 @@ class Workspace {
   Rect hover_box_;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id
   double last_click_ms_ = 0;   // 双击判定
+  int last_click_count_ = 0;   // 连击次数（3 次选整行）
   double last_click_x_ = 0;
   double last_click_y_ = 0;
   double hover_move_ms_ = 0;   // 鼠标最后一次移动的时刻
