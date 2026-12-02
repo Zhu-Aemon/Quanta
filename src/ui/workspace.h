@@ -382,6 +382,8 @@ class Workspace {
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
   int last_exit_ = -2;
+  /// F5 时还没编译过：先跑一次 g++，成功后再接着起调试会话。
+  bool debug_after_build_ = false;
   std::vector<Problem> problems_;
   std::string problem_carry_;
   std::map<std::string, std::vector<EditorView::Mark>> lsp_marks_;

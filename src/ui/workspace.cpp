@@ -1092,10 +1092,39 @@ void Workspace::debug_start_or_continue() {
     const std::string stem = std::filesystem::path(path).stem().string();
     // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .difide/ 里
     program = (std::filesystem::path(path).parent_path() / ".difide" / stem).string();
-    if (!std::filesystem::exists(program)) {
+    // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
+    std::error_code bec;
+    const bool missing = !std::filesystem::exists(program);
+    const bool stale =
+        !missing && std::filesystem::last_write_time(path, bec) >
+                        std::filesystem::last_write_time(program, bec);
+    if (missing || stale) {
+      const std::string qp = shell_quote(path);
+      if (!proc_) {
+        panel_.set_visible(true);
+        panel_.set_title("调试");
+        panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
+        return;
+      }
+      const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".difide";
+      const std::string cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
+                              " && g++ -std=c++17 -O0 -g -Wall -Wextra -o " +
+                              shell_quote(program) + " " + qp;
       panel_.set_visible(true);
-      panel_.set_title("调试");
-      panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
+      panel_.set_title("编译 · " + std::filesystem::path(path).filename().string());
+      panel_.clear();
+      last_exit_ = -1;
+      problem_carry_.clear();
+      panel_.append("$ " + cmd + "\n\n");
+      debug_after_build_ = true;
+      try {
+        proc_->start(cmd);
+      } catch (const std::exception& e) {
+        debug_after_build_ = false;
+        panel_.append(std::string("启动编译失败: ") + e.what() + "\n");
+      }
+      layout_views();
+      lsp_dirty_ = true;
       return;
     }
     command = "gdb -q --interpreter=dap";
@@ -1428,6 +1457,15 @@ bool Workspace::poll_process() {
     last_exit_ = code;
     if (!out.empty() && out.back() != '\n') panel_.append("\n");
     changed = true;
+    // F5 触发的预编译结束：成功就直接进调试会话
+    if (debug_after_build_) {
+      debug_after_build_ = false;
+      if (code == 0) {
+        debug_start_or_continue();
+        return true;
+      }
+      panel_.append("\n编译失败，没有启动调试\n");
+    }
   }
   return changed;
 }
