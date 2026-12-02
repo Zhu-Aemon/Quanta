@@ -62,6 +62,9 @@ class EditorView {
   void select_all();
 
   void scroll_rows(int rows);
+  /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
+  void set_word_wrap(bool on);
+  bool word_wrap() const { return wrap_; }
   void click(double x, double y, bool extend);
   void drag(double x, double y);
 
@@ -136,6 +139,7 @@ class EditorView {
 
   double width_between(size_t begin, size_t end) const;
   size_t column_at(int row, double x) const;
+  size_t offset_at(size_t begin, size_t end, double x) const;
   size_t cursor_offset() const { return doc_.offset(row_, col_); }
   bool has_selection() const { return selecting_ && anchor_ != cursor_offset(); }
 
@@ -163,7 +167,15 @@ class EditorView {
   /// 该行是否被某个已折叠的区间盖住。
   bool hidden(int row) const;
   /// 可见行的第 index 个对应哪个文件行。
-  int row_for_index(int index) const;
+  /// 折行后的视觉行：一个逻辑行可能拆成多段，画和点都按段走。
+  struct Seg {
+    int row = 0;
+    size_t begin = 0;
+    size_t end = 0;
+  };
+  void rebuild_segs() const;
+  int visual_total() const { return static_cast<int>(segs_.size()); }
+  int visual_index(int row, size_t offset) const;
   /// 从 row 往 dir 方向找下一个可见行。
   int next_visible_row(int row, int dir) const;
   /// 该行是不是一个折叠点（区间起点）。
@@ -188,7 +200,16 @@ class EditorView {
   size_t col_ = 0;
   size_t anchor_ = 0;
   bool selecting_ = false;
-  int scroll_ = 0;
+  int scroll_ = 0;  // 视口顶端的视觉行号（不折行时等于逻辑行号）
+  bool wrap_ = false;
+  mutable std::vector<Seg> segs_;
+  mutable std::vector<int> seg_start_;  // 每个逻辑行第一段的段号
+  mutable unsigned segs_version_ = ~0u;
+  mutable int segs_w_ = -1;
+  mutable double segs_adv_ = 0;
+  mutable bool segs_wrap_ = false;
+  mutable int segs_fold_ = 0;
+  int fold_rev_ = 0;
 
   void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t);
 

@@ -155,6 +155,9 @@ void Workspace::build_menus() {
 
   Menu view{"视图", {}};
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
+  view.entries.push_back({"自动换行", "Alt+Z", [this] {
+                            if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
+                          }});
   view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"深色 Solarized", "", [this] { set_theme(solarized_dark()); }});
   view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
@@ -1204,6 +1207,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
     return;
   }
   EditorView& v = *t->view;
+  if (ev.alt && ev.code == 'z') {
+    v.set_word_wrap(!v.word_wrap());
+    return;
+  }
   switch (ev.key) {
     case Key::Left: v.move(-1, 0, ev.shift); return;
     case Key::Right: v.move(1, 0, ev.shift); return;
