@@ -49,7 +49,7 @@ class Workspace {
 
   void key(const KeyEvent& ev);
   void text(std::string_view s);
-  void mouse_down(double x, double y, bool shift);
+  void mouse_down(double x, double y, bool shift, bool alt = false, bool ctrl = false);
   /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
   void right_click(double x, double y);
   void mouse_move(double x, double y);

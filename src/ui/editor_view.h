@@ -63,13 +63,15 @@ class EditorView {
   void select_all_occurrences();
   /// Shift+Alt+↑/↓：把当前行（或选区覆盖的整行块）复制一份，向下或向上。
   void duplicate_lines(int dir);
+  /// Ctrl+Alt+↑/↓：在相邻行同一列再加一个光标。
+  void add_cursor(int dir);
   void select_all();
 
   void scroll_rows(int rows);
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
-  void click(double x, double y, bool extend);
+  void click(double x, double y, bool extend, bool add = false);
   void drag(double x, double y);
 
   int cursor_row() const { return row_; }

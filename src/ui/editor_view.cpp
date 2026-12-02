@@ -956,6 +956,21 @@ void EditorView::insert_line_above() {
   set_cursor(row_, 0, false);
 }
 
+void EditorView::add_cursor(int dir) {
+  const int target = row_ + dir;
+  if (target < 0 || target >= doc_.line_count()) return;
+  const size_t off_now = cursor_offset();
+  const size_t a = has_selection() ? std::min(anchor_, off_now) : off_now;
+  const size_t b = has_selection() ? std::max(anchor_, off_now) : off_now;
+  const size_t col = col_;
+  std::vector<std::pair<size_t, size_t>> keep = extra_sel_;
+  set_cursor(target, col, false);
+  extra_sel_ = std::move(keep);
+  extra_sel_.push_back({a, b});
+  std::sort(extra_sel_.begin(), extra_sel_.end());
+  ensure_visible();
+}
+
 void EditorView::select_all_occurrences() {
   if (!has_selection()) select_next_occurrence();
   if (!has_selection()) return;
@@ -1105,7 +1120,7 @@ size_t EditorView::column_at(int row, double x) const {
   return offset_at(doc_.line_begin(row), doc_.line_end(row), x) - doc_.line_begin(row);
 }
 
-void EditorView::click(double x, double y, bool extend) {
+void EditorView::click(double x, double y, bool extend, bool add) {
   const double mm = minimap_width();
   if (mm > 0 && x >= w_ - mm && y < h_ - kStatusH) {
     const int total = std::max(1, doc_.line_count());
@@ -1123,7 +1138,20 @@ void EditorView::click(double x, double y, bool extend) {
     toggle_fold(sg.row);
     return;
   }
-  set_cursor(sg.row, offset_at(sg.begin, sg.end, x) - doc_.line_begin(sg.row), extend);
+  const size_t off = offset_at(sg.begin, sg.end, x);
+  if (add) {
+    // Alt+点击：留住原来的光标/选区和已有的多光标，在新位置再加一个
+    const size_t off_now = cursor_offset();
+    const size_t a = has_selection() ? std::min(anchor_, off_now) : off_now;
+    const size_t b = has_selection() ? std::max(anchor_, off_now) : off_now;
+    std::vector<std::pair<size_t, size_t>> keep = extra_sel_;
+    set_cursor(sg.row, off - doc_.line_begin(sg.row), false);
+    extra_sel_ = std::move(keep);
+    extra_sel_.push_back({a, b});
+    std::sort(extra_sel_.begin(), extra_sel_.end());
+    return;
+  }
+  set_cursor(sg.row, off - doc_.line_begin(sg.row), extend);
 }
 
 void EditorView::drag(double x, double y) { click(x, y, true); }

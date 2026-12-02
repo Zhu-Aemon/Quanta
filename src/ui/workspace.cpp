@@ -1215,6 +1215,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::Left: v.move(-1, 0, ev.shift); return;
     case Key::Right: v.move(1, 0, ev.shift); return;
     case Key::Up:
+      if (ev.ctrl && ev.alt) {
+        v.add_cursor(-1);
+        return;
+      }
       if (ev.alt && ev.shift) {
         v.duplicate_lines(-1);
         return;
@@ -1226,6 +1230,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
       v.move(0, -1, ev.shift);
       return;
     case Key::Down:
+      if (ev.ctrl && ev.alt) {
+        v.add_cursor(1);
+        return;
+      }
       if (ev.alt && ev.shift) {
         v.duplicate_lines(1);
         return;
@@ -1244,6 +1252,7 @@ void Workspace::editor_key(const KeyEvent& ev) {
       if (ev.ctrl) v.to_file_end(ev.shift);
       else v.to_line_end(ev.shift);
       return;
+    case Key::Escape: v.clear_multi(); return;
     case Key::PageUp: v.page(-1, ev.shift); return;
     case Key::PageDown: v.page(1, ev.shift); return;
     case Key::Backspace: v.backspace(); return;
@@ -1820,7 +1829,7 @@ void Workspace::text(std::string_view s) {
   }
 }
 
-void Workspace::mouse_down(double x, double y, bool shift) {
+void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
   if (prompt_.active()) {
     prompt_.close();
     return;
@@ -1940,8 +1949,12 @@ void Workspace::mouse_down(double x, double y, bool shift) {
     }
     return;
   }
-  dragging_ = true;
-  if (Tab* t = active()) t->view->click(x - editor_x_, y - editor_top_, shift);
+  // Alt+点击加光标、Ctrl+点击跳定义都不该带出拖选
+  dragging_ = !alt && !ctrl;
+  if (Tab* t = active()) {
+    t->view->click(x - editor_x_, y - editor_top_, shift, alt);
+    if (ctrl) goto_definition();
+  }
 }
 
 void Workspace::mouse_move(double x, double y) {
