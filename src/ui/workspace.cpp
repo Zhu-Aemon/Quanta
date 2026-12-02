@@ -2738,6 +2738,10 @@ void Workspace::key(const KeyEvent& ev) {
       if (Tab* t = active()) t->view->fold_all();
       return;
     }
+    if (chord && ev.ctrl && ev.code >= '1' && ev.code <= '9') {
+      if (Tab* t = active()) t->view->fold_to_level(ev.code - '0');
+      return;
+    }
     if (chord && ev.ctrl && ev.code == 'c') {
       if (Tab* t = active()) {
         if (const char* prefix = line_comment_prefix(t->doc->path())) t->view->comment_lines(prefix, 1);

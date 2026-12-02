@@ -173,6 +173,8 @@ class EditorView {
   void fold_current(bool expand);
   /// Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J：把所有可折叠块全部折起来或全部展开。
   void fold_all();
+  /// 只展开到第 level 层，更深的块折叠起来（Ctrl+K Ctrl+1..9）。
+  void fold_to_level(int level);
   void unfold_all();
   /// Ctrl+D：选中当前词，或再选中下一个相同片段。
   void select_next_occurrence();
@@ -215,6 +217,7 @@ class EditorView {
   double lh_ = 0;
   double asc_ = 0;
   double gutter_ = 0;
+  std::vector<int> fold_parent_;  // folds_ 的父链，嵌套折叠用
   std::set<int> breakpoints_;
   bool show_numbers_ = true;
   bool indent_guides_ = true;

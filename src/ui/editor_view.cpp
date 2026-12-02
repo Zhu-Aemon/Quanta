@@ -280,7 +280,15 @@ void EditorView::refresh_folds() {
     while (end < total && (blank[static_cast<size_t>(end)] || indent[static_cast<size_t>(end)] > indent[static_cast<size_t>(r)]))
       ++end;
     if (end > r + 1) folds_.push_back({r, end});
-    r = end;
+    ++r;
+  }
+  // 折叠区间是嵌套的，记下每个折叠的父折叠，判断某行是否被藏起来时顺着父链往上找
+  fold_parent_.assign(folds_.size(), -1);
+  std::vector<size_t> stack;
+  for (size_t i = 0; i < folds_.size(); ++i) {
+    while (!stack.empty() && folds_[stack.back()].second <= folds_[i].first) stack.pop_back();
+    fold_parent_[i] = stack.empty() ? -1 : static_cast<int>(stack.back());
+    stack.push_back(i);
   }
   std::set<int> keep;
   for (const int row : folded_)
@@ -289,11 +297,14 @@ void EditorView::refresh_folds() {
 }
 
 bool EditorView::hidden(int row) const {
-  auto it = std::upper_bound(folds_.begin(), folds_.end(), row,
-                             [](int r, const std::pair<int, int>& f) { return r < f.first; });
+  auto it = std::lower_bound(folds_.begin(), folds_.end(), row,
+                             [](const std::pair<int, int>& f, int r) { return f.first < r; });
   if (it == folds_.begin()) return false;
-  --it;
-  return row > it->first && row < it->second && folded_.count(it->first) != 0;
+  for (int i = static_cast<int>(it - folds_.begin()) - 1; i >= 0; i = fold_parent_[static_cast<size_t>(i)]) {
+    if (row < folds_[static_cast<size_t>(i)].second && folded_.count(folds_[static_cast<size_t>(i)].first))
+      return true;
+  }
+  return false;
 }
 
 bool EditorView::has_fold(int row) const {
@@ -317,6 +328,24 @@ void EditorView::fold_current(bool expand) {
 void EditorView::fold_all() {
   refresh_folds();
   for (const auto& f : folds_) folded_.insert(f.first);
+  ++fold_rev_;
+  ensure_visible();
+}
+
+void EditorView::fold_to_level(int level) {
+  refresh_folds();
+  folded_.clear();
+  // 按实际出现过的缩进层级数，而不是固定的 4 空格——两空格缩进的文件也能用
+  std::vector<int> inds;
+  for (const auto& f : folds_) inds.push_back(indent_of(row_text(doc_, f.first)));
+  std::sort(inds.begin(), inds.end());
+  inds.erase(std::unique(inds.begin(), inds.end()), inds.end());
+  const size_t idx = static_cast<size_t>(std::max(1, level) - 1);
+  if (idx < inds.size()) {
+    for (const auto& f : folds_) {
+      if (indent_of(row_text(doc_, f.first)) == inds[idx]) folded_.insert(f.first);
+    }
+  }
   ++fold_rev_;
   ensure_visible();
 }
