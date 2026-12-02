@@ -2921,10 +2921,20 @@ void Workspace::key(const KeyEvent& ev) {
         if (Tab* t = active()) t->view->select_next_occurrence();
         return;
       case '[':
-        if (Tab* t = active()) t->view->fold_current(false);
+        if (Tab* t = active()) {
+          if (ev.shift)
+            t->view->fold_current(false);
+          else
+            t->view->indent_lines(-1);
+        }
         return;
       case ']':
-        if (Tab* t = active()) t->view->fold_current(true);
+        if (Tab* t = active()) {
+          if (ev.shift)
+            t->view->fold_current(true);
+          else
+            t->view->indent_lines(1);
+        }
         return;
       case '\\':
         if (ev.shift) {

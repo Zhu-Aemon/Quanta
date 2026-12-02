@@ -71,6 +71,8 @@ class EditorView {
   void page(int direction, bool extend);
   /// Alt+↑/↓：把当前行（或选中的整行块）与相邻行交换，cursor 跟着走。
   void move_lines(int dir);
+  /// 增加/减少一级缩进（dir = +1 / -1），作用于选区覆盖的每一行或当前行。
+  void indent_lines(int dir);
   /// Ctrl+Shift+K：删掉当前行（或选中的整行块）。
   void delete_lines();
   /// Ctrl+Enter / Ctrl+Shift+Enter：在下方或上方插一个空行，光标跟过去。

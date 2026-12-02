@@ -1034,6 +1034,52 @@ void EditorView::delete_forward() {
   }
 }
 
+void EditorView::indent_lines(int dir) {
+  int a = row_;
+  int b = row_;
+  if (has_selection()) {
+    const size_t lo = std::min(anchor_, cursor_offset());
+    const size_t hi = std::max(anchor_, cursor_offset());
+    a = doc_.row_of(lo);
+    b = doc_.row_of(hi);
+    if (b > a && hi == doc_.line_begin(b)) --b;
+  }
+  // 先记下两端的行号与列号，改完再按行换算回偏移，避免边改边算错位
+  const int ar = doc_.row_of(anchor_);
+  const int cr = doc_.row_of(cursor_offset());
+  const long ac = static_cast<long>(anchor_ - doc_.line_begin(ar));
+  const long cc = static_cast<long>(cursor_offset() - doc_.line_begin(cr));
+  const size_t pad = static_cast<size_t>(std::max(1, indent_width_));
+  std::vector<long> delta(static_cast<size_t>(b - a + 1), 0);
+  for (int r = b; r >= a; --r) {
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    long& d = delta[static_cast<size_t>(r - a)];
+    if (dir > 0) {
+      if (le == lb) continue;  // 空行不加缩进
+      doc_.insert(lb, std::string(pad, ' '));
+      d = static_cast<long>(pad);
+    } else {
+      size_t n = 0;
+      while (n < pad && lb + n < le && doc_.text()[lb + n] == ' ') ++n;
+      if (n == 0 && lb < le && doc_.text()[lb] == '\t') n = 1;
+      if (n == 0) continue;
+      doc_.erase(lb, n);
+      d = -static_cast<long>(n);
+    }
+  }
+  auto rebuild = [&](int row, long col) -> size_t {
+    const int clamped = std::clamp(row, a, b);
+    return doc_.line_begin(row) + static_cast<size_t>(std::max(0L, col + delta[static_cast<size_t>(clamped - a)]));
+  };
+  const bool had_sel = selecting_ && anchor_ != cursor_offset();
+  const size_t new_anchor = rebuild(ar, ac);
+  const size_t new_cursor = rebuild(cr, cc);
+  set_cursor_offset(new_cursor, false);  // false 会顺手把 anchor_ 清成 new_cursor
+  anchor_ = new_anchor;
+  selecting_ = had_sel;
+}
+
 void EditorView::move_lines(int dir) {
   const int last = doc_.line_count() - 1;
   int a = row_;
