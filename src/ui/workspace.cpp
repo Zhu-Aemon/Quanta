@@ -830,6 +830,12 @@ void Workspace::save_settings() {
 void Workspace::move_tab(int from, int to) {
   if (from == to || from < 0 || to < 0) return;
   if (from >= static_cast<int>(tabs_.size()) || to >= static_cast<int>(tabs_.size())) return;
+  if (tabs_[static_cast<size_t>(from)].pinned) return;
+  int first_unpinned = 0;
+  while (first_unpinned < static_cast<int>(tabs_.size()) &&
+         tabs_[static_cast<size_t>(first_unpinned)].pinned)
+    ++first_unpinned;
+  to = std::max(to, std::min(first_unpinned, static_cast<int>(tabs_.size()) - 1));
   Tab moved = std::move(tabs_[static_cast<size_t>(from)]);
   tabs_.erase(tabs_.begin() + from);
   tabs_.insert(tabs_.begin() + to, std::move(moved));
@@ -1699,8 +1705,18 @@ void Workspace::new_blank() {
 }
 
 void Workspace::close_active() {
-  const int i = split_on() && focus_right_ ? split_tab_ : active_;
-  if (i < 0) return;
+  int i = split_on() && focus_right_ ? split_tab_ : active_;
+  if (i < 0 || i >= static_cast<int>(tabs_.size())) return;
+  // 固定标签按 Ctrl+W 不关，改关它右边第一个没固定的（没有就找左边）
+  if (tabs_[static_cast<size_t>(i)].pinned) {
+    int next = -1;
+    for (int k = i + 1; k < static_cast<int>(tabs_.size()) && next < 0; ++k)
+      if (!tabs_[static_cast<size_t>(k)].pinned) next = k;
+    for (int k = 0; k < i && next < 0; ++k)
+      if (!tabs_[static_cast<size_t>(k)].pinned) next = k;
+    if (next < 0) return;
+    i = next;
+  }
   close_tabs({i});
 }
 
@@ -1726,6 +1742,13 @@ void Workspace::close_tabs(std::vector<int> idxs) {
 }
 
 void Workspace::do_close_tabs(std::vector<int> idxs) {
+  idxs.erase(std::remove_if(idxs.begin(), idxs.end(),
+                            [this](int i) {
+                              return i >= 0 && i < static_cast<int>(tabs_.size()) &&
+                                     tabs_[static_cast<size_t>(i)].pinned;
+                            }),
+             idxs.end());
+  if (idxs.empty()) return;
   std::sort(idxs.begin(), idxs.end());
   idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
   for (size_t k = idxs.size(); k-- > 0;) {
@@ -2701,6 +2724,7 @@ void Workspace::draw_tabs(Painter& p) {
     } else if (static_cast<int>(i) == hot_tab_) {
       p.fill(t.box, theme_->hover);
     }
+    if (t.pinned) p.fill(Rect{x + 3, kMenuH + 6, 2, kTabH - 12}, theme_->accent);
     const IconStyle icon = icon_for(name);
     p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), icon.glyph, Color::hex(icon.color));
     p.save();
@@ -3074,6 +3098,13 @@ void Workspace::right_click(double x, double y) {
       if (!inside(tabs_[i].box, x, y)) continue;
       const int idx = static_cast<int>(i);
       std::vector<ContextMenu::Item> items;
+      const bool pinned = tabs_[i].pinned;
+      items.push_back({pinned ? "取消固定" : "固定标签", [this, idx] {
+                         if (idx < static_cast<int>(tabs_.size()))
+                           tabs_[static_cast<size_t>(idx)].pinned =
+                               !tabs_[static_cast<size_t>(idx)].pinned;
+                       }});
+      items.push_back({"", nullptr, true});
       items.push_back({"关闭", [this, idx] {
                          active_ = idx;
                          close_active();

@@ -221,6 +221,8 @@ class Workspace {
     std::vector<unsigned char> image;
     int image_w = 0;
     int image_h = 0;
+    /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
+    bool pinned = false;
   };
 
   Tab* active();
