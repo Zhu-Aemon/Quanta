@@ -1,0 +1,274 @@
+<div align="center">
+
+<img src="assets/logo-256.png" width="112" alt="Quanta logo">
+
+# Quanta
+
+**极简、原生、高性能的 C++ 代码编辑器**<br>
+为 C++ / Python / 量化研究打造 · 界面全自绘（Cairo + X11）· 不依赖任何 UI 框架
+
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](https://en.cppreference.com/w/cpp/20)
+[![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake)](https://cmake.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Lines](https://img.shields.io/badge/source-20k%20lines%20C%2B%2B-informational)](#架构)
+
+</div>
+
+---
+
+## 为什么是 Quanta
+
+- **VS Code 太重**：Electron 启动几百毫秒起步，常驻几百 MB；写一个 `.cpp` 用不上整套 Web 技术栈。
+- **Notepad++ 太弱**：没有语言服务器、没有调试器、没有终端，做不了 C++ / Python 的完整闭环。
+- **Quanta 的选择**：C++20 + Cairo 自绘全部界面，进程即窗口 —— 实测 30 ms 内出窗口、常驻内存约 17 MB、单线程；
+  但把编辑、补全、跳转、调试、终端、Git、IPython 这些真正每天要用的东西做全。
+
+面向的场景很具体：**看代码、改代码、编译、下断点、跑一遍**。JSON / Markdown / HTML 这类文件只要求
+看得清、有高亮、有基本语法提示，不需要运行能力。
+
+## 特性
+
+### 编辑
+
+- 多标签页、上下 / 左右分屏、标签拖拽、会话恢复（重开即回到上次的光标位置）
+- 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / HTML / XML / CSS / Markdown / Shell
+- 括号匹配与彩虹括号、代码折叠、缩进参考线、空白字符显示、自动换行
+- 多光标（`Ctrl+D` 选择所有出现、上下加光标）、列选区、矩形粘贴
+- 查找替换（正则 / 全词 / 大小写）、项目内搜索替换、快速打开（`Ctrl+P`）
+- 行操作：删除 / 上下移动 / 复制、排序、大小写转换、注释切换（行 / 块）、修剪尾随空白
+- 撤销重做、光标历史前进后退、自动保存、文件历史、与磁盘比较（内置 diff 视图）
+- Emmet 展开、代码片段、Markdown 预览
+
+### 语言智能（LSP）
+
+- 接入 `clangd`（C/C++）与 `pylsp`（Python）：补全、悬停文档、跳转定义、重命名符号、代码操作、诊断
+- 诊断汇总进「问题」面板，`F8` / `Shift+F8` 在问题间跳转；大纲视图（`Ctrl+Shift+O`）按符号导航
+- 面包屑、语义高亮、内联错误波浪线
+
+### 调试与运行（DAP）
+
+- Python：`debugpy`；C/C++：`gdb --interpreter=dap`
+- 断点（`F9`）、单步（`F10` / `F11`）、继续（`F5`）、监视表达式、调用栈、变量树、调试控制台
+- 编译当前文件（一键调 `g++`）、运行当前文件、运行任务、端口面板
+- **Python 交互（REPL）** 与 **发送到 IPython**：选中代码直接进 IPython，适合边看行情边试因子
+
+### 工作区
+
+- 文件树：新建 / 重命名 / 删除 / 复制粘贴 / 在文件树中定位，90+ 扩展名与 26 个特殊文件名都有 Nerd Font 图标
+- 内置终端：多标签、拆分、终止；输出面板分类（编译 / 调试 / 任务 / Git）
+- Git：状态、暂存、提交、分支切换、拉取 / 推送 / 同步、逐行 blame
+- 全局记忆：记住上次打开的工作区、最近工作区（≤10）、最近文件（≤20）
+
+### 外观
+
+- 5 套内置主题：**Quanta Light**（默认）/ Quanta Dark / Monokai / Solarized Light / Solarized Dark
+- 主题、语言、快捷键全部是可扩展的独立模块（见下文）
+- 禅模式、可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧
+- 字体用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体）
+
+<div align="center">
+  <img src="assets/screenshot-light.png" width="880" alt="Quanta 亮色主题">
+  <br>
+  <sub>Quanta Light（默认）</sub>
+  <br><br>
+  <img src="assets/screenshot-dark.png" width="880" alt="Quanta Monokai 主题">
+  <br>
+  <sub>Monokai</sub>
+</div>
+
+## 快速开始
+
+### 依赖
+
+| 类型 | 需要 |
+| --- | --- |
+| 编译 | `g++` 13+（C++20）、`cmake` 3.20+、`pkg-config` |
+| 运行 | `libcairo2`、`libX11`、`libjpeg`、`libwebp` |
+| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git` |
+
+Debian / Ubuntu / LMDE：
+
+```bash
+sudo apt install build-essential cmake pkg-config libcairo2-dev libx11-dev libjpeg-dev libwebp-dev
+# 可选：语言服务器与调试适配器
+sudo apt install clangd python3-pylsp gdb && pip install debugpy ipython
+```
+
+### 构建与运行
+
+```bash
+cmake -B build -S .
+cmake --build build -j"$(nproc)"
+./build/quanta                # 打开上次的工作区
+./build/quanta path/to/file   # 直接打开文件
+```
+
+常用参数：
+
+```bash
+./build/quanta --theme Monokai file.cpp   # 指定主题启动
+./build/quanta --png out.png file.cpp     # 无头渲染一帧到 PNG（截图 / 回归对比用）
+```
+
+## 快捷键
+
+> 完整列表见「帮助 → 快捷键表」（`Ctrl+K Ctrl+S`）。下列是每天用得最多的。
+
+| 操作 | 快捷键 | 操作 | 快捷键 |
+| --- | --- | --- | --- |
+| 快速打开文件 | `Ctrl+P` | 命令面板 | `Ctrl+Shift+P` |
+| 打开文件夹 | `Ctrl+K Ctrl+O` | 转到行 | `Ctrl+G` |
+| 保存 / 全部保存 | `Ctrl+S` / `Ctrl+K S` | 关闭标签 | `Ctrl+W` |
+| 查找 / 替换 | `Ctrl+F` / `Ctrl+H` | 项目内搜索 | `Ctrl+Shift+F` |
+| 转到定义 | `F12` | 重命名符号 | `F2` |
+| 切换行注释 | `Ctrl+/` | 格式化 | `Ctrl+Shift+I` |
+| 选择所有出现 | `Ctrl+D` | 添加下/上光标 | `Ctrl+Shift+↓` / `Ctrl+Shift+↑` |
+| 开始调试 / 继续 | `F5` | 切换断点 | `F9` |
+| 单步跳过 / 进入 | `F10` / `F11` | 下一个问题 | `F8` |
+| 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` | 禅模式 | `Ctrl+K Z` |
+
+## 配置
+
+所有配置都在工作区内的 `.quanta/` 目录，随项目走、可进版本库：
+
+| 文件 | 作用 |
+| --- | --- |
+| `<工作区>/.quanta/settings.json` | 当前工作区的编辑器设置（保存时自动写回） |
+| `<工作区>/.quanta/` | 会话、搜索历史等运行期状态 |
+| `~/.config/quanta/state.json` | 跨工作区记忆：上次工作区、最近工作区、最近文件 |
+| `~/.config/quanta/keybindings.json` | 自定义快捷键（全局，不在项目里） |
+
+`settings.json` 的键：
+
+```json
+{
+  "theme": "Quanta Light",
+  "line_numbers": true,
+  "indent": 4,
+  "font_size": 15,
+  "word_wrap": false,
+  "auto_save": false,
+  "sidebar_width": 240
+}
+```
+
+## 主题
+
+内置：`Quanta Light`（默认）、`Quanta Dark`、`Monokai`、`Solarized Light`、`Solarized Dark`。
+切换方式：命令面板搜 `主题`，或状态栏 / 视图菜单里的主题选择器。
+
+### 加一套主题
+
+1. 在 `src/ui/themes/builtin.h` 声明工厂：`const Theme& my_theme();`
+2. 新建 `src/ui/themes/my_theme.cpp`，照抄一个现有主题改颜色；
+3. 在 `src/ui/themes/themes.cpp` 的表里加一行 `{"My Theme", &my_theme}`；
+4. 把源文件加进 `CMakeLists.txt`。
+
+不需要改任何 UI 代码。
+
+## 语言支持
+
+内置：C / C++、Python、JavaScript / TypeScript、JSON、HTML / XML / SVG、CSS / SCSS / LESS、Markdown、Shell。
+状态栏点语言名可临时切换高亮（不改文件），保存前不影响磁盘内容。
+
+### 加一门语言
+
+1. `src/core/languages/builtin.h` 声明工厂；
+2. 新建 `src/core/languages/my_lang.cpp`，填扩展名、关键字、类型词表；
+3. 在 `src/core/languages/languages.cpp` 的 `all_languages()` 里登记一行；
+4. 源文件加进 `CMakeLists.txt`。
+
+同族（代码型）语言不用动扫描器；只有全新的语法族才需要在 `highlight.cpp` 加扫描分支。
+
+## 自定义快捷键
+
+`~/.config/quanta/keybindings.json`：
+
+```json
+{
+  "bindings": {
+    "file.save": "ctrl+s",
+    "view.theme": "ctrl+alt+m",
+    "help.shortcuts": "ctrl+alt+k"
+  }
+}
+```
+
+键位写法：修饰键顺序 `ctrl+alt+shift+主键`，主键小写（`a`…`z`、`0`…`9`、`f1`…`f12`、
+`escape`、`enter`、`tab`、`backspace`、`delete`、`left`…`down`、`home`、`end`、`pageup`、`pagedown`）。
+**只有你写了的键位才覆盖内置快捷键**，写错了或删掉即恢复默认，不会把自己锁死在外面。
+
+可绑定的命令：
+
+| 命令 id | 动作 | 命令 id | 动作 |
+| --- | --- | --- | --- |
+| `file.new` | 新建文件 | `edit.find` | 查找 |
+| `file.save` | 保存 | `edit.replace` | 替换 |
+| `file.saveAll` | 全部保存 | `edit.format` | 格式化 |
+| `file.close` | 关闭标签 | `edit.toggleComment` | 切换行注释 |
+| `view.commandPalette` | 命令面板 | `view.theme` | 主题选择器 |
+| `view.sidebar` | 侧边栏开关 | `view.panel` | 面板开关 |
+| `view.zoomIn` / `view.zoomOut` / `view.zoomReset` | 字号 | `help.shortcuts` | 快捷键表 |
+
+「键盘快捷方式」面板（`Ctrl+K Ctrl+S`）会把自定义项排在菜单快捷键前面。
+
+## 架构
+
+```
+src/
+├── core/               纯逻辑，不碰系统 API（可单测）
+│   ├── document.*        文档模型、编辑操作、撤销栈
+│   ├── highlight.*       语法高亮扫描器（按语言族分支）
+│   ├── languages/        每门语言一个文件 + 注册表  ← 扩展点
+│   ├── lsp_client.*      LSP 客户端（JSON-RPC over stdio）
+│   └── dap_client.*      DAP 调试客户端
+├── ui/                 自绘控件，只依赖 Painter 抽象
+│   ├── painter.h         最小绘图接口（save/clip/fill/frame/text/image）
+│   ├── editor_view.*     编辑器视图：绘制、光标、选区、折叠、多光标
+│   ├── workspace.*       窗口骨架：菜单、标签、分屏、侧栏、面板、命令与快捷键
+│   ├── themes/           每套主题一个文件 + 注册表  ← 扩展点
+│   ├── keymap.*          自定义快捷键（keybindings.json）  ← 扩展点
+│   └── file_icons.h      Nerd Font 文件图标表  ← 扩展点
+└── platform/           唯一碰系统 API 的层
+    ├── x11/              X11 窗口、事件循环、剪贴板、无头 PNG 渲染
+    └── posix/           进程、管道、信号
+```
+
+分层规则只有一条：**`core` 不 include `ui`，`ui` 不 include `platform`，只有 `platform` 碰 X11 / POSIX。**
+这样换一个窗口系统（Cocoa / Win32）只需要重写 `platform/`。
+
+## 开发
+
+```bash
+cmake -B build -S .
+cmake --build build -j"$(nproc)"        # 增量编译 2–4 秒
+```
+
+无头验证（没有显示器时也能跑，用数值比对代替肉眼看图）：
+
+```bash
+Xvfb :3 -screen 0 1400x900x24 &
+DISPLAY=:3 ./build/quanta --png /tmp/frame.png path/to/file
+```
+
+详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。
+
+## 路线图
+
+- [ ] macOS / Windows 平台层（Cocoa、Direct2D）
+- [ ] 编辑器分组的拖拽重排、并排比较
+- [ ] IPython 输出里的 `In [n]:` 着色
+- [ ] 转到声明 / 类型定义 / 实现
+- [ ] 插件机制（暂时刻意不做，先把内置体验做扎实）
+
+## 贡献
+
+欢迎 issue 和 PR。提交前请：
+
+1. 保证 `cmake --build build` 通过、无新增警告；
+2. 跑一次相关界面（或 `--png` 渲染）确认没有视觉回归；
+3. 提交信息用中文写清改动内容与验证方式（一个提交一个逻辑变更）。
+
+## 许可证
+
+[MIT](LICENSE) © Quanta contributors

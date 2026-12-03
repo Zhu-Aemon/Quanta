@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Quanta">
+  <title>Quanta</title>
+  <rect width="512" height="512" rx="112" fill="#1B1B1F"/>
+  <circle cx="256" cy="248" r="131" fill="none" stroke="#F92672" stroke-width="34"/>
+  <circle cx="256" cy="248" r="46" fill="#F8F8F2"/>
+  <path d="M348.6 340.6 L416.2 408.2" stroke="#F92672" stroke-width="34" stroke-linecap="round"/>
+</svg>

@@ -1,7 +1,31 @@
 # 构建产物
 build/
-# 验证截图（批量生成的图片，不入库）
-shots/
 *.o
-samples/.difide/
+*.a
+*.so
+*.dylib
+compile_commands.json
+
+# 运行期状态（主题、会话、最近文件，不进版本库）
+.quanta/
+.quanta-state.json
+# 改名前的旧目录残留
 .difide/
+
+# 日志与临时文件
+*.log
+*.xwd
+*.tmp
+*~
+
+# 编辑器 / IDE
+.vscode/
+.idea/
+*.swp
+
+# 开发过程的截图，不随代码发布
+shots/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+{
+  "bindings": {
+    "file.save": "ctrl+s",
+    "file.saveAll": "ctrl+alt+s",
+    "view.theme": "ctrl+alt+m",
+    "view.commandPalette": "ctrl+shift+p",
+    "help.shortcuts": "ctrl+alt+k"
+  }
+}
