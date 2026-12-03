@@ -148,6 +148,8 @@ class Workspace {
   void zoom(int delta);
   std::function<void()> on_zoom;
   std::function<void()> on_fullscreen;
+  /// 光标悬停到可拖动的分界线上时通知平台层换指针：0=箭头 1=左右 2=上下。
+  std::function<void(int)> on_cursor;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
   /// Ctrl+Shift+G：源代码管理视图。
@@ -257,6 +259,8 @@ class Workspace {
   Rect panel_box() const;
   /// 面板内容区（去掉顶部标签条）。
   Rect panel_body() const;
+  /// 鼠标落在哪条可拖动分界线上：1=侧栏竖边 2=面板横边 0=都不是。
+  int drag_edge_at(double x, double y) const;
   /// 编辑区宽度（侧边栏/面板停靠右侧时会变窄）。
   double content_w() const { return content_right_ - editor_x_; }
   /// 活动栏左边界：侧边栏停靠右侧时活动栏贴窗口右边。
@@ -677,6 +681,7 @@ class Workspace {
   bool panel_visible_ = false;  // 面板当前是否露出（终端/输出/问题/端口任一可见）
   bool sidebar_right_ = false;  // 侧边栏停靠右侧（默认左侧）
   double content_right_ = 0;    // 编辑区右边界（侧边栏在右时要让出宽度）
+  int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;

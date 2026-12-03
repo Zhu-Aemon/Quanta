@@ -1,6 +1,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <cairo-xlib.h>
 
@@ -443,6 +444,16 @@ int main(int argc, char** argv) {
                                  BlackPixel(app.dpy, screen), BlackPixel(app.dpy, screen));
   XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
                                     PointerMotionMask | StructureNotifyMask | FocusChangeMask);
+  // 悬停在可拖动分界线上时换指针形状；ui 层只回报形状编号，具体光标由平台层建
+  {
+    const Cursor arrow = XCreateFontCursor(app.dpy, XC_left_ptr);
+    const Cursor horiz = XCreateFontCursor(app.dpy, XC_sb_h_double_arrow);
+    const Cursor vert = XCreateFontCursor(app.dpy, XC_sb_v_double_arrow);
+    app.ws->on_cursor = [&app, arrow, horiz, vert](int kind) {
+      XDefineCursor(app.dpy, app.win, kind == 1 ? horiz : kind == 2 ? vert : arrow);
+      XFlush(app.dpy);
+    };
+  }
   app.wm_delete = XInternAtom(app.dpy, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(app.dpy, app.win, &app.wm_delete, 1);
   // 声明支持 XDND 第 5 版，文件管理器才肯把拖过来的文件交给我们
@@ -533,7 +544,10 @@ int main(int argc, char** argv) {
           case KeyPress: {
             // XIM 这条路在本机不工作（fcitx5 在 Wayland 会话里没起 XIM 前端，Tk 控件也只能打出英文），
             // 所以先问 fcitx5 的 DBus 客户端协议：它收下这个键（组字中）我们就不再处理。
-            if (app.fim && app.fim->available()) {
+            // 带 Ctrl/Alt/Super 的按键不交给输入法：快捷键（Ctrl+`、Ctrl+S、Alt+方向）必须
+            // 留给编辑器，否则 rime 会把 Ctrl+` 当成自己的方案选单吃掉。
+            if (app.fim && app.fim->available() &&
+                !(ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask))) {
               const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
               if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) break;
             }

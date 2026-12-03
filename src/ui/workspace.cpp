@@ -5040,6 +5040,22 @@ void Workspace::text(std::string_view s) {
   }
 }
 
+// 鼠标落在哪条可拖动分界线上：侧栏竖边（1）或底部面板横边（2）。
+int Workspace::drag_edge_at(double x, double y) const {
+  if (zen_) return 0;
+  if (y >= kMenuH) {
+    const bool on_side = sidebar_right_ ? (x >= content_right_ - 1 && x <= content_right_ + 4)
+                                        : (x >= editor_x_ - 4 && x <= editor_x_ + 1 && editor_x_ > 0);
+    if (on_side) return 1;
+  }
+  if (!panel_max_ && !panel_box().empty()) {
+    const bool on_panel = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 4 && y >= editor_top_
+                                       : std::abs(y - (h_ - bottom_h_)) <= 4;
+    if (on_panel) return 2;
+  }
+  return 0;
+}
+
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
   if (!zen_ && tabs_.empty()) {
     for (const auto& hit : welcome_hits_) {
@@ -5049,23 +5065,15 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       }
     }
   }
-  // 侧栏边界：按住拖动改宽度（侧栏在左侧时是右边界，在右侧时是左边界）
-  if (!zen_ && y >= kMenuH) {
-    const bool on_edge = sidebar_right_ ? (x >= content_right_ - 1 && x <= content_right_ + 4)
-                                        : (x >= editor_x_ - 4 && x <= editor_x_ + 1 && editor_x_ > 0);
-    if (on_edge) {
-      side_drag_ = true;
-      return;
-    }
+  // 侧栏边界：按住拖动改宽度；面板边界：拖上边界改高度
+  const int edge = drag_edge_at(x, y);
+  if (edge == 1) {
+    side_drag_ = true;
+    return;
   }
-  // 面板边界：底部停靠拖上边界改高度，右侧停靠拖左边界改宽度
-  if (!zen_ && !panel_max_ && !panel_box().empty()) {
-    const bool on_edge = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 4 && y >= editor_top_
-                                      : std::abs(y - (h_ - bottom_h_)) <= 4;
-    if (on_edge) {
-      panel_drag_ = true;
-      return;
-    }
+  if (edge == 2) {
+    panel_drag_ = true;
+    return;
   }
   if (diff_.visible()) {
     if (x >= editor_x_ && y >= editor_top_) {
@@ -5423,6 +5431,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
 }
 
 void Workspace::mouse_move(double x, double y) {
+  // 悬停在分界线上把指针换成双向箭头；已经开始拖了就保持住，别因为手抖跳回箭头
+  int cur = drag_edge_at(x, y);
+  if (cur == 0 && side_drag_) cur = 1;
+  if (cur == 0 && panel_drag_) cur = 2;
+  if (cur != last_cursor_) {
+    last_cursor_ = cur;
+    if (on_cursor) on_cursor(cur);
+  }
   if (x != last_x_ || y != last_y_) {
     hover_move_ms_ = now_ms();
     clear_hover();
