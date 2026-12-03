@@ -9,6 +9,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -54,12 +55,72 @@ struct App {
   core::DapClient dap;
   core::LspClient lsp_cpp;
   core::LspClient lsp_py;
+  // 文件拖放（XDND）：源窗口把 URI 列表塞进来，我们转成 open_path
+  Atom xdnd_aware = 0;
+  Atom xdnd_enter = 0;
+  Atom xdnd_position = 0;
+  Atom xdnd_status = 0;
+  Atom xdnd_drop = 0;
+  Atom xdnd_finished = 0;
+  Atom xdnd_leave = 0;
+  Atom xdnd_selection = 0;
+  Atom uri_list = 0;
+  Atom xdnd_action_copy = 0;
+  Atom drop_prop = 0;
+  Window drop_src = 0;
   XIM im = nullptr;
   XIC ic = nullptr;
   int width = 0;
   int height = 0;
   bool fullscreen = false;
 };
+
+/// 把 file:// URI 还原成本地路径（%XX 反转义）。
+std::string uri_to_path(const std::string& uri) {
+  std::string p = uri;
+  if (p.rfind("file://", 0) == 0) {
+    p = p.substr(7);
+    if (!p.empty() && p[0] != '/') {  // file://host/path 里去掉主机名
+      const size_t slash = p.find('/');
+      p = slash == std::string::npos ? std::string() : p.substr(slash);
+    }
+  }
+  std::string out;
+  for (size_t i = 0; i < p.size(); ++i) {
+    if (p[i] == '%' && i + 2 < p.size()) {
+      const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      const int hi = hex(p[i + 1]), lo = hex(p[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>(hi * 16 + lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(p[i]);
+  }
+  return out;
+}
+
+/// XDND 的 text/uri-list：一行一个 URI，file:// 开头的才处理。
+std::vector<std::string> drop_uri_paths(const std::string& text) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t nl = text.find_first_of("\r\n", pos);
+    const std::string line =
+        text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    pos = nl == std::string::npos ? text.size() : nl + 1;
+    if (line.rfind("file://", 0) != 0) continue;
+    std::string p = uri_to_path(line);
+    if (!p.empty()) out.push_back(std::move(p));
+  }
+  return out;
+}
 
 void teardown_device(App& app) {
   if (app.cr) {
@@ -349,6 +410,23 @@ int main(int argc, char** argv) {
                                     PointerMotionMask | StructureNotifyMask | FocusChangeMask);
   app.wm_delete = XInternAtom(app.dpy, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(app.dpy, app.win, &app.wm_delete, 1);
+  // 声明支持 XDND 第 5 版，文件管理器才肯把拖过来的文件交给我们
+  app.xdnd_aware = XInternAtom(app.dpy, "XdndAware", False);
+  {
+    const Atom version = 5;
+    XChangeProperty(app.dpy, app.win, app.xdnd_aware, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(&version), 1);
+  }
+  app.xdnd_enter = XInternAtom(app.dpy, "XdndEnter", False);
+  app.xdnd_position = XInternAtom(app.dpy, "XdndPosition", False);
+  app.xdnd_status = XInternAtom(app.dpy, "XdndStatus", False);
+  app.xdnd_drop = XInternAtom(app.dpy, "XdndDrop", False);
+  app.xdnd_finished = XInternAtom(app.dpy, "XdndFinished", False);
+  app.xdnd_leave = XInternAtom(app.dpy, "XdndLeave", False);
+  app.xdnd_selection = XInternAtom(app.dpy, "XdndSelection", False);
+  app.uri_list = XInternAtom(app.dpy, "text/uri-list", False);
+  app.xdnd_action_copy = XInternAtom(app.dpy, "XdndActionCopy", False);
+  app.drop_prop = XInternAtom(app.dpy, "DIFIDE_DROP", False);
 
   XClassHint hint{};
   hint.res_name = const_cast<char*>("difide");
@@ -451,14 +529,67 @@ int main(int argc, char** argv) {
           case MotionNotify:
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
             break;
-          case ClientMessage:
+          case ClientMessage: {
+            const Atom mt = ev.xclient.message_type;
             if (static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
               if (app.ws->dirty())
                 app.ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
               else
                 running = false;
+            } else if (mt == app.xdnd_enter) {
+              app.drop_src = static_cast<Window>(ev.xclient.data.l[0]);
+            } else if (mt == app.xdnd_position) {
+              // 回 XdndStatus：接受这次拖放，整个窗口都算有效区域
+              XEvent reply = {};
+              reply.xclient.type = ClientMessage;
+              reply.xclient.window = app.drop_src;
+              reply.xclient.message_type = app.xdnd_status;
+              reply.xclient.format = 32;
+              reply.xclient.data.l[0] = static_cast<long>(app.win);
+              reply.xclient.data.l[1] = 1;
+              reply.xclient.data.l[2] = 0;
+              reply.xclient.data.l[3] = 0;
+              reply.xclient.data.l[4] = static_cast<long>(app.xdnd_action_copy);
+              XSendEvent(app.dpy, app.drop_src, False, NoEventMask, &reply);
+              XFlush(app.dpy);
+            } else if (mt == app.xdnd_drop) {
+              app.drop_src = static_cast<Window>(ev.xclient.data.l[0]);
+              XConvertSelection(app.dpy, app.xdnd_selection, app.uri_list, app.drop_prop, app.win,
+                                static_cast<Time>(ev.xclient.data.l[2]));
+            } else if (mt == app.xdnd_leave) {
+              app.drop_src = 0;
             }
             break;
+          }
+          case SelectionNotify: {
+            if (ev.xselection.property != app.drop_prop || app.drop_src == 0) break;
+            Atom type = None;
+            int fmt = 0;
+            unsigned long n = 0, after = 0;
+            unsigned char* data = nullptr;
+            if (XGetWindowProperty(app.dpy, app.win, app.drop_prop, 0, 1 << 20, False, AnyPropertyType,
+                                   &type, &fmt, &n, &after, &data) == Success &&
+                data) {
+              // 有些拖放源把结尾的 NUL 也算进长度，先截到第一个 NUL 再解析
+              const std::string text(reinterpret_cast<const char*>(data),
+                                     strnlen(reinterpret_cast<const char*>(data), n));
+              XFree(data);
+              for (const std::string& path : drop_uri_paths(text)) app.ws->open_path(path);
+            }
+            XDeleteProperty(app.dpy, app.win, app.drop_prop);
+            XEvent fin = {};
+            fin.xclient.type = ClientMessage;
+            fin.xclient.window = app.drop_src;
+            fin.xclient.message_type = app.xdnd_finished;
+            fin.xclient.format = 32;
+            fin.xclient.data.l[0] = static_cast<long>(app.win);
+            fin.xclient.data.l[1] = 1;
+            fin.xclient.data.l[2] = static_cast<long>(app.xdnd_action_copy);
+            XSendEvent(app.dpy, app.drop_src, False, NoEventMask, &fin);
+            XFlush(app.dpy);
+            app.drop_src = 0;
+            break;
+          }
             default:
               break;
         }
