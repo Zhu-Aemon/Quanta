@@ -1528,6 +1528,24 @@ void EditorView::add_cursor(int dir) {
   ensure_visible();
 }
 
+void EditorView::add_cursor_to_line_ends() {
+  if (!has_selection()) return;
+  const size_t a = std::min(anchor_, cursor_offset());
+  const size_t b = std::max(anchor_, cursor_offset());
+  const int r0 = doc_.row_of(a), r1 = doc_.row_of(b);
+  std::vector<size_t> ends;
+  for (int r = r0; r <= r1; ++r) ends.push_back(doc_.line_end(r));
+  std::sort(ends.begin(), ends.end());
+  ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+  if (ends.empty()) return;
+  const size_t last = ends.back();
+  ends.pop_back();
+  // set_cursor 会清掉 extra_sel_，所以先挪光标再补多光标
+  set_cursor_offset(last, false);
+  for (size_t e : ends) extra_sel_.push_back({e, e});
+  ensure_visible();
+}
+
 void EditorView::select_all_occurrences() {
   if (!has_selection()) select_next_occurrence();
   if (!has_selection()) return;

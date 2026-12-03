@@ -196,6 +196,8 @@ class EditorView {
     inline_row_ = -1;
   }
   void clear_multi() { extra_sel_.clear(); }
+  /// Shift+Alt+I：在选区涉及的每一行末尾各加一个光标。
+  void add_cursor_to_line_ends();
   /// Ctrl+Shift+\：光标跳到与之配对的括号（配不上就原地不动）。
   void jump_to_matching_bracket();
   bool has_multi() const { return !extra_sel_.empty(); }

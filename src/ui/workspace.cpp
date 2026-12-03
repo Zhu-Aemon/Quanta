@@ -3911,6 +3911,12 @@ void Workspace::key(const KeyEvent& ev) {
     show_workspace_symbols();
     return;
   }
+  // Shift+Alt+I：选区每行末尾各加一个光标（VS Code 默认）
+  if (ev.alt && ev.shift && !ev.ctrl && (ev.code == 'i' || ev.code == 'I') && !picker_.active() &&
+      !find_.active() && !settings_.active() && !dialog_.active() && !term_focus_) {
+    if (Tab* t = active()) t->view->add_cursor_to_line_ends();
+    return;
+  }
   if (ev.ctrl && ev.alt && ev.key == Key::Enter && !find_.active()) {
     send_to_repl();
     return;
