@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux（X11 + Cairo）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libcairo2-dev libx11-dev libjpeg-dev libwebp-dev \
+            xvfb xdotool
+
+      - name: 配置
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+
+      - name: 编译
+        run: cmake --build build -j"$(nproc)"
+
+      - name: 冒烟测试（无头渲染一帧）
+        run: |
+          xvfb-run -a ./build/quanta --png frame.png samples/demo.cpp
+          test -s frame.png
+          file frame.png
+          file frame.png | grep -q 'PNG image data, 1280 x 860'
+
+      - name: 保存渲染结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame
+          path: frame.png
+          if-no-files-found: ignore
