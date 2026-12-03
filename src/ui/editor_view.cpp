@@ -677,6 +677,7 @@ void EditorView::draw(Painter& p) {
 
   // 状态栏（隐藏时清掉各段的命中框）
   const double sb = editor_h + 17;
+  ln_rect_ = Rect{};
   indent_rect_ = Rect{};
   enc_rect_ = Rect{};
   eol_rect_ = Rect{};
@@ -695,6 +696,7 @@ void EditorView::draw(Painter& p) {
   p.text(rx, sb, right, t.text_tertiary);
   const double gap = p.text_width("    ");
   double seg_x = rx + p.text_width(ln) + gap;
+  ln_rect_ = Rect{rx, sb - asc_, p.text_width(ln), lh_};
   indent_rect_ = Rect{seg_x, sb - asc_, p.text_width(spaces), lh_};
   seg_x += p.text_width(spaces) + gap;
   enc_rect_ = Rect{seg_x, sb - asc_, p.text_width(enc_name), lh_};

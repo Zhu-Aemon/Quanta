@@ -4791,6 +4791,13 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   // 状态栏里的 “Spaces: N”：点一下弹缩进宽度菜单
   if (Tab* t = active(); t && y >= h_ - panel_.height() - status_h() &&
                         y < h_ - panel_.height()) {
+    // “Ln 12, Col 3”：点一下打开转到行
+    const Rect ln = t->view->status_ln_rect();
+    const Rect ln_abs{editor_x_ + ln.x, editor_top_ + ln.y, ln.w, ln.h};
+    if (x >= ln_abs.x - 6 && x <= ln_abs.right() + 6 && y >= ln_abs.y && y <= ln_abs.bottom()) {
+      show_goto_line();
+      return;
+    }
     const Rect r = t->view->status_indent_rect();
     const Rect abs_r{editor_x_ + r.x, editor_top_ + r.y, r.w, r.h};
     if (x >= abs_r.x - 6 && x <= abs_r.right() + 6 && y >= abs_r.y && y <= abs_r.bottom()) {
