@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -52,6 +53,10 @@ class Document {
   void splice(size_t begin, size_t end, std::string_view with);
   void save();
   void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
+  /// 磁盘上的文件被别人改过了吗（用来在编辑器里自动重载）。
+  bool disk_changed() const;
+  /// 丢掉内存里的内容，按磁盘当前文本重来；撤销栈和脏标记一并清掉。
+  void reload();
 
   bool undo();
   bool redo();
@@ -76,6 +81,7 @@ class Document {
   std::string encoding_ = "UTF-8";
   static Codec codec_;
   std::string history_dir_;
+  std::filesystem::file_time_type mtime_{};
   unsigned version_ = 0;
 };
 

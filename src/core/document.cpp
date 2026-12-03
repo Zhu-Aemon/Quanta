@@ -21,6 +21,11 @@ std::string read_file(const std::string& path) {
   return ss.str();
 }
 
+std::filesystem::file_time_type mtime_of(const std::string& path) {
+  std::error_code ec;
+  return std::filesystem::last_write_time(path, ec);
+}
+
 void write_file(const std::string& path, const std::string& text) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) throw std::runtime_error("写不了文件: " + path);
@@ -83,6 +88,7 @@ Document::Codec Document::codec_;
 Document Document::open(const std::string& path) {
   Document d;
   d.path_ = path;
+  d.mtime_ = mtime_of(path);
   d.text_ = read_file(path);
   // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）
   if (!utf8_valid(d.text_) && codec_) {
@@ -290,6 +296,7 @@ void Document::save() {
   if (dirty_) snapshot();
   write_file(path_, encode_bytes(disk_text()));
   dirty_ = false;
+  mtime_ = mtime_of(path_);
 }
 
 void Document::save_as(const std::string& path) {
@@ -298,6 +305,36 @@ void Document::save_as(const std::string& path) {
   write_file(path, encode_bytes(disk_text()));
   path_ = path;
   dirty_ = false;
+  mtime_ = mtime_of(path_);
+}
+
+bool Document::disk_changed() const {
+  if (path_.empty() || read_only_) return false;
+  std::error_code ec;
+  if (!std::filesystem::exists(path_, ec)) return false;
+  return mtime_of(path_) != mtime_;
+}
+
+void Document::reload() {
+  if (path_.empty() || read_only_) return;
+  std::string text = sanitize_utf8(read_file(path_));
+  eol_ = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+  if (eol_ == "\r\n") {
+    std::string norm;
+    norm.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+      if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') continue;
+      norm.push_back(text[i]);
+    }
+    text = std::move(norm);
+  }
+  text_ = std::move(text);
+  undo_.clear();
+  redo_.clear();
+  dirty_ = false;
+  rebuild_lines();
+  ++version_;
+  mtime_ = mtime_of(path_);
 }
 
 }  // namespace core

@@ -2605,6 +2605,31 @@ void Workspace::notify(std::string text) {
   if (toasts_.size() > 3) toasts_.erase(toasts_.begin());
 }
 
+bool Workspace::disk_tick() {
+  const double now = now_ms();
+  if (now - disk_check_ms_ < 2000) return false;
+  disk_check_ms_ = now;
+  bool changed = false;
+  for (Tab& t : tabs_) {
+    const std::string full = absolute_path(t.doc->path());
+    if (full.empty() || !t.doc->disk_changed()) continue;
+    if (t.doc->dirty()) {
+      // 编辑器里也有改动：不替用户决定，只提醒一次
+      if (disk_warned_.insert(full).second)
+        notify(t.doc->name() + " 在磁盘上已更改，保存会覆盖它");
+      continue;
+    }
+    t.doc->reload();
+    const int row = std::clamp(t.view->cursor_row(), 0, t.doc->line_count() - 1);
+    t.view->goto_position(row, 0);
+    disk_warned_.erase(full);
+    notify("已重新加载 " + t.doc->name());
+    lsp_dirty_ = true;
+    changed = true;
+  }
+  return changed;
+}
+
 bool Workspace::toast_tick() {
   if (toasts_.empty()) return false;
   const auto now = std::chrono::steady_clock::now();

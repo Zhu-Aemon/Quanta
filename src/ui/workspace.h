@@ -156,6 +156,8 @@ class Workspace {
   /// 右下角通知气泡：一次性提示（保存、格式化完成之类）。
   void notify(std::string text);
   bool toast_tick();
+  /// 每两秒看一眼磁盘：文件被外部改过就自动重载（和 VS Code 一样）。
+  bool disk_tick();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -568,6 +570,8 @@ class Workspace {
   MdPreview md_;                          // Markdown 预览覆盖层
   bool quit_ = false;
   int tab_drag_ = -1;          // 正在拖动的标签下标，-1 表示没在拖
+  std::set<std::string> disk_warned_;  // 已经提醒过「磁盘上改了」的文件
+  double disk_check_ms_ = 0;
   bool side_drag_ = false;     // 正在拖侧栏边界
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
