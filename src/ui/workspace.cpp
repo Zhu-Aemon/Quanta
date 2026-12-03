@@ -361,10 +361,16 @@ void Workspace::build_menus() {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
                           }});
   view.entries.push_back({"", "", {}, true});
+  view.entries.push_back({"放大字号", "Ctrl+=", [this] { zoom(1); }});
+  view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
+  view.entries.push_back({"重置缩放", "Ctrl+0", [this] { zoom(0); }});
+  view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"深色 Solarized", "", [this] { set_theme(solarized_dark()); }});
   view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
 
   Menu run{"运行", {}};
+  run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
+  run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
   run.entries.push_back({"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }});
   run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
