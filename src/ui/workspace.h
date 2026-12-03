@@ -235,6 +235,8 @@ class Workspace {
     return !zen_ && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size());
   }
   void toggle_split();
+  /// 把关着的两个编辑器组里的标签互换（VS Code 的「把编辑器移到另一组」）。
+  void swap_groups();
   /// 上下分屏（下半区显示另一个标签）。
   void toggle_split_down();
   double local_y(double y) const {

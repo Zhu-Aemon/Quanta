@@ -321,6 +321,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"端口", "Ctrl+Alt+P", [this] { toggle_ports(); }});
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
+  view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
                            if (Tab* t = active()) t->view->fold_all();
                          }});
@@ -889,6 +890,12 @@ void Workspace::toggle_split() {
   }
   split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
   focus_right_ = false;
+  layout_views();
+}
+
+void Workspace::swap_groups() {
+  if (!split_on() || tabs_.size() < 2) return;
+  std::swap(tabs_[static_cast<size_t>(active_)], tabs_[static_cast<size_t>(split_tab_)]);
   layout_views();
 }
 
@@ -2868,6 +2875,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
   }
   switch (ev.key) {
     case Key::Left:
+      if (ev.ctrl && ev.alt) {
+        swap_groups();
+        return;
+      }
       if (ev.alt && ev.shift) {
         v.expand_selection(-1);
         return;
@@ -2875,6 +2886,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
       v.move(-1, 0, ev.shift);
       return;
     case Key::Right:
+      if (ev.ctrl && ev.alt) {
+        swap_groups();
+        return;
+      }
       if (ev.alt && ev.shift) {
         v.expand_selection(1);
         return;
