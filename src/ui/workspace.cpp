@@ -201,7 +201,9 @@ bool Workspace::dispatch_keymap(const KeyEvent& ev) {
   return false;
 }
 
-Workspace::~Workspace() = default;
+Workspace::~Workspace() {
+  if (scm_thread_.joinable()) scm_thread_.join();
+}
 
 void Workspace::build_menus() {
   Menu file{"文件", {}};
@@ -762,13 +764,6 @@ void Workspace::ensure_root(const std::string& hint) {
         scm_refresh();
       },
       [this] { sidebar_.collapse_all(); });
-  sidebar_.set_open_handler([this](int i) {
-    if (i < 0 || i >= static_cast<int>(tabs_.size())) return;
-    active_ = i;
-    focus_right_ = false;
-    lsp_dirty_ = true;
-    layout_views();
-  });
   sidebar_.set_timeline_handler([this](const std::string& key) {
     if (key.rfind("git:", 0) == 0) {
       const std::string rest = key.substr(4);
@@ -2633,22 +2628,18 @@ void Workspace::run_task() {
 }
 
 void Workspace::draw(Painter& p) {
+  poll_scm();
   if (sidebar_.take_expanded_changed()) {
     settings_.set_expanded(sidebar_.expanded_paths());
     save_settings();
   }
   // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
   layout_views();
-  // 资源管理器顶部的“打开的编辑器”跟着标签走
   {
     size_t sig = tabs_.size() * 131 + static_cast<size_t>(active_);
     for (const auto& t : tabs_) sig = sig * 131 + std::hash<std::string>{}(t.doc->path());
     if (sig != open_ed_sig_) {
       open_ed_sig_ = sig;
-      std::vector<std::string> paths;
-      paths.reserve(tabs_.size());
-      for (const auto& t : tabs_) paths.push_back(t.doc->path());
-      sidebar_.set_open_editors(std::move(paths));
       save_settings();  // 标签变了就把会话记下来，下次启动能接着打开
     }
   }
@@ -5272,7 +5263,17 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
         tree_drag_ = false;
       }
     }
-    const bool hitx = sidebar_.mouse_down(x, y, opened, ctrl, shift);
+    const double now = now_ms();
+    const bool dbl = now - sb_click_ms_ < 400 && std::fabs(x - sb_click_x_) < 4 &&
+                     std::fabs(y - sb_click_y_) < 4;
+    if (dbl) {
+      sb_click_ms_ = 0;  // 三击重新计数，别一路开着
+    } else {
+      sb_click_ms_ = now;
+      sb_click_x_ = x;
+      sb_click_y_ = y;
+    }
+    const bool hitx = sidebar_.mouse_down(x, y, opened, ctrl, shift, dbl);
     if (hitx && !opened.empty()) {
       open_or_focus(opened, true);
       sidebar_focus_ = false;
@@ -6625,23 +6626,54 @@ void Workspace::toggle_debug_panel() {
 }
 
 void Workspace::scm_refresh() {
-  if (!git_run_) return;
+  if (!git_run_ || scm_running_) return;
+  std::vector<std::string> roots = workspace_roots();
+  if (roots.empty()) roots.push_back(".");
+  if (scm_thread_.joinable()) scm_thread_.join();
+  scm_running_ = true;
+  auto runner = git_run_;
+  scm_thread_ = std::thread([this, roots, runner] {
+    std::string out;
+    for (size_t i = 0; i < roots.size(); ++i) {
+      const std::string cmd = "git -C " + shell_quote(roots[i]) +
+                              (i == 0 ? " status --porcelain=v1 -b" : " status --porcelain=v1");
+      out += runner(cmd);
+      out += "\n@@ROOT\n";
+    }
+    {
+      std::lock_guard<std::mutex> lk(scm_mu_);
+      scm_out_ = std::move(out);
+    }
+    scm_ready_ = true;
+  });
+}
+
+void Workspace::poll_scm() {
+  if (!scm_ready_) return;
+  std::string out;
+  {
+    std::lock_guard<std::mutex> lk(scm_mu_);
+    out.swap(scm_out_);
+  }
+  scm_ready_ = false;
+  scm_running_ = false;
   std::vector<std::string> roots = workspace_roots();
   if (roots.empty()) roots.push_back(".");
   std::map<std::string, char> marks;
-  // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
-  const std::string head =
-      git_run_("git -C " + shell_quote(roots.front()) + " status --porcelain=v1 -b");
-  scm_.set_status(head);
-  for (const std::string& root : roots) {
+  static const std::string kSep = "\n@@ROOT\n";
+  size_t pos = 0;
+  size_t idx = 0;
+  while (pos <= out.size()) {
+    const size_t cut = out.find(kSep, pos);
     const std::string porcelain =
-        root == roots.front()
-            ? head
-            : git_run_("git -C " + shell_quote(root) + " status --porcelain=v1");
-    for (size_t pos = 0; pos < porcelain.size();) {
-      const size_t eol = porcelain.find('\n', pos);
-      const std::string line = porcelain.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
-      pos = eol == std::string::npos ? porcelain.size() : eol + 1;
+        out.substr(pos, cut == std::string::npos ? std::string::npos : cut - pos);
+    // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
+    if (idx == 0) scm_.set_status(porcelain);
+    const std::string& root = roots[std::min(idx, roots.size() - 1)];
+    for (size_t p0 = 0; p0 < porcelain.size();) {
+      const size_t eol = porcelain.find('\n', p0);
+      const std::string line = porcelain.substr(p0, eol == std::string::npos ? std::string::npos : eol - p0);
+      p0 = eol == std::string::npos ? porcelain.size() : eol + 1;
       if (line.size() < 4) continue;
       if (line[0] == '#' || line[1] == '#') continue;
       char code = 'M';
@@ -6653,6 +6685,9 @@ void Workspace::scm_refresh() {
       if (arrow != std::string::npos) rel = rel.substr(arrow + 4);
       marks[absolute_path((std::filesystem::path(root) / rel).string())] = code;
     }
+    if (cut == std::string::npos) break;
+    pos = cut + kSep.size();
+    ++idx;
   }
   sidebar_.set_marks(std::move(marks));
 }

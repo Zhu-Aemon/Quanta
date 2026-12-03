@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <deque>
@@ -7,7 +8,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <vector>
 
@@ -169,6 +172,8 @@ class Workspace {
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
+  /// 把后台读到的 git 状态搬进面板（UI 线程）。
+  void poll_scm();
   void refresh_git_marks();
   void scm_act(const std::string& path, bool unstage);
   void scm_commit(const std::string& message);
@@ -621,6 +626,12 @@ class Workspace {
   bool add_root_dialog_ = false;          // 文件对话框这次是"添加文件夹到工作区"
   std::string clip_path_;
   std::vector<std::string> clip_paths_;
+  // git status 在慢目录上能跑好几秒，放后台线程里跑，别把界面锁住
+  std::thread scm_thread_;
+  std::atomic<bool> scm_running_{false};
+  std::atomic<bool> scm_ready_{false};
+  std::mutex scm_mu_;
+  std::string scm_out_;
   std::string tree_drag_path_;
   bool tree_drag_ = false;
   double tree_drag_x0_ = 0;
@@ -644,6 +655,9 @@ class Workspace {
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
   bool sidebar_focus_ = false;
+  double sb_click_ms_ = 0;  // 侧栏双击判定：单击只选中，400ms 内同位置再点才打开
+  double sb_click_x_ = 0;
+  double sb_click_y_ = 0;
   bool zen_ = false;
   bool zen_sidebar_ = true;
   bool zen_panel_ = false;  // 键盘焦点在文件树上（Ctrl+Shift+E 进入，Esc/点编辑区退出）
