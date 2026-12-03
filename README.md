@@ -254,9 +254,11 @@ DISPLAY=:3 ./build/quanta --png /tmp/frame.png path/to/file
 
 详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。
 
-## 路线图
+## 维护计划
 
-- [ ] macOS / Windows 平台层（Cocoa、Direct2D）
+只做 Linux 和 Windows 两个平台，不追大而全、不做插件生态；按「修 bug、磨流畅度、顺手」慢慢推：
+
+- [ ] Windows 平台层（Win32 + Direct2D），把 Linux 上已有的编辑 / 调试 / 终端体验搬过去
 - [ ] 编辑器分组的拖拽重排、并排比较
 - [ ] IPython 输出里的 `In [n]:` 着色
 - [ ] 转到声明 / 类型定义 / 实现
