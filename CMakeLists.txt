@@ -50,6 +50,7 @@ add_executable(quanta
     src/ui/output_panel.cpp
   src/ui/terminal.cpp
   src/ui/scm.cpp
+    src/ui/search_view.cpp
   src/ui/settings.cpp
   src/ui/outline.cpp
   src/ui/problems.cpp

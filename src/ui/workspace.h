@@ -21,6 +21,7 @@
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/keymap.h"
+#include "ui/search_view.h"
 #include "ui/keys.h"
 #include "ui/md_preview.h"
 #include "ui/menu_bar.h"
@@ -381,6 +382,7 @@ class Workspace {
   void tree_copy(bool cut);
   void tree_paste();
   void run_project_search(const std::string& query);
+  void run_sidebar_search();
   std::vector<std::string> list_project_files() const;
   /// 工作区所有根（第一个根 + 追加的文件夹）。
   std::vector<std::string> workspace_roots() const;
@@ -502,6 +504,7 @@ class Workspace {
   double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
   Scm scm_;
+  SearchView search_view_;
   DebugPanel debug_panel_;
   DiffView diff_;
   struct CursorSpot {

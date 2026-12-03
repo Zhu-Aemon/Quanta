@@ -680,6 +680,8 @@ void Workspace::layout_views() {
   diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
   diff_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                    static_cast<double>(editor_h)});
+  search_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  search_view_.resize(Rect{side_left, menu_h, SearchView::kWidth, std::max(0.0, h_ - kMenuH)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
   scm_.resize(Rect{side_left, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -2679,6 +2681,7 @@ void Workspace::draw(Painter& p) {
   if (!zen_ && !activity_hidden_) draw_activity(p);
   sidebar_.draw(p, *theme_, active_path);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
+  search_view_.draw(p, *theme_);
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
@@ -3458,8 +3461,47 @@ void Workspace::quick_open_mode(const std::string& q) {
 }
 
 void Workspace::project_search() {
-  picker_.open("搜索", {});
-  picker_.set_submit([this](const std::string& q) { run_project_search(q); });
+  // 侧栏内嵌搜索（点放大镜）；Ctrl+Shift+F 仍走命令面板式弹窗。
+  sidebar_.set_visible(false);
+  scm_.set_visible(false);
+  debug_panel_.set_visible(false);
+  outline_.set_visible(false);
+  search_view_.set_visible(true);
+  search_view_.set_focus(true);
+  layout_views();
+}
+
+void Workspace::run_sidebar_search() {
+  const std::string q = search_view_.query();
+  search_view_.clear_results();
+  if (q.empty()) return;
+  constexpr int kMax = 200;
+  std::vector<SearchView::Hit> hits;
+  for (const std::string& path : list_project_files()) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) continue;
+    char probe[1024];
+    in.read(probe, sizeof(probe));
+    if (std::memchr(probe, '\0', static_cast<size_t>(in.gcount())) != nullptr) continue;  // 二进制
+    in.clear();
+    in.seekg(0);
+    std::string line;
+    int row = 0;
+    while (std::getline(in, line)) {
+      ++row;
+      const size_t hit = line.find(q);
+      if (hit == std::string::npos) continue;
+      if (static_cast<int>(hits.size()) >= kMax) break;
+      std::string shown = line.size() > 120 ? line.substr(0, 120) : line;
+      const size_t lead = shown.find_first_not_of(" \t");
+      if (lead != std::string::npos && lead > 0) shown.erase(0, lead);
+      std::error_code ec;
+      std::string rel = std::filesystem::relative(path, root_for(path), ec).string();
+      if (ec) rel = path;
+      hits.push_back(SearchView::Hit{path, rel, row, static_cast<int>(hit), shown});
+    }
+  }
+  search_view_.set_results(std::move(hits), q);
 }
 
 namespace {
@@ -4307,6 +4349,23 @@ void Workspace::replace_all_find() {
 void Workspace::key(const KeyEvent& ev) {
   // 用户 keybindings.json 里的键位优先于内置快捷键
   if (dispatch_keymap(ev)) return;
+  // 侧栏搜索：Esc 关闭、回车执行、退格删一个字
+  if (search_view_.visible() && search_view_.focus() && !ev.ctrl && !ev.alt) {
+    if (ev.key == Key::Escape) {
+      search_view_.set_visible(false);
+      sidebar_.set_visible(true);
+      layout_views();
+      return;
+    }
+    if (ev.key == Key::Enter) {
+      run_sidebar_search();
+      return;
+    }
+    if (ev.key == Key::Backspace) {
+      search_view_.backspace();
+      return;
+    }
+  }
   last_edit_ = std::chrono::steady_clock::now();
   // 问题面板的筛选框：吃掉普通字符和退格，Esc 收回焦点
   if (problems_view_.visible() && problems_view_.filter_focus() && !ev.ctrl && !ev.alt) {
@@ -4916,6 +4975,11 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  // 侧栏搜索框拿到焦点后，输入的字符归它
+  if (search_view_.visible() && search_view_.focus() && !dialog_.active()) {
+    search_view_.text(std::string(s));
+    return;
+  }
   // 问题面板的筛选框拿到焦点后，输入的字符归它
   if (problems_view_.visible() && problems_view_.filter_focus() && !dialog_.active()) {
     problems_view_.filter_text(std::string(s));
@@ -5158,9 +5222,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
   }
+  if (search_view_.visible() && y >= kMenuH && x < editor_x_ && x >= activity_left() + kActivityW) {
+    const int idx = search_view_.mouse_down(x, y);
+    if (idx >= 0) {
+      const SearchView::Hit h = search_view_.hit(static_cast<size_t>(idx));
+      open_or_focus(h.path);
+      if (Tab* t = active()) t->view->goto_position(h.line - 1, h.col);
+    }
+    return;
+  }
   if (!zen_ && y >= kMenuH && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
     if (hit == 0) {
+      search_view_.set_visible(false);
       scm_.set_visible(false);
       outline_.set_visible(false);
       debug_panel_.set_visible(false);
@@ -6485,6 +6559,7 @@ void Workspace::toggle_scm() {
   const bool on = !scm_.visible();
   scm_.set_visible(on);
   if (on) {
+    search_view_.set_visible(false);
     debug_panel_.set_visible(false);
     outline_.set_visible(false);
     scm_refresh();
@@ -6621,7 +6696,10 @@ void Workspace::toggle_outline() {
 void Workspace::toggle_debug_panel() {
   const bool on = !debug_panel_.visible();
   debug_panel_.set_visible(on);
-  if (on) scm_.set_visible(false);
+  if (on) {
+    search_view_.set_visible(false);
+    scm_.set_visible(false);
+  }
   layout_views();
 }
 
