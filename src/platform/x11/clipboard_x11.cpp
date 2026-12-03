@@ -24,7 +24,7 @@ void ClipboardX11::set(std::string_view text) {
 std::string ClipboardX11::get() {
   if (!dpy_) return {};
   if (XGetSelectionOwner(dpy_, clip_) == win_) return content_;  // 自己刚复制的，不必走一轮往返
-  const Atom prop = XInternAtom(dpy_, "DIFIDE_CLIP", False);
+  const Atom prop = XInternAtom(dpy_, "QUANTA_CLIP", False);
   XConvertSelection(dpy_, clip_, utf8_, prop, win_, CurrentTime);
   XFlush(dpy_);
   for (int i = 0; i < 500; ++i) {
@@ -54,7 +54,7 @@ std::string ClipboardX11::get() {
 std::string ClipboardX11::get_image() {
   if (!dpy_) return {};
   if (XGetSelectionOwner(dpy_, clip_) == win_) return {};  // 自己放进来的只有文本
-  const Atom prop = XInternAtom(dpy_, "DIFIDE_CLIP_IMG", False);
+  const Atom prop = XInternAtom(dpy_, "QUANTA_CLIP_IMG", False);
   XConvertSelection(dpy_, clip_, png_, prop, win_, CurrentTime);
   XFlush(dpy_);
   for (int i = 0; i < 500; ++i) {

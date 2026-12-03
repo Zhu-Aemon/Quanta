@@ -440,11 +440,11 @@ int main(int argc, char** argv) {
   app.xdnd_selection = XInternAtom(app.dpy, "XdndSelection", False);
   app.uri_list = XInternAtom(app.dpy, "text/uri-list", False);
   app.xdnd_action_copy = XInternAtom(app.dpy, "XdndActionCopy", False);
-  app.drop_prop = XInternAtom(app.dpy, "DIFIDE_DROP", False);
+  app.drop_prop = XInternAtom(app.dpy, "QUANTA_DROP", False);
 
   XClassHint hint{};
   hint.res_name = const_cast<char*>("quanta");
-  hint.res_class = const_cast<char*>("Difide");
+  hint.res_class = const_cast<char*>("Quanta");
   XSetClassHint(app.dpy, app.win, &hint);
 
   app.clipboard.bind(app.dpy, app.win);

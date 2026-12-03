@@ -468,7 +468,7 @@ void Workspace::build_menus() {
   help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});
   help.entries.push_back({"关于", "", [this] {
                             std::vector<Picker::Item> items;
-                            items.push_back({"Difide 原生 IDE", "C++ / Cairo 自绘", {}});
+                            items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
                             items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
                             items.push_back({"渲染", "Cairo 矢量绘制 + X11 原生窗口", {}});
                             items.push_back({"语言服务", "clangd / pylsp", {}});
