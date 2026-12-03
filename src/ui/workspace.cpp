@@ -254,6 +254,7 @@ void Workspace::build_menus() {
                             if (Tab* t = active()) t->view->indent_lines(-1);
                           }});
   edit.entries.push_back({"切换行注释", "Ctrl+/", [this] { toggle_comment(); }});
+  edit.entries.push_back({"切换块注释", "Shift+Alt+A", [this] { toggle_block_comment(); }});
   edit.entries.push_back({"删除尾随空白", "Ctrl+K Ctrl+X", [this] {
                             if (Tab* t = active()) t->view->trim_trailing_whitespace();
                           }});
@@ -316,6 +317,8 @@ void Workspace::build_menus() {
   go.entries.push_back({"上一个问题", "Shift+F8", [this] { goto_problem(-1); }});
 
   Menu view{"视图", {}};
+  view.entries.push_back({"命令面板", "Ctrl+Shift+P", [this] { show_commands(); }});
+  view.entries.push_back({"", "", {}, true});
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
   view.entries.push_back({"端口", "", [this] { toggle_ports(); }});
@@ -3031,14 +3034,7 @@ void Workspace::editor_key(const KeyEvent& ev) {
     return;
   }
   if (ev.alt && ev.shift && ev.code == 'a') {
-    std::string open, close;
-    if (block_comment_pair(t->doc->path(), open, close)) {
-      v.comment_block(open, close);
-    } else {
-      panel_.set_visible(true);
-      panel_.append("当前语言不支持块注释\n");
-      layout_views();
-    }
+    toggle_block_comment();
     return;
   }
   switch (ev.key) {
@@ -3901,6 +3897,19 @@ void Workspace::show_recent() {
                                  }});
   }
   picker_.open("最近打开的文件", std::move(items));
+}
+
+void Workspace::toggle_block_comment() {
+  Tab* t = active();
+  if (!t) return;
+  std::string open, close;
+  if (block_comment_pair(t->doc->path(), open, close)) {
+    t->view->comment_block(open, close);
+    return;
+  }
+  panel_.set_visible(true);
+  panel_.append("当前语言不支持块注释\n");
+  layout_views();
 }
 
 void Workspace::toggle_comment() {

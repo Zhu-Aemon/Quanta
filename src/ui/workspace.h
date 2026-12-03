@@ -303,6 +303,7 @@ class Workspace {
   std::vector<Picker::Item> workspace_symbol_items();
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void toggle_comment();
+  void toggle_block_comment();
   void show_goto_line();
   /// 没有任何标签页时占满编辑区的欢迎屏（开始 / 最近 / 快捷键提示）
   void draw_welcome(Painter& p);
