@@ -393,10 +393,16 @@ int main(int argc, char** argv) {
     return result;
   });
   if (files.empty()) {
-    // 不带参数启动：把当前目录当工作区，恢复上次留下的标签；都没有就停在欢迎屏
+    // 不带参数启动：先回到上次的工作区（全局记在 ~/.config/difide/state.json），
+    // 没有记录或目录已不在就用当前目录；然后恢复该目录上次留下的标签，都没了就停在欢迎屏
     std::error_code ec;
-    const std::string cwd = std::filesystem::current_path(ec).string();
-    if (!ec) app.ws->open_folder(cwd);
+    const std::string last = app.ws->last_workspace();
+    if (!last.empty() && std::filesystem::is_directory(last, ec)) {
+      app.ws->open_folder(last);
+    } else {
+      const std::string cwd = std::filesystem::current_path(ec).string();
+      if (!ec) app.ws->open_folder(cwd);
+    }
     app.ws->restore_session();
   } else {
     for (const std::string& f : files) app.ws->open_path(f);

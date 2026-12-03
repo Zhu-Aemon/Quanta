@@ -76,6 +76,8 @@ class Workspace {
   void open_folder(const std::string& path);
   /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
   void restore_session();
+  /// 上次打开的工作区目录（全局记忆，存在 ~/.config/difide/state.json）
+  const std::string& last_workspace() const { return last_workspace_; }
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
@@ -312,6 +314,15 @@ class Workspace {
   void show_commands();
   /// Ctrl+R：最近打开过的文件（跨会话记住前 15 个）。
   void show_recent();
+  /// 全局状态（跨工作区）：上次的目录、最近工作区、最近文件，存 ~/.config/difide/state.json
+  void load_global_state();
+  void save_global_state();
+  void touch_workspace(const std::string& dir);
+  void touch_recent_file(const std::string& path);
+  /// 最近文件列表：全局记录在前，再补本项目自己的，欢迎屏和 Ctrl+R 共用
+  std::vector<std::string> recent_file_list() const;
+  /// 文件菜单：切换到最近打开过的工作区
+  void show_recent_workspaces();
   /// Ctrl+Shift+V：当前文件的 Markdown 预览，再按一次关掉。
   void toggle_markdown_preview();
   /// Ctrl+Shift+O：当前文件的符号列表，回车跳过去。
@@ -557,6 +568,10 @@ class Workspace {
   /// 欢迎屏可点行的命中矩形（first = 屏幕坐标，second = 动作 id）
   /// 上次会话打开的文件（存在 .difide/settings.json 里）
   std::vector<std::string> session_files_;
+  /// 全局记忆（跨工作区，存在 ~/.config/difide/state.json）
+  std::string last_workspace_;
+  std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个
+  std::vector<std::string> recent_files_;       // 最近文件，最多 20 个
   std::vector<std::pair<Rect, int>> welcome_hits_;
   int welcome_hover_ = -1;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id

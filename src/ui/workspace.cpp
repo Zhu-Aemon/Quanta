@@ -148,6 +148,7 @@ size_t utf16_to_byte(const std::string& line, int character) {
 }  // namespace
 
 Workspace::Workspace(const Theme& theme) : theme_(&theme) {
+  load_global_state();  // 跨工作区记忆：上次的目录、最近工作区、最近文件
   terms_.push_back(std::make_unique<Terminal>());
   term_pending_.assign(1, 0);
   term_kill_.assign(1, 0);
@@ -162,6 +163,7 @@ void Workspace::build_menus() {
   file.entries.push_back({"新建", "Ctrl+N", [this] { new_blank(); }});
   file.entries.push_back({"打开…", "Ctrl+O", [this] { show_open_dialog(); }});
   file.entries.push_back({"打开最近的文件…", "Ctrl+R", [this] { show_recent(); }});
+  file.entries.push_back({"打开最近的工作区…", "", [this] { show_recent_workspaces(); }});
   file.entries.push_back({"打开文件夹…", "Ctrl+K Ctrl+O", [this] { show_open_folder(); }});
   file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
   file.entries.push_back({"全部保存", "Ctrl+K S", [this] { save_all(); }});
@@ -735,6 +737,7 @@ void Workspace::ensure_root(const std::string& hint) {
   load_settings();
   layout_views();
   scm_refresh();
+  touch_workspace(root_dir_);  // 命令行打开单个文件时，工作区就是它的目录
 }
 
 void Workspace::set_theme(const Theme& theme) {
@@ -832,6 +835,92 @@ void Workspace::apply_settings_now() {
     t.view->set_word_wrap(settings_.wrap());
   }
   lsp_dirty_ = true;
+}
+
+namespace {
+
+/// 全局状态文件：优先 $XDG_CONFIG_HOME，其次 $HOME/.config
+std::string global_state_path() {
+  if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+    return std::string(xdg) + "/difide/state.json";
+  if (const char* home = std::getenv("HOME")) return std::string(home) + "/.config/difide/state.json";
+  return ".difide-state.json";
+}
+
+}  // namespace
+
+void Workspace::load_global_state() {
+  std::ifstream in(global_state_path());
+  if (!in) return;
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json j = core::Json::parse(text, &err);
+  if (!err.empty() || !j.is_object()) return;
+  if (const core::Json* last = j.find("last_workspace"); last && last->is_string())
+    last_workspace_ = last->str();
+  const auto read_list = [&j](const char* key, std::vector<std::string>& out) {
+    const core::Json* node = j.find(key);
+    if (!node || !node->is_array()) return;
+    if (const core::Json::Array* items = node->array_items())
+      for (const core::Json& item : *items)
+        if (item.is_string()) out.push_back(item.str());
+  };
+  read_list("workspaces", recent_workspaces_);
+  read_list("recent_files", recent_files_);
+}
+
+void Workspace::save_global_state() {
+  const std::filesystem::path p(global_state_path());
+  std::error_code ec;
+  std::filesystem::create_directories(p.parent_path(), ec);
+  std::ofstream out(p, std::ios::trunc);
+  if (!out) return;
+  core::Json j = core::Json::object();
+  j.set("last_workspace", core::Json(last_workspace_));
+  core::Json workspaces = core::Json::array();
+  for (const std::string& w : recent_workspaces_) workspaces.push(core::Json(w));
+  j.set("workspaces", std::move(workspaces));
+  core::Json files = core::Json::array();
+  for (const std::string& f : recent_files_) files.push(core::Json(f));
+  j.set("recent_files", std::move(files));
+  out << j.dump() << '\n';
+}
+
+void Workspace::touch_workspace(const std::string& dir) {
+  const std::string abs = absolute_path(dir);
+  last_workspace_ = abs;
+  recent_workspaces_.erase(std::remove(recent_workspaces_.begin(), recent_workspaces_.end(), abs),
+                           recent_workspaces_.end());
+  recent_workspaces_.insert(recent_workspaces_.begin(), abs);
+  if (recent_workspaces_.size() > 10) recent_workspaces_.resize(10);
+  save_global_state();
+}
+
+void Workspace::touch_recent_file(const std::string& path) {
+  const std::string abs = absolute_path(path);
+  recent_files_.erase(std::remove(recent_files_.begin(), recent_files_.end(), abs),
+                      recent_files_.end());
+  recent_files_.insert(recent_files_.begin(), abs);
+  if (recent_files_.size() > 20) recent_files_.resize(20);
+  save_global_state();
+}
+
+std::vector<std::string> Workspace::recent_file_list() const {
+  std::vector<std::string> out = recent_files_;
+  for (const std::string& p : recent_paths_)
+    if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+  if (out.size() > 15) out.resize(15);
+  return out;
+}
+
+void Workspace::show_recent_workspaces() {
+  if (recent_workspaces_.empty()) return;
+  std::vector<Picker::Item> items;
+  for (const std::string& dir : recent_workspaces_) {
+    const std::filesystem::path fp(dir);
+    items.push_back(Picker::Item{fp.filename().string(), dir, [this, dir] { open_folder(dir); }});
+  }
+  picker_.open("最近打开的工作区", std::move(items));
 }
 
 void Workspace::load_settings() {
@@ -1200,6 +1289,7 @@ void Workspace::open_path(const std::string& path, bool preview) {
                       recent_paths_.end());
   recent_paths_.insert(recent_paths_.begin(), full);
   if (recent_paths_.size() > 15) recent_paths_.resize(15);
+  touch_recent_file(full);
   save_settings();
 }
 
@@ -2012,6 +2102,7 @@ void Workspace::open_folder(const std::string& path) {
   load_settings();
   layout_views();
   scm_refresh();
+  touch_workspace(path);
 }
 
 void Workspace::add_workspace_folder(const std::string& path) {
@@ -2744,11 +2835,12 @@ void Workspace::draw_welcome(Painter& p) {
   item("显示所有命令…", "Ctrl+Shift+P", 4);
   y += 10;
 
-  if (!recent_paths_.empty()) {
+  const std::vector<std::string> recents = recent_file_list();
+  if (!recents.empty()) {
     section("最近");
-    const size_t n = std::min<size_t>(recent_paths_.size(), 5);
+    const size_t n = std::min<size_t>(recents.size(), 5);
     for (size_t i = 0; i < n; ++i) {
-      const std::filesystem::path fp(recent_paths_[i]);
+      const std::filesystem::path fp(recents[i]);
       const std::string name = fp.filename().string();
       const int id = 100 + static_cast<int>(i);
       const Rect row{x0, y - 4, col, lh + 8};
@@ -2781,7 +2873,8 @@ void Workspace::welcome_activate(int id) {
     case 4: show_commands(); break;
     default: {
       const size_t idx = static_cast<size_t>(id - 100);
-      if (idx < recent_paths_.size()) open_or_focus(recent_paths_[idx]);
+      const std::vector<std::string> recents = recent_file_list();
+      if (idx < recents.size()) open_or_focus(recents[idx]);
       break;
     }
   }
@@ -3888,9 +3981,10 @@ void Workspace::toggle_markdown_preview() {
 }
 
 void Workspace::show_recent() {
-  if (recent_paths_.empty()) return;
+  const std::vector<std::string> list = recent_file_list();
+  if (list.empty()) return;
   std::vector<Picker::Item> items;
-  for (const std::string& path : recent_paths_) {
+  for (const std::string& path : list) {
     const std::filesystem::path fp(path);
     items.push_back(Picker::Item{fp.filename().string(), fp.parent_path().string(), [this, path] {
                                    open_or_focus(path);
