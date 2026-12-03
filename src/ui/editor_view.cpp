@@ -1142,6 +1142,22 @@ void EditorView::tab() {
   set_cursor(std::min(row_, doc_.line_count() - 1), col_ + 4, false);
 }
 
+void EditorView::jump_to_matching_bracket() {
+  const std::string& t = doc_.text();
+  if (t.empty()) return;
+  const auto is_bracket = [](char c) {
+    return c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}';
+  };
+  const size_t cur = cursor_offset();
+  size_t at = std::string::npos;
+  if (cur < t.size() && is_bracket(t[cur])) at = cur;
+  else if (cur > 0 && is_bracket(t[cur - 1])) at = cur - 1;
+  if (at == std::string::npos) return;
+  const size_t mate = match_bracket(at);
+  if (mate == std::string::npos) return;
+  set_cursor_offset(mate, false);
+}
+
 size_t EditorView::match_bracket(size_t at) const {
   const std::string& t = doc_.text();
   if (at >= t.size()) return std::string::npos;

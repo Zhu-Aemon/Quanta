@@ -3842,6 +3842,10 @@ void Workspace::key(const KeyEvent& ev) {
       return;
     }
   }
+  if (ev.ctrl && ev.shift && !ev.alt && ev.code == '\\' && !picker_.active() && !settings_.active()) {
+    if (Tab* t = active()) t->view->jump_to_matching_bracket();
+    return;
+  }
   if (ev.ctrl && ev.shift && !ev.alt && (ev.code == 'h' || ev.code == 'H') && !picker_.active() &&
       !settings_.active() && !dialog_.active()) {
     show_replace_in_files();
