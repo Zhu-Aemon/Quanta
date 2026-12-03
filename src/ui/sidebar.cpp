@@ -264,28 +264,6 @@ void Sidebar::set_timeline(std::vector<TimelineItem> items) {
   clamp_scroll();
 }
 
-void Sidebar::set_open_editors(std::vector<std::string> paths) {
-  if (paths == open_editors_) return;
-  open_editors_ = std::move(paths);
-}
-
-double Sidebar::open_block_h() const {
-  if (open_editors_.empty()) return 0;
-  if (open_collapsed_) return kOpenHeaderH;
-  const double n = std::min<double>(static_cast<double>(open_editors_.size()), 8);
-  return kOpenHeaderH + n * row_h();
-}
-
-double Sidebar::tree_top() const { return area_.y + kHeaderH + open_block_h(); }
-
-int Sidebar::open_row_at(double y) const {
-  if (open_editors_.empty() || open_collapsed_) return -1;
-  const double t = area_.y + kHeaderH + kOpenHeaderH;
-  if (y < t) return -1;
-  const int i = static_cast<int>((y - t) / row_h());
-  return (i >= 0 && i < std::min<int>(8, static_cast<int>(open_editors_.size()))) ? i : -1;
-}
-
 void Sidebar::clamp_scroll() {
   const double list_h = std::max(0.0, list_bottom() - tree_top());
   const int visible = static_cast<int>(list_h / row_h());
@@ -325,7 +303,6 @@ void Sidebar::mouse_move(double x, double y) {
     return;
   }
   hot_action_ = -1;
-  hot_open_ = open_row_at(y);
   hot_row_ = row_at(y);
   hot_timeline_ = row_at(y) < 0 && y >= list_bottom() ? timeline_row_at(y) : -1;
 }
@@ -410,7 +387,7 @@ void Sidebar::jump_to_letter(std::string_view s) {
   }
 }
 
-bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift) {
+bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift, bool dbl) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
   if (y < area_.y + kHeaderH) {
@@ -423,17 +400,6 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
       if (*act) (*act)();
       return true;
     }
-    return true;
-  }
-  // 顶部“打开的编辑器”
-  if (!open_editors_.empty() && y < tree_top()) {
-    if (y < area_.y + kHeaderH + kOpenHeaderH) {
-      open_collapsed_ = !open_collapsed_;
-      clamp_scroll();
-      return true;
-    }
-    const int oi = open_row_at(y);
-    if (oi >= 0 && open_handler_) open_handler_(oi);
     return true;
   }
   if (dirty_) rebuild();
@@ -471,7 +437,7 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
     expanded_changed_ = true;
     return true;
   }
-  out = n->path;
+  if (dbl) out = n->path;
   return true;
 }
 
@@ -588,33 +554,6 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.restore();
 
   const double rh = row_h();
-  // 顶部“打开的编辑器”，和 VS Code 一样列在文件树上方
-  if (!open_editors_.empty()) {
-    const double oy = area_.y + kHeaderH;
-    p.fill(Rect{area_.x, oy, area_.w, kOpenHeaderH}, t.sidebar);
-    const std::string arrow = open_collapsed_ ? "\uf285" : "\uf282";
-    p.text(area_.x + 12, oy + (kOpenHeaderH - lh_) / 2 + asc_, arrow, t.text_tertiary);
-    p.text(area_.x + 26, oy + (kOpenHeaderH - lh_) / 2 + asc_, "打开的编辑器", t.text_secondary);
-    if (!open_collapsed_) {
-      const int shown = std::min<int>(8, static_cast<int>(open_editors_.size()));
-      for (int i = 0; i < shown; ++i) {
-        const double y = oy + kOpenHeaderH + i * rh;
-        const Rect line{area_.x, y, area_.w, rh};
-        const bool is_active = open_editors_[static_cast<size_t>(i)] == active_path;
-        if (is_active)
-          p.fill(line, t.accent.with_alpha(0.18));
-        else if (i == hot_open_)
-          p.fill(line, t.hover);
-        namespace fs = std::filesystem;
-        const std::string name = fs::path(open_editors_[static_cast<size_t>(i)]).filename().string();
-        const IconStyle icon = icon_for(name);
-        const double bx = y + (rh - lh_) / 2 + asc_;
-        p.text(area_.x + 26, bx, icon.glyph, Color::hex(icon.color));
-        p.text(area_.x + 44, bx, name,
-               is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
-      }
-    }
-  }
   const double top = tree_top();
   p.save();
   p.clip(Rect{area_.x, top, area_.w, std::max(0.0, list_bottom() - top)});

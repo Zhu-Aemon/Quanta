@@ -22,9 +22,11 @@ class Sidebar {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
   void draw(Painter& p, const Theme& t, const std::string& active_path);
-  /// 返回 true 表示事件被侧边栏吃掉；点到文件时把路径写进 out。
+  /// 返回 true 表示事件被侧边栏吃掉；双击文件时把路径写进 out。
   /// ctrl/shift 是有修饰键的点击：只改多选，不展开目录、不打开文件。
-  bool mouse_down(double x, double y, std::string& out, bool ctrl = false, bool shift = false);
+  /// dbl 为真才算打开——单击只选中，和 VS Code 一致。
+  bool mouse_down(double x, double y, std::string& out, bool ctrl = false, bool shift = false,
+                  bool dbl = false);
   void mouse_move(double x, double y);
   void scroll(double rows);
   /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
@@ -33,10 +35,6 @@ class Sidebar {
   /// 键盘输入字母时跳到下一个以该字母开头的条目。
   void jump_to_letter(std::string_view s);
   void set_focused(bool f) { focused_ = f; }
-  /// 资源管理器顶部的“打开的编辑器”列表（文件路径）。空表示不显示这一块。
-  void set_open_editors(std::vector<std::string> paths);
-  /// 点“打开的编辑器”里的第 i 项时回调，由 Workspace 切到对应标签。
-  void set_open_handler(std::function<void(int)> h) { open_handler_ = std::move(h); }
   /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
   void set_actions(std::function<void()> new_file, std::function<void()> new_folder,
                    std::function<void()> refresh, std::function<void()> collapse_all);
@@ -110,12 +108,11 @@ class Sidebar {
   double timeline_h() const;
   /// 文件树可用的底边（时间线从这往下画）。
   double list_bottom() const { return area_.y + area_.h - timeline_h(); }
+  /// 文件树第一行的 y：标题栏下沿。
+  double tree_top() const { return area_.y + kHeaderH; }
   int timeline_row_at(double y) const;
   void clamp_timeline();
   double row_h() const { return lh_ + 7; }
-  double open_block_h() const;   // 顶部“打开的编辑器”占的高度
-  double tree_top() const;       // 文件树第一行的 y
-  int open_row_at(double y) const;
   void clamp_scroll();
   void select_only(int row);
   void toggle_row(int row);
@@ -132,11 +129,6 @@ class Sidebar {
   bool visible_ = true;
   int scroll_ = 0;
   int hot_row_ = -1;
-  std::vector<std::string> open_editors_;
-  std::function<void(int)> open_handler_;
-  bool open_collapsed_ = false;
-  int hot_open_ = -1;
-  static constexpr double kOpenHeaderH = 22;
   bool focused_ = false;     // 键盘焦点是不是在文件树上
   int focused_row_ = -1;     // 焦点行
   std::vector<std::string> selected_;  // 多选（Ctrl/Shift 点出来的）
