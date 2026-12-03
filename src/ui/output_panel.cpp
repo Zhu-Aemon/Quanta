@@ -1,8 +1,54 @@
 #include "ui/output_panel.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 
 namespace ui {
+namespace {
+
+/// 把一行里的 ANSI SGR 序列剥掉，返回最后一个前景色（0 表示默认）。
+int strip_ansi(std::string& s) {
+  if (s.find('\x1b') == std::string::npos) return 0;
+  int tone = 0;
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    if (s[i] == '\x1b' && i + 1 < s.size() && s[i + 1] == '[') {
+      size_t j = i + 2;
+      while (j < s.size() && (std::isdigit(static_cast<unsigned char>(s[j])) != 0 || s[j] == ';')) ++j;
+      // 任何 CSI 序列（含 gcc 的 \x1b[K 擦除行尾）都不显示；只有 m（SGR）顺带取颜色
+      if (j < s.size() && std::isalpha(static_cast<unsigned char>(s[j])) != 0) {
+        if (s[j] == 'm') {
+          // 一条 SGR 可能带多个参数（如 01;31 表示粗体红），逐个看，取最后一个前景色
+          const std::string params = s.substr(i + 2, j - (i + 2));
+          size_t k = 0;
+          for (;;) {
+            const size_t semi = params.find(';', k);
+            const std::string part =
+                params.substr(k, semi == std::string::npos ? std::string::npos : semi - k);
+            if (!part.empty()) {
+              const int code = std::atoi(part.c_str());
+              if (code == 0 || code == 39)
+                tone = 0;
+              else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97))
+                tone = code % 10;
+            }
+            if (semi == std::string::npos) break;
+            k = semi + 1;
+          }
+        }
+        i = j + 1;
+        continue;
+      }
+    }
+    out.push_back(s[i++]);
+  }
+  s = std::move(out);
+  return tone;
+}
+
+}  // namespace
 
 void OutputPanel::append(std::string_view text) {
   partial_.append(text);
@@ -12,7 +58,10 @@ void OutputPanel::append(std::string_view text) {
     if (nl == std::string::npos) break;
     std::string line = partial_.substr(start, nl - start);
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    lines_.push_back(std::move(line));
+    Line row;
+    row.tone = strip_ansi(line);
+    row.text = std::move(line);
+    lines_.push_back(std::move(row));
     start = nl + 1;
   }
   partial_.erase(0, start);
@@ -78,8 +127,20 @@ void OutputPanel::draw(Painter& p, const Theme& t, int exit_code) {
   const int first = std::max(0, total - visible - scroll_);
   double y = area_.y + header_h_;
   for (int i = first; i < total && i < first + visible + 1; ++i) {
-    const std::string& line = lines_[static_cast<size_t>(i)];
-    p.text(area_.x + 14, y + (lh_ - lh_) / 2 + asc_, line, t.text_primary.with_alpha(0.9));
+    const Line& line = lines_[static_cast<size_t>(i)];
+    Color color = t.text_primary.with_alpha(0.9);
+    switch (line.tone) {
+      // 按 Solarized 调色板的色相对应：红、绿、黄、蓝、品红、青、白
+      case 1: color = t.syntax_error; break;
+      case 2: color = t.syntax_keyword; break;
+      case 3: color = t.syntax_type; break;
+      case 4: color = t.accent; break;
+      case 5: color = t.syntax_number; break;
+      case 6: color = t.syntax_string; break;
+      case 7: color = t.text_primary; break;
+      default: break;
+    }
+    p.text(area_.x + 14, y + (lh_ - lh_) / 2 + asc_, line.text, color);
     y += lh_;
   }
   if (!partial_.empty() && total - first < visible) p.text(area_.x + 14, y + asc_, partial_, t.text_primary);

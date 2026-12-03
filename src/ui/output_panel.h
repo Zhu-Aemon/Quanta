@@ -36,7 +36,12 @@ class OutputPanel {
  private:
   void clamp_scroll();
 
-  std::vector<std::string> lines_;
+  /// 一行输出：text 已剥掉 ANSI 转义；tone 是 0..7 的 ANSI 基本色
+  struct Line {
+    std::string text;
+    int tone = 0;
+  };
+  std::vector<Line> lines_;
   std::string title_ = "输出";
   std::string partial_;  // 还没收到换行的半行
   bool visible_ = false;

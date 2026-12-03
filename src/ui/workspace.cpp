@@ -1182,7 +1182,7 @@ void Workspace::toggle_repl() {
     const std::string ipydir = cache ? std::string(cache) + "/ipython" : std::string("build/cache/ipython");
     // --simple-prompt 才用纯文本提示符；不确认退出，关窗口时直接杀
     const std::string cmd = "IPYTHONDIR=" + ipydir +
-                            " ipython3 --simple-prompt --no-banner --colors=NoColor"
+                            " ipython3 --simple-prompt --no-banner"
                             " --no-confirm-exit";
     panel_.set_title("Python 交互");
     panel_.clear();
@@ -1537,7 +1537,7 @@ void Workspace::debug_start_or_continue() {
       }
       const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".difide";
       const std::string cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
-                              " && g++ -std=c++17 -O0 -g -Wall -Wextra -o " +
+                              " && g++ -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
                               shell_quote(program) + " " + qp;
       panel_.set_visible(true);
       panel_.set_title("编译 · " + std::filesystem::path(path).filename().string());
@@ -2367,7 +2367,7 @@ void Workspace::run_current(bool compile_only) {
     const std::filesystem::path bin_dir = p.parent_path() / ".difide";
     const std::filesystem::path bin = bin_dir / p.stem();
     cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
-          " && g++ -std=c++17 -O0 -g -Wall -Wextra -o " + shell_quote(bin.string()) + " " + q;
+          " && g++ -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " + shell_quote(bin.string()) + " " + q;
     if (!compile_only) cmd += " && " + shell_quote(bin.string());
   } else if (ext == ".py") {
     cmd = compile_only ? "python3 -m py_compile " + q : "python3 -u " + q;
