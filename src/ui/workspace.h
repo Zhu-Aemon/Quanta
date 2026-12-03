@@ -300,6 +300,7 @@ class Workspace {
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void toggle_comment();
   void show_goto_line();
+  void open_to_side(int idx);
   void show_commands();
   /// Ctrl+R：最近打开过的文件（跨会话记住前 15 个）。
   void show_recent();

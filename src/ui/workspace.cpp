@@ -318,10 +318,11 @@ void Workspace::build_menus() {
   Menu view{"视图", {}};
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
-  view.entries.push_back({"端口", "Ctrl+Alt+P", [this] { toggle_ports(); }});
+  view.entries.push_back({"端口", "", [this] { toggle_ports(); }});
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
+  view.entries.push_back({"在侧边打开当前标签", "Ctrl+Alt+O", [this] { open_to_side(active_); }});
   view.entries.push_back({"面板停靠右侧", "Ctrl+Alt+P", [this] { toggle_panel_right(); }});
   view.entries.push_back({"侧边栏停靠右侧", "Ctrl+Alt+S", [this] { toggle_sidebar_right(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
@@ -3487,6 +3488,7 @@ void Workspace::right_click(double x, double y) {
                          active_ = idx;
                          toggle_split();
                        }});
+      items.push_back({"在侧边打开", [this, idx] { open_to_side(idx); }});
       items.push_back({"在文件树中定位", [this, idx] {
                          if (idx < static_cast<int>(tabs_.size())) {
                            sidebar_.set_visible(true);
@@ -3796,6 +3798,28 @@ void Workspace::toggle_comment() {
     panel_.append("当前语言不支持行注释\n");
     layout_views();
   }
+}
+
+void Workspace::open_to_side(int idx) {
+  if (idx < 0 || idx >= static_cast<int>(tabs_.size())) return;
+  if (!split_on() && tabs_.size() < 2) {
+    panel_.set_visible(true);
+    panel_.append("再打开一个文件才能分屏\n");
+    layout_views();
+    return;
+  }
+  // 目标标签放右边；它本来是当前标签就换个标签留在左边
+  if (idx == active_) {
+    for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
+      if (i != idx) {
+        active_ = i;
+        break;
+      }
+  }
+  split_tab_ = idx;
+  focus_right_ = true;
+  lsp_dirty_ = true;
+  layout_views();
 }
 
 void Workspace::show_goto_line() {
@@ -4422,6 +4446,8 @@ void Workspace::key(const KeyEvent& ev) {
       case 'o':
         if (ev.shift)
           show_symbols();
+        else if (ev.alt)
+          open_to_side(active_);
         else
           show_open_dialog();
         return;
