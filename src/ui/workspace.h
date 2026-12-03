@@ -72,11 +72,11 @@ class Workspace {
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);
   void new_blank();
-  /// 把目录设为工作区根：扫描文件树、加载该目录的 .difide/settings.json
+  /// 把目录设为工作区根：扫描文件树、加载该目录的 .quanta/settings.json
   void open_folder(const std::string& path);
   /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
   void restore_session();
-  /// 上次打开的工作区目录（全局记忆，存在 ~/.config/difide/state.json）
+  /// 上次打开的工作区目录（全局记忆，存在 ~/.config/quanta/state.json）
   const std::string& last_workspace() const { return last_workspace_; }
 
   void set_theme(const Theme& theme);
@@ -314,7 +314,7 @@ class Workspace {
   void show_commands();
   /// Ctrl+R：最近打开过的文件（跨会话记住前 15 个）。
   void show_recent();
-  /// 全局状态（跨工作区）：上次的目录、最近工作区、最近文件，存 ~/.config/difide/state.json
+  /// 全局状态（跨工作区）：上次的目录、最近工作区、最近文件，存 ~/.config/quanta/state.json
   void load_global_state();
   void save_global_state();
   void touch_workspace(const std::string& dir);
@@ -566,9 +566,9 @@ class Workspace {
   std::string hover_text_;
   Rect hover_box_;
   /// 欢迎屏可点行的命中矩形（first = 屏幕坐标，second = 动作 id）
-  /// 上次会话打开的文件（存在 .difide/settings.json 里）
+  /// 上次会话打开的文件（存在 .quanta/settings.json 里）
   std::vector<std::string> session_files_;
-  /// 全局记忆（跨工作区，存在 ~/.config/difide/state.json）
+  /// 全局记忆（跨工作区，存在 ~/.config/quanta/state.json）
   std::string last_workspace_;
   std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个
   std::vector<std::string> recent_files_;       // 最近文件，最多 20 个

@@ -842,9 +842,9 @@ namespace {
 /// 全局状态文件：优先 $XDG_CONFIG_HOME，其次 $HOME/.config
 std::string global_state_path() {
   if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
-    return std::string(xdg) + "/difide/state.json";
-  if (const char* home = std::getenv("HOME")) return std::string(home) + "/.config/difide/state.json";
-  return ".difide-state.json";
+    return std::string(xdg) + "/quanta/state.json";
+  if (const char* home = std::getenv("HOME")) return std::string(home) + "/.config/quanta/state.json";
+  return ".quanta-state.json";
 }
 
 }  // namespace
@@ -924,7 +924,7 @@ void Workspace::show_recent_workspaces() {
 }
 
 void Workspace::load_settings() {
-  const std::string path = root_dir_ + "/.difide/settings.json";
+  const std::string path = root_dir_ + "/.quanta/settings.json";
   std::ifstream in(path);
   if (!in) return;
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -959,7 +959,7 @@ void Workspace::load_settings() {
 
 void Workspace::save_settings() {
   if (root_dir_.empty()) return;
-  const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".difide";
+  const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".quanta";
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   std::ofstream out(dir / "settings.json", std::ios::trunc);
@@ -1094,7 +1094,7 @@ void Workspace::add_tab(core::Document doc, bool preview) {
     std::string key = std::filesystem::relative(doc.path(), root_dir_, ec).string();
     if (ec || key.empty()) key = std::filesystem::path(doc.path()).filename().string();
     std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.difide/history/" + key);
+    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
   }
   Tab t;
   t.doc = std::make_unique<core::Document>(std::move(doc));
@@ -1640,9 +1640,9 @@ void Workspace::debug_start_or_continue() {
     if (!cfg_program.empty()) program = cfg_program;
   } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::string stem = std::filesystem::path(path).stem().string();
-    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .difide/ 里；launch.json 可另行指定
+    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .quanta/ 里；launch.json 可另行指定
     program = cfg_program.empty()
-                  ? (std::filesystem::path(path).parent_path() / ".difide" / stem).string()
+                  ? (std::filesystem::path(path).parent_path() / ".quanta" / stem).string()
                   : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
@@ -1658,7 +1658,7 @@ void Workspace::debug_start_or_continue() {
         panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
         return;
       }
-      const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".difide";
+      const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
       const std::string cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
                               " && g++ -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
                               shell_quote(program) + " " + qp;
@@ -2488,7 +2488,7 @@ void Workspace::run_current(bool compile_only) {
   const std::string q = shell_quote(path);
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
-    const std::filesystem::path bin_dir = p.parent_path() / ".difide";
+    const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
     const std::filesystem::path bin = bin_dir / p.stem();
     cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
           " && g++ -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " + shell_quote(bin.string()) + " " + q;
@@ -2806,8 +2806,8 @@ void Workspace::draw_welcome(Painter& p) {
   double y = editor_top_ + std::max(36.0, (body_h - 440.0) / 2);
 
   p.fill(Rect{x0, y - lh * 0.5 + 3, 22, 3}, t.accent);
-  p.text(x0 + 30, y + asc, "DifIDE", t.text_primary);
-  p.text(x0 + 30 + p.text_width("DifIDE") + 12, y + asc, "原生代码编辑器 · C++ / Python / IPython",
+  p.text(x0 + 30, y + asc, "Quanta", t.text_primary);
+  p.text(x0 + 30 + p.text_width("Quanta") + 12, y + asc, "原生代码编辑器 · C++ / Python / IPython",
          t.text_tertiary);
   y += lh * 2.2;
 
@@ -5518,12 +5518,12 @@ void Workspace::scroll(double rows) {
 
 std::string Workspace::title() const {
   if (const Tab* t = active()) {
-    std::string s = "difide — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
+    std::string s = "quanta — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
     if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
     if (t->doc->dirty()) s += " ●";
     return s;
   }
-  return "difide";
+  return "quanta";
 }
 
 void Workspace::request_quit() {
@@ -6035,7 +6035,7 @@ void Workspace::show_file_history() {
     if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
     std::replace(key.begin(), key.end(), '/', '_');
     const std::filesystem::path dir =
-        std::filesystem::path(root_dir_) / ".difide" / "history" / key;
+        std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
     std::vector<std::filesystem::path> snaps;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
@@ -6482,7 +6482,7 @@ void Workspace::refresh_timeline() {
     std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
     if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
     std::replace(key.begin(), key.end(), '/', '_');
-    const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".difide" / "history" / key;
+    const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
     std::vector<std::filesystem::path> snaps;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (entry.is_regular_file(ec)) snaps.push_back(entry.path());

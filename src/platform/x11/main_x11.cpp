@@ -316,7 +316,7 @@ int main(int argc, char** argv) {
     } else if (a == "--dark") {
       light = false;
     } else if (a.rfind("--", 0) == 0) {
-      std::fprintf(stderr, "未知参数: %s\n用法: difide [--light] [--png 输出.png] [文件…]\n", a.c_str());
+      std::fprintf(stderr, "未知参数: %s\n用法: quanta [--light] [--png 输出.png] [文件…]\n", a.c_str());
       return 2;
     } else {
       files.push_back(a);
@@ -376,7 +376,7 @@ int main(int argc, char** argv) {
       return {};
     }
     const std::string tmp =
-        "/tmp/difide-fmt-" + std::to_string(::getpid()) + ext;
+        "/tmp/quanta-fmt-" + std::to_string(::getpid()) + ext;
     {
       std::ofstream out(tmp, std::ios::binary);
       if (!out) return {};
@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
     return result;
   });
   if (files.empty()) {
-    // 不带参数启动：先回到上次的工作区（全局记在 ~/.config/difide/state.json），
+    // 不带参数启动：先回到上次的工作区（全局记在 ~/.config/quanta/state.json），
     // 没有记录或目录已不在就用当前目录；然后恢复该目录上次留下的标签，都没了就停在欢迎屏
     std::error_code ec;
     const std::string last = app.ws->last_workspace();
@@ -439,7 +439,7 @@ int main(int argc, char** argv) {
   app.drop_prop = XInternAtom(app.dpy, "DIFIDE_DROP", False);
 
   XClassHint hint{};
-  hint.res_name = const_cast<char*>("difide");
+  hint.res_name = const_cast<char*>("quanta");
   hint.res_class = const_cast<char*>("Difide");
   XSetClassHint(app.dpy, app.win, &hint);
 

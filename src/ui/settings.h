@@ -22,7 +22,7 @@ class Settings {
   void mouse_down(double x, double y, double w, double h);
   void mouse_move(double x, double y);
 
-  /// 从 .difide/settings.json 读回来的值覆盖当前设置（不触发保存）。
+  /// 从 .quanta/settings.json 读回来的值覆盖当前设置（不触发保存）。
   void load(const core::Json& j);
   /// 导出成 JSON，交给工作区写盘。
   core::Json save() const;

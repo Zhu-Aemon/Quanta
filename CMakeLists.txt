@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(difide LANGUAGES CXX)
+project(quanta LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 
 # core 与 ui 不依赖任何平台头文件；只有 platform/ 层碰 X11。
-add_executable(difide
+add_executable(quanta
   src/core/document.cpp
     src/core/fs_tree.cpp
   src/core/highlight.cpp
@@ -51,6 +51,6 @@ add_executable(difide
     src/platform/posix/encoding.cpp
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
-target_include_directories(difide PRIVATE src)
-target_link_libraries(difide PRIVATE PkgConfig::CAIRO PkgConfig::X11 util jpeg webp)
-target_compile_options(difide PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_include_directories(quanta PRIVATE src)
+target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::X11 util jpeg webp)
+target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)

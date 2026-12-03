@@ -1,4 +1,4 @@
-// demo.cpp — 给 difide 的高亮/排版压测样本
+// demo.cpp — 给 quanta 的高亮/排版压测样本
 #include <chrono>
 #include <cstdio>
 #include <memory>

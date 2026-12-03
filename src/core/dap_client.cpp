@@ -40,8 +40,8 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   if (!transport_->start(command, cwd)) return false;
 
   Json args = Json::object();
-  args.set("clientID", Json("difide"));
-  args.set("adapterID", Json("difide"));
+  args.set("clientID", Json("quanta"));
+  args.set("adapterID", Json("quanta"));
   args.set("linesStartAt1", Json(true));
   args.set("columnsStartAt1", Json(true));
   args.set("pathFormat", Json("path"));
