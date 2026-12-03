@@ -322,6 +322,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
+  view.entries.push_back({"面板停靠右侧", "", [this] { toggle_panel_right(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
                            if (Tab* t = active()) t->view->fold_all();
                          }});
@@ -496,10 +497,11 @@ void Workspace::activate_bottom(int which) {
 
 void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   bottom_hits_.clear();
-  if (bottom_h_ <= 0) return;
-  const double top = h_ - bottom_h_;
-  const double left = editor_x_;
-  const double width = static_cast<double>(w_) - editor_x_;
+  const Rect box = panel_box();
+  if (box.empty()) return;
+  const double top = box.y;
+  const double left = box.x;
+  const double width = box.w;
   p.fill(Rect{left, top, width, kBottomTabH}, t.panel);
   p.fill(Rect{left, top + kBottomTabH - 1, width, 1}, t.hairline);
   std::vector<std::string> labels;
@@ -550,13 +552,20 @@ void Workspace::layout_views() {
   sidebar_.set_visible(!zen_ && !side_view);
   const double side_x = (zen_ || activity_hidden_) ? 0.0 : kActivityW;  // 最左侧活动栏的宽度
   editor_x_ = side_view ? Scm::kWidth + side_x : sidebar_.width() + side_x;
-  const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
-  split_x_ = editor_x_ + editor_w / 2.0 - 1;
   double panel_h =
-      zen_ ? 0.0
+      (zen_ || panel_right_)
+          ? 0.0
            : (panel_max_ ? std::max(0.0, h_ - editor_top_)
                          : std::max({panel_.height(), term().height(), problems_view_.height(),
                                      ports_view_.height()}));
+  // 面板是否真的露出来了：右置时只有可见才占编辑区宽度
+  panel_visible_ = false;
+  for (auto& tm : terms_) panel_visible_ = panel_visible_ || tm->visible();
+  panel_visible_ = panel_visible_ || panel_.visible() || problems_view_.visible() ||
+                   ports_view_.visible();
+  const int editor_w = std::max(
+      80, w_ - static_cast<int>(editor_x_) - (panel_right_ && panel_visible_ ? static_cast<int>(panel_w_) : 0));
+  split_x_ = editor_x_ + editor_w / 2.0 - 1;
   // 拖过上边界就按拖出来的高度摆，最多给编辑区留 120
   if (panel_h_want_ > 0 && panel_h > 0 && !panel_max_)
     panel_h = std::min(panel_h_want_, std::max(120.0, h_ - editor_top_ - 120));
@@ -567,28 +576,33 @@ void Workspace::layout_views() {
   const int editor_h = std::max(40, static_cast<int>(h_ - editor_top_ - panel_h));
   split_y_ = editor_top_ + editor_h / 2.0 - 1;
   // 有了标签栏，面板自己的标题条就是重复信息
-  const bool own_header = panel_h <= 0;
+  const bool own_header = panel_h <= 0 && !panel_right_;
   panel_.set_show_header(own_header);
   for (auto& tm : terms_) tm->set_show_header(own_header);
   problems_view_.set_show_header(own_header);
   ports_view_.set_show_header(own_header);
+  // 底部停靠时 body_y/body_h 已经算好；右侧停靠时重新按面板矩形摆
+  const Rect pbody =
+      panel_right_ ? Rect{static_cast<double>(w_) - panel_w_, editor_top_ + kBottomTabH, panel_w_,
+                          std::max(0.0, h_ - editor_top_ - kBottomTabH)}
+                   : Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h};
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  panel_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  panel_.resize(pbody);
   for (auto& tm : terms_) {
     tm->set_metrics(adv_, adv_wide_, lh_, asc_);
-    tm->resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+    tm->resize(pbody);
   }
   if (term_split_on()) {  // 左右各占一半
-    const double full = static_cast<double>(w_) - editor_x_;
+    const double full = pbody.w;
     const double half = std::floor((full - 1) / 2);
-    term().resize(Rect{editor_x_, body_y, half, body_h});
+    term().resize(Rect{pbody.x, pbody.y, half, pbody.h});
     terms_[static_cast<size_t>(term_split_)]->resize(
-        Rect{editor_x_ + half + 1, body_y, full - half - 1, body_h});
+        Rect{pbody.x + half + 1, pbody.y, full - half - 1, pbody.h});
   }
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  problems_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  problems_view_.resize(pbody);
   ports_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  ports_view_.resize(Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h});
+  ports_view_.resize(pbody);
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.set_width(side_w_);
   sidebar_.resize(Rect{side_x, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
@@ -890,6 +904,26 @@ void Workspace::toggle_split() {
   }
   split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
   focus_right_ = false;
+  layout_views();
+}
+
+Rect Workspace::panel_box() const {
+  if (panel_right_) {
+    if (!panel_visible_) return Rect{};
+    return Rect{static_cast<double>(w_) - panel_w_, editor_top_, panel_w_, h_ - editor_top_};
+  }
+  if (bottom_h_ <= 0) return Rect{};
+  return Rect{editor_x_, h_ - bottom_h_, static_cast<double>(w_) - editor_x_, bottom_h_};
+}
+
+Rect Workspace::panel_body() const {
+  const Rect box = panel_box();
+  return Rect{box.x, box.y + kBottomTabH, box.w, std::max(0.0, box.h - kBottomTabH)};
+}
+
+void Workspace::toggle_panel_right() {
+  panel_right_ = !panel_right_;
+  if (panel_right_) panel_max_ = false;
   layout_views();
 }
 
@@ -2545,8 +2579,7 @@ void Workspace::draw(Painter& p) {
         if (tm->visible()) tm->draw(p, *theme_);
       if (term_split_on()) {
         const Rect& left = term().area();
-        p.fill(Rect{left.right(), h_ - bottom_h_ + kBottomTabH, 1, bottom_h_ - kBottomTabH},
-               theme_->hairline);
+        p.fill(Rect{left.right(), left.y, 1, left.h}, theme_->hairline);
       }
     } else {
       panel_.draw(p, *theme_, last_exit_);
@@ -3362,7 +3395,9 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
 void Workspace::right_click(double x, double y) {
   if (dialog_.active()) return;
   // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
-  if (term().visible() && x >= editor_x_ && y >= h_ - bottom_h_ + kBottomTabH) {
+  const Rect pbody_rc = panel_body();
+  if (term().visible() && !pbody_rc.empty() && x >= pbody_rc.x && y >= pbody_rc.y &&
+      y < pbody_rc.bottom()) {
     term_focus_ = true;
     if (term_split_on() && x > term().area().right()) term_focus_right_ = true;
     else if (term_split_on()) term_focus_right_ = false;
@@ -3987,6 +4022,10 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (diff_.visible()) {
     diff_.key(ev);
+    return;
+  }
+  if (ev.ctrl && ev.alt && (ev.code == 'p' || ev.code == 'P')) {
+    toggle_panel_right();
     return;
   }
   if (ev.key == Key::F6 && !picker_.active() && !settings_.active() && !find_.active()) {
@@ -4631,10 +4670,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     side_drag_ = true;
     return;
   }
-  // 底部面板的上边界：按住拖动改高度
-  if (!zen_ && !panel_max_ && bottom_h_ > 0 && std::abs(y - (h_ - bottom_h_)) <= 4) {
-    panel_drag_ = true;
-    return;
+  // 面板边界：底部停靠拖上边界改高度，右侧停靠拖左边界改宽度
+  if (!zen_ && !panel_max_ && !panel_box().empty()) {
+    const bool on_edge = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 4 && y >= editor_top_
+                                      : std::abs(y - (h_ - bottom_h_)) <= 4;
+    if (on_edge) {
+      panel_drag_ = true;
+      return;
+    }
   }
   if (diff_.visible()) {
     if (x >= editor_x_ && y >= editor_top_) {
@@ -4681,24 +4724,26 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     menu_.mouse_down(x, y);
     return;
   }
-  if (bottom_h_ > 0 && !bottom_hits_.empty() && y >= h_ - bottom_h_ &&
-      y < h_ - bottom_h_ + kBottomTabH) {
+  const Rect ptab = panel_box();
+  if (!bottom_hits_.empty() && !ptab.empty() && y >= ptab.y && y < ptab.y + kBottomTabH &&
+      x >= ptab.x && x < ptab.right()) {
     for (const BottomTabHit& hit : bottom_hits_) {
       if (x < hit.x || x >= hit.x + hit.w) continue;
       activate_bottom(hit.which);
       return;
     }
   }
-  if (term().visible() && y >= h_ - bottom_h_ + kBottomTabH) {
+  const Rect pbody_hit = panel_body();
+  if (term().visible() && !pbody_hit.empty() && y >= pbody_hit.y && y < pbody_hit.bottom()) {
     if (term_split_on()) term_focus_right_ = x >= term().area().right();
     term_focus_ = true;
-    if (x >= editor_x_) {
+    if (x >= pbody_hit.x) {
       term_select_ = term_focus_index();
       terms_[static_cast<size_t>(term_select_)]->mouse_down(x, y);
       return;
     }
   }
-  if (problems_view_.visible() && y >= h_ - static_cast<int>(bottom_h_) + static_cast<int>(kBottomTabH)) {
+  if (problems_view_.visible() && !pbody_hit.empty() && y >= pbody_hit.y && y < pbody_hit.bottom()) {
     const Rect fr = problems_view_.filter_rect();
     if (x >= fr.x && x <= fr.right() && y >= fr.y && y <= fr.bottom()) {
       problems_view_.set_filter_focus(true);
@@ -4972,7 +5017,10 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (panel_drag_) {
-    panel_h_want_ = std::clamp(h_ - y, 120.0, std::max(120.0, h_ - editor_top_ - 120));
+    if (panel_right_)
+      panel_w_ = std::clamp(w_ - x, 240.0, std::max(240.0, w_ - editor_x_ - 240.0));
+    else
+      panel_h_want_ = std::clamp(h_ - y, 120.0, std::max(120.0, h_ - editor_top_ - 120));
     layout_views();
     return;
   }

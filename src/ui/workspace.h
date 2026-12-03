@@ -235,6 +235,12 @@ class Workspace {
     return !zen_ && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size());
   }
   void toggle_split();
+  /// 面板（终端/输出/问题/端口）在底部与右侧之间切换。
+  void toggle_panel_right();
+  /// 面板整体区域（含自己的标签条）。
+  Rect panel_box() const;
+  /// 面板内容区（去掉顶部标签条）。
+  Rect panel_body() const;
   /// 把关着的两个编辑器组里的标签互换（VS Code 的「把编辑器移到另一组」）。
   void swap_groups();
   /// 上下分屏（下半区显示另一个标签）。
@@ -605,6 +611,9 @@ class Workspace {
   std::set<std::string> disk_warned_;  // 已经提醒过「磁盘上改了」的文件
   double disk_check_ms_ = 0;
   bool side_drag_ = false;     // 正在拖侧栏边界
+  bool panel_right_ = false;   // 面板停靠右侧（默认底部）
+  double panel_w_ = 380;       // 右侧停靠时的面板宽度
+  bool panel_visible_ = false;  // 面板当前是否露出（终端/输出/问题/端口任一可见）
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
