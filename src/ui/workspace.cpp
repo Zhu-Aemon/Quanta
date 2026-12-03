@@ -319,7 +319,8 @@ void Workspace::build_menus() {
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
   view.entries.push_back({"端口", "Ctrl+Alt+P", [this] { toggle_ports(); }});
-  view.entries.push_back({"拆分编辑器", "Ctrl+\\", [this] { toggle_split(); }});
+  view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
+  view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
                            if (Tab* t = active()) t->view->fold_all();
                          }});
@@ -563,6 +564,7 @@ void Workspace::layout_views() {
   const double body_y = h_ - panel_h + tab_h;
   const double body_h = std::max(0.0, panel_h - tab_h);
   const int editor_h = std::max(40, static_cast<int>(h_ - editor_top_ - panel_h));
+  split_y_ = editor_top_ + editor_h / 2.0 - 1;
   // 有了标签栏，面板自己的标题条就是重复信息
   const bool own_header = panel_h <= 0;
   panel_.set_show_header(own_header);
@@ -609,9 +611,17 @@ void Workspace::layout_views() {
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
   picker_.place(Rect{editor_x_, menu_h, static_cast<double>(w_) - editor_x_,
                      static_cast<double>(h_) - menu_h});
+  const int split_top_h = std::max(40, static_cast<int>(split_y_ - editor_top_ - 1));
+  const int split_bot_h = std::max(40, editor_h - split_top_h - 2);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     tabs_[i].view->set_metrics(adv_, adv_wide_, lh_, asc_);
     if (!split_on())
+      tabs_[i].view->resize(editor_w, editor_h);
+    else if (split_h_ && static_cast<int>(i) == active_)
+      tabs_[i].view->resize(editor_w, split_top_h);
+    else if (split_h_ && static_cast<int>(i) == split_tab_)
+      tabs_[i].view->resize(editor_w, split_bot_h);
+    else if (split_h_)
       tabs_[i].view->resize(editor_w, editor_h);
     else if (static_cast<int>(i) == active_)
       tabs_[i].view->resize(std::max(80, static_cast<int>(split_x_ - editor_x_ - 1)), editor_h);
@@ -878,6 +888,26 @@ void Workspace::toggle_split() {
     return;
   }
   split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
+  focus_right_ = false;
+  layout_views();
+}
+
+void Workspace::toggle_split_down() {
+  if (split_tab_ >= 0 && split_h_) {
+    split_tab_ = -1;
+    split_h_ = false;
+    focus_right_ = false;
+    layout_views();
+    return;
+  }
+  if (tabs_.size() < 2) {
+    panel_.set_visible(true);
+    panel_.append("再打开一个文件才能分屏\n");
+    layout_views();
+    return;
+  }
+  if (split_tab_ < 0) split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
+  split_h_ = true;
   focus_right_ = false;
   layout_views();
 }
@@ -2443,7 +2473,30 @@ void Workspace::draw(Painter& p) {
     draw_breadcrumbs(p, active());
   }
 
-  if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+  if (split_on() && split_h_ && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+    const double body_h = std::max(0.0, h_ - editor_top_ - bottom_h_);
+    const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
+    const double bot_h = std::max(0.0, body_h - top_h - 2);
+    p.save();
+    p.clip({editor_x_, editor_top_, w_ - editor_x_, top_h});
+    {
+      OffsetPainter op(p, editor_x_, editor_top_);
+      const Tab& lt = tabs_[static_cast<size_t>(active_)];
+      lt.view->draw(op);
+      draw_tab_image(p, lt, editor_x_, editor_top_, w_ - editor_x_, top_h);
+    }
+    p.restore();
+    p.fill({editor_x_, split_y_, w_ - editor_x_, 2}, theme_->hairline);
+    p.save();
+    p.clip({editor_x_, split_y_ + 1, w_ - editor_x_, bot_h});
+    {
+      OffsetPainter op(p, editor_x_, split_y_ + 1);
+      const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
+      rt.view->draw(op);
+      draw_tab_image(p, rt, editor_x_, split_y_ + 1, w_ - editor_x_, bot_h);
+    }
+    p.restore();
+  } else if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
     const double body_h = std::max(0.0, h_ - editor_top_ - bottom_h_);
     const double left_w = split_x_ - editor_x_ - 1;
     p.save();
@@ -3383,7 +3436,8 @@ void Workspace::right_click(double x, double y) {
   // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
   if (!sidebar_.visible() || x >= editor_x_) {
     if (Tab* t = active(); t && y >= editor_top_ && y < h_ - panel_.height() - status_h()) {
-      t->view->click(x - editor_x_, y - editor_top_, false);
+      focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
+      t->view->click(x - editor_x_, local_y(y), false);
       lsp_dirty_ = true;
       std::vector<ContextMenu::Item> items;
       items.push_back({"剪切", [this] { copy_selection(true); }});
@@ -4850,14 +4904,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     sidebar_.set_focused(false);
   }
   // 分屏时先决定这次交互落在哪一侧
-  focus_right_ = split_on() && x >= split_x_;
+  focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
   block_drag_ = alt;
   if (Tab* t = active()) {
     // 行号列：按 VS Code 习惯点一下就切换该行断点
     const double lx = local_x(x);
-    const double ly = y - editor_top_;
+    const double ly = local_y(y);
     if (lx >= 0 && lx < t->view->gutter_width()) {
       size_t off = 0;
       if (t->view->offset_at_point(lx, ly, off)) toggle_breakpoint_at(t->doc->row_of(off) + 1);
@@ -4946,9 +5000,9 @@ void Workspace::mouse_move(double x, double y) {
   if (dragging_)
     if (Tab* t = active()) {
       if (block_drag_)
-        t->view->block_extend(y - editor_top_);
+        t->view->block_extend(local_y(y));
       else
-        t->view->drag(local_x(x), y - editor_top_);
+        t->view->drag(local_x(x), local_y(y));
     }
 }
 
@@ -4983,7 +5037,8 @@ void Workspace::mouse_up(double x, double y) {
   tab_drag_ = -1;
   // 标签拖进编辑区：落到右半边就分屏，落到左半边就并回单栏
   if (dragged >= 0 && dragged < static_cast<int>(tabs_.size()) && x >= editor_x_ && y > editor_top_) {
-    if (x >= split_x_ && static_cast<int>(tabs_.size()) > 1) {
+    if ((x >= split_x_ || y >= split_y_) && static_cast<int>(tabs_.size()) > 1) {
+      split_h_ = y >= split_y_ && split_y_ > editor_top_;
       if (dragged == active_) {
         // 拖的是当前标签：左组换成别的，当前标签落到右侧
         active_ = (active_ + 1) % static_cast<int>(tabs_.size());
