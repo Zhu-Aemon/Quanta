@@ -11,7 +11,7 @@ jobs:
     name: Linux（X11 + Cairo）
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 安装依赖
         run: |
@@ -36,7 +36,7 @@ jobs:
 
       - name: 保存渲染结果
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: frame
           path: frame.png
