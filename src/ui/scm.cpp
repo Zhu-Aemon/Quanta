@@ -46,6 +46,22 @@ Rect Scm::commit_rect() const {
   return Rect{area_.right() - w - 10, area_.y + 5, w, kHeaderH - 10};
 }
 
+Rect Scm::icon_rect(int i) const {
+  const Rect cb = commit_rect();
+  return Rect{cb.x - 6 - (i + 1) * 26, cb.y, 22, cb.h};
+}
+
+int Scm::header_hit(double x, double y) const {
+  if (!visible_) return 0;
+  const Rect cb = commit_rect();
+  if (x >= cb.x && x < cb.right() && y >= cb.y && y < cb.bottom()) return 4;
+  for (int i = 0; i < 2; ++i) {
+    const Rect r = icon_rect(i);
+    if (x >= r.x && x < r.right() && y >= r.y && y < r.bottom()) return i == 0 ? 1 : 2;
+  }
+  return 0;
+}
+
 void Scm::mouse_move(double x, double y) {
   if (!visible_) return;
   const double top = area_.y + kHeaderH;
@@ -86,8 +102,18 @@ void Scm::draw(Painter& p, const Theme& t) {
   p.text(area_.x + 14, hb, title, t.text_secondary);
   branch_rect_ = branch_.empty()
                      ? Rect{0, 0, 0, 0}
-                     : Rect{area_.x + 10, area_.y, std::min(area_.w - 72, adv_ * title.size() + 8),
+                     : Rect{area_.x + 10, area_.y,
+                            std::min(icon_rect(0).x - area_.x - 20, adv_ * title.size() + 8),
                             kHeaderH};
+
+  // 标题栏右侧：同步 / 拉取 / 推送（点一下直接执行 git 操作）
+  static const char* const kSyncGlyph[2] = {"拉", "推"};
+  for (int i = 0; i < 2; ++i) {
+    const Rect r = icon_rect(i);
+    p.fill(r, t.hover.with_alpha(0.35));
+    p.frame(r, t.hairline, 1.0);
+    p.text(r.x + 5, hb, kSyncGlyph[i], t.text_secondary);
+  }
 
   // 标题栏右侧的提交按钮
   const Rect cb = commit_rect();

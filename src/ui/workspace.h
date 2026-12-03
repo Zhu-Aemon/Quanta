@@ -309,6 +309,9 @@ class Workspace {
   void project_search();
   /// 点源代码管理标题栏的分支名：列出本地分支并切换。
   void show_branch_picker();
+  void git_pull();
+  void git_push();
+  void git_sync();
   void checkout_branch(const std::string& name);
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();

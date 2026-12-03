@@ -37,6 +37,9 @@ class Scm {
     return !branch_.empty() && x >= branch_rect_.x && x < branch_rect_.x + branch_rect_.w &&
            y >= branch_rect_.y && y < branch_rect_.y + branch_rect_.h;
   }
+  /// 标题栏右侧按钮：1 拉取、2 推送、3 同步、4 提交、0 没命中。
+  int header_hit(double x, double y) const;
+  Rect icon_rect(int i) const;
   /// 1=打开文件、2=切换暂存（unstage 给出方向）、3=点了提交按钮、0=没命中。
   int mouse_down(double x, double y, std::string& path, bool& unstage);
 

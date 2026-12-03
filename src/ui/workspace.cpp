@@ -390,6 +390,14 @@ void Workspace::build_menus() {
                             }
                           }});
 
+  Menu menu_scm{"源代码管理", {}};
+  menu_scm.entries.push_back({"拉取", "", [this] { git_pull(); }});
+  menu_scm.entries.push_back({"推送", "", [this] { git_push(); }});
+  menu_scm.entries.push_back({"同步", "", [this] { git_sync(); }});
+  menu_scm.entries.push_back({"", "", {}, true});
+  menu_scm.entries.push_back({"切换分支…", "", [this] { show_branch_picker(); }});
+  menu_scm.entries.push_back({"刷新", "", [this] { scm_refresh(); }});
+
   Menu help{"帮助", {}};
   help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});
   help.entries.push_back({"关于", "", [this] {
@@ -409,6 +417,7 @@ void Workspace::build_menus() {
   menu_.add(std::move(view));
   menu_.add(std::move(run));
   menu_.add(std::move(menu_term));
+  menu_.add(std::move(menu_scm));
   menu_.add(std::move(help));
 }
 
@@ -3084,6 +3093,59 @@ void Workspace::project_search() {
   picker_.set_submit([this](const std::string& q) { run_project_search(q); });
 }
 
+namespace {
+/// 取 git 输出里最后一行非空内容，用来做提示语。
+std::string git_last_line(const std::string& out) {
+  std::string last;
+  size_t pos = 0;
+  while (pos <= out.size()) {
+    const size_t nl = out.find('\n', pos);
+    const std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    if (!line.empty() && line.find_first_not_of(" \r\t") != std::string::npos) last = line;
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+  return last;
+}
+}  // namespace
+
+void Workspace::git_pull() {
+  const std::string root = root_dir_;
+  if (!git_run_ || root.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string out = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
+  notify("拉取：" + git_last_line(out));
+  refresh_git_marks();
+  if (scm_.visible()) scm_refresh();
+}
+
+void Workspace::git_push() {
+  const std::string root = root_dir_;
+  if (!git_run_ || root.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string out = git_run_("git -C " + shell_quote(root) + " push 2>&1");
+  notify("推送：" + git_last_line(out));
+  refresh_git_marks();
+  if (scm_.visible()) scm_refresh();
+}
+
+void Workspace::git_sync() {
+  const std::string root = root_dir_;
+  if (!git_run_ || root.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string pulled = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
+  const std::string pushed = git_run_("git -C " + shell_quote(root) + " push 2>&1");
+  notify("同步：" + git_last_line(pushed.empty() ? pulled : pushed));
+  refresh_git_marks();
+  if (scm_.visible()) scm_refresh();
+}
+
 void Workspace::show_branch_picker() {
   if (!git_run_ || root_dir_.empty()) {
     notify("这里没有 git 仓库");
@@ -4720,6 +4782,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     if (scm_.visible()) {
       if (scm_.branch_hit(x, y)) {
         show_branch_picker();
+        return;
+      }
+      const int hh = scm_.header_hit(x, y);
+      if (hh == 1) {
+        git_pull();
+        return;
+      }
+      if (hh == 2) {
+        git_push();
+        return;
+      }
+      if (hh == 3) {
+        git_sync();
         return;
       }
       std::string path;
