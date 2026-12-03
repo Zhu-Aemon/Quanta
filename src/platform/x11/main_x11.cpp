@@ -511,7 +511,8 @@ int main(int argc, char** argv) {
       XNextEvent(app.dpy, &ev);
       // 事件要先过输入法（fcitx5 走 XIM 协议）：组字中的按键、上屏字符都在这里被接走，
       // 剩下的事件才轮到我们处理。xterm/st 也是这么做的。
-      if (XFilterEvent(&ev, app.win)) continue;
+      // 每个事件都要过一遍 XFilterEvent（IM 靠它维护状态），但只有键盘事件才算被组字吃掉
+      if (XFilterEvent(&ev, app.win) && (ev.type == KeyPress || ev.type == KeyRelease)) continue;
       try {
         switch (ev.type) {
           case Expose:
