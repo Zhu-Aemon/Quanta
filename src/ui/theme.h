@@ -40,7 +40,6 @@ struct Theme {
   Color syntax_bracket3;
 };
 
-const Theme& solarized_dark();
-const Theme& solarized_light();
+// 具体主题都在 ui/themes/ 下：themes/builtin.h 声明工厂，themes/themes.cpp 登记。
 
 }  // namespace ui

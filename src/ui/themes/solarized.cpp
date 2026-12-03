@@ -1,10 +1,9 @@
-#include "ui/theme.h"
+#include "ui/themes/builtin.h"
 
 namespace ui {
-namespace {
-// Solarized 十六进制原值，取自 DiffCode 的 Theme.swift（第 124–145 行）。
-// base03 base02 base01 base00 base0 base1 base2 base3 yellow orange red magenta violet blue cyan green
-}  // namespace
+
+// Solarized 十六进制原值：base03 base02 base01 base00 base0 base1 base2 base3
+// yellow orange red magenta violet blue cyan green。由 Ethan Schoonover 定义。
 
 const Theme& solarized_dark() {
   static const Theme t{

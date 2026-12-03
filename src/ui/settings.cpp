@@ -20,7 +20,7 @@ Rect Settings::panel(double w, double h) const {
 
 std::string Settings::value_text(int index) const {
   switch (index) {
-    case 0: return dark_ ? "深色" : "浅色";
+    case 0: return theme_;
     case 1: return numbers_ ? "显示" : "隐藏";
     case 2: return std::to_string(indent_);
     case 3: return std::to_string(font_px_) + " px";
@@ -32,7 +32,15 @@ std::string Settings::value_text(int index) const {
 
 void Settings::cycle(int index, int dir) {
   switch (index) {
-    case 0: dark_ = !dark_; break;
+    case 0: {
+      const std::vector<ThemeEntry>& list = all_themes();
+      size_t i = 0;
+      for (size_t k = 0; k < list.size(); ++k)
+        if (theme_ == list[k].name) i = k;
+      const size_t n = list.size();
+      theme_ = list[(i + (dir > 0 ? 1 : n - 1)) % n].name;
+      break;
+    }
     case 1: numbers_ = !numbers_; break;
     case 2:
       if (dir > 0) {
@@ -127,8 +135,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
 }
 
 void Settings::load(const core::Json& j) {
-  if (const core::Json* v = j.find("dark")) {
-    if (v->is_bool()) dark_ = v->boolean();
+  if (const core::Json* v = j.find("theme"); v && v->is_string()) {
+    theme_ = v->str();
+  } else if (const core::Json* v = j.find("dark"); v && v->is_bool()) {
+    theme_ = v->boolean() ? "Solarized Dark" : "Solarized Light";  // 旧配置只有深浅两档
   }
   if (const core::Json* v = j.find("line_numbers")) {
     if (v->is_bool()) numbers_ = v->boolean();
@@ -159,7 +169,7 @@ void Settings::load(const core::Json& j) {
 
 core::Json Settings::save() const {
   core::Json j = core::Json::object();
-  j.set("dark", core::Json(dark_));
+  j.set("theme", core::Json(theme_));
   j.set("line_numbers", core::Json(numbers_));
   j.set("indent", core::Json(indent_));
   j.set("font_size", core::Json(font_px_));

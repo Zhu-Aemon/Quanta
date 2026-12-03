@@ -7,6 +7,7 @@
 #include "ui/keys.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
+#include "ui/themes/themes.h"
 
 namespace ui {
 
@@ -27,9 +28,10 @@ class Settings {
   /// 导出成 JSON，交给工作区写盘。
   core::Json save() const;
 
-  bool dark() const { return dark_; }
+  /// 当前主题名（配置里存的就是这个稳定标识）。
+  const std::string& theme() const { return theme_; }
   /// 主题命令切换时同步设置面板里的选中项。
-  void set_dark(bool d) { dark_ = d; }
+  void set_theme(std::string name) { theme_ = std::move(name); }
   bool line_numbers() const { return numbers_; }
   int indent() const { return indent_; }
   void set_indent(int n) { indent_ = n; }
@@ -57,7 +59,7 @@ class Settings {
 
   bool active_ = false;
   bool changed_ = false;
-  bool dark_ = true;
+  std::string theme_ = default_theme_name();
   bool numbers_ = true;
   int indent_ = 4;
   int font_px_ = 15;

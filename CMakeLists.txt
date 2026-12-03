@@ -21,7 +21,11 @@ add_executable(quanta
     src/core/json.cpp
     src/core/lsp_client.cpp
     src/core/dap_client.cpp
-  src/ui/theme.cpp
+  src/ui/themes/themes.cpp
+  src/ui/themes/quanta_light.cpp
+  src/ui/themes/quanta_dark.cpp
+  src/ui/themes/monokai.cpp
+  src/ui/themes/solarized.cpp
   src/ui/cairo_painter.cpp
   src/ui/editor_view.cpp
   src/ui/menu_bar.cpp

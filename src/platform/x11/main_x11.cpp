@@ -30,6 +30,7 @@
 #include "ui/cairo_painter.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
+#include "ui/themes/themes.h"
 #include "ui/workspace.h"
 
 namespace {
@@ -306,24 +307,27 @@ void handle_key(App& app, XKeyEvent& ev) {
 int main(int argc, char** argv) {
   std::vector<std::string> files;
   std::string png;
-  bool light = false;
+  std::string theme_name;  // --theme/--light/--dark 指定的初始主题
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--png" && i + 1 < argc) {
       png = argv[++i];
+    } else if (a == "--theme" && i + 1 < argc) {
+      theme_name = argv[++i];
     } else if (a == "--light") {
-      light = true;
+      theme_name = "Quanta Light";
     } else if (a == "--dark") {
-      light = false;
+      theme_name = "Quanta Dark";
     } else if (a.rfind("--", 0) == 0) {
-      std::fprintf(stderr, "未知参数: %s\n用法: quanta [--light] [--png 输出.png] [文件…]\n", a.c_str());
+      std::fprintf(stderr, "未知参数: %s\n用法: quanta [--theme 主题名] [--png 输出.png] [文件…]\n", a.c_str());
       return 2;
     } else {
       files.push_back(a);
     }
   }
 
-  const ui::Theme& theme = light ? ui::solarized_light() : ui::solarized_dark();
+  // 首帧按 --theme（缺省亮色）画；打开工作区后 apply_settings 会切到配置文件里的主题
+  const ui::Theme& theme = ui::resolve_theme(theme_name);
 
   if (!png.empty()) return render_png(theme, files.empty() ? std::string() : files.front(), png, kDefaultW, kDefaultH);
 

@@ -1,6 +1,7 @@
 #include "ui/workspace.h"
 
 #include "ui/file_icons.h"
+#include "ui/themes/themes.h"
 
 #include <algorithm>
 #include <cctype>
@@ -370,8 +371,13 @@ void Workspace::build_menus() {
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
   view.entries.push_back({"重置缩放", "Ctrl+0", [this] { zoom(0); }});
   view.entries.push_back({"", "", {}, true});
-  view.entries.push_back({"深色 Solarized", "", [this] { set_theme(solarized_dark()); }});
-  view.entries.push_back({"浅色 Solarized", "", [this] { set_theme(solarized_light()); }});
+  for (const ThemeEntry& e : all_themes()) {
+    view.entries.push_back({e.name, "", [this, name = std::string(e.name)] {
+                                            settings_.set_theme(name);
+                                            set_theme(resolve_theme(name));
+                                            save_settings();
+                                          }});
+  }
 
   Menu run{"运行", {}};
   run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
@@ -667,16 +673,15 @@ void Workspace::layout_views() {
 }
 
 void Workspace::pick_theme() {
-  const bool dark = theme_ == &solarized_dark();
   std::vector<Picker::Item> items;
-  items.push_back({"深色 Solarized", dark ? "当前" : "", [this] {
-                     settings_.set_dark(true);
-                     set_theme(solarized_dark());
-                   }});
-  items.push_back({"浅色 Solarized", dark ? "" : "当前", [this] {
-                     settings_.set_dark(false);
-                     set_theme(solarized_light());
-                   }});
+  for (const ThemeEntry& e : all_themes()) {
+    items.push_back(Picker::Item{e.name, settings_.theme() == e.name ? "当前" : "",
+                                 [this, name = std::string(e.name)] {
+                                   settings_.set_theme(name);
+                                   set_theme(resolve_theme(name));
+                                   save_settings();
+                                 }});
+  }
   picker_.open("选择颜色主题", std::move(items));
 }
 
@@ -822,7 +827,7 @@ void Workspace::apply_settings() {
 }
 
 void Workspace::apply_settings_now() {
-  set_theme(settings_.dark() ? solarized_dark() : solarized_light());
+  set_theme(resolve_theme(settings_.theme()));
   if (settings_.font_px() != font_px_) {
     font_px_ = settings_.font_px();
     // 启动初期还没建好绘图设备，此时只记下字号，等 make_device 用 font_px() 建字体
