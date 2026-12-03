@@ -519,10 +519,8 @@ int main(int argc, char** argv) {
     while (running && XPending(app.dpy) > 0) {
       XEvent ev;
       XNextEvent(app.dpy, &ev);
-      // 事件要先过输入法（fcitx5 走 XIM 协议）：组字中的按键、上屏字符都在这里被接走，
-      // 剩下的事件才轮到我们处理。xterm/st 也是这么做的。
-      // 不能调 XFilterEvent：fcitx5 的 XIM 对每个普通按键都返回 true 又不转发，
-      // 连英文都打不出来。字符仍走下面的 Xutf8LookupString。
+      // 事件先过 XIM：组字键和上屏键被 fcitx5 接走，返回 true 就跳过本次分发。
+      // 第二参数必须传 None（xterm 同款），传具体窗口 fcitx5 会认为事件不属于它的上下文。
       try {
         switch (ev.type) {
           case Expose:
@@ -533,7 +531,8 @@ int main(int argc, char** argv) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
             break;
           case KeyPress: {
-            // 先问 fcitx5：它收下这个键（组字中）我们就不再处理，否则照常当普通按键。
+            // XIM 这条路在本机不工作（fcitx5 在 Wayland 会话里没起 XIM 前端，Tk 控件也只能打出英文），
+            // 所以先问 fcitx5 的 DBus 客户端协议：它收下这个键（组字中）我们就不再处理。
             if (app.fim && app.fim->available()) {
               const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
               if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) break;

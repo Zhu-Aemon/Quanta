@@ -3,6 +3,8 @@
 #include <functional>
 #include <string>
 
+typedef struct _GDBusConnection GDBusConnection;
+
 namespace platform {
 
 /// fcitx5 的 DBus 客户端协议（org.fcitx.Fcitx.InputContext1）。
@@ -19,6 +21,10 @@ class Fcitx5IM {
   Fcitx5IM& operator=(const Fcitx5IM&) = delete;
 
   bool available() const { return conn_ != nullptr; }
+  bool focused_ = false;
+  bool im_ready_ = false;
+  bool is_keyboard_layout(GDBusConnection* conn) const;
+  std::string last_im_;
 
   void focus_in();
   void focus_out();
