@@ -1678,8 +1678,9 @@ void Workspace::new_blank() {
 }
 
 void Workspace::close_active() {
-  if (active_ < 0) return;
-  close_tabs({active_});
+  const int i = split_on() && focus_right_ ? split_tab_ : active_;
+  if (i < 0) return;
+  close_tabs({i});
 }
 
 void Workspace::close_tabs(std::vector<int> idxs) {
@@ -1713,12 +1714,22 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
       closed_paths_.push_back(p);
       if (closed_paths_.size() > 20) closed_paths_.erase(closed_paths_.begin());
     }
+    // 右组的下标跟着前移；关掉的正好是右组那格就把分屏收掉
+    if (split_tab_ == i)
+      split_tab_ = -1;
+    else if (split_tab_ > i)
+      --split_tab_;
     tabs_.erase(tabs_.begin() + i);
   }
   if (tabs_.empty())
     active_ = -1;
   else
     active_ = std::clamp(active_, 0, static_cast<int>(tabs_.size()) - 1);
+  // 只剩一组（或两组指向同一个标签）就没必要分屏了
+  if (split_tab_ >= static_cast<int>(tabs_.size()) || split_tab_ == active_) {
+    split_tab_ = -1;
+    focus_right_ = false;
+  }
 }
 
 void Workspace::save_then_close(std::vector<int> idxs) {
