@@ -487,7 +487,12 @@ int main(int argc, char** argv) {
   app.ws->set_dap_client(&app.dap);
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
-  // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动
+  set_title(app, app.ws->title());
+  XMapWindow(app.dpy, app.win);
+  make_device(app, kDefaultW, kDefaultH);
+
+  // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动。
+  // IC 必须在窗口映射之后创建：映射前建的 IC 拿不到焦点，fcitx5 会把键全吃掉又不转发。
   XSetLocaleModifiers("");
   app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
   if (app.im) {
@@ -495,10 +500,6 @@ int main(int argc, char** argv) {
                        XNFocusWindow, app.win, nullptr);
   }
   std::fprintf(stderr, "XIM: %s\n", app.ic ? "已启用（支持中文输入）" : "不可用，仅 ASCII 输入");
-
-  set_title(app, app.ws->title());
-  XMapWindow(app.dpy, app.win);
-  make_device(app, kDefaultW, kDefaultH);
   render(app);
 
   bool running = true;
@@ -508,6 +509,9 @@ int main(int argc, char** argv) {
     while (running && XPending(app.dpy) > 0) {
       XEvent ev;
       XNextEvent(app.dpy, &ev);
+      // 事件要先过输入法（fcitx5 走 XIM 协议）：组字中的按键、上屏字符都在这里被接走，
+      // 剩下的事件才轮到我们处理。xterm/st 也是这么做的。
+      if (XFilterEvent(&ev, app.win)) continue;
       try {
         switch (ev.type) {
           case Expose:
@@ -517,17 +521,25 @@ int main(int argc, char** argv) {
             if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height)
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
             break;
-          case KeyPress: {
-            // 不调用 XFilterEvent：本地 XIM 会对普通按键一律返回 true，
-            // 把方向键、回车和字符全部吞掉。组字结果由 Xutf8LookupString 给出。
+          case KeyPress:
             handle_key(app, ev.xkey);
             break;
-          }
           case SelectionRequest:
             app.clipboard.serve_request(ev);
             break;
           case FocusIn:
-            if (app.ic) XSetICFocus(app.ic);
+            if (app.ic) {
+              XSetICFocus(app.ic);
+            } else {
+              // fcitx5 可能比编辑器后启动：拿到焦点时再开一次 XIM
+              XSetLocaleModifiers("");
+              app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
+              if (app.im) {
+                app.ic = XCreateIC(app.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                                   XNClientWindow, app.win, XNFocusWindow, app.win, nullptr);
+                if (app.ic) XSetICFocus(app.ic);
+              }
+            }
             break;
           case FocusOut:
             if (app.ic) XUnsetICFocus(app.ic);
