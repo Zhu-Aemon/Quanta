@@ -540,6 +540,7 @@ class Workspace {
   bool peek_show_ = false;
   bool refs_pending_ = false;
   bool syms_pending_ = false;
+  int term_select_ = -1;  // 正在终端里拖选的终端下标
   std::string replace_query_;
   bool rename_pending_ = false;
   int font_px_ = 15;

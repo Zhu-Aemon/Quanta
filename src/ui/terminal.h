@@ -45,6 +45,18 @@ class Terminal {
   void search_text(std::string_view s);
   const std::string& search_query() const { return search_; }
 
+  /// 鼠标选择：按下开始、拖动扩展，松开结束（Ctrl+Shift+C 复制）。
+  bool mouse_down(double x, double y);
+  void mouse_move(double x, double y);
+  void mouse_up() { selecting_ = false; }
+  bool selecting() const { return selecting_; }
+  bool has_selection() const { return sel_row0_ >= 0 && sel_row1_ >= 0; }
+  std::string selection_text() const;
+  void clear_selection() {
+    sel_row0_ = sel_row1_ = -1;
+    selecting_ = false;
+  }
+
   void draw(Painter& p, const Theme& t);
 
   static constexpr double kHeight = 220;
@@ -54,6 +66,9 @@ class Terminal {
   void push_line();
   void trim();
   void jump_to_match();
+  int viewport_bottom() const;
+  int viewport_first() const;
+  void row_col_at(double x, double y, int& row, size_t& col) const;
 
   std::vector<std::string> lines_;
   std::string cur_;
@@ -68,6 +83,9 @@ class Terminal {
   std::string search_;
   int search_cur_ = -1;   // 第几个命中
   int scroll_back_ = 0;   // 视口往后翻多少行（搜索跳转用）
+  int sel_row0_ = -1, sel_row1_ = -1;
+  size_t sel_col0_ = 0, sel_col1_ = 0;
+  bool selecting_ = false;
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;

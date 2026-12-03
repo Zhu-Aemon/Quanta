@@ -3223,6 +3223,12 @@ void Workspace::right_click(double x, double y) {
     if (term_split_on() && x > term().area().right()) term_focus_right_ = true;
     else if (term_split_on()) term_focus_right_ = false;
     std::vector<ContextMenu::Item> items;
+    if (input_term().has_selection()) {
+      items.push_back({"复制", [this] {
+                         const std::string sel = input_term().selection_text();
+                         if (!sel.empty() && clipboard_) clipboard_->set(sel);
+                       }});
+    }
     items.push_back({"粘贴", [this] {
                        if (clipboard_) input_term().text(clipboard_->get());
                      }});
@@ -3876,6 +3882,12 @@ void Workspace::key(const KeyEvent& ev) {
       if (clipboard_) input_term().text(clipboard_->get());
       return;
     }
+    // Ctrl+Shift+C 复制终端选区（否则会被当成 Ctrl+C 发给 shell，直接 SIGINT）
+    if (ev.ctrl && ev.shift && ev.code == 'c') {
+      const std::string sel = input_term().selection_text();
+      if (!sel.empty() && clipboard_) clipboard_->set(sel);
+      return;
+    }
     // Ctrl+S 留给保存，否则会把 XOFF 发给终端，终端当场冻住；
     // F1~F12 和 Ctrl+P / Ctrl+Shift+P 是全局快捷键，终端聚焦时也照样生效
     const bool is_fkey = ev.key >= Key::F1 && ev.key <= Key::F12;
@@ -4257,7 +4269,15 @@ void Workspace::key(const KeyEvent& ev) {
         else
           request_completion(true);
         return;
-      case 'c': copy_selection(false); return;
+      case 'c':
+        if (term_focus_ && term().visible() && input_term().has_selection()) {
+          const std::string sel = input_term().selection_text();
+          if (!sel.empty() && clipboard_) clipboard_->set(sel);
+          notify("已复制终端选区");
+          return;
+        }
+        copy_selection(false);
+        return;
       case 'x': copy_selection(true); return;
       case 'v':
         if (ev.shift) toggle_markdown_preview();
@@ -4518,10 +4538,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
   }
-  if (term().visible() && term_split_on() && y >= h_ - bottom_h_ + kBottomTabH) {
-    term_focus_right_ = x >= term().area().right();
+  if (term().visible() && y >= h_ - bottom_h_ + kBottomTabH) {
+    if (term_split_on()) term_focus_right_ = x >= term().area().right();
     term_focus_ = true;
-    return;
+    if (x >= editor_x_) {
+      term_select_ = term_focus_index();
+      terms_[static_cast<size_t>(term_select_)]->mouse_down(x, y);
+      return;
+    }
   }
   if (problems_view_.visible() && y >= h_ - static_cast<int>(bottom_h_) + static_cast<int>(kBottomTabH)) {
     const Rect fr = problems_view_.filter_rect();
@@ -4774,6 +4798,10 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
+    terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
+    return;
+  }
   if (side_drag_) {
     side_w_ = std::clamp(x - kActivityW, Sidebar::kMinWidth, Sidebar::kMaxWidth);
     layout_views();
@@ -4852,6 +4880,10 @@ void Workspace::middle_click(double x, double y) {
 }
 
 void Workspace::mouse_up(double x, double y) {
+  if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
+    terms_[static_cast<size_t>(term_select_)]->mouse_up();
+    term_select_ = -1;
+  }
   const int dragged = tab_drag_;
   tab_drag_ = -1;
   // 标签拖进编辑区：落到右半边就分屏，落到左半边就并回单栏

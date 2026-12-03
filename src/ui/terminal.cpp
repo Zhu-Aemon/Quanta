@@ -172,6 +172,57 @@ bool Terminal::search_key(const KeyEvent& ev) {
   return true;  // 搜索框吞掉其余按键，别漏给 shell
 }
 
+int Terminal::viewport_bottom() const {
+  return std::max(0, static_cast<int>(lines_.size()) - scroll_back_);
+}
+
+int Terminal::viewport_first() const {
+  const int visible = std::max(1, static_cast<int>((area_.h - header_h_) / lh_));
+  return std::max(0, viewport_bottom() - (visible - 1));
+}
+
+void Terminal::row_col_at(double x, double y, int& row, size_t& col) const {
+  const int total = static_cast<int>(lines_.size());
+  const int first = viewport_first();
+  const int idx = first + static_cast<int>(std::max(0.0, (y - (area_.y + header_h_)) / lh_));
+  row = std::clamp(idx, 0, std::max(0, total - 1));
+  col = static_cast<size_t>(std::max(0.0, (x - (area_.x + 14)) / adv_ + 0.5));
+  if (row < total) col = std::min(col, lines_[static_cast<size_t>(row)].size());
+}
+
+bool Terminal::mouse_down(double x, double y) {
+  if (!visible_ || y < area_.y + header_h_) return false;
+  row_col_at(x, y, sel_row0_, sel_col0_);
+  sel_row1_ = sel_row0_;
+  sel_col1_ = sel_col0_;
+  selecting_ = true;
+  return true;
+}
+
+void Terminal::mouse_move(double x, double y) {
+  if (!selecting_) return;
+  row_col_at(x, y, sel_row1_, sel_col1_);
+}
+
+std::string Terminal::selection_text() const {
+  if (!has_selection()) return {};
+  int r0 = sel_row0_, r1 = sel_row1_;
+  size_t c0 = sel_col0_, c1 = sel_col1_;
+  if (r0 > r1 || (r0 == r1 && c0 > c1)) {
+    std::swap(r0, r1);
+    std::swap(c0, c1);
+  }
+  std::string out;
+  for (int r = r0; r <= r1 && r < static_cast<int>(lines_.size()); ++r) {
+    const std::string& line = lines_[static_cast<size_t>(r)];
+    const size_t a = std::min(c0, line.size());
+    const size_t b = std::min(c1, line.size());
+    if (a < b) out += line.substr(a, b - a);
+    if (r < r1) out += '\n';
+  }
+  return out;
+}
+
 void Terminal::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
   p.fill(area_, t.panel);
@@ -195,6 +246,20 @@ void Terminal::draw(Painter& p, const Theme& t) {
   for (int i = first; i < bottom && i < first + visible; ++i) {
     if (!search_.empty() && lines_[static_cast<size_t>(i)].find(search_) != std::string::npos) {
       p.fill(Rect{area_.x, y, area_.w, lh_}, t.accent.with_alpha(0.18));
+    }
+    if (has_selection()) {
+      int r0 = std::min(sel_row0_, sel_row1_), r1 = std::max(sel_row0_, sel_row1_);
+      // 反着选时起止列也要跟着换
+      size_t c0 = sel_col0_, c1 = sel_col1_;
+      if (sel_row0_ > sel_row1_ || (sel_row0_ == sel_row1_ && sel_col0_ > sel_col1_)) std::swap(c0, c1);
+      if (i >= r0 && i <= r1) {
+        const std::string& ln = lines_[static_cast<size_t>(i)];
+        const size_t a = (i == r0) ? std::min(c0, ln.size()) : 0;
+        const size_t b = (i == r1) ? std::min(c1, ln.size()) : ln.size();
+        const double x1 = area_.x + 14 + static_cast<double>(a) * adv_;
+        const double x2 = area_.x + 14 + static_cast<double>(b) * adv_;
+        if (x2 > x1) p.fill(Rect{x1, y, x2 - x1, lh_}, t.selection);
+      }
     }
     p.text(area_.x + 14, y + asc_, lines_[static_cast<size_t>(i)], t.text_primary.with_alpha(0.9));
     y += lh_;
