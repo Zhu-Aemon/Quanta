@@ -18,6 +18,16 @@ add_executable(quanta
   src/core/document.cpp
     src/core/fs_tree.cpp
   src/core/highlight.cpp
+  src/core/languages/languages.cpp
+  src/core/languages/cpp.cpp
+  src/core/languages/python.cpp
+  src/core/languages/javascript.cpp
+  src/core/languages/json.cpp
+  src/core/languages/shell.cpp
+  src/core/languages/html.cpp
+  src/core/languages/css.cpp
+  src/core/languages/markdown.cpp
+  src/core/languages/plain.cpp
     src/core/json.cpp
     src/core/lsp_client.cpp
     src/core/dap_client.cpp

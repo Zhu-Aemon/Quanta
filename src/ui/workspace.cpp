@@ -18,6 +18,7 @@
 #include <set>
 #include <unordered_set>
 
+#include "core/languages/language.h"
 #include "ui/offset_painter.h"
 
 #include <cairo.h>
@@ -5108,16 +5109,12 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
           lsp_dirty_ = true;
         }
       };
-      ctx_.open(x - 120, lang_abs.y - 300,
-                {{"C++", [set_lang] { set_lang(core::Lang::Cpp); }},
-                 {"Python", [set_lang] { set_lang(core::Lang::Python); }},
-                 {"JavaScript", [set_lang] { set_lang(core::Lang::Js); }},
-                 {"JSON", [set_lang] { set_lang(core::Lang::Json); }},
-                 {"HTML", [set_lang] { set_lang(core::Lang::Html); }},
-                 {"CSS", [set_lang] { set_lang(core::Lang::Css); }},
-                 {"Markdown", [set_lang] { set_lang(core::Lang::Markdown); }},
-                 {"Shell", [set_lang] { set_lang(core::Lang::Shell); }},
-                 {"Plain Text", [set_lang] { set_lang(core::Lang::Plain); }}});
+      std::vector<ContextMenu::Item> lang_items;
+      for (const core::LanguageDef* d : core::all_languages()) {
+        const core::Lang id = d->id;
+        lang_items.push_back({d->name, [set_lang, id] { set_lang(id); }});
+      }
+      ctx_.open(x - 120, lang_abs.y - 300, std::move(lang_items));
       return;
     }
   }

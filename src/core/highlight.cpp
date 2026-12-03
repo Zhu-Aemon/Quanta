@@ -1,5 +1,7 @@
 #include "core/highlight.h"
 
+#include "core/languages/language.h"
+
 #include <algorithm>
 #include <cctype>
 #include <string_view>
@@ -10,55 +12,6 @@ namespace {
 
 bool ident_start(unsigned char c) { return std::isalpha(c) != 0 || c == '_' || c >= 0x80; }
 bool ident_char(unsigned char c) { return std::isalnum(c) != 0 || c == '_' || c >= 0x80; }
-
-const std::unordered_set<std::string_view> kCppKeywords{
-    "alignas", "alignof", "asm", "auto", "break", "case", "catch", "class", "concept", "const",
-    "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await", "co_return",
-    "co_yield", "decltype", "default", "delete", "do", "dynamic_cast", "else", "enum", "explicit",
-    "export", "extern", "final", "for", "friend", "goto", "if", "inline", "mutable", "namespace",
-    "new", "noexcept", "operator", "override", "private", "protected", "public", "register",
-    "reinterpret_cast", "requires", "return", "sizeof", "static", "static_assert", "static_cast",
-    "struct", "switch", "template", "this", "thread_local", "throw", "try", "typedef", "typeid",
-    "typename", "union", "using", "virtual", "volatile", "while",
-    "and", "or", "not", "xor", "true", "false", "nullptr",
-};
-
-const std::unordered_set<std::string_view> kCppTypes{
-    "bool", "char", "char8_t", "char16_t", "char32_t", "double", "float", "int", "long", "short",
-    "signed", "unsigned", "void", "wchar_t", "size_t", "ssize_t", "int8_t", "int16_t", "int32_t",
-    "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "std", "string", "string_view",
-    "vector", "map", "unordered_map", "set", "unordered_set", "array", "optional", "variant",
-    "pair", "tuple", "unique_ptr", "shared_ptr", "span", "byte", "ptrdiff_t", "FILE",
-};
-
-const std::unordered_set<std::string_view> kPyKeywords{
-    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif",
-    "else", "except", "False", "finally", "for", "from", "global", "if", "import", "in", "is",
-    "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True", "try", "while",
-    "with", "yield", "match", "case", "self", "cls",
-};
-
-const std::unordered_set<std::string_view> kJsKeywords{
-    "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
-    "delete", "do", "else", "export", "extends", "false", "finally", "for", "from", "function",
-    "get", "if", "import", "in", "instanceof", "let", "new", "null", "of", "return", "set",
-    "static", "super", "switch", "this", "throw", "true", "try", "typeof", "undefined", "var",
-    "void", "while", "with", "yield",
-};
-
-const std::unordered_set<std::string_view> kJsTypes{
-    "Array", "Boolean", "Date", "Error", "JSON", "Map", "Math", "Number", "Object", "Promise",
-    "RegExp", "Set", "String", "Symbol", "WeakMap", "WeakSet", "any", "bigint", "boolean", "never",
-    "number", "object", "string", "symbol", "unknown", "void",
-};
-
-const std::unordered_set<std::string_view> kJsonKeywords{"true", "false", "null"};
-
-const std::unordered_set<std::string_view> kShellKeywords{
-    "case", "do", "done", "elif", "else", "esac", "exec", "exit", "export", "fi", "for",
-    "function", "if", "in", "local", "readonly", "return", "select", "shift", "then", "time",
-    "trap", "until", "while",
-};
 
 bool is_number_start(const std::string& t, size_t i) {
   unsigned char c = static_cast<unsigned char>(t[i]);
@@ -278,24 +231,12 @@ class Scanner {
     line_head_ = false;
 
     Tok tok = Tok::Plain;
-    if (is_cpp()) {
-      if (kCppKeywords.count(word)) {
+    if (const LanguageDef* def = language_by_id(lang_)) {
+      if (def->keywords && def->keywords->count(word)) {
         tok = Tok::Keyword;
-      } else if (kCppTypes.count(word)) {
+      } else if (def->types && def->types->count(word)) {
         tok = Tok::Type;
       }
-    } else if (is_py()) {
-      if (kPyKeywords.count(word)) tok = Tok::Keyword;
-    } else if (is_js()) {
-      if (kJsKeywords.count(word)) {
-        tok = Tok::Keyword;
-      } else if (kJsTypes.count(word)) {
-        tok = Tok::Type;
-      }
-    } else if (lang_ == Lang::Json) {
-      if (kJsonKeywords.count(word)) tok = Tok::Keyword;
-    } else if (lang_ == Lang::Shell) {
-      if (kShellKeywords.count(word)) tok = Tok::Keyword;
     }
     if (tok == Tok::Plain) {
       size_t j = i_;
@@ -533,28 +474,6 @@ class Scanner {
 };
 
 }  // namespace
-
-Lang lang_of(const std::string& path) {
-  auto ends = [&path](const char* suffix) {
-    const size_t n = std::char_traits<char>::length(suffix);
-    return path.size() >= n && path.compare(path.size() - n, n, suffix) == 0;
-  };
-  if (ends(".py") || ends(".pyi")) return Lang::Python;
-  if (ends(".c") || ends(".cc") || ends(".cpp") || ends(".cxx") || ends(".h") || ends(".hh") ||
-      ends(".hpp") || ends(".hxx") || ends(".inl") || ends(".ipp"))
-    return Lang::Cpp;
-  if (ends(".js") || ends(".jsx") || ends(".mjs") || ends(".cjs") || ends(".ts") ||
-      ends(".tsx") || ends(".mts") || ends(".cts"))
-    return Lang::Js;
-  if (ends(".json") || ends(".jsonc") || ends(".json5")) return Lang::Json;
-  if (ends(".html") || ends(".htm") || ends(".xhtml") || ends(".xml") || ends(".svg") ||
-      ends(".vue") || ends(".svelte"))
-    return Lang::Html;
-  if (ends(".css") || ends(".scss") || ends(".sass") || ends(".less")) return Lang::Css;
-  if (ends(".md") || ends(".markdown") || ends(".mdx")) return Lang::Markdown;
-  if (ends(".sh") || ends(".bash") || ends(".zsh") || ends(".fish")) return Lang::Shell;
-  return Lang::Plain;
-}
 
 void highlight(const std::string& text, Lang lang, std::vector<Span>& out) {
   out.clear();
