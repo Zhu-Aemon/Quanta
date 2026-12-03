@@ -302,9 +302,28 @@ void handle_key(App& app, XKeyEvent& ev) {
   }
 }
 
+/// 发布包里 assets 与可执行文件同级；源码树里没有就沿用编译期路径。
+/// fontconfig 只吃绝对路径（相对路径会静默失败），所以这里先算成绝对目录再交给上层。
+void locate_assets() {
+  if (const char* env = std::getenv("QUANTA_ASSET_DIR"); env && *env) return;
+  char buf[4096];
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+  if (n <= 0) return;
+  buf[n] = '\0';
+  const std::string exe = buf;
+  const std::string dir = exe.substr(0, exe.rfind('/'));
+  for (const std::string cand : {dir + "/assets", dir + "/../assets"}) {
+    if (access((cand + "/fonts/QuantaIcons.ttf").c_str(), R_OK) == 0) {
+      setenv("QUANTA_ASSET_DIR", cand.c_str(), 1);
+      return;
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  locate_assets();
   std::vector<std::string> files;
   std::string png;
   std::string theme_name;  // --theme/--light/--dark 指定的初始主题

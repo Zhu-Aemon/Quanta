@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "core/text.h"
@@ -22,7 +23,9 @@ void register_icon_font() {
   static bool done = false;
   if (done) return;
   done = true;
-  const std::string path = std::string(QUANTA_ASSET_DIR) + "/fonts/QuantaIcons.ttf";
+  // 发布包里 assets 跟着可执行文件走，平台层会用 QUANTA_ASSET_DIR 指过去；否则用编译期路径
+  const char* env = std::getenv("QUANTA_ASSET_DIR");
+  const std::string path = std::string(env && *env ? env : QUANTA_ASSET_DIR) + "/fonts/QuantaIcons.ttf";
   if (!FcConfigAppFontAddFile(FcConfigGetCurrent(), reinterpret_cast<const FcChar8*>(path.c_str()))) {
     std::fprintf(stderr, "图标字体加载失败：%s（界面图标会缺字形）\n", path.c_str());
   }
