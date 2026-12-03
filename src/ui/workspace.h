@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -16,6 +17,7 @@
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
+#include "ui/keymap.h"
 #include "ui/keys.h"
 #include "ui/md_preview.h"
 #include "ui/menu_bar.h"
@@ -329,6 +331,12 @@ class Workspace {
   void show_symbols();
   void workspace_symbols();
   void show_shortcuts();
+  /// 可被 keybindings.json 覆盖的命令表（命令 id → 动作）。
+  void init_commands();
+  /// 按用户配置的键位分派；命中返回 true。
+  bool dispatch_keymap(const KeyEvent& ev);
+  std::vector<std::pair<std::string, std::function<void()>>> commands_;
+  Keymap keymap_;
   void compare_with_saved();
   /// 文件树里「选择以比较」选中的那一侧，和另一个文件做差异。
   std::string compare_path_;

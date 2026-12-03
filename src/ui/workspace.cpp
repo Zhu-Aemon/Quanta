@@ -156,6 +156,49 @@ Workspace::Workspace(const Theme& theme) : theme_(&theme) {
   term_kill_.assign(1, 0);
   term_ids_.push_back(term_next_id_++);
   build_menus();
+  init_commands();
+  // 自定义键位读不到就当没配置，内置快捷键照常
+  {
+    std::ifstream in(keybindings_path());
+    if (in) {
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      std::string err;
+      if (!keymap_.load_text(text, &err))
+        std::fprintf(stderr, "keybindings.json: %s\n", err.c_str());
+    }
+  }
+}
+
+void Workspace::init_commands() {
+  commands_ = {
+      {"file.new", [this] { new_blank(); }},
+      {"file.save", [this] { save_active(); }},
+      {"file.saveAll", [this] { save_all(); }},
+      {"file.close", [this] { close_active(); }},
+      {"edit.find", [this] { show_find(false); }},
+      {"edit.replace", [this] { show_find(true); }},
+      {"edit.format", [this] { format_document(); }},
+      {"edit.toggleComment", [this] { toggle_comment(); }},
+      {"view.commandPalette", [this] { show_commands(); }},
+      {"view.theme", [this] { pick_theme(); }},
+      {"view.sidebar", [this] { toggle_sidebar(); }},
+      {"view.panel", [this] { toggle_panel(); }},
+      {"view.zoomIn", [this] { zoom(1); }},
+      {"view.zoomOut", [this] { zoom(-1); }},
+      {"view.zoomReset", [this] { zoom(0); }},
+      {"help.shortcuts", [this] { show_shortcuts(); }},
+  };
+}
+
+bool Workspace::dispatch_keymap(const KeyEvent& ev) {
+  const std::string* command = keymap_.lookup(ev);
+  if (!command) return false;
+  for (const auto& [id, run] : commands_)
+    if (id == *command) {
+      run();
+      return true;
+    }
+  return false;
 }
 
 Workspace::~Workspace() = default;
@@ -4267,6 +4310,8 @@ void Workspace::replace_all_find() {
 }
 
 void Workspace::key(const KeyEvent& ev) {
+  // 用户 keybindings.json 里的键位优先于内置快捷键
+  if (dispatch_keymap(ev)) return;
   last_edit_ = std::chrono::steady_clock::now();
   // 问题面板的筛选框：吃掉普通字符和退格，Esc 收回焦点
   if (problems_view_.visible() && problems_view_.filter_focus() && !ev.ctrl && !ev.alt) {
@@ -6132,6 +6177,13 @@ void Workspace::show_shortcuts() {
       {"工作区符号", "Ctrl+T"},           {"键盘快捷方式", "Ctrl+K Ctrl+S"},
   };
   for (const auto& x : kExtra) items.push_back(Picker::Item{x.label, std::string("通用 · ") + x.accel, {}});
+  // 用户自己在 keybindings.json 里配的键位放最前面
+  if (!keymap_.empty()) {
+    std::vector<Picker::Item> custom;
+    for (const auto& [command, keys] : keymap_.entries())
+      custom.push_back(Picker::Item{command, "自定义 · " + keys, {}});
+    items.insert(items.begin(), custom.begin(), custom.end());
+  }
   picker_.open("键盘快捷方式", std::move(items));
 }
 

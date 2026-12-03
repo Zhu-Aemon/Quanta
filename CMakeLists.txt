@@ -38,6 +38,7 @@ add_executable(quanta
   src/ui/themes/solarized.cpp
   src/ui/cairo_painter.cpp
   src/ui/editor_view.cpp
+  src/ui/keymap.cpp
   src/ui/menu_bar.cpp
   src/ui/file_dialog.cpp
     src/ui/sidebar.cpp
