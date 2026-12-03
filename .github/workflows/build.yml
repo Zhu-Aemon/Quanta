@@ -63,12 +63,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
-            --title "Quanta $GITHUB_REF_NAME" \
-            --generate-notes
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Quanta $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz --clobber
 
   windows:
     name: Windows（Win32 + Cairo）
+    needs: linux
     runs-on: windows-2022
     defaults:
       run:
@@ -109,6 +113,25 @@ jobs:
           cmake -B build -S . -DQUANTA_BUILD_TESTS=ON
           cmake --build build --target quanta_platform_test
           ./build/quanta_platform_test.exe
+
+      - name: 打包 Windows 便携版
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          pkg="quanta-${GITHUB_REF_NAME}-windows-x86_64"
+          mkdir -p "dist/$pkg"
+          cp build/quanta.exe README.md LICENSE "dist/$pkg/"
+          cp -r assets "dist/$pkg/"
+          # 把 MSYS2 的运行时 DLL 一起带上，下载解压后双击即可运行
+          ldd build/quanta.exe | awk '/=> \/ucrt64\// {print $3}' | sort -u |
+            while read -r dll; do cp "$dll" "dist/$pkg/"; done
+          powershell -NoProfile -Command "Compress-Archive -Path 'dist/$pkg/*' -DestinationPath 'dist/$pkg.zip' -Force"
+          ls -lh "dist/$pkg.zip"
+
+      - name: 上传 Windows 包
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "dist/quanta-${GITHUB_REF_NAME}-windows-x86_64.zip" --clobber
 
       - name: 保存渲染结果
         if: always()
