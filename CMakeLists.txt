@@ -13,6 +13,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
+pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
 
 # core 与 ui 不依赖任何平台头文件；只有 platform/ 层碰 X11。
 add_executable(quanta
@@ -65,10 +66,11 @@ add_executable(quanta
     src/platform/posix/exec.cpp
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
+    src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(quanta PRIVATE src)
-target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::FONTCONFIG PkgConfig::X11 util webp)
+target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::FONTCONFIG PkgConfig::X11 PkgConfig::GIO util webp)
 
 # libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
 # 发布包挑发行版；webp 的 soname 稳定，继续动态。

@@ -21,6 +21,7 @@
 #include <string>
 
 #include "core/lsp_client.h"
+#include "platform/linux/fcitx5_im.h"
 #include "platform/posix/process_posix.h"
 #include "platform/posix/exec.h"
 #include "platform/posix/shell.h"
@@ -70,6 +71,7 @@ struct App {
   Atom drop_prop = 0;
   Window drop_src = 0;
   XIM im = nullptr;
+  std::unique_ptr<platform::Fcitx5IM> fim;
   XIC ic = nullptr;
   int width = 0;
   int height = 0;
@@ -484,6 +486,13 @@ int main(int argc, char** argv) {
   app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
   app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
+  app.fim = std::make_unique<platform::Fcitx5IM>();
+  if (app.fim->available()) {
+    app.fim->on_commit = [&app](const std::string& text) { app.ws->text(text); };
+    std::fprintf(stderr, "fcitx5: 已连接（DBus 输入法）\n");
+  } else {
+    std::fprintf(stderr, "fcitx5: 未运行，退回 XIM\n");
+  }
   app.ws->set_dap_client(&app.dap);
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
@@ -506,6 +515,7 @@ int main(int argc, char** argv) {
   bool dirty = true;
   while (running) {
     // 把队列里的 X 事件一次处理完，再轮询子进程，最后统一重绘一次
+    if (app.fim) app.fim->pump();
     while (running && XPending(app.dpy) > 0) {
       XEvent ev;
       XNextEvent(app.dpy, &ev);
@@ -522,13 +532,20 @@ int main(int argc, char** argv) {
             if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height)
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
             break;
-          case KeyPress:
+          case KeyPress: {
+            // 先问 fcitx5：它收下这个键（组字中）我们就不再处理，否则照常当普通按键。
+            if (app.fim && app.fim->available()) {
+              const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) break;
+            }
             handle_key(app, ev.xkey);
             break;
+          }
           case SelectionRequest:
             app.clipboard.serve_request(ev);
             break;
           case FocusIn:
+            if (app.fim && app.fim->available()) app.fim->focus_in();
             if (app.ic) {
               XSetICFocus(app.ic);
             } else {
@@ -543,6 +560,7 @@ int main(int argc, char** argv) {
             }
             break;
           case FocusOut:
+            if (app.fim && app.fim->available()) app.fim->focus_out();
             if (app.ic) XUnsetICFocus(app.ic);
             break;
           case ButtonPress:
