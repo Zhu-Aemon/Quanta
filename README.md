@@ -10,6 +10,7 @@
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](https://en.cppreference.com/w/cpp/20)
 [![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake)](https://cmake.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![build](https://github.com/kangseung/Quanta/actions/workflows/build.yml/badge.svg)](https://github.com/kangseung/Quanta/actions/workflows/build.yml)
 [![Lines](https://img.shields.io/badge/source-20k%20lines%20C%2B%2B-informational)](#架构)
 
 </div>
