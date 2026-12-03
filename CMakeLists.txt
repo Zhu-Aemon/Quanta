@@ -68,7 +68,16 @@ add_executable(quanta
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(quanta PRIVATE src)
-target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::FONTCONFIG PkgConfig::X11 util jpeg webp)
+target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::FONTCONFIG PkgConfig::X11 util webp)
+
+# libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
+# 发布包挑发行版；webp 的 soname 稳定，继续动态。
+find_library(JPEG_STATIC_LIB NAMES libjpeg.a jpeg)
+if(JPEG_STATIC_LIB AND JPEG_STATIC_LIB MATCHES "\\.a$")
+  target_link_libraries(quanta PRIVATE "${JPEG_STATIC_LIB}")
+else()
+  target_link_libraries(quanta PRIVATE jpeg)
+endif()
 # 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig。
 target_compile_definitions(quanta PRIVATE QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
