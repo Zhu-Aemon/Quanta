@@ -304,6 +304,9 @@ class Workspace {
   void run_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
+  /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
+  void show_replace_in_files();
+  void run_replace_in_files(const std::string& repl);
   /// Ctrl+T：跨文件找符号（workspace/symbol）
   void show_workspace_symbols();
   void run_workspace_symbols(const std::string& query);
@@ -534,6 +537,7 @@ class Workspace {
   bool peek_show_ = false;
   bool refs_pending_ = false;
   bool syms_pending_ = false;
+  std::string replace_query_;
   bool rename_pending_ = false;
   int font_px_ = 15;
   bool metrics_ready_ = false;

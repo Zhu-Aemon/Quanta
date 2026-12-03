@@ -194,6 +194,7 @@ void Workspace::build_menus() {
   Menu edit{"编辑", {}};
   edit.entries.push_back({"查找…", "Ctrl+F", [this] { show_find(false); }});
   edit.entries.push_back({"替换…", "Ctrl+H", [this] { show_find(true); }});
+  edit.entries.push_back({"在文件中替换…", "Ctrl+Shift+H", [this] { show_replace_in_files(); }});
   edit.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"撤销", "Ctrl+Z", [this] {
@@ -3069,6 +3070,57 @@ void Workspace::project_search() {
   picker_.set_submit([this](const std::string& q) { run_project_search(q); });
 }
 
+void Workspace::show_replace_in_files() {
+  picker_.open("在文件中替换：输入要查找的内容", {});
+  picker_.set_submit([this](const std::string& q) {
+    if (q.empty()) return;
+    replace_query_ = q;
+    picker_.open("在文件中替换：" + q + " → 输入替换内容（留空等于删除）", {});
+    picker_.set_submit([this](const std::string& r) { run_replace_in_files(r); });
+  });
+}
+
+void Workspace::run_replace_in_files(const std::string& repl) {
+  const std::string query = replace_query_;
+  if (query.empty()) return;
+  int files = 0, hits = 0, skipped = 0;
+  for (const std::string& path : list_project_files()) {
+    // 有未保存改动的文件跳过，免得把关掉就丢的编辑踩没
+    bool dirty_tab = false;
+    for (Tab& t : tabs_) {
+      if (!t.doc->dirty()) continue;
+      const std::string p = t.doc->path().empty() ? std::string() : absolute_path(t.doc->path());
+      if (!p.empty() && p == path) dirty_tab = true;
+    }
+    if (dirty_tab) {
+      ++skipped;
+      continue;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) continue;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if (text.find('\0') != std::string::npos) continue;  // 二进制不碰
+    size_t pos = 0, count = 0;
+    while ((pos = text.find(query, pos)) != std::string::npos) {
+      text.replace(pos, query.size(), repl);
+      pos += repl.size();
+      ++count;
+    }
+    if (count == 0) continue;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) continue;
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.close();
+    ++files;
+    hits += static_cast<int>(count);
+  }
+  std::string msg = "替换完成：" + std::to_string(hits) + " 处 / " + std::to_string(files) + " 个文件";
+  if (skipped > 0) msg += "，跳过 " + std::to_string(skipped) + " 个未保存文件";
+  notify(msg);
+  lsp_dirty_ = true;
+}
+
 void Workspace::show_workspace_symbols() {
   picker_.open("转到工作区符号", {});
   picker_.set_submit([this](const std::string& q) { run_workspace_symbols(q); });
@@ -3789,6 +3841,11 @@ void Workspace::key(const KeyEvent& ev) {
       input_term().key(ev);
       return;
     }
+  }
+  if (ev.ctrl && ev.shift && !ev.alt && (ev.code == 'h' || ev.code == 'H') && !picker_.active() &&
+      !settings_.active() && !dialog_.active()) {
+    show_replace_in_files();
+    return;
   }
   if (ev.ctrl && !ev.shift && !ev.alt && (ev.code == 't' || ev.code == 'T') &&
       !picker_.active() && !find_.active() && !settings_.active() && !dialog_.active()) {
