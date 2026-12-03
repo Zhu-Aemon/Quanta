@@ -1026,8 +1026,13 @@ void Workspace::open_path(const std::string& path) {
     image_doc.set_read_only(true);
     add_tab(std::move(image_doc));
     if (Tab* t = active()) load_image_preview(*t, path);
-  } else {
+  } else if (std::filesystem::exists(path)) {
     add_tab(core::Document::open(path));
+  } else {
+    // 和 VS Code 一样：打开一个还不存在的路径就当新建，保存时才落盘
+    core::Document blank_doc = core::Document::blank();
+    blank_doc.set_path(path);
+    add_tab(std::move(blank_doc));
   }
   refresh_git_marks();
   const std::string full = absolute_path(path);
