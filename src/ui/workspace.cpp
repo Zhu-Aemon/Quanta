@@ -3638,6 +3638,17 @@ void Workspace::replace_all_find() {
 
 void Workspace::key(const KeyEvent& ev) {
   last_edit_ = std::chrono::steady_clock::now();
+  // 问题面板的筛选框：吃掉普通字符和退格，Esc 收回焦点
+  if (problems_view_.visible() && problems_view_.filter_focus() && !ev.ctrl && !ev.alt) {
+    if (ev.key == Key::Escape) {
+      problems_view_.set_filter_focus(false);
+      return;
+    }
+    if (ev.key == Key::Backspace) {
+      problems_view_.filter_backspace();
+      return;
+    }
+  }
   if (prompt_.active()) {
     prompt_.key(ev);
     return;
@@ -4191,6 +4202,11 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  // 问题面板的筛选框拿到焦点后，输入的字符归它
+  if (problems_view_.visible() && problems_view_.filter_focus() && !dialog_.active()) {
+    problems_view_.filter_text(std::string(s));
+    return;
+  }
   // 浮层优先：终端聚焦时打开命令面板，输入的查询串不能漏进 shell
   if (picker_.active()) {
     picker_.text(s);
@@ -4317,9 +4333,15 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     return;
   }
   if (problems_view_.visible() && y >= h_ - static_cast<int>(bottom_h_) + static_cast<int>(kBottomTabH)) {
+    const Rect fr = problems_view_.filter_rect();
+    if (x >= fr.x && x <= fr.right() && y >= fr.y && y <= fr.bottom()) {
+      problems_view_.set_filter_focus(true);
+      return;
+    }
+    problems_view_.set_filter_focus(false);
     const int index = problems_view_.mouse_down(x, y);
     if (index >= 0) {
-      const Problems::Row& row = problems_view_.rows()[static_cast<size_t>(index)];
+      const Problems::Row& row = problems_view_.row_for(index);
       open_or_focus(row.path);
       Tab* t = active();
       if (t && absolute_path(t->doc->path()) == row.path) {
