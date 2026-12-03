@@ -322,7 +322,8 @@ void Workspace::build_menus() {
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
-  view.entries.push_back({"面板停靠右侧", "", [this] { toggle_panel_right(); }});
+  view.entries.push_back({"面板停靠右侧", "Ctrl+Alt+P", [this] { toggle_panel_right(); }});
+  view.entries.push_back({"侧边栏停靠右侧", "Ctrl+Alt+S", [this] { toggle_sidebar_right(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
                            if (Tab* t = active()) t->view->fold_all();
                          }});
@@ -437,7 +438,7 @@ void Workspace::resize(int width, int height) {
   w_ = width;
   h_ = height;
   layout_views();
-  find_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+  find_.place(Rect{editor_x_, editor_top_, content_w(),
                    static_cast<double>(h_) - kMenuH - kTabH});
 }
 
@@ -551,7 +552,10 @@ void Workspace::layout_views() {
   const bool side_view = !zen_ && (scm_.visible() || debug_panel_.visible() || outline_.visible());
   sidebar_.set_visible(!zen_ && !side_view);
   const double side_x = (zen_ || activity_hidden_) ? 0.0 : kActivityW;  // 最左侧活动栏的宽度
-  editor_x_ = side_view ? Scm::kWidth + side_x : sidebar_.width() + side_x;
+  const double side_w_now = side_view ? Scm::kWidth : sidebar_.width();
+  const double side_left = sidebar_right_ ? static_cast<double>(w_) - side_w_now : side_x;
+  content_right_ = sidebar_right_ ? side_left : static_cast<double>(w_);
+  editor_x_ = sidebar_right_ ? side_x : side_w_now + side_x;
   double panel_h =
       (zen_ || panel_right_)
           ? 0.0
@@ -563,8 +567,9 @@ void Workspace::layout_views() {
   for (auto& tm : terms_) panel_visible_ = panel_visible_ || tm->visible();
   panel_visible_ = panel_visible_ || panel_.visible() || problems_view_.visible() ||
                    ports_view_.visible();
-  const int editor_w = std::max(
-      80, w_ - static_cast<int>(editor_x_) - (panel_right_ && panel_visible_ ? static_cast<int>(panel_w_) : 0));
+  const int editor_w =
+      std::max(80, static_cast<int>(content_right_) - static_cast<int>(editor_x_) -
+                       (panel_right_ && panel_visible_ ? static_cast<int>(panel_w_) : 0));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
   // 拖过上边界就按拖出来的高度摆，最多给编辑区留 120
   if (panel_h_want_ > 0 && panel_h > 0 && !panel_max_)
@@ -583,9 +588,9 @@ void Workspace::layout_views() {
   ports_view_.set_show_header(own_header);
   // 底部停靠时 body_y/body_h 已经算好；右侧停靠时重新按面板矩形摆
   const Rect pbody =
-      panel_right_ ? Rect{static_cast<double>(w_) - panel_w_, editor_top_ + kBottomTabH, panel_w_,
+      panel_right_ ? Rect{content_right_ - panel_w_, editor_top_ + kBottomTabH, panel_w_,
                           std::max(0.0, h_ - editor_top_ - kBottomTabH)}
-                   : Rect{editor_x_, body_y, static_cast<double>(w_) - editor_x_, body_h};
+                   : Rect{editor_x_, body_y, content_right_ - editor_x_, body_h};
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(pbody);
   for (auto& tm : terms_) {
@@ -605,26 +610,26 @@ void Workspace::layout_views() {
   ports_view_.resize(pbody);
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.set_width(side_w_);
-  sidebar_.resize(Rect{side_x, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
+  sidebar_.resize(Rect{side_left, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
   diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  diff_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+  diff_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                    static_cast<double>(editor_h)});
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  scm_.resize(Rect{side_x, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
+  scm_.resize(Rect{side_left, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  debug_panel_.resize(Rect{side_x, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
-  outline_.resize(Rect{side_x, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
+  debug_panel_.resize(Rect{side_left, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
+  outline_.resize(Rect{side_left, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  md_.resize(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+  md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ctx_.place(Rect{0, menu_h, static_cast<double>(w_), static_cast<double>(h_) - menu_h});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  prompt_.place(Rect{editor_x_, menu_h, static_cast<double>(w_) - editor_x_,
+  prompt_.place(Rect{editor_x_, menu_h, content_right_ - editor_x_,
                      static_cast<double>(h_) - menu_h});
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  picker_.place(Rect{editor_x_, menu_h, static_cast<double>(w_) - editor_x_,
+  picker_.place(Rect{editor_x_, menu_h, content_right_ - editor_x_,
                      static_cast<double>(h_) - menu_h});
   const int split_top_h = std::max(40, static_cast<int>(split_y_ - editor_top_ - 1));
   const int split_bot_h = std::max(40, editor_h - split_top_h - 2);
@@ -679,7 +684,7 @@ void Workspace::toggle_zen() {
 void Workspace::toggle_sidebar() {
   sidebar_.set_visible(!sidebar_.visible());
   layout_views();
-  find_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+  find_.place(Rect{editor_x_, editor_top_, content_w(),
                    static_cast<double>(h_) - kMenuH - kTabH});
 }
 
@@ -910,15 +915,20 @@ void Workspace::toggle_split() {
 Rect Workspace::panel_box() const {
   if (panel_right_) {
     if (!panel_visible_) return Rect{};
-    return Rect{static_cast<double>(w_) - panel_w_, editor_top_, panel_w_, h_ - editor_top_};
+    return Rect{content_right_ - panel_w_, editor_top_, panel_w_, h_ - editor_top_};
   }
   if (bottom_h_ <= 0) return Rect{};
-  return Rect{editor_x_, h_ - bottom_h_, static_cast<double>(w_) - editor_x_, bottom_h_};
+  return Rect{editor_x_, h_ - bottom_h_, content_right_ - editor_x_, bottom_h_};
 }
 
 Rect Workspace::panel_body() const {
   const Rect box = panel_box();
   return Rect{box.x, box.y + kBottomTabH, box.w, std::max(0.0, box.h - kBottomTabH)};
+}
+
+void Workspace::toggle_sidebar_right() {
+  sidebar_right_ = !sidebar_right_;
+  layout_views();
 }
 
 void Workspace::toggle_panel_right() {
@@ -2519,22 +2529,22 @@ void Workspace::draw(Painter& p) {
     const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
     const double bot_h = std::max(0.0, body_h - top_h - 2);
     p.save();
-    p.clip({editor_x_, editor_top_, w_ - editor_x_, top_h});
+    p.clip({editor_x_, editor_top_, content_w(), top_h});
     {
       OffsetPainter op(p, editor_x_, editor_top_);
       const Tab& lt = tabs_[static_cast<size_t>(active_)];
       lt.view->draw(op);
-      draw_tab_image(p, lt, editor_x_, editor_top_, w_ - editor_x_, top_h);
+      draw_tab_image(p, lt, editor_x_, editor_top_, content_w(), top_h);
     }
     p.restore();
-    p.fill({editor_x_, split_y_, w_ - editor_x_, 2}, theme_->hairline);
+    p.fill({editor_x_, split_y_, content_w(), 2}, theme_->hairline);
     p.save();
-    p.clip({editor_x_, split_y_ + 1, w_ - editor_x_, bot_h});
+    p.clip({editor_x_, split_y_ + 1, content_w(), bot_h});
     {
       OffsetPainter op(p, editor_x_, split_y_ + 1);
       const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
       rt.view->draw(op);
-      draw_tab_image(p, rt, editor_x_, split_y_ + 1, w_ - editor_x_, bot_h);
+      draw_tab_image(p, rt, editor_x_, split_y_ + 1, content_w(), bot_h);
     }
     p.restore();
   } else if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
@@ -2562,7 +2572,7 @@ void Workspace::draw(Painter& p) {
   } else if (const Tab* t = active()) {
     OffsetPainter op(p, editor_x_, editor_top_);
     t->view->draw(op);
-    draw_tab_image(p, *t, editor_x_, editor_top_, w_ - editor_x_, h_ - editor_top_ - bottom_h_);
+    draw_tab_image(p, *t, editor_x_, editor_top_, content_w(), h_ - editor_top_ - bottom_h_);
   } else {
     const std::string hint = "Ctrl+N 新建  ·  Ctrl+O 打开";
     p.text((w_ - p.text_width(hint)) / 2, baseline_in(editor_top_, h_ - editor_top_, lh, asc), hint,
@@ -2659,7 +2669,7 @@ std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) con
 void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
   breadcrumb_hits_.clear();
   const double top = kMenuH + kTabH;
-  const double width = static_cast<double>(w_) - editor_x_;
+  const double width = content_w();
   p.fill(Rect{editor_x_, top, width, kBreadcrumbH}, theme_->window);
   p.fill(Rect{editor_x_, top, width, 1}, theme_->hairline);
   if (!t) return;
@@ -2807,8 +2817,8 @@ int Workspace::activity_hit(double x, double y) const {
 }
 
 void Workspace::draw_tabs(Painter& p) {
-  p.fill(Rect{editor_x_, kMenuH, static_cast<double>(w_) - editor_x_, kTabH}, theme_->panel);
-  p.fill(Rect{editor_x_, editor_top_ - 1, static_cast<double>(w_) - editor_x_, 1}, theme_->hairline);
+  p.fill(Rect{editor_x_, kMenuH, content_w(), kTabH}, theme_->panel);
+  p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
 
   const double lh = p.line_height();
   const double asc = p.ascent();
@@ -2821,7 +2831,7 @@ void Workspace::draw_tabs(Painter& p) {
     widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + 52, kTabMin, kTabMax);
     total += widths[i];
   }
-  const double avail = static_cast<double>(w_) - editor_x_ - 40;
+  const double avail = content_w() - 40;
   if (total > avail && !tabs_.empty()) {
     const double share = std::max(46.0, avail / static_cast<double>(tabs_.size()));
     for (double& wd : widths) wd = std::min(wd, share);
@@ -3069,7 +3079,7 @@ void Workspace::show_find(bool replace) {
     seed = sel;
   }
   find_.open(replace, seed);
-  find_.place(Rect{editor_x_, editor_top_, static_cast<double>(w_) - editor_x_,
+  find_.place(Rect{editor_x_, editor_top_, content_w(),
                    static_cast<double>(h_) - kMenuH - kTabH});
   refresh_find(true);
 }
@@ -4028,6 +4038,10 @@ void Workspace::key(const KeyEvent& ev) {
     toggle_panel_right();
     return;
   }
+  if (ev.ctrl && ev.alt && (ev.code == 's' || ev.code == 'S')) {
+    toggle_sidebar_right();
+    return;
+  }
   if (ev.key == Key::F6 && !picker_.active() && !settings_.active() && !find_.active()) {
     focus_cycle(ev.shift ? -1 : 1);
     return;
@@ -4664,11 +4678,14 @@ void Workspace::text(std::string_view s) {
 }
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
-  // 侧栏右边界：按住拖动改宽度
-  if (!zen_ && y >= kMenuH && x >= editor_x_ - 4 && x <= editor_x_ + 1 && editor_x_ > 0 &&
-      editor_x_ < w_ / 2) {
-    side_drag_ = true;
-    return;
+  // 侧栏边界：按住拖动改宽度（侧栏在左侧时是右边界，在右侧时是左边界）
+  if (!zen_ && y >= kMenuH) {
+    const bool on_edge = sidebar_right_ ? (x >= content_right_ - 1 && x <= content_right_ + 4)
+                                        : (x >= editor_x_ - 4 && x <= editor_x_ + 1 && editor_x_ > 0);
+    if (on_edge) {
+      side_drag_ = true;
+      return;
+    }
   }
   // 面板边界：底部停靠拖上边界改高度，右侧停靠拖左边界改宽度
   if (!zen_ && !panel_max_ && !panel_box().empty()) {
@@ -5012,13 +5029,14 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (side_drag_) {
-    side_w_ = std::clamp(x - kActivityW, Sidebar::kMinWidth, Sidebar::kMaxWidth);
+    side_w_ = std::clamp(sidebar_right_ ? static_cast<double>(w_) - x : x - kActivityW,
+                         Sidebar::kMinWidth, Sidebar::kMaxWidth);
     layout_views();
     return;
   }
   if (panel_drag_) {
     if (panel_right_)
-      panel_w_ = std::clamp(w_ - x, 240.0, std::max(240.0, w_ - editor_x_ - 240.0));
+      panel_w_ = std::clamp(content_right_ - x, 240.0, std::max(240.0, content_w() - 240.0));
     else
       panel_h_want_ = std::clamp(h_ - y, 120.0, std::max(120.0, h_ - editor_top_ - 120));
     layout_views();
