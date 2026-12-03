@@ -540,11 +540,14 @@ void Workspace::layout_views() {
   editor_x_ = side_view ? Scm::kWidth + side_x : sidebar_.width() + side_x;
   const int editor_w = std::max(80, w_ - static_cast<int>(editor_x_));
   split_x_ = editor_x_ + editor_w / 2.0 - 1;
-  const double panel_h =
+  double panel_h =
       zen_ ? 0.0
            : (panel_max_ ? std::max(0.0, h_ - editor_top_)
                          : std::max({panel_.height(), term().height(), problems_view_.height(),
                                      ports_view_.height()}));
+  // 拖过上边界就按拖出来的高度摆，最多给编辑区留 120
+  if (panel_h_want_ > 0 && panel_h > 0 && !panel_max_)
+    panel_h = std::min(panel_h_want_, std::max(120.0, h_ - editor_top_ - 120));
   bottom_h_ = panel_h;
   const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
   const double body_y = h_ - panel_h + tab_h;
@@ -4186,6 +4189,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     side_drag_ = true;
     return;
   }
+  // 底部面板的上边界：按住拖动改高度
+  if (!zen_ && !panel_max_ && bottom_h_ > 0 && std::abs(y - (h_ - bottom_h_)) <= 4) {
+    panel_drag_ = true;
+    return;
+  }
   if (diff_.visible()) {
     if (x >= editor_x_ && y >= editor_top_) {
       last_x_ = x;
@@ -4490,6 +4498,11 @@ void Workspace::mouse_move(double x, double y) {
     layout_views();
     return;
   }
+  if (panel_drag_) {
+    panel_h_want_ = std::clamp(h_ - y, 120.0, std::max(120.0, h_ - editor_top_ - 120));
+    layout_views();
+    return;
+  }
   if (tab_drag_ >= 0 && y >= kMenuH && y < kMenuH + kTabH) {
     for (size_t i = 0; i < tabs_.size(); ++i) {
       if (static_cast<int>(i) == tab_drag_ || !inside(tabs_[i].box, x, y)) continue;
@@ -4577,6 +4590,11 @@ void Workspace::mouse_up(double x, double y) {
       focus_right_ = false;
       layout_views();
     }
+  }
+  if (panel_drag_) {
+    panel_drag_ = false;
+    layout_views();
+    return;
   }
   if (side_drag_) {
     side_drag_ = false;

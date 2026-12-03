@@ -569,6 +569,8 @@ class Workspace {
   bool quit_ = false;
   int tab_drag_ = -1;          // 正在拖动的标签下标，-1 表示没在拖
   bool side_drag_ = false;     // 正在拖侧栏边界
+  bool panel_drag_ = false;    // 正在拖底部面板的上边界
+  double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
   std::chrono::steady_clock::time_point last_edit_{};
 
