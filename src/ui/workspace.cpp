@@ -1016,6 +1016,16 @@ void Workspace::draw_tab_image(Painter& p, const Tab& t, double x, double y, dou
   p.text(dst.x, dst.y - 7, cap, theme_->text_secondary);
 }
 
+// 含 NUL 的前 4KB 就当二进制——VS Code 也不把这种文件塞进文本缓冲区
+static bool looks_binary(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  char buf[4096];
+  in.read(buf, sizeof buf);
+  const std::streamsize n = in.gcount();
+  return std::find(buf, buf + n, '\0') != buf + n;
+}
+
 void Workspace::open_path(const std::string& path) {
   ensure_root(path);
   const std::string ext = lower_ext(path);
@@ -1026,6 +1036,12 @@ void Workspace::open_path(const std::string& path) {
     image_doc.set_read_only(true);
     add_tab(std::move(image_doc));
     if (Tab* t = active()) load_image_preview(*t, path);
+  } else if (std::filesystem::exists(path) && looks_binary(path)) {
+    core::Document bin_doc = core::Document::blank();
+    bin_doc.set_path(path);
+    bin_doc.set_read_only(true);
+    add_tab(std::move(bin_doc));
+    notify("二进制文件，编辑器里打不开：" + std::filesystem::path(path).filename().string());
   } else if (std::filesystem::exists(path)) {
     add_tab(core::Document::open(path));
   } else {
