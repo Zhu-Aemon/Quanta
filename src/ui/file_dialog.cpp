@@ -232,13 +232,11 @@ void FileDialog::confirm() {
     if (!typed_.empty()) {
       const std::filesystem::path typed = normalize_name(typed_);
       dir = typed.is_absolute() ? typed : cwd_ / typed;
-    } else if (sel_ >= 0 && sel_ < static_cast<int>(entries_.size())) {
+    } else if (sel_ > 0 && sel_ < static_cast<int>(entries_.size())) {
       const Entry& e = entries_[static_cast<size_t>(sel_)];
-      if (e.name == "..") {
-        up_dir();
-        return;
-      }
       dir = cwd_ / e.name;
+    } else {
+      dir = cwd_;  // 没选或停在 “..” 上：直接要当前目录，否则没法选 home 这种起点
     }
     if (dir.empty() || !std::filesystem::is_directory(dir, fec)) {
       error_ = "请选择文件夹";
