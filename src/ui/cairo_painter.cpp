@@ -4,22 +4,13 @@
 #include <cstdint>
 #include <string>
 
+#include "core/text.h"
+
 namespace ui {
 namespace {
 
 constexpr const char* kLatinFamily = "JetBrainsMono Nerd Font Mono";
 constexpr const char* kCjkFamily = "Noto Sans Mono CJK SC";
-
-/// 返回码点字节长度；非法字节按 1 处理。
-size_t utf8_len(unsigned char lead) {
-  if (lead < 0x80) return 1;
-  if ((lead & 0xE0) == 0xC0) return 2;
-  if ((lead & 0xF0) == 0xE0) return 3;
-  if ((lead & 0xF8) == 0xF0) return 4;
-  return 1;
-}
-
-bool is_wide(unsigned char lead) { return lead >= 0x80; }
 
 }  // namespace
 
@@ -116,11 +107,11 @@ void CairoPainter::text(double x, double baseline, std::string_view utf8, Color 
   size_t i = 0;
   double pen = x;
   while (i < utf8.size()) {
-    const bool wide = is_wide(static_cast<unsigned char>(base[i]));
+    const bool wide = core::utf8_wide(utf8, i);
     size_t run = i;
     size_t chars = 0;
-    while (run < utf8.size() && is_wide(static_cast<unsigned char>(base[run])) == wide) {
-      run += utf8_len(static_cast<unsigned char>(base[run]));
+    while (run < utf8.size() && core::utf8_wide(utf8, run) == wide) {
+      run += core::utf8_len(static_cast<unsigned char>(base[run]));
       ++chars;
     }
     emit_run(base + i, run - i, wide, pen, baseline);
@@ -134,8 +125,8 @@ double CairoPainter::text_width(std::string_view utf8) const {
   double w = 0;
   size_t i = 0;
   while (i < utf8.size()) {
-    const size_t n = utf8_len(static_cast<unsigned char>(utf8[i]));
-    w += is_wide(static_cast<unsigned char>(utf8[i])) ? adv_wide_ : adv_;
+    const size_t n = core::utf8_len(static_cast<unsigned char>(utf8[i]));
+    w += core::utf8_wide(utf8, i) ? adv_wide_ : adv_;
     i += n;
   }
   return w;

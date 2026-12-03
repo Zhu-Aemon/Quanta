@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdio>
 
+#include "core/text.h"
+
 namespace ui {
 
 namespace {
@@ -161,9 +163,9 @@ void MdPreview::layout() {
     std::string cur;
     double w = 0;
     Line cur_line = src;
-    for (char c : src.text) {
-      const bool wide = static_cast<unsigned char>(c) >= 0x80;
-      const double cw = wide ? adv_wide_ : adv_;
+    for (size_t i = 0; i < src.text.size(); ++i) {
+      const char c = src.text[i];
+      const double cw = core::utf8_wide(src.text, i) ? adv_wide_ : adv_;
       if (w + cw > avail && !cur.empty()) {
         cur_line.text = rtrim(cur);
         display_.push_back(cur_line);

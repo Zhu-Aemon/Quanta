@@ -14,7 +14,7 @@ double run_width(std::string_view s, double adv, double adv_wide) {
   double w = 0;
   for (size_t i = 0; i < s.size();) {
     const unsigned char lead = static_cast<unsigned char>(s[i]);
-    w += core::utf8_wide(lead) ? adv_wide : adv;
+    w += core::utf8_wide(s, i) ? adv_wide : adv;
     i += std::max<size_t>(1, core::utf8_len(lead));
   }
   return w;

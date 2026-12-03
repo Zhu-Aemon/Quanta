@@ -204,7 +204,7 @@ void EditorView::rebuild_segs() const {
     double w = 0;
     while (wrap_ && pos < le) {
       const size_t n = std::min(core::next_codepoint(t, pos), le);
-      const double cw = core::utf8_wide(static_cast<unsigned char>(t[pos])) ? adv_wide_ : adv_;
+      const double cw = core::utf8_wide(t, pos) ? adv_wide_ : adv_;
       if (w + cw > avail && pos > seg) {
         segs_.push_back({r, seg, pos});
         seg = pos;
@@ -247,7 +247,7 @@ double EditorView::width_between(size_t begin, size_t end) const {
   double w = 0;
   for (size_t i = begin; i < end;) {
     const size_t n = core::utf8_len(static_cast<unsigned char>(t[i]));
-    w += core::utf8_wide(static_cast<unsigned char>(t[i])) ? adv_wide_ : adv_;
+    w += core::utf8_wide(t, i) ? adv_wide_ : adv_;
     i += std::min(n, end - i);
   }
   return w;
@@ -551,7 +551,7 @@ void EditorView::draw(Painter& p) {
             p.fill({wx + adv_ * 0.4, y + lh_ * 0.55, 2, 2}, t.text_tertiary);
           else if (ch == '\t')
             p.fill({wx + 1, y + lh_ * 0.4, std::max(3.0, adv_ - 2), 1}, t.text_tertiary);
-          wx += core::utf8_wide(ch) ? adv_wide_ : adv_;
+          wx += core::utf8_wide(text, i) ? adv_wide_ : adv_;
           i += std::min(n, b - i);
         }
       }
@@ -653,8 +653,8 @@ void EditorView::draw(Painter& p) {
       const size_t le = doc_.line_end(r);
       if (le <= lb) continue;
       double cols = 0;
-      for (size_t i = lb; i < le; ++i)
-        cols += core::utf8_wide(static_cast<unsigned char>(text[i])) ? 1.5 : 1.0;
+      for (size_t i = lb; i < le; i += core::utf8_len(static_cast<unsigned char>(text[i])))
+        cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
       const double bar = std::clamp(cols * adv_ * 0.16, 1.5, usable);
       p.fill({map.x + 6, r * rh, bar, std::min(2.0, rh)}, t.syntax_plain.with_alpha(0.55));
     }
@@ -1685,7 +1685,7 @@ size_t EditorView::offset_at(size_t begin, size_t end, double x) const {
   double acc = 0;
   size_t pos = begin;
   while (pos < end) {
-    const double w = core::utf8_wide(static_cast<unsigned char>(t[pos])) ? adv_wide_ : adv_;
+    const double w = core::utf8_wide(t, pos) ? adv_wide_ : adv_;
     if (rel < acc + w * 0.5) break;
     acc += w;
     pos = std::min(core::next_codepoint(t, pos), end);
