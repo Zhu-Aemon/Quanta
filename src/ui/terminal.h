@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -61,17 +62,33 @@ class Terminal {
 
   static constexpr double kHeight = 220;
   static constexpr double kHeaderH = 26;
+  static constexpr double kPadX = 16;  // 正文左边距
+  static constexpr double kPadY = 6;   // 正文上边距
 
  private:
   void push_line();
   void trim();
+  /// CSI 序列：参数已经剥出来，fin 是终结符。
+  void apply_csi(const std::string& params, char fin);
+  /// SGR（ESC[...m）：只留前景色，足够看清 ls、编译器报错和 git 的着色。
+  void sgr(const std::string& params);
+  /// 从行首量到第 n 个字节的像素宽度；中文按宽字符算。
+  double text_width(const std::string& s, size_t n) const;
+  /// 按颜色分段画一行；色号 0 用主题正文色。
+  void draw_row(Painter& p, const std::string& s, const std::vector<uint8_t>& cs, double y,
+                const Theme& t);
   void jump_to_match();
   int viewport_bottom() const;
   int viewport_first() const;
   void row_col_at(double x, double y, int& row, size_t& col) const;
 
   std::vector<std::string> lines_;
+  /// 和 lines_ 一一对应的前景色（xterm 256 色号，0 表示用主题默认色）
+  std::vector<std::vector<uint8_t>> colors_;
   std::string cur_;
+  std::vector<uint8_t> cur_colors_;
+  uint8_t fg_ = 0;
+  bool bold_ = false;
   size_t col_ = 0;
   std::string inbox_;
   Rect area_;

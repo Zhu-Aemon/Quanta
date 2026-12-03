@@ -106,6 +106,19 @@ class EditorView {
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
+  /// 滚动条那一条竖带（含右侧留白）；点这里应该滚，不是把光标放过去。
+  bool on_scrollbar(double x, double y) const;
+  /// 缩略图那一条；点/拖它等价于挪滚动位置。
+  bool on_minimap(double x, double y) const;
+  /// 正文可视高度（不含状态栏），滚动条/缩略图换算比例用。
+  double body_height() const {
+    return h_ - status_h_ > 0 ? static_cast<double>(h_ - status_h_) : 1.0;
+  }
+  /// 按比例滚到 0（顶）～1（底）。
+  void scroll_to_frac(double f);
+  /// 视图菜单里的「缩略图」开关。
+  void set_minimap(bool on) { minimap_on_ = on; }
+  bool minimap_on() const { return minimap_on_; }
   void click(double x, double y, bool extend, bool add = false);
   void drag(double x, double y);
 
@@ -276,8 +289,9 @@ class EditorView {
   int block_row_ = -1;   // Alt+拖动的锚点行，-1 表示没在列选
   size_t block_col_ = 0;
 
-  /// 缩略图宽度：窗口太窄时不画。
-  double minimap_width() const { return w_ > 620 ? 92.0 : 0.0; }
+  /// 缩略图宽度：窗口太窄时不画，开关关掉时也不占位。
+  double minimap_width() const { return minimap_on_ && w_ > 620 ? 92.0 : 0.0; }
+  bool minimap_on_ = true;
 
   int row_ = 0;
   size_t col_ = 0;

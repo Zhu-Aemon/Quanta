@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -271,6 +272,22 @@ void Sidebar::clamp_scroll() {
   scroll_ = std::clamp(scroll_, 0, max_scroll);
 }
 
+void Sidebar::scroll_to_y(double y) {
+  const double top = tree_top();
+  const double track_h = std::max(0.0, list_bottom() - top);
+  if (track_h <= 0) return;
+  const int visible = std::max(1, static_cast<int>(track_h / row_h()));
+  const int max_scroll = std::max(0, static_cast<int>(rows_.size()) - visible);
+  if (max_scroll <= 0) return;
+  const double total = static_cast<double>(std::max<size_t>(1, rows_.size()));
+  const double thumb_h = std::max(24.0, track_h * visible / total);
+  const double usable = std::max(1.0, track_h - thumb_h);
+  // 让滑块中心跟着鼠标走，手感跟编辑器滚动条一致
+  const double rel = (y - top - thumb_h / 2) / usable;
+  scroll_ = std::clamp(static_cast<int>(std::lround(std::clamp(rel, 0.0, 1.0) * max_scroll)), 0,
+                       max_scroll);
+}
+
 int Sidebar::row_at(double y) const {
   const double top = tree_top();
   if (y < top || y > list_bottom()) return -1;
@@ -289,6 +306,11 @@ void Sidebar::scroll(double rows) {
 }
 
 void Sidebar::mouse_move(double x, double y) {
+  // 拖滚动条时别因为指针跑出侧栏就断掉
+  if (scroll_drag_) {
+    scroll_to_y(y);
+    return;
+  }
   if (!visible_ || x < area_.x || x > area_.right()) {
     hot_row_ = -1;
     hot_action_ = -1;
@@ -403,6 +425,12 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
     return true;
   }
   if (dirty_) rebuild();
+  // 右侧滚动条：按下就滚过去，按住拖跟着走
+  if (x >= area_.right() - 12 && y >= tree_top() && y <= list_bottom()) {
+    scroll_drag_ = true;
+    scroll_to_y(y);
+    return true;
+  }
   if (!timeline_.empty() && y >= list_bottom()) {
     if (y < list_bottom() + kTimelineHeaderH) {
       timeline_open_ = !timeline_open_;
@@ -604,6 +632,18 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     }
   }
   p.restore();
+
+  // 滚动条：文件多到一屏放不下才画，可拖动
+  const int vis_rows = std::max(1, static_cast<int>((list_bottom() - top) / rh));
+  if (static_cast<int>(rows_.size()) > vis_rows) {
+    const double track_h = std::max(0.0, list_bottom() - top);
+    const double thumb_h =
+        std::max(24.0, track_h * vis_rows / static_cast<double>(rows_.size()));
+    const double max_scroll = static_cast<double>(rows_.size() - vis_rows);
+    const double thumb_y = top + (track_h - thumb_h) * (scroll_ / max_scroll);
+    p.fill(Rect{area_.right() - 10, top, 8, track_h}, t.text_tertiary.with_alpha(0.08));
+    p.fill(Rect{area_.right() - 9, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.5));
+  }
 
   // 底部“时间线”：当前文件的本地快照与提交记录，点一行跳过去
   if (!timeline_.empty()) {

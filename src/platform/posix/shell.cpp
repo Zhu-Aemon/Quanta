@@ -23,7 +23,9 @@ bool Shell::start(const std::string& dir) {
   if (pid == 0) {
     // 子进程里只能用 async-signal-safe 的调用
     if (!dir.empty() && chdir(dir.c_str()) != 0) _exit(127);
-    setenv("TERM", "xterm-256color", 0);
+    // 必须覆盖：从桌面继承来的 TERM 可能为空或是 dumb，那样 ls/git 全都不上色
+    setenv("TERM", "xterm-256color", 1);
+    setenv("COLORTERM", "truecolor", 1);
     const char* sh = getenv("SHELL");
     if (sh == nullptr || *sh == '\0') sh = "/bin/bash";
     execl(sh, sh, "-i", static_cast<char*>(nullptr));

@@ -408,6 +408,8 @@ class Workspace {
   void toggle_sidebar();
   /// 禅模式：隐藏菜单栏、标签栏、面包屑、侧边栏和底部面板，只留正文。
   void toggle_zen();
+  /// 视图菜单里的「缩略图」：对所有标签一起开关。
+  void toggle_minimap();
   void pick_theme();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
@@ -424,6 +426,8 @@ class Workspace {
     int which;  // 0 终端，1 输出，2 问题
   };
   std::vector<BottomTabHit> bottom_hits_;
+  bool term_list_open_ = false;  // 终端下拉列表是否展开
+  std::vector<std::pair<Rect, int>> term_list_hits_;
   double bottom_h_ = 0;
   void draw_bottom_tabs(Painter& p, const Theme& t);
   /// 切到某个底部面板；点到已经激活的标签就整个收起。
@@ -504,6 +508,7 @@ class Workspace {
   int term_split_ = -1;
   bool panel_max_ = false;
   bool status_hidden_ = false;
+  bool minimap_on_ = true;  // 右键那列缩略图，全局一个开关
   bool activity_hidden_ = false;
   double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
@@ -683,6 +688,7 @@ class Workspace {
   double content_right_ = 0;    // 编辑区右边界（侧边栏在右时要让出宽度）
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
+  bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
   std::chrono::steady_clock::time_point last_edit_{};

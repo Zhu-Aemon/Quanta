@@ -186,6 +186,7 @@ void Workspace::init_commands() {
       {"view.zoomIn", [this] { zoom(1); }},
       {"view.zoomOut", [this] { zoom(-1); }},
       {"view.zoomReset", [this] { zoom(0); }},
+      {"view.minimap", [this] { toggle_minimap(); }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
   };
 }
@@ -412,6 +413,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"自动换行", "Alt+Z", [this] {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
                           }});
+  view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
   view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"放大字号", "Ctrl+=", [this] { zoom(1); }});
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
@@ -507,6 +509,10 @@ void Workspace::resize(int width, int height) {
 }
 
 void Workspace::activate_bottom(int which) {
+  if (which == 1005) {  // 终端下拉列表
+    term_list_open_ = !term_list_open_;
+    return;
+  }
   if (which == 1003) {  // 最大化 / 还原面板
     panel_max_ = !panel_max_;
     layout_views();
@@ -608,6 +614,33 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   p.text(bx + (22 - p.text_width(panel_max_ ? "\uf3de" : "\uf3df")) / 2, by,
          panel_max_ ? "\uf3de" : "\uf3df", t.text_secondary);
   bottom_hits_.push_back({bx, 22, 1003});
+  // 终端下拉：像 VS Code 的终端列表，竖着列出所有终端，多了也不用横向挤
+  if (term_tabs > 1) {
+    bx -= 26;
+    p.fill(Rect{bx, top + 6, 22, kBottomTabH - 12},
+           term_list_open_ ? t.elevated : t.panel);
+    p.text(bx + (22 - p.text_width("\uf282")) / 2, by, "\uf282", t.text_secondary);
+    bottom_hits_.push_back({bx, 22, 1005});
+  }
+  // 展开的终端列表：每行 终端名 + 关闭叉
+  term_list_hits_.clear();
+  if (term_list_open_ && term_tabs > 0) {
+    const double row_h = 24;
+    const double list_w = 220;
+    const double list_h = row_h * term_tabs + 6;
+    const Rect list{left + 8, top - list_h - 4, list_w, list_h};
+    p.fill(list, t.elevated);
+    p.frame(list, t.hairline, 1);
+    for (int i = 0; i < term_tabs; ++i) {
+      const double ry = list.y + 3 + i * row_h;
+      const Rect row{list.x + 1, ry, list.w - 2, row_h};
+      if (i == term_active_ && term().visible()) p.fill(row, t.hover);
+      const std::string name = i == 0 ? "终端" : "终端 " + std::to_string(i + 1);
+      p.text(row.x + 10, ry + (row_h - lh_) / 2 + asc_, name, t.text_primary);
+      p.text(row.right() - 20, ry + (row_h - lh_) / 2 + asc_, "\uf659", t.text_tertiary);
+      term_list_hits_.push_back({row, i});
+    }
+  }
 }
 
 void Workspace::layout_views() {
@@ -755,6 +788,11 @@ void Workspace::toggle_sidebar() {
                    static_cast<double>(h_) - kMenuH - kTabH});
 }
 
+void Workspace::toggle_minimap() {
+  minimap_on_ = !minimap_on_;
+  for (auto& tab : tabs_) tab.view->set_minimap(minimap_on_);
+}
+
 void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
   root_dir_ = absolute_path(std::filesystem::path(hint).parent_path().string());
@@ -879,6 +917,7 @@ void Workspace::apply_settings_now() {
     t.view->set_status_visible(!status_hidden_);
     t.view->set_indent_width(settings_.indent());
     t.view->set_word_wrap(settings_.wrap());
+    t.view->set_minimap(minimap_on_);
   }
   lsp_dirty_ = true;
 }
@@ -3704,6 +3743,36 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
 
 void Workspace::right_click(double x, double y) {
   if (dialog_.active()) return;
+  // 底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
+  const Rect ptab_rc = panel_box();
+  if (!ptab_rc.empty() && !bottom_hits_.empty() && y >= ptab_rc.y &&
+      y < ptab_rc.y + kBottomTabH && x >= ptab_rc.x && x < ptab_rc.right()) {
+    int which = -1;
+    for (const BottomTabHit& hit : bottom_hits_)
+      if (x >= hit.x && x < hit.x + hit.w) which = hit.which;
+    const bool on_term = which >= 0 && which < term_tab_count();
+    const int idx = on_term ? which : term_active_;
+    std::vector<ContextMenu::Item> items;
+    items.push_back({"关闭终端", [this, idx, on_term] {
+                       if (on_term)
+                         term_close_tab(idx);
+                       else
+                         hide_bottom();
+                     }});
+    if (term_tab_count() > 1) {
+      items.push_back({"关闭其它终端", [this, idx] {
+                         for (int i = term_tab_count() - 1; i >= 0; --i)
+                           if (i != idx) term_close_tab(i);
+                       }});
+    }
+    items.push_back({"", nullptr, true});
+    items.push_back({"新建终端", [this] { term_new_tab(); }});
+    items.push_back({"拆分终端", [this] { toggle_term_split(); }});
+    items.push_back({"", nullptr, true});
+    items.push_back({"关闭面板", [this] { hide_bottom(); }});
+    ctx_.open(x, y, std::move(items));
+    return;
+  }
   // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
   const Rect pbody_rc = panel_body();
   if (term().visible() && !pbody_rc.empty() && x >= pbody_rc.x && y >= pbody_rc.y &&
@@ -5044,19 +5113,36 @@ void Workspace::text(std::string_view s) {
 int Workspace::drag_edge_at(double x, double y) const {
   if (zen_) return 0;
   if (y >= kMenuH) {
-    const bool on_side = sidebar_right_ ? (x >= content_right_ - 1 && x <= content_right_ + 4)
-                                        : (x >= editor_x_ - 4 && x <= editor_x_ + 1 && editor_x_ > 0);
+    const bool on_side =
+        sidebar_right_ ? (x >= content_right_ - 2 && x <= content_right_ + 6)
+                       : (x >= editor_x_ - 6 && x <= editor_x_ + 2 && editor_x_ > 0);
     if (on_side) return 1;
   }
   if (!panel_max_ && !panel_box().empty()) {
-    const bool on_panel = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 4 && y >= editor_top_
-                                       : std::abs(y - (h_ - bottom_h_)) <= 4;
+    // 判宽一点：手抖偏两三像素也抓得住，状态栏最后几像素归它
+    const bool on_panel = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 6 && y >= editor_top_
+                                       : std::abs(y - (h_ - bottom_h_)) <= 8;
     if (on_panel) return 2;
   }
   return 0;
 }
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
+  // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
+  if (term_list_open_) {
+    for (const auto& [row_box, idx] : term_list_hits_) {
+      if (x >= row_box.x && x <= row_box.right() && y >= row_box.y && y <= row_box.bottom()) {
+        if (x >= row_box.right() - 24) {
+          term_close_tab(idx);
+        } else {
+          term_list_open_ = false;
+          activate_bottom(idx);
+        }
+        return;
+      }
+    }
+    term_list_open_ = false;
+  }
   if (!zen_ && tabs_.empty()) {
     for (const auto& hit : welcome_hits_) {
       if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom()) {
@@ -5139,6 +5225,9 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
   }
+  // 点到终端以外的地方就把键盘焦点收回来，否则打字全进了 shell
+  if (term_focus_) term_focus_ = false;
+  term_list_open_ = false;
   if (problems_view_.visible() && !pbody_hit.empty() && y >= pbody_hit.y && y < pbody_hit.bottom()) {
     const Rect fr = problems_view_.filter_rect();
     if (x >= fr.x && x <= fr.right() && y >= fr.y && y <= fr.bottom()) {
@@ -5399,6 +5488,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   dragging_ = !ctrl;
   block_drag_ = alt;
   if (Tab* t = active()) {
+    // 缩略图和滚动条：按下就滚过去，按住拖动跟着走
+    if (t->view->on_minimap(local_x(x), local_y(y)) ||
+        t->view->on_scrollbar(local_x(x), local_y(y))) {
+      ed_scroll_drag_ = true;
+      const double f = local_y(y) / t->view->body_height();
+      t->view->scroll_to_frac(f);
+      return;
+    }
     // 行号列：按 VS Code 习惯点一下就切换该行断点
     const double lx = local_x(x);
     const double ly = local_y(y);
@@ -5455,6 +5552,10 @@ void Workspace::mouse_move(double x, double y) {
   }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
+    return;
+  }
+  if (ed_scroll_drag_) {
+    if (Tab* t = active()) t->view->scroll_to_frac(local_y(y) / t->view->body_height());
     return;
   }
   if (side_drag_) {
@@ -5553,6 +5654,7 @@ void Workspace::middle_click(double x, double y) {
 }
 
 void Workspace::mouse_up(double x, double y) {
+  sidebar_.mouse_up();
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_up();
     term_select_ = -1;
@@ -5585,6 +5687,10 @@ void Workspace::mouse_up(double x, double y) {
   if (panel_drag_) {
     panel_drag_ = false;
     layout_views();
+    return;
+  }
+  if (ed_scroll_drag_) {
+    ed_scroll_drag_ = false;
     return;
   }
   if (side_drag_) {

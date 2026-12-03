@@ -172,6 +172,9 @@ void EditorView::set_metrics(double advance, double advance_wide, double line_he
 }
 
 void EditorView::resize(int width, int height) {
+  // 尺寸没变就别再对齐光标：每帧 layout 都会走这里，否则滚动条/minimap 拖动
+  // 刚滚出去就被 ensure_visible 拽回光标所在行
+  if (w_ == width && h_ == height) return;
   w_ = width;
   h_ = height;
   if (adv_ > 0) layout();
@@ -645,23 +648,33 @@ void EditorView::draw(Painter& p) {
     }
   }
 
-  // 缩略图：右侧一条密度图，当前视口淡色框住，点哪跳哪。
+  // 缩略图：每行按首个语法记号取色画细条，当前视口淡框圈住；点哪跳哪，拖动就是滚动。
   if (mm > 0 && total > 1) {
-    const Rect map{w_ - mm, 0, mm, editor_h};
+    const Rect map{static_cast<double>(w_) - mm, 0, mm, editor_h};
     p.fill(map, t.window);
     p.fill({map.x, 0, 1, editor_h}, t.hairline);
-    const double rh = std::max(0.7, editor_h / total);
-    const double usable = mm - 12;
-    const int stride = std::max(1, static_cast<int>(1.0 / rh));
+    const double usable = mm - 14;
+    const int stride = std::max(1, static_cast<int>(std::ceil(total / std::max(1.0, editor_h))));
+    const double rh = std::max(1.0, editor_h / total * stride);
     for (int r = 0; r < total; r += stride) {
       const size_t lb = doc_.line_begin(r);
       const size_t le = doc_.line_end(r);
-      if (le <= lb) continue;
+      size_t first = lb;
+      while (first < le && (text[first] == ' ' || text[first] == '\t')) ++first;
+      if (first >= le) continue;
+      // 该行第一个语法记号决定颜色，整片缩略图就能看出代码结构
+      core::Tok tok = core::Tok::Plain;
+      auto it = std::lower_bound(spans_.begin(), spans_.end(), lb,
+                                 [](const core::Span& s, size_t v) { return s.end <= v; });
+      if (it != spans_.end() && it->begin < le) tok = it->tok;
       double cols = 0;
-      for (size_t i = lb; i < le; i += core::utf8_len(static_cast<unsigned char>(text[i])))
+      for (size_t i = first; i < le; i += core::utf8_len(static_cast<unsigned char>(text[i])))
         cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
-      const double bar = std::clamp(cols * adv_ * 0.16, 1.5, usable);
-      p.fill({map.x + 6, r * rh, bar, std::min(2.0, rh)}, t.syntax_plain.with_alpha(0.55));
+      const double bar = std::clamp(cols * adv_ * 0.14, 2.0, usable);
+      const double indentx = std::clamp((first - lb) * adv_ * 0.14, 0.0, usable - bar);
+      const double ry = static_cast<double>(r) / total * editor_h;
+      const Color c = tok == core::Tok::Plain ? t.text_tertiary : tok_color(t, tok);
+      p.fill({map.x + 8 + indentx, ry, bar, std::min(rh, 2.0)}, c.with_alpha(0.7));
     }
     const double vrh = std::max(0.7, editor_h / std::max(1, total_v));
     const double vy = std::clamp(scroll_ * vrh, 0.0, std::max(0.0, editor_h - 2));
@@ -672,12 +685,14 @@ void EditorView::draw(Painter& p) {
 
   // 滚动条
   if (total_v > rows_) {
+    const double track_x = static_cast<double>(w_) - mm - 8.0;
     const double track_y = top_;
     const double track_h = std::max(0.0, editor_h - top_ - 6);
+    p.fill({track_x, track_y, 6, track_h}, t.text_tertiary.with_alpha(0.10));
     const double thumb_h = std::max(28.0, track_h * rows_ / total_v);
     const double max_scroll = static_cast<double>(total_v - rows_);
     const double thumb_y = track_y + (track_h - thumb_h) * (scroll_ / max_scroll);
-    p.fill({w_ - mm - 8.0, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.45));
+    p.fill({track_x, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.55));
   }
 
   // 状态栏（隐藏时清掉各段的命中框）
@@ -1681,6 +1696,24 @@ void EditorView::select_all() {
 void EditorView::scroll_rows(int rows) {
   rebuild_segs();
   scroll_ = std::clamp(scroll_ + rows, 0, std::max(0, visual_total() - rows_));
+}
+
+bool EditorView::on_scrollbar(double x, double y) const {
+  if (visual_total() <= rows_ || status_h_ >= h_) return false;
+  const double sx = static_cast<double>(w_) - minimap_width() - 8.0;
+  return x >= sx - 3 && x <= sx + 9 && y >= top_ && y < h_ - status_h_;
+}
+
+bool EditorView::on_minimap(double x, double y) const {
+  const double mm = minimap_width();
+  return mm > 0 && x >= static_cast<double>(w_) - mm && y >= 0 && y < h_ - status_h_;
+}
+
+void EditorView::scroll_to_frac(double f) {
+  rebuild_segs();
+  const int max_scroll = std::max(0, visual_total() - rows_);
+  scroll_ = std::clamp(static_cast<int>(std::lround(std::clamp(f, 0.0, 1.0) * max_scroll)), 0,
+                       max_scroll);
 }
 
 size_t EditorView::offset_at(size_t begin, size_t end, double x) const {

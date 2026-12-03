@@ -28,6 +28,8 @@ class Sidebar {
   bool mouse_down(double x, double y, std::string& out, bool ctrl = false, bool shift = false,
                   bool dbl = false);
   void mouse_move(double x, double y);
+  /// 拖动右侧滚动条时松手用。
+  void mouse_up() { scroll_drag_ = false; }
   void scroll(double rows);
   /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
   /// 打开文件时把路径写进 out 并返回 true；返回 false 表示这个键侧边栏不认。
@@ -114,6 +116,8 @@ class Sidebar {
   void clamp_timeline();
   double row_h() const { return lh_ + 7; }
   void clamp_scroll();
+  /// 拖动滚动条时把 y 换算成首个可见行。
+  void scroll_to_y(double y);
   void select_only(int row);
   void toggle_row(int row);
   void select_range(int row);
@@ -128,6 +132,7 @@ class Sidebar {
   double width_ = kWidth;
   bool visible_ = true;
   int scroll_ = 0;
+  bool scroll_drag_ = false;  // 正在拖右侧滚动条
   int hot_row_ = -1;
   bool focused_ = false;     // 键盘焦点是不是在文件树上
   int focused_row_ = -1;     // 焦点行
