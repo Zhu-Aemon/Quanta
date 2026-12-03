@@ -3674,6 +3674,13 @@ void Workspace::key(const KeyEvent& ev) {
       }
       return;
     }
+    if (!chord && ev.ctrl && !ev.alt && !ev.shift && (ev.code == '1' || ev.code == '2') &&
+        split_on()) {
+      // 和 VS Code 一样：Ctrl+1 / Ctrl+2 把键盘焦点放到左边 / 右边那组
+      focus_right_ = ev.code == '2';
+      lsp_dirty_ = true;
+      return;
+    }
     if (!chord && ev.ctrl && !ev.alt && ev.shift && ev.code == 'y') {
       open_debug_console();
       return;
