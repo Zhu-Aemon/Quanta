@@ -572,7 +572,7 @@ void Workspace::layout_views() {
   const int editor_w =
       std::max(80, static_cast<int>(content_right_) - static_cast<int>(editor_x_) -
                        (panel_right_ && panel_visible_ ? static_cast<int>(panel_w_) : 0));
-  split_x_ = editor_x_ + editor_w / 2.0 - 1;
+  split_x_ = editor_x_ + editor_w * split_ratio_ - 1;
   // 拖过上边界就按拖出来的高度摆，最多给编辑区留 120
   if (panel_h_want_ > 0 && panel_h > 0 && !panel_max_)
     panel_h = std::min(panel_h_want_, std::max(120.0, h_ - editor_top_ - 120));
@@ -581,7 +581,7 @@ void Workspace::layout_views() {
   const double body_y = h_ - panel_h + tab_h;
   const double body_h = std::max(0.0, panel_h - tab_h);
   const int editor_h = std::max(40, static_cast<int>(h_ - editor_top_ - panel_h));
-  split_y_ = editor_top_ + editor_h / 2.0 - 1;
+  split_y_ = editor_top_ + editor_h * split_ratio_ - 1;
   // 有了标签栏，面板自己的标题条就是重复信息
   const bool own_header = panel_h <= 0 && !panel_right_;
   panel_.set_show_header(own_header);
@@ -4984,6 +4984,17 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     }
     return;
   }
+  // 分屏分割线：按住拖动改两侧比例
+  if (split_on()) {
+    const double limit_y = h_ - bottom_h_;
+    const bool on_line =
+        split_h_ ? (std::abs(y - split_y_) <= 4 && y > editor_top_ && y < limit_y)
+                 : (std::abs(x - split_x_) <= 4 && x > editor_x_ && x < content_right_);
+    if (on_line) {
+      split_drag_ = true;
+      return;
+    }
+  }
   // 点到编辑区就把键盘焦点从文件树上收回来
   if (sidebar_focus_) {
     sidebar_focus_ = false;
@@ -5040,6 +5051,18 @@ void Workspace::mouse_move(double x, double y) {
   if (side_drag_) {
     side_w_ = std::clamp(sidebar_right_ ? static_cast<double>(w_) - x : x - kActivityW,
                          Sidebar::kMinWidth, Sidebar::kMaxWidth);
+    layout_views();
+    return;
+  }
+  if (split_drag_) {
+    if (split_h_) {
+      const double span = std::max(1.0, h_ - editor_top_ - bottom_h_);
+      split_ratio_ = std::clamp((y - editor_top_) / span, 0.15, 0.85);
+    } else {
+      const double span =
+          std::max(1.0, content_w() - (panel_right_ && panel_visible_ ? panel_w_ : 0.0));
+      split_ratio_ = std::clamp((x - editor_x_) / span, 0.15, 0.85);
+    }
     layout_views();
     return;
   }
@@ -5145,6 +5168,10 @@ void Workspace::mouse_up(double x, double y) {
       focus_right_ = false;
       layout_views();
     }
+  }
+  if (split_drag_) {
+    split_drag_ = false;
+    return;
   }
   if (panel_drag_) {
     panel_drag_ = false;

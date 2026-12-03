@@ -482,6 +482,8 @@ class Workspace {
   int split_tab_ = -1;  // 右侧组的标签；-1 表示未分屏
   bool focus_right_ = false;
   bool split_h_ = false;  // true 时改为上下分屏（下半区放 split_tab_）
+  double split_ratio_ = 0.5;  // 分屏比例：左侧/上半占的比例，可拖分割线调
+  bool split_drag_ = false;   // 正在拖分屏分割线
   double split_x_ = 0;
   double split_y_ = 0;
   std::vector<core::DapFrame> frames_;
