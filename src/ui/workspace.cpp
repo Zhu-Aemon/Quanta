@@ -2577,9 +2577,7 @@ void Workspace::draw(Painter& p) {
     t->view->draw(op);
     draw_tab_image(p, *t, editor_x_, editor_top_, content_w(), h_ - editor_top_ - bottom_h_);
   } else {
-    const std::string hint = "Ctrl+N 新建  ·  Ctrl+O 打开";
-    p.text((w_ - p.text_width(hint)) / 2, baseline_in(editor_top_, h_ - editor_top_, lh, asc), hint,
-           theme_->text_tertiary);
+    draw_welcome(p);
   }
 
   if (md_.visible()) md_.draw(p, *theme_);
@@ -2667,6 +2665,92 @@ std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) con
     if (!crumb.name.empty()) items.emplace_back(crumb.name, crumb.row);
   }
   return items;
+}
+
+/// 空工作区时的欢迎屏：品牌行 + 开始动作 + 最近文件 + 底部快捷键提示。
+/// 只有一种字号，靠间距、颜色和强调条分层；行内右侧对齐快捷键。
+void Workspace::draw_welcome(Painter& p) {
+  welcome_hits_.clear();
+  const Theme& t = *theme_;
+  const double lh = p.line_height();
+  const double asc = p.ascent();
+  const double cw = content_w();
+  const double body_h = std::max(0.0, h_ - editor_top_ - bottom_h_);
+  const double col = std::clamp(cw - 120.0, 300.0, 680.0);
+  const double x0 = editor_x_ + std::max(28.0, (cw - col) / 2);
+  double y = editor_top_ + std::max(36.0, (body_h - 440.0) / 2);
+
+  p.fill(Rect{x0, y - lh * 0.5 + 3, 22, 3}, t.accent);
+  p.text(x0 + 30, y + asc, "DifIDE", t.text_primary);
+  p.text(x0 + 30 + p.text_width("DifIDE") + 12, y + asc, "原生代码编辑器 · C++ / Python / IPython",
+         t.text_tertiary);
+  y += lh * 2.2;
+
+  auto section = [&](const char* name) {
+    p.text(x0, y + asc, name, t.text_tertiary);
+    y += lh + 6;
+  };
+  auto item = [&](const std::string& label, const std::string& accel, int id) {
+    const Rect row{x0, y - 4, col, lh + 8};
+    const bool hot = welcome_hover_ == id;
+    if (hot) {
+      p.fill(row, t.hover);
+      p.fill(Rect{x0, row.y, 2, row.h}, t.accent);
+    }
+    p.text(x0 + 14, y + asc, label, hot ? t.text_primary : t.text_secondary);
+    if (!accel.empty()) p.text(x0 + col - 14 - p.text_width(accel), y + asc, accel, t.text_tertiary);
+    welcome_hits_.push_back({row, id});
+    y += lh + 8;
+  };
+
+  section("开始");
+  item("新建文件", "Ctrl+N", 1);
+  item("打开文件…", "Ctrl+O", 2);
+  item("打开文件夹…", "Ctrl+K Ctrl+O", 3);
+  item("显示所有命令…", "Ctrl+Shift+P", 4);
+  y += 10;
+
+  if (!recent_paths_.empty()) {
+    section("最近");
+    const size_t n = std::min<size_t>(recent_paths_.size(), 5);
+    for (size_t i = 0; i < n; ++i) {
+      const std::filesystem::path fp(recent_paths_[i]);
+      const std::string name = fp.filename().string();
+      const int id = 100 + static_cast<int>(i);
+      const Rect row{x0, y - 4, col, lh + 8};
+      const bool hot = welcome_hover_ == id;
+      if (hot) {
+        p.fill(row, t.hover);
+        p.fill(Rect{x0, row.y, 2, row.h}, t.accent);
+      }
+      p.text(x0 + 14, y + asc, name, hot ? t.text_primary : t.text_secondary);
+      // 目录太长就从左边截，保证文件名始终看得见
+      const double avail = col - 28 - p.text_width(name) - 16;
+      std::string dir = fp.parent_path().string();
+      while (!dir.empty() && p.text_width(dir) > avail) dir.erase(0, 1);
+      if (!dir.empty()) p.text(x0 + col - 14 - p.text_width(dir), y + asc, dir, t.text_tertiary);
+      welcome_hits_.push_back({row, id});
+      y += lh + 8;
+    }
+    y += 10;
+  }
+
+  const std::string tip = "F5 调试 · Ctrl+F5 运行 · Ctrl+Alt+Enter 发送到 IPython · Ctrl+` 终端";
+  p.text(x0, y + lh * 1.2 + asc, tip, t.text_tertiary);
+}
+
+void Workspace::welcome_activate(int id) {
+  switch (id) {
+    case 1: new_blank(); break;
+    case 2: show_open_dialog(); break;
+    case 3: show_open_folder(); break;
+    case 4: show_commands(); break;
+    default: {
+      const size_t idx = static_cast<size_t>(id - 100);
+      if (idx < recent_paths_.size()) open_or_focus(recent_paths_[idx]);
+      break;
+    }
+  }
 }
 
 void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
@@ -4713,6 +4797,14 @@ void Workspace::text(std::string_view s) {
 }
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
+  if (!zen_ && tabs_.empty()) {
+    for (const auto& hit : welcome_hits_) {
+      if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom()) {
+        welcome_activate(hit.second);
+        return;
+      }
+    }
+  }
   // 侧栏边界：按住拖动改宽度（侧栏在左侧时是右边界，在右侧时是左边界）
   if (!zen_ && y >= kMenuH) {
     const bool on_edge = sidebar_right_ ? (x >= content_right_ - 1 && x <= content_right_ + 4)
@@ -5077,6 +5169,14 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  if (!zen_ && tabs_.empty()) {
+    int hover = -1;
+    for (const auto& hit : welcome_hits_)
+      if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom())
+        hover = hit.second;
+    welcome_hover_ = hover;
+    return;
+  }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
     return;

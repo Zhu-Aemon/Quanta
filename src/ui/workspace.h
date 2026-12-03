@@ -300,6 +300,9 @@ class Workspace {
   /// Ctrl+Shift+P：把所有菜单命令摊成一份清单
   void toggle_comment();
   void show_goto_line();
+  /// 没有任何标签页时占满编辑区的欢迎屏（开始 / 最近 / 快捷键提示）
+  void draw_welcome(Painter& p);
+  void welcome_activate(int id);
   void open_to_side(int idx);
   void show_commands();
   /// Ctrl+R：最近打开过的文件（跨会话记住前 15 个）。
@@ -547,6 +550,9 @@ class Workspace {
   // 悬停提示（LSP hover）：鼠标在正文里静置一小会儿再问服务器
   std::string hover_text_;
   Rect hover_box_;
+  /// 欢迎屏可点行的命中矩形（first = 屏幕坐标，second = 动作 id）
+  std::vector<std::pair<Rect, int>> welcome_hits_;
+  int welcome_hover_ = -1;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id
   bool sig_box_ = false;     // 当前浮窗显示的是参数提示（跟着光标走）
   int sig_pending_ = -1;     // 正在等待的参数提示请求 id
