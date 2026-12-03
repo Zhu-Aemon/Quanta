@@ -105,8 +105,10 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 
 ### 5.4 加文件图标
 
-`src/ui/file_icons.h` 的 `kByName` / `kByExt` 表加一行：`{"扩展名", {"\ue7a8", 0xDEA584}}`。
-图标必须来自 Nerd Font（项目字体 JetBrainsMono Nerd Font Mono），不引入位图资源。
+`src/ui/file_icons.h` 的 `kByName` / `kByExt` 表加一行：`{"扩展名", {"\uf750", 0xDEA584}}`。
+字形来自 `assets/fonts/QuantaIcons.ttf`（Bootstrap Icons 1.13.1 子集，MIT，许可在 `assets/fonts/LICENSE`），
+码点查 <https://icons.getbootstrap.com>。要加新图标先改字体再改表，不引入位图资源。
+`Painter::text()` 遇到私有区码点（U+E000–U+F8FF）自动切图标字体；需要比正文更大的尺寸时用 `Painter::icon()`。
 
 ## 6. 代码风格
 

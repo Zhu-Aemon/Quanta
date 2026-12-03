@@ -29,6 +29,13 @@ class OffsetPainter : public Painter {
   }
   double text_width(std::string_view utf8) const override { return inner_.text_width(utf8); }
 
+  void icon(double x, double baseline, std::string_view glyph, double size, Color c) override {
+    inner_.icon(x + dx_, baseline + dy_, glyph, size, c);
+  }
+  double icon_width(std::string_view glyph, double size) const override {
+    return inner_.icon_width(glyph, size);
+  }
+
   double advance() const override { return inner_.advance(); }
   double line_height() const override { return inner_.line_height(); }
   double ascent() const override { return inner_.ascent(); }

@@ -30,19 +30,25 @@ class CairoPainter : public Painter {
   void text(double x, double baseline, std::string_view utf8, Color c) override;
   double text_width(std::string_view utf8) const override;
 
+  void icon(double x, double baseline, std::string_view glyph, double size, Color c) override;
+  double icon_width(std::string_view glyph, double size) const override;
+
   double advance() const override { return adv_; }
   double advance_wide() const { return adv_wide_; }
   double line_height() const override { return lh_; }
   double ascent() const override { return asc_; }
 
  private:
-  void emit_run(const char* s, size_t bytes, bool wide, double x, double baseline);
+  enum class RunKind { Latin, Wide, Icon };
+  void emit_run(const char* s, size_t bytes, RunKind kind, double x, double baseline);
 
   cairo_t* cr_;
   int w_;
   int h_;
   cairo_font_face_t* latin_;
   cairo_font_face_t* cjk_;
+  cairo_font_face_t* icon_;
+  double font_size_ = 0;
   double adv_ = 0;
   double adv_wide_ = 0;
   double lh_ = 0;

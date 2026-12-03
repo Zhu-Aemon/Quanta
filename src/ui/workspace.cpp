@@ -600,11 +600,11 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   // 右侧：最大化 / 收起
   const double by = top + (kBottomTabH - lh_) / 2 + asc_;
   double bx = static_cast<double>(w_) - 8 - 22;
-  p.text(bx + (22 - p.text_width("\uf00d")) / 2, by, "\uf00d", t.text_secondary);
+  p.text(bx + (22 - p.text_width("\uf659")) / 2, by, "\uf659", t.text_secondary);
   bottom_hits_.push_back({bx, 22, 1004});
   bx -= 22;
-  p.text(bx + (22 - p.text_width(panel_max_ ? "\uf066" : "\uf065")) / 2, by,
-         panel_max_ ? "\uf066" : "\uf065", t.text_secondary);
+  p.text(bx + (22 - p.text_width(panel_max_ ? "\uf3de" : "\uf3df")) / 2, by,
+         panel_max_ ? "\uf3de" : "\uf3df", t.text_secondary);
   bottom_hits_.push_back({bx, 22, 1003});
 }
 
@@ -2964,7 +2964,9 @@ void Workspace::draw_activity(Painter& p) {
   const double ax = activity_left();
   p.fill(Rect{ax, kMenuH, kActivityW, h_ - kMenuH}, t.sidebar);
   p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, kMenuH, 1, h_ - kMenuH}, t.border);
-  static const char* kGlyphs[4] = {"\ue5ff", "\uf002", "\ue702", "\uf188"};
+  // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
+  static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
+  constexpr double kIconSize = 22;
   const bool on[4] = {sidebar_.visible(), false, scm_.visible(), debug_panel_.visible()};
   for (int i = 0; i < 4; ++i) {
     const double y = kMenuH + 8 + i * 46;
@@ -2976,14 +2978,16 @@ void Workspace::draw_activity(Painter& p) {
       p.fill(Rect{b.x, b.y, b.w, b.h}, t.accent.with_alpha(0.10));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
-    p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i], fg);
+    p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
+           b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
   }
   // 底部齿轮：设置
   activity_boxes_[4] = Rect{ax, h_ - 48, kActivityW, 46};
   const Rect& g = activity_boxes_[4];
   if (hot_activity_ == 4) p.fill(g, t.hover);
   const Color gf = hot_activity_ == 4 ? t.text_primary : t.text_tertiary;
-  p.text(g.x + (g.w - p.text_width("\uf013")) / 2, g.y + (g.h - lh_) / 2 + asc_, "\uf013", gf);
+  p.icon(g.x + (g.w - p.icon_width("\uf3e5", kIconSize)) / 2, g.y + g.h / 2 + kIconSize * 0.53,
+         "\uf3e5", kIconSize, gf);
 }
 
 void Workspace::draw_activity_tip(Painter& p) {

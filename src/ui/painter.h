@@ -39,8 +39,13 @@ class Painter {
   virtual void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) = 0;
 
   /// baseline 是基线 y；文本若含非 ASCII 字符，自动切到宽字符字形绘制。
+  /// 私有区码点（U+E000–U+F8FF）走图标字体，字号与正文相同。
   virtual void text(double x, double baseline, std::string_view utf8, Color c) = 0;
   virtual double text_width(std::string_view utf8) const = 0;
+
+  /// 单个图标字形，按 size 像素见方绘制；给需要比正文更大的地方（活动栏）用。
+  virtual void icon(double x, double baseline, std::string_view glyph, double size, Color c) = 0;
+  virtual double icon_width(std::string_view glyph, double size) const = 0;
 
   virtual double advance() const = 0;
   virtual double line_height() const = 0;

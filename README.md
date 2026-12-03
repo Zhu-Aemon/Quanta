@@ -55,7 +55,7 @@
 
 ### 工作区
 
-- 文件树：新建 / 重命名 / 删除 / 复制粘贴 / 在文件树中定位，90+ 扩展名与 26 个特殊文件名都有 Nerd Font 图标
+- 文件树：新建 / 重命名 / 删除 / 复制粘贴 / 在文件树中定位，90+ 扩展名与 26 个特殊文件名都有图标
 - 内置终端：多标签、拆分、终止；输出面板分类（编译 / 调试 / 任务 / Git）
 - Git：状态、暂存、提交、分支切换、拉取 / 推送 / 同步、逐行 blame
 - 全局记忆：记住上次打开的工作区、最近工作区（≤10）、最近文件（≤20）
@@ -65,7 +65,7 @@
 - 5 套内置主题：**Quanta Light**（默认）/ Quanta Dark / Monokai / Solarized Light / Solarized Dark
 - 主题、语言、快捷键全部是可扩展的独立模块（见下文）
 - 禅模式、可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧
-- 字体用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体）
+- 正文字体用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体），界面图标用自带的 Bootstrap Icons 子集字体
 
 <div align="center">
   <img src="assets/screenshot-light.png" width="880" alt="Quanta 亮色主题">
@@ -229,14 +229,14 @@ src/
 │   ├── workspace.*       窗口骨架：菜单、标签、分屏、侧栏、面板、命令与快捷键
 │   ├── themes/           每套主题一个文件 + 注册表  ← 扩展点
 │   ├── keymap.*          自定义快捷键（keybindings.json）  ← 扩展点
-│   └── file_icons.h      Nerd Font 文件图标表  ← 扩展点
+│   └── file_icons.h      Bootstrap Icons 文件图标表  ← 扩展点
 └── platform/           唯一碰系统 API 的层
     ├── x11/              X11 窗口、事件循环、剪贴板、无头 PNG 渲染
     └── posix/           进程、管道、信号
 ```
 
 分层规则只有一条：**`core` 不 include `ui`，`ui` 不 include `platform`，只有 `platform` 碰 X11 / POSIX。**
-这样换一个窗口系统（Cocoa / Win32）只需要重写 `platform/`。
+这样换一个窗口系统（比如 Win32）只需要重写 `platform/`。
 
 ## 开发
 
@@ -271,6 +271,14 @@ DISPLAY=:3 ./build/quanta --png /tmp/frame.png path/to/file
 1. 保证 `cmake --build build` 通过、无新增警告；
 2. 跑一次相关界面（或 `--png` 渲染）确认没有视觉回归；
 3. 提交信息用中文写清改动内容与验证方式（一个提交一个逻辑变更）。
+
+## 致谢
+
+界面里的图标和字体都不是项目自己画的，用到了这些开源作品：
+
+- [Bootstrap Icons](https://github.com/twbs/icons) — `assets/fonts/QuantaIcons.ttf` 取自 1.13.1 版并做了子集化（MIT，许可见 [assets/fonts/LICENSE](assets/fonts/LICENSE)）
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — 编辑器等宽字体，中英文混排（OFL）
+- [cairo](https://www.cairographics.org/) — 整个自绘界面的 2D 绘图引擎（LGPL/MPL）
 
 ## 许可证
 

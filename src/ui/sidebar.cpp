@@ -571,7 +571,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
   const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
-  static const char* kGlyphs[4] = {"\uea60", "\ue5ff+", "\uea9a", "\ueaf0"};
+  static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
   const double bw = 20;
   for (int i = 0; i < 4; ++i) {
     action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 2),
@@ -592,7 +592,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   if (!open_editors_.empty()) {
     const double oy = area_.y + kHeaderH;
     p.fill(Rect{area_.x, oy, area_.w, kOpenHeaderH}, t.sidebar);
-    const std::string arrow = open_collapsed_ ? "\u25b8" : "\u25be";
+    const std::string arrow = open_collapsed_ ? "\uf285" : "\uf282";
     p.text(area_.x + 12, oy + (kOpenHeaderH - lh_) / 2 + asc_, arrow, t.text_tertiary);
     p.text(area_.x + 26, oy + (kOpenHeaderH - lh_) / 2 + asc_, "打开的编辑器", t.text_secondary);
     if (!open_collapsed_) {
@@ -645,13 +645,13 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
       p.fill(Rect{gx, y, 1, rh}, t.hairline.with_alpha(0.45));
     }
     if (row.node->dir) {
-      p.text(x, baseline, row.node->expanded ? "▾" : "▸", t.text_tertiary);
-      p.text(x + 10, baseline, "\ue5ff", Color::hex(0x7FA9C9));
-      p.text(x + 24, baseline, row.node->name, t.text_secondary);
+      p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
+      p.text(x + 10, baseline, "\uf3d1", Color::hex(0x7FA9C9));
+      p.text(x + 28, baseline, row.node->name, t.text_secondary);
     } else {
       const IconStyle icon = icon_for(row.node->name);
       p.text(x + 10, baseline, icon.glyph, Color::hex(icon.color));
-      p.text(x + 24, baseline, row.node->name,
+      p.text(x + 28, baseline, row.node->name,
              is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
       const auto mark = marks_.find(row.node->path);
       if (mark != marks_.end()) {
@@ -673,7 +673,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     p.fill(Rect{area_.x, tl_top, area_.w, 1}, t.hairline);
     const double hb2 = tl_top + (kTimelineHeaderH - lh_) / 2 + asc_;
     p.text(area_.x + 14, hb2, "时间线", t.text_secondary);
-    const std::string arrow = timeline_open_ ? "\u25be" : "\u25b8";
+    const std::string arrow = timeline_open_ ? "\uf282" : "\uf285";
     p.text(area_.right() - 22, hb2, arrow, t.text_tertiary);
     if (timeline_open_) {
       p.save();

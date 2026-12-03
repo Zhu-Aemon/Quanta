@@ -11,6 +11,7 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 
 # core 与 ui 不依赖任何平台头文件；只有 platform/ 层碰 X11。
@@ -67,5 +68,7 @@ add_executable(quanta
     src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
 
 target_include_directories(quanta PRIVATE src)
-target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::X11 util jpeg webp)
+target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::FONTCONFIG PkgConfig::X11 util jpeg webp)
+# 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig。
+target_compile_definitions(quanta PRIVATE QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)

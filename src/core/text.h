@@ -42,6 +42,9 @@ inline char32_t codepoint_at(std::string_view s, size_t pos) {
 
 inline bool utf8_wide(std::string_view s, size_t pos) { return wide_codepoint(codepoint_at(s, pos)); }
 
+/// 私有区码点由图标字体提供（界面图标都是这一段的单色图形，不是文字）。
+inline bool icon_codepoint(char32_t cp) { return cp >= 0xE000 && cp <= 0xF8FF; }
+
 inline size_t prev_codepoint(const std::string& t, size_t i) {
   if (i == 0) return 0;
   --i;
