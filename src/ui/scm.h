@@ -32,6 +32,11 @@ class Scm {
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  /// 点中标题栏的分支名（用来弹出切换分支的列表）。
+  bool branch_hit(double x, double y) const {
+    return !branch_.empty() && x >= branch_rect_.x && x < branch_rect_.x + branch_rect_.w &&
+           y >= branch_rect_.y && y < branch_rect_.y + branch_rect_.h;
+  }
   /// 1=打开文件、2=切换暂存（unstage 给出方向）、3=点了提交按钮、0=没命中。
   int mouse_down(double x, double y, std::string& path, bool& unstage);
 
@@ -47,6 +52,7 @@ class Scm {
   std::string branch_;
   std::string message_;
   Rect area_;
+  Rect branch_rect_{0, 0, 0, 0};
   bool visible_ = false;
   int scroll_ = 0;
   int hot_ = -1;

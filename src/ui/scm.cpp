@@ -82,7 +82,12 @@ void Scm::draw(Painter& p, const Theme& t) {
   p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
   const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
-  p.text(area_.x + 14, hb, branch_.empty() ? "源代码管理" : "⎇ " + branch_, t.text_secondary);
+  const std::string title = branch_.empty() ? "源代码管理" : "⎇ " + branch_;
+  p.text(area_.x + 14, hb, title, t.text_secondary);
+  branch_rect_ = branch_.empty()
+                     ? Rect{0, 0, 0, 0}
+                     : Rect{area_.x + 10, area_.y, std::min(area_.w - 72, adv_ * title.size() + 8),
+                            kHeaderH};
 
   // 标题栏右侧的提交按钮
   const Rect cb = commit_rect();

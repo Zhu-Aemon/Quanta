@@ -304,6 +304,9 @@ class Workspace {
   void run_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
+  /// 点源代码管理标题栏的分支名：列出本地分支并切换。
+  void show_branch_picker();
+  void checkout_branch(const std::string& name);
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
   void run_replace_in_files(const std::string& repl);

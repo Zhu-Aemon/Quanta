@@ -3070,6 +3070,49 @@ void Workspace::project_search() {
   picker_.set_submit([this](const std::string& q) { run_project_search(q); });
 }
 
+void Workspace::show_branch_picker() {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string out = git_run_(
+      "git -C " + shell_quote(root_dir_) + " branch --format='%(refname:short)'");
+  std::vector<Picker::Item> items;
+  size_t pos = 0;
+  while (pos < out.size()) {
+    size_t eol = out.find('\n', pos);
+    if (eol == std::string::npos) eol = out.size();
+    std::string name = out.substr(pos, eol - pos);
+    pos = eol + 1;
+    if (name.empty() || name == "*") continue;
+    if (name.rfind("* ", 0) == 0) name.erase(0, 2);
+    if (name.empty()) continue;
+    items.push_back({name, "", [this, name] { checkout_branch(name); }});
+  }
+  items.push_back({"＋ 新建分支…", "checkout -b", [this] {
+    prompt_.open("新分支名", "", [this](const std::string& name) {
+      if (name.empty() || !git_run_) return;
+      (void)git_run_("git -C " + shell_quote(root_dir_) + " checkout -b " + shell_quote(name) +
+                     " 2>&1");
+      notify("已创建并切换到分支 " + name);
+      if (scm_.visible()) scm_refresh();
+      sidebar_.reload();
+      lsp_dirty_ = true;
+    });
+  }});
+  picker_.open("切换分支", std::move(items));
+}
+
+void Workspace::checkout_branch(const std::string& name) {
+  if (!git_run_) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  (void)git_run_("git -C " + shell_quote(root) + " checkout " + shell_quote(name) + " 2>&1");
+  notify("已切换到分支 " + name);
+  if (scm_.visible()) scm_refresh();
+  sidebar_.reload();
+  lsp_dirty_ = true;
+}
+
 void Workspace::show_replace_in_files() {
   picker_.open("在文件中替换：输入要查找的内容", {});
   picker_.set_submit([this](const std::string& q) {
@@ -4631,6 +4674,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
     if (scm_.visible()) {
+      if (scm_.branch_hit(x, y)) {
+        show_branch_picker();
+        return;
+      }
       std::string path;
       bool unstage = false;
       const int hit = scm_.mouse_down(x, y, path, unstage);
