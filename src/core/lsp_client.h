@@ -40,6 +40,14 @@ struct LspLocation {
   LspRange range;
 };
 
+/// workspace/symbol 的一条结果：名字 + 所属容器 + 定义位置。
+struct LspSymbol {
+  std::string name;
+  std::string container;
+  int kind = 1;
+  LspLocation loc;
+};
+
 /// 极简 LSP 客户端：握手、全量同步、补全、定义、诊断推送。
 /// 单线程：由事件循环在 fd 可读时调 pump()。
 class LspClient {
@@ -62,6 +70,8 @@ class LspClient {
   int definition(const std::string& path, LspPosition pos);
   /// 查找符号被引用的所有位置。
   int references(const std::string& path, LspPosition pos);
+  /// 全工作区按名字找符号（VS Code 的 Ctrl+T）。
+  int workspace_symbols(const std::string& query);
   /// 悬停提示；结果内容已抽成纯文本，空串表示这里没有可说的。
   int hover(const std::string& path, LspPosition pos);
   /// 参数提示：光标在函数调用的实参里时，返回签名和当前参数。
@@ -79,6 +89,7 @@ class LspClient {
   std::function<void(int id, std::vector<LspCompletion> items)> on_completion;
   std::function<void(int id, std::vector<LspLocation> locs)> on_definition;
   std::function<void(int id, std::vector<LspLocation> locs)> on_references;
+  std::function<void(int id, std::vector<LspSymbol> syms)> on_symbols;
   std::function<void(int id, std::string text)> on_hover;
   std::function<void(int id, std::string text)> on_signature;
   std::function<void(int id, Json edit)> on_rename;

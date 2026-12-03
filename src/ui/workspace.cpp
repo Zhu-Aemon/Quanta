@@ -3069,6 +3069,57 @@ void Workspace::project_search() {
   picker_.set_submit([this](const std::string& q) { run_project_search(q); });
 }
 
+void Workspace::show_workspace_symbols() {
+  picker_.open("转到工作区符号", {});
+  picker_.set_submit([this](const std::string& q) { run_workspace_symbols(q); });
+}
+
+void Workspace::run_workspace_symbols(const std::string& query) {
+  Tab* t = active();
+  const std::string path = t ? t->doc->path() : std::string();
+  const bool py = path.size() > 3 && path.compare(path.size() - 3, 3, ".py") == 0;
+  core::LspClient* client = py ? lsp_py_ : lsp_cpp_;
+  if (!client || !client->running()) {
+    notify("语言服务器没在运行，搜不了工作区符号");
+    return;
+  }
+  syms_pending_ = true;
+  client->workspace_symbols(query);
+}
+
+void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
+  (void)id;
+  if (!syms_pending_) return;
+  syms_pending_ = false;
+  std::vector<Picker::Item> items;
+  items.reserve(syms.size());
+  for (const core::LspSymbol& s : syms) {
+    std::error_code ec;
+    std::string rel = std::filesystem::relative(s.loc.path, root_for(s.loc.path), ec).string();
+    if (ec) rel = s.loc.path;
+    Picker::Item item;
+    item.label = s.name + "   " + rel;
+    const int line = s.loc.range.start.line + 1;
+    item.detail = s.container.empty() ? "第 " + std::to_string(line) + " 行"
+                                      : s.container + " · 第 " + std::to_string(line) + " 行";
+    const core::LspLocation copy = s.loc;
+    item.run = [this, copy] {
+      open_or_focus(copy.path);
+      Tab* tab = active();
+      if (!tab) return;
+      tab->view->goto_position(copy.range.start.line,
+                               static_cast<size_t>(copy.range.start.character));
+      lsp_dirty_ = true;
+    };
+    items.push_back(std::move(item));
+  }
+  if (items.empty()) {
+    notify("没有匹配的工作区符号");
+    return;
+  }
+  picker_.open("工作区符号（" + std::to_string(items.size()) + "）", std::move(items));
+}
+
 void Workspace::right_click(double x, double y) {
   if (dialog_.active()) return;
   // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
@@ -3738,6 +3789,11 @@ void Workspace::key(const KeyEvent& ev) {
       input_term().key(ev);
       return;
     }
+  }
+  if (ev.ctrl && !ev.shift && !ev.alt && (ev.code == 't' || ev.code == 'T') &&
+      !picker_.active() && !find_.active() && !settings_.active() && !dialog_.active()) {
+    show_workspace_symbols();
+    return;
   }
   if (ev.ctrl && ev.alt && ev.key == Key::Enter && !find_.active()) {
     send_to_repl();
@@ -5969,6 +6025,9 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     };
     c->on_references = [this](int id, std::vector<core::LspLocation> locations) {
       on_lsp_references(id, std::move(locations));
+    };
+    c->on_symbols = [this](int id, std::vector<core::LspSymbol> syms) {
+      on_lsp_symbols(id, std::move(syms));
     };
     c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
     c->on_code_action = [this](int id, core::Json actions) {

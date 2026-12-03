@@ -282,6 +282,12 @@ int LspClient::references(const std::string& path, LspPosition pos) {
   return send_request("textDocument/references", std::move(params));
 }
 
+int LspClient::workspace_symbols(const std::string& query) {
+  Json params = Json::object();
+  params.set("query", Json(query));
+  return send_request("workspace/symbol", std::move(params));
+}
+
 int LspClient::hover(const std::string& path, LspPosition pos) {
   Json params = Json::object();
   params.set("textDocument", text_document(path));
@@ -472,6 +478,33 @@ void LspClient::handle_response(int id, const Json& result) {
       }
     }
     if (on_completion) on_completion(id, std::move(items));
+    return;
+  }
+
+  if (kind == "workspace/symbol") {
+    std::vector<LspSymbol> syms;
+    if (result.is_array()) {
+      for (size_t i = 0; i < result.size() && i < 300; ++i) {
+        const Json& s = result[i];
+        LspSymbol sym;
+        if (const Json* n = s.find("name")) sym.name = n->str();
+        if (const Json* c = s.find("containerName")) sym.container = c->str();
+        if (const Json* k = s.find("kind")) sym.kind = static_cast<int>(k->number());
+        // clangd 给 SymbolInformation（location 里带 uri+range）
+        const Json* loc = s.find("location");
+        if (!loc) continue;
+        if (const Json* u = loc->find("uri")) sym.loc.path = uri_to_path(u->str());
+        if (const Json* r = loc->find("range")) {
+          if (const Json* st = r->find("start")) {
+            if (const Json* l = st->find("line")) sym.loc.range.start.line = static_cast<int>(l->number());
+            if (const Json* ch = st->find("character"))
+              sym.loc.range.start.character = static_cast<int>(ch->number());
+          }
+        }
+        if (!sym.name.empty() && !sym.loc.path.empty()) syms.push_back(std::move(sym));
+      }
+    }
+    if (on_symbols) on_symbols(id, std::move(syms));
     return;
   }
 

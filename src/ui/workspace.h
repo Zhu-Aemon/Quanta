@@ -304,6 +304,10 @@ class Workspace {
   void run_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
+  /// Ctrl+T：跨文件找符号（workspace/symbol）
+  void show_workspace_symbols();
+  void run_workspace_symbols(const std::string& query);
+  void on_lsp_symbols(int id, std::vector<core::LspSymbol> syms);
   void prompt_new(const std::string& dir, bool folder);
   void prompt_rename(const std::string& path);
   void confirm_delete(const std::string& path, double x, double y);
@@ -529,6 +533,7 @@ class Workspace {
   bool peek_pending_ = false;
   bool peek_show_ = false;
   bool refs_pending_ = false;
+  bool syms_pending_ = false;
   bool rename_pending_ = false;
   int font_px_ = 15;
   bool metrics_ready_ = false;
