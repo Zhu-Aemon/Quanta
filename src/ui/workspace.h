@@ -245,6 +245,8 @@ class Workspace {
   Rect panel_body() const;
   /// 编辑区宽度（侧边栏/面板停靠右侧时会变窄）。
   double content_w() const { return content_right_ - editor_x_; }
+  /// 活动栏左边界：侧边栏停靠右侧时活动栏贴窗口右边。
+  double activity_left() const;
   /// 把关着的两个编辑器组里的标签互换（VS Code 的「把编辑器移到另一组」）。
   void swap_groups();
   /// 上下分屏（下半区显示另一个标签）。

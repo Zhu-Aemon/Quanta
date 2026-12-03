@@ -551,11 +551,13 @@ void Workspace::layout_views() {
   editor_top_ = zen_ ? 0.0 : kMenuH + kTabH + kBreadcrumbH;
   const bool side_view = !zen_ && (scm_.visible() || debug_panel_.visible() || outline_.visible());
   sidebar_.set_visible(!zen_ && !side_view);
-  const double side_x = (zen_ || activity_hidden_) ? 0.0 : kActivityW;  // 最左侧活动栏的宽度
-  const double side_w_now = side_view ? Scm::kWidth : sidebar_.width();
-  const double side_left = sidebar_right_ ? static_cast<double>(w_) - side_w_now : side_x;
-  content_right_ = sidebar_right_ ? side_left : static_cast<double>(w_);
-  editor_x_ = sidebar_right_ ? side_x : side_w_now + side_x;
+  // 活动栏默认贴左，侧边栏停靠右侧时一起移到最右
+  const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
+  const double act_x = sidebar_right_ ? static_cast<double>(w_) - act_w : 0.0;
+  const double side_w_now = zen_ ? 0.0 : (side_view ? Scm::kWidth : sidebar_.width());
+  const double side_left = sidebar_right_ ? act_x - side_w_now : act_x + act_w;
+  content_right_ = (sidebar_right_ && !zen_) ? side_left : static_cast<double>(w_);
+  editor_x_ = sidebar_right_ ? 0.0 : act_w + side_w_now;
   double panel_h =
       (zen_ || panel_right_)
           ? 0.0
@@ -2691,26 +2693,32 @@ void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
   }
 }
 
+double Workspace::activity_left() const {
+  if (zen_ || activity_hidden_) return 0.0;
+  return sidebar_right_ ? static_cast<double>(w_) - kActivityW : 0.0;
+}
+
 void Workspace::draw_activity(Painter& p) {
   const Theme& t = *theme_;
-  p.fill(Rect{0, kMenuH, kActivityW, h_ - kMenuH}, t.sidebar);
-  p.fill(Rect{kActivityW - 1, kMenuH, 1, h_ - kMenuH}, t.border);
+  const double ax = activity_left();
+  p.fill(Rect{ax, kMenuH, kActivityW, h_ - kMenuH}, t.sidebar);
+  p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, kMenuH, 1, h_ - kMenuH}, t.border);
   static const char* kGlyphs[4] = {"\ue5ff", "\uf002", "\ue702", "\uf188"};
   const bool on[4] = {sidebar_.visible(), false, scm_.visible(), debug_panel_.visible()};
   for (int i = 0; i < 4; ++i) {
     const double y = kMenuH + 8 + i * 46;
-    activity_boxes_[i] = Rect{0, y, kActivityW, 46};
+    activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
     const Rect& b = activity_boxes_[i];
     if (i == hot_activity_) p.fill(b, t.hover);
     if (on[i]) {
-      p.fill(Rect{0, b.y + 8, 2, b.h - 16}, t.accent);
+      p.fill(Rect{sidebar_right_ ? b.x + b.w - 2 : b.x, b.y + 8, 2, b.h - 16}, t.accent);
       p.fill(Rect{b.x, b.y, b.w, b.h}, t.accent.with_alpha(0.10));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
     p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i], fg);
   }
   // 底部齿轮：设置
-  activity_boxes_[4] = Rect{0, h_ - 48, kActivityW, 46};
+  activity_boxes_[4] = Rect{ax, h_ - 48, kActivityW, 46};
   const Rect& g = activity_boxes_[4];
   if (hot_activity_ == 4) p.fill(g, t.hover);
   const Color gf = hot_activity_ == 4 ? t.text_primary : t.text_tertiary;
@@ -2725,7 +2733,7 @@ void Workspace::draw_activity_tip(Painter& p) {
   const Rect& b = activity_boxes_[tip_activity_];
   const double tw = p.text_width(kTips[tip_activity_]);
   const double th = p.line_height() + 12;
-  Rect box{kActivityW + 6, b.y + 6, tw + 20, th};
+  Rect box{sidebar_right_ ? b.x - tw - 26 : kActivityW + 6, b.y + 6, tw + 20, th};
   if (box.y + box.h > h_ - 4) box.y = h_ - 4 - box.h;
   p.fill(Rect{box.x + 1, box.y + 2, box.w, box.h}, Color{0, 0, 0}.with_alpha(0.35));
   p.fill(box, theme_->elevated);
@@ -2810,7 +2818,8 @@ void Workspace::draw_toasts(Painter& p) {
 }
 
 int Workspace::activity_hit(double x, double y) const {
-  if (activity_hidden_ || x < 0 || x > kActivityW) return -1;
+  const double ax = activity_left();
+  if (activity_hidden_ || x < ax || x > ax + kActivityW) return -1;
   for (int i = 0; i < 5; ++i)
     if (inside(activity_boxes_[i], x, y)) return i;
   return -1;
@@ -4848,7 +4857,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       return;
     }
   }
-  if (!zen_ && y >= kMenuH && x < kActivityW) {
+  if (!zen_ && y >= kMenuH && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
     if (hit == 0) {
       scm_.set_visible(false);
@@ -5051,7 +5060,9 @@ void Workspace::mouse_move(double x, double y) {
     }
   }
   {
-    const int hit = (!zen_ && x < kActivityW) ? activity_hit(x, y) : -1;
+    const int hit = (!zen_ && x >= activity_left() && x < activity_left() + kActivityW)
+                        ? activity_hit(x, y)
+                        : -1;
     if (hit != hot_activity_) {
       hot_activity_ = hit;
       activity_hover_at_ = std::chrono::steady_clock::now();
