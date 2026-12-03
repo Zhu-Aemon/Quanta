@@ -839,6 +839,12 @@ void Workspace::load_settings() {
         if (item.is_string()) recent_paths_.push_back(item.str());
     }
   }
+  if (const core::Json* session = j.find("session"); session && session->is_array()) {
+    if (const core::Json::Array* items = session->array_items()) {
+      for (const core::Json& item : *items)
+        if (item.is_string()) session_files_.push_back(item.str());
+    }
+  }
   if (const core::Json* roots = j.find("roots"); roots && roots->is_array()) {
     if (const core::Json::Array* items = roots->array_items()) {
       for (const core::Json& item : *items)
@@ -867,7 +873,25 @@ void Workspace::save_settings() {
   core::Json roots = core::Json::array();
   for (const std::string& r : extra_roots_) roots.push(core::Json(r));
   saved.set("roots", std::move(roots));
+  core::Json session = core::Json::array();
+  int kept = 0;
+  for (const Tab& t : tabs_) {
+    if (t.doc->path().empty() || kept >= 12) continue;  // 无标题文档没路径，不记
+    session.push(core::Json(absolute_path(t.doc->path())));
+    ++kept;
+  }
+  saved.set("session", std::move(session));
   out << saved.dump() << '\n';
+}
+
+void Workspace::restore_session() {
+  if (!tabs_.empty()) return;
+  std::error_code ec;
+  for (const std::string& path : session_files_) {
+    if (tabs_.size() >= 12) break;
+    if (!std::filesystem::is_regular_file(path, ec)) continue;  // 文件被删了就不恢复
+    open_path(path);
+  }
 }
 
 void Workspace::move_tab(int from, int to) {
@@ -2476,6 +2500,7 @@ void Workspace::draw(Painter& p) {
       paths.reserve(tabs_.size());
       for (const auto& t : tabs_) paths.push_back(t.doc->path());
       sidebar_.set_open_editors(std::move(paths));
+      save_settings();  // 标签变了就把会话记下来，下次启动能接着打开
     }
   }
   p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);

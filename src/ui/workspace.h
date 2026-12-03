@@ -72,6 +72,10 @@ class Workspace {
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);
   void new_blank();
+  /// 把目录设为工作区根：扫描文件树、加载该目录的 .difide/settings.json
+  void open_folder(const std::string& path);
+  /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
+  void restore_session();
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
@@ -318,7 +322,6 @@ class Workspace {
   std::string compare_path_;
   void compare_files(const std::string& left, const std::string& right);
   void show_open_folder();
-  void open_folder(const std::string& path);
   /// 多根工作区：再挂一个文件夹（不改 root_dir_，git/搜索仍用第一个根）。
   void add_workspace_folder(const std::string& path);
   /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
@@ -551,6 +554,8 @@ class Workspace {
   std::string hover_text_;
   Rect hover_box_;
   /// 欢迎屏可点行的命中矩形（first = 屏幕坐标，second = 动作 id）
+  /// 上次会话打开的文件（存在 .difide/settings.json 里）
+  std::vector<std::string> session_files_;
   std::vector<std::pair<Rect, int>> welcome_hits_;
   int welcome_hover_ = -1;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id

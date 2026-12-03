@@ -393,7 +393,11 @@ int main(int argc, char** argv) {
     return result;
   });
   if (files.empty()) {
-    app.ws->new_blank();
+    // 不带参数启动：把当前目录当工作区，恢复上次留下的标签；都没有就停在欢迎屏
+    std::error_code ec;
+    const std::string cwd = std::filesystem::current_path(ec).string();
+    if (!ec) app.ws->open_folder(cwd);
+    app.ws->restore_session();
   } else {
     for (const std::string& f : files) app.ws->open_path(f);
   }
