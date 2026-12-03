@@ -1,9 +1,9 @@
 #include "ui/keymap.h"
 
 #include <cctype>
-#include <cstdlib>
 
 #include "core/json.h"
+#include "core/paths.h"
 
 namespace ui {
 namespace {
@@ -96,12 +96,6 @@ const std::string* Keymap::lookup(const KeyEvent& ev) const {
   return nullptr;
 }
 
-std::string keybindings_path() {
-  if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
-    return std::string(xdg) + "/quanta/keybindings.json";
-  if (const char* home = std::getenv("HOME"))
-    return std::string(home) + "/.config/quanta/keybindings.json";
-  return ".quanta-keybindings.json";
-}
+std::string keybindings_path() { return core::config_dir() + "/keybindings.json"; }
 
 }  // namespace ui

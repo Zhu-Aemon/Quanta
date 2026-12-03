@@ -1,0 +1,141 @@
+#include "platform/subprocess.h"
+
+#include <windows.h>
+
+#include <memory>
+#include <utility>
+
+namespace platform {
+namespace {
+
+std::wstring widen(const std::string& utf8) {
+  if (utf8.empty()) return {};
+  const int n = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+  if (n <= 0) return {};
+  std::wstring out(static_cast<size_t>(n), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
+  return out;
+}
+
+}  // namespace
+
+struct Subprocess::State {
+  HANDLE process = nullptr;
+  HANDLE thread = nullptr;
+  HANDLE in_write = nullptr;
+  HANDLE out_read = nullptr;
+};
+
+Subprocess::Subprocess() : state_(std::make_unique<State>()) {}
+
+Subprocess::~Subprocess() { stop(); }
+
+int Subprocess::fd() const { return -1; }
+
+bool Subprocess::alive() const { return state_->process != nullptr; }
+
+bool Subprocess::has_output() const {
+  if (state_->out_read == nullptr) return false;
+  DWORD avail = 0;
+  return ::PeekNamedPipe(state_->out_read, nullptr, 0, nullptr, &avail, nullptr) && avail > 0;
+}
+
+void close_pipes(Subprocess::State& s) {
+  for (HANDLE* slot : {&s.in_write, &s.out_read}) {
+    if (*slot != nullptr) {
+      ::CloseHandle(*slot);
+      *slot = nullptr;
+    }
+  }
+}
+
+bool Subprocess::start(const std::string& command, const std::string& cwd) {
+  State& s = *state_;
+  stop();
+
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  HANDLE in_read = nullptr, in_write = nullptr, out_read = nullptr, out_write = nullptr;
+  if (!::CreatePipe(&in_read, &in_write, &sa, 0)) return false;
+  if (!::CreatePipe(&out_read, &out_write, &sa, 0)) {
+    ::CloseHandle(in_read);
+    ::CloseHandle(in_write);
+    return false;
+  }
+  ::SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+  ::SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = in_read;
+  si.hStdOutput = out_write;
+  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);  // LSP 的 stderr 别污染协议流
+
+  std::wstring cmdline = widen("cmd.exe /d /s /c \"" + command + "\"");
+  const std::wstring wcwd = widen(cwd);
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                                   wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+  ::CloseHandle(in_read);
+  ::CloseHandle(out_write);
+  if (!ok) {
+    ::CloseHandle(in_write);
+    ::CloseHandle(out_read);
+    return false;
+  }
+  s.process = pi.hProcess;
+  s.thread = pi.hThread;
+  s.in_write = in_write;
+  s.out_read = out_read;
+  return true;
+}
+
+void Subprocess::write(std::string_view data) {
+  State& s = *state_;
+  if (s.in_write == nullptr) return;
+  size_t sent = 0;
+  while (sent < data.size()) {
+    DWORD n = 0;
+    if (!::WriteFile(s.in_write, data.data() + sent, static_cast<DWORD>(data.size() - sent), &n, nullptr) ||
+        n == 0)
+      return;  // 对端关掉了
+    sent += n;
+  }
+}
+
+std::string Subprocess::read_available() {
+  State& s = *state_;
+  if (s.out_read == nullptr) return {};
+  std::string data;
+  char buf[8192];
+  for (;;) {
+    DWORD avail = 0;
+    if (!::PeekNamedPipe(s.out_read, nullptr, 0, nullptr, &avail, nullptr)) {
+      // 管道断了：语言服务器退出
+      close_pipes(s);
+      break;
+    }
+    if (avail == 0) break;
+    DWORD got = 0;
+    if (!::ReadFile(s.out_read, buf, sizeof(buf), &got, nullptr) || got == 0) break;
+    data.append(buf, got);
+  }
+  return data;
+}
+
+void Subprocess::stop() {
+  State& s = *state_;
+  close_pipes(s);
+  if (s.process != nullptr) {
+    ::TerminateProcess(s.process, 1);
+    ::WaitForSingleObject(s.process, 2000);
+    ::CloseHandle(s.process);
+    s.process = nullptr;
+  }
+  if (s.thread != nullptr) {
+    ::CloseHandle(s.thread);
+    s.thread = nullptr;
+  }
+}
+
+}  // namespace platform

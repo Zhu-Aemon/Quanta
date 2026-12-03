@@ -18,7 +18,12 @@
 #include <set>
 #include <unordered_set>
 
+#include "core/file.h"
 #include "core/languages/language.h"
+#include "core/paths.h"
+#include "core/ports.h"
+#include "core/shell.h"
+#include "core/time.h"
 #include "ui/offset_painter.h"
 
 #include <cairo.h>
@@ -28,6 +33,10 @@
 namespace ui {
 
 namespace {
+
+using core::shell::env_prefix;
+using core::shell::quote;
+using core::to_path;
 
 constexpr double kMenuH = MenuBar::kHeight;
 constexpr double kActivityW = 48;
@@ -82,16 +91,12 @@ bool inside(const Rect& r, double x, double y) {
 
 namespace {
 
-std::string shell_quote(const std::string& s) {
-  std::string out = "'";
-  for (const char c : s) {
-    if (c == '\'')
-      out += "'\\''";
-    else
-      out.push_back(c);
-  }
-  out += "'";
-  return out;
+std::string shell_quote(const std::string& s) { return std::string(core::shell::quote(s)); }
+
+/// 建目录用 C++ 做，别让命令串里的 mkdir 去碰平台差异（cmd.exe 的 mkdir 不能递归）。
+void ensure_dir(const std::filesystem::path& dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
 }
 
 double now_ms() {
@@ -159,7 +164,7 @@ Workspace::Workspace(const Theme& theme) : theme_(&theme) {
   init_commands();
   // 自定义键位读不到就当没配置，内置快捷键照常
   {
-    std::ifstream in(keybindings_path());
+    std::ifstream in(to_path(keybindings_path()));
     if (in) {
       const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       std::string err;
@@ -535,6 +540,9 @@ void Workspace::activate_bottom(int which) {
         term_active_ = which;
       }
       sync_term_views();
+      if (which < static_cast<int>(term_pending_.size()) &&
+          !terms_[static_cast<size_t>(which)]->running())
+        term_pending_[static_cast<size_t>(which)] = 1;
     }
     panel_.set_visible(false);
     problems_view_.set_visible(false);
@@ -942,7 +950,7 @@ std::string global_state_path() {
 }  // namespace
 
 void Workspace::load_global_state() {
-  std::ifstream in(global_state_path());
+  std::ifstream in(to_path(global_state_path()));
   if (!in) return;
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::string err;
@@ -1017,7 +1025,7 @@ void Workspace::show_recent_workspaces() {
 
 void Workspace::load_settings() {
   const std::string path = root_dir_ + "/.quanta/settings.json";
-  std::ifstream in(path);
+  std::ifstream in(to_path(path));
   if (!in) return;
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::string err;
@@ -1119,9 +1127,7 @@ void Workspace::toggle_split() {
     return;
   }
   if (tabs_.size() < 2) {
-    panel_.set_visible(true);
-    panel_.append("再打开一个文件才能分屏\n");
-    layout_views();
+    notify("至少打开两个文件才能分屏");
     return;
   }
   split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
@@ -1169,9 +1175,7 @@ void Workspace::toggle_split_down() {
     return;
   }
   if (tabs_.size() < 2) {
-    panel_.set_visible(true);
-    panel_.append("再打开一个文件才能分屏\n");
-    layout_views();
+    notify("至少打开两个文件才能分屏");
     return;
   }
   if (split_tab_ < 0) split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
@@ -1224,7 +1228,7 @@ std::string lower_ext(const std::string& path) {
 }
 
 std::string read_binary(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(to_path(path), std::ios::binary);
   if (!in) return {};
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -1343,7 +1347,7 @@ void Workspace::draw_tab_image(Painter& p, const Tab& t, double x, double y, dou
 
 // 含 NUL 的前 4KB 就当二进制——VS Code 也不把这种文件塞进文本缓冲区
 static bool looks_binary(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(to_path(path), std::ios::binary);
   if (!in) return false;
   char buf[4096];
   in.read(buf, sizeof buf);
@@ -1393,12 +1397,11 @@ void Workspace::toggle_repl() {
     return;
   }
   if (!repl_->running()) {
-    const char* cache = std::getenv("XDG_CACHE_HOME");
-    const std::string ipydir = cache ? std::string(cache) + "/ipython" : std::string("build/cache/ipython");
+    const std::string ipydir = core::cache_dir() + "/ipython";
     // --simple-prompt 才用纯文本提示符；不确认退出，关窗口时直接杀
-    const std::string cmd = "IPYTHONDIR=" + ipydir +
-                            " ipython3 --simple-prompt --no-banner"
-                            " --no-confirm-exit";
+    const std::string cmd = core::shell::env_prefix("IPYTHONDIR", ipydir) +
+                            std::string(core::shell::kIpython) +
+                            " --simple-prompt --no-banner --no-confirm-exit";
     panel_.set_title("Python 交互");
     panel_.clear();
     panel_.set_visible(true);
@@ -1691,7 +1694,7 @@ void Workspace::debug_start_or_continue() {
   std::vector<std::string> cfg_args;
   std::vector<std::pair<std::string, std::string>> cfg_env;
   {
-    std::ifstream in(lroot + "/.vscode/launch.json");
+    std::ifstream in(to_path(lroot + "/.vscode/launch.json"));
     if (in) {
       std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       std::string err;
@@ -1728,13 +1731,15 @@ void Workspace::debug_start_or_continue() {
   std::string command;
   std::string program = path;
   if (ext == ".py") {
-    command = "python3 -m debugpy.adapter";
+    command = std::string(core::shell::kPython) + " -m debugpy.adapter";
     if (!cfg_program.empty()) program = cfg_program;
   } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::string stem = std::filesystem::path(path).stem().string();
     // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .quanta/ 里；launch.json 可另行指定
     program = cfg_program.empty()
-                  ? (std::filesystem::path(path).parent_path() / ".quanta" / stem).string()
+                  ? (std::filesystem::path(path).parent_path() / ".quanta" /
+                     core::shell::exe_name(stem))
+                        .string()
                   : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
@@ -1751,8 +1756,9 @@ void Workspace::debug_start_or_continue() {
         return;
       }
       const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
-      const std::string cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
-                              " && g++ -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+      ensure_dir(bin_dir);
+      const std::string cmd = std::string(core::shell::kCxx) +
+                              " -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
                               shell_quote(program) + " " + qp;
       panel_.set_visible(true);
       panel_.set_title("编译 · " + std::filesystem::path(path).filename().string());
@@ -1771,7 +1777,7 @@ void Workspace::debug_start_or_continue() {
       lsp_dirty_ = true;
       return;
     }
-    command = "gdb -q --interpreter=dap";
+    command = std::string(core::shell::kGdb) + " -q --interpreter=dap";
   } else {
     panel_.set_visible(true);
     panel_.set_title("调试");
@@ -2581,12 +2587,14 @@ void Workspace::run_current(bool compile_only) {
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
-    const std::filesystem::path bin = bin_dir / p.stem();
-    cmd = "mkdir -p " + shell_quote(bin_dir.string()) +
-          " && g++ -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " + shell_quote(bin.string()) + " " + q;
+    const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
+    ensure_dir(bin_dir);
+    cmd = std::string(core::shell::kCxx) + " -std=c++17 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+          shell_quote(bin.string()) + " " + q;
     if (!compile_only) cmd += " && " + shell_quote(bin.string());
   } else if (ext == ".py") {
-    cmd = compile_only ? "python3 -m py_compile " + q : "python3 -u " + q;
+    cmd = compile_only ? std::string(core::shell::kPython) + " -m py_compile " + q
+                       : std::string(core::shell::kPython) + " -u " + q;
   } else {
     panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
     return;
@@ -2604,7 +2612,7 @@ void Workspace::run_current(bool compile_only) {
 void Workspace::run_task() {
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string file = root + "/.vscode/tasks.json";
-  std::ifstream in(file);
+  std::ifstream in(to_path(file));
   if (!in) {
     panel_.set_visible(true);
     panel_.clear();
@@ -2717,8 +2725,6 @@ void Workspace::draw(Painter& p) {
     t.view->set_debug_row(debug_row_);
   }
 
-  const double lh = p.line_height();
-  const double asc = p.ascent();
   const std::string active_path = active() ? active()->doc->path() : std::string();
   if (active_path != timeline_path_) {
     timeline_path_ = active_path;
@@ -2819,7 +2825,7 @@ void Workspace::draw(Painter& p) {
   ctx_.draw(p, *theme_);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
-  if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_));
+  if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
   if (chrome) draw_activity_tip(p);
   draw_toasts(p);
   settings_.draw(p, *theme_, w_, h_);
@@ -3007,7 +3013,8 @@ void Workspace::draw_activity(Painter& p) {
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
   static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
   constexpr double kIconSize = 22;
-  const bool on[4] = {sidebar_.visible(), false, scm_.visible(), debug_panel_.visible()};
+  const bool on[4] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
+                      debug_panel_.visible()};
   for (int i = 0; i < 4; ++i) {
     const double y = kMenuH + 8 + i * 46;
     activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
@@ -3022,7 +3029,7 @@ void Workspace::draw_activity(Painter& p) {
            b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
   }
   // 底部齿轮：设置
-  activity_boxes_[4] = Rect{ax, h_ - 48, kActivityW, 46};
+  activity_boxes_[4] = Rect{ax, static_cast<double>(h_ - 48), kActivityW, 46};
   const Rect& g = activity_boxes_[4];
   if (hot_activity_ == 4) p.fill(g, t.hover);
   const Color gf = hot_activity_ == 4 ? t.text_primary : t.text_tertiary;
@@ -3345,7 +3352,7 @@ void Workspace::paste_clipboard() {
     fs::create_directories(fs::path(base) / "assets", ec);
     std::time_t now = std::time(nullptr);
     std::tm tm{};
-    localtime_r(&now, &tm);
+    core::localtime_of(now, tm);
     char stamp[32] = {};
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
     const std::string name = std::string("paste-") + stamp + ".png";
@@ -3524,7 +3531,7 @@ void Workspace::run_sidebar_search() {
   constexpr int kMax = 200;
   std::vector<SearchView::Hit> hits;
   for (const std::string& path : list_project_files()) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(to_path(path), std::ios::binary);
     if (!in) continue;
     char probe[1024];
     in.read(probe, sizeof(probe));
@@ -3672,7 +3679,7 @@ void Workspace::run_replace_in_files(const std::string& repl) {
       ++skipped;
       continue;
     }
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(to_path(path), std::ios::binary);
     if (!in) continue;
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
@@ -3684,7 +3691,7 @@ void Workspace::run_replace_in_files(const std::string& repl) {
       ++count;
     }
     if (count == 0) continue;
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    std::ofstream out(to_path(path), std::ios::binary | std::ios::trunc);
     if (!out) continue;
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     out.close();
@@ -3872,7 +3879,7 @@ void Workspace::right_click(double x, double y) {
   }
   // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
   if (!sidebar_.visible() || x >= editor_x_) {
-    if (Tab* t = active(); t && y >= editor_top_ && y < h_ - panel_.height() - status_h()) {
+    if (Tab* t = active(); t && y >= editor_top_ && y < h_ - bottom_h_ - status_h()) {
       focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
       t->view->click(x - editor_x_, local_y(y), false);
       lsp_dirty_ = true;
@@ -4092,7 +4099,7 @@ void Workspace::run_project_search(const std::string& query) {
   constexpr int kMax = 200;
   std::vector<Picker::Item> items;
   for (const std::string& path : list_project_files()) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(to_path(path), std::ios::binary);
     if (!in) continue;
     char probe[1024];
     in.read(probe, sizeof(probe));
@@ -4183,9 +4190,7 @@ void Workspace::toggle_comment() {
 void Workspace::open_to_side(int idx) {
   if (idx < 0 || idx >= static_cast<int>(tabs_.size())) return;
   if (!split_on() && tabs_.size() < 2) {
-    panel_.set_visible(true);
-    panel_.append("再打开一个文件才能分屏\n");
-    layout_views();
+    notify("至少打开两个文件才能分屏");
     return;
   }
   // 目标标签放右边；它本来是当前标签就换个标签留在左边
@@ -5134,7 +5139,8 @@ int Workspace::drag_edge_at(double x, double y) const {
   return 0;
 }
 
-void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) {
+void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
+                           bool double_click) {
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
   if (term_list_open_) {
     for (const auto& [row_box, idx] : term_list_hits_) {
@@ -5255,8 +5261,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     return;
   }
   // 状态栏里的 “Spaces: N”：点一下弹缩进宽度菜单
-  if (Tab* t = active(); t && y >= h_ - panel_.height() - status_h() &&
-                        y < h_ - panel_.height()) {
+  if (Tab* t = active(); t && y >= h_ - bottom_h_ - status_h() &&
+                        y < h_ - bottom_h_) {
     // “Ln 12, Col 3”：点一下打开转到行
     const Rect ln = t->view->status_ln_rect();
     const Rect ln_abs{editor_x_ + ln.x, editor_top_ + ln.y, ln.w, ln.h};
@@ -5442,8 +5448,9 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
       }
     }
     const double now = now_ms();
-    const bool dbl = now - sb_click_ms_ < 400 && std::fabs(x - sb_click_x_) < 4 &&
-                     std::fabs(y - sb_click_y_) < 4;
+    const bool dbl = double_click || (now - sb_click_ms_ < 500 &&
+                                      std::fabs(x - sb_click_x_) < 6 &&
+                                      std::fabs(y - sb_click_y_) < 6);
     if (dbl) {
       sb_click_ms_ = 0;  // 三击重新计数，别一路开着
     } else {
@@ -5453,7 +5460,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     }
     const bool hitx = sidebar_.mouse_down(x, y, opened, ctrl, shift, dbl);
     if (hitx && !opened.empty()) {
-      open_or_focus(opened, true);
+      open_or_focus(opened, false);  // 双击打开，直接落成正式标签
       sidebar_focus_ = false;
       sidebar_.set_focused(false);
     }
@@ -5466,8 +5473,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   if (y < editor_top_) {
     for (const auto& [box, row] : breadcrumb_hits_) {
       if (x >= box.x && x < box.right() && !(box.w <= 0)) {
-        // 和 VS Code 一样：点面包屑弹出符号列表，选中再跳
-        picker_.open("转到符号", symbol_items());
+        if (row >= 0) {
+          if (Tab* t = active()) {
+            t->view->goto_position(row, 0);
+            lsp_dirty_ = true;
+          }
+        } else {
+          picker_.open("转到符号", symbol_items());
+        }
         return;
       }
     }
@@ -5496,11 +5509,18 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
   block_drag_ = alt;
   if (Tab* t = active()) {
     // 缩略图和滚动条：按下就滚过去，按住拖动跟着走
-    if (t->view->on_minimap(local_x(x), local_y(y)) ||
-        t->view->on_scrollbar(local_x(x), local_y(y))) {
+    const double scroll_y = local_y(y);
+    if (t->view->on_minimap(local_x(x), scroll_y)) {
       ed_scroll_drag_ = true;
-      const double f = local_y(y) / t->view->body_height();
-      t->view->scroll_to_frac(f);
+      ed_scroll_minimap_ = true;
+      t->view->scroll_to_frac(scroll_y / t->view->body_height());
+      return;
+    }
+    if (t->view->on_scrollbar(local_x(x), scroll_y)) {
+      ed_scroll_drag_ = true;
+      ed_scroll_minimap_ = false;
+      if (!t->view->scrollbar_grab(scroll_y, ed_scroll_grab_)) ed_scroll_grab_ = 14.0;
+      t->view->scrollbar_drag_to(scroll_y, ed_scroll_grab_);
       return;
     }
     // 行号列：按 VS Code 习惯点一下就切换该行断点
@@ -5513,8 +5533,9 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     }
     t->view->click(lx, ly, shift, alt);
     const double click_now = now_ms();
-    if (click_now - last_click_ms_ < 400 && std::fabs(x - last_click_x_) < 4 &&
-        std::fabs(y - last_click_y_) < 4) {
+    if (double_click || (click_now - last_click_ms_ < 500 &&
+                         std::fabs(x - last_click_x_) < 6 &&
+                         std::fabs(y - last_click_y_) < 6)) {
       if (last_click_count_ >= 2) {
         t->view->select_current_line();
         last_click_count_ = 0;
@@ -5539,6 +5560,17 @@ void Workspace::mouse_move(double x, double y) {
   int cur = drag_edge_at(x, y);
   if (cur == 0 && side_drag_) cur = 1;
   if (cur == 0 && panel_drag_) cur = 2;
+  // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
+  if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
+      y < h_ - bottom_h_) {
+    if (Tab* t = active()) {
+      const double lx = local_x(x);
+      const double ly = local_y(y);
+      if (lx >= 0 && ly >= 0 && ly < t->view->body_height() &&
+          !t->view->on_scrollbar(lx, ly) && !t->view->on_minimap(lx, ly))
+        cur = 3;
+    }
+  }
   if (cur != last_cursor_) {
     last_cursor_ = cur;
     if (on_cursor) on_cursor(cur);
@@ -5562,7 +5594,12 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (ed_scroll_drag_) {
-    if (Tab* t = active()) t->view->scroll_to_frac(local_y(y) / t->view->body_height());
+    if (Tab* t = active()) {
+      if (ed_scroll_minimap_)
+        t->view->scroll_to_frac(local_y(y) / t->view->body_height());
+      else
+        t->view->scrollbar_drag_to(local_y(y), ed_scroll_grab_);
+    }
     return;
   }
   if (side_drag_) {
@@ -5730,7 +5767,17 @@ void Workspace::mouse_up(double x, double y) {
   block_drag_ = false;
 }
 
+void Workspace::scroll_at(double x, double y, double rows) {
+  last_x_ = x;
+  last_y_ = y;
+  scroll(rows);
+}
+
 void Workspace::scroll(double rows) {
+  if (!zen_ && menu_.open() && menu_.hit(last_x_, last_y_)) {
+    menu_.scroll(rows);
+    return;
+  }
   if (diff_.visible()) {
     diff_.scroll(rows);
     return;
@@ -5803,6 +5850,21 @@ void Workspace::request_quit() {
 bool Workspace::dirty() const {
   for (const Tab& t : tabs_)
     if (t.doc->dirty()) return true;
+  return false;
+}
+
+bool Workspace::animating() const {
+  if (const Tab* t = active()) return t->view->animating();
+  return false;
+}
+
+bool Workspace::needs_highlight() const {
+  if (diff_.visible() || md_.visible()) return false;
+  if (const Tab* t = active())
+    if (t->view->needs_highlight()) return true;
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size()) &&
+      tabs_[static_cast<size_t>(split_tab_)].view->needs_highlight())
+    return true;
   return false;
 }
 
@@ -6158,7 +6220,7 @@ std::vector<Picker::Item> Workspace::workspace_symbol_items() {
     if (budget <= 0) break;
     const std::string ext = std::filesystem::path(path).extension().string();
     if (kCodeExt.count(ext) == 0) continue;
-    std::ifstream in(path);
+    std::ifstream in(to_path(path));
     if (!in) continue;
     std::error_code ec;
     const std::string rel = std::filesystem::relative(path, root, ec).string();
@@ -6203,7 +6265,7 @@ void Workspace::compare_with_saved() {
   Tab* t = active();
   if (!t) return;
   const std::string path = absolute_path(t->doc->path());
-  std::ifstream in(path);
+  std::ifstream in(to_path(path));
   if (!in) {
     panel_.set_visible(true);
     panel_.append("文件还没保存到磁盘，没有可比较的版本\n");
@@ -6216,7 +6278,7 @@ void Workspace::compare_with_saved() {
 
 void Workspace::compare_files(const std::string& left, const std::string& right) {
   auto slurp = [](const std::string& p) {
-    std::ifstream in(p, std::ios::binary);
+    std::ifstream in(to_path(p), std::ios::binary);
     if (!in) return std::string();
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   };
@@ -6305,7 +6367,7 @@ void Workspace::show_file_history() {
       }
       const std::time_t when = static_cast<std::time_t>(secs);
       std::tm tm_buf{};
-      localtime_r(&when, &tm_buf);
+      core::localtime_of(when, tm_buf);
       char stamp[32] = {0};
       std::strftime(stamp, sizeof(stamp), "%m-%d %H:%M:%S", &tm_buf);
       const std::string snapshot_path = it->string();
@@ -6615,7 +6677,7 @@ void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locatio
   const core::LspLocation& loc = locations.front();
   if (peek_pending_) {
     peek_pending_ = false;
-    std::ifstream in(loc.path);
+    std::ifstream in(to_path(loc.path));
     if (!in) return;
     std::string text;
     const int target = loc.range.start.line;
@@ -6721,7 +6783,9 @@ void Workspace::toggle_ports() {
   layout_views();
 }
 
-void Workspace::refresh_ports() { ports_view_.set_rows(platform::list_listen_ports()); }
+void Workspace::refresh_ports() {
+  ports_view_.set_rows(port_lister_ ? port_lister_() : std::vector<core::PortInfo>{});
+}
 
 bool Workspace::ports_tick() {
   if (!ports_view_.visible()) return false;
@@ -6760,7 +6824,7 @@ void Workspace::refresh_timeline() {
       }
       const std::time_t when = static_cast<std::time_t>(secs);
       std::tm tm_buf{};
-      localtime_r(&when, &tm_buf);
+      core::localtime_of(when, tm_buf);
       char stamp[32] = {0};
       std::strftime(stamp, sizeof(stamp), "%m-%d %H:%M:%S", &tm_buf);
       Sidebar::TimelineItem item;
@@ -7099,7 +7163,7 @@ bool Workspace::lsp_tick() {
   if (hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
       now_ms() - hover_move_ms_ > 600 && now_ms() - lsp_change_ms_ > 1500 &&
       last_x_ >= editor_x_ && last_y_ >= editor_top_ &&
-      last_y_ < h_ - panel_.height() - status_h()) {
+      last_y_ < h_ - bottom_h_ - status_h()) {
     size_t off = 0;
     if (t->view->offset_at_point(local_x(last_x_), last_y_ - editor_top_, off)) {
       const int row = t->doc->row_of(off);
@@ -7164,7 +7228,7 @@ void Workspace::draw_lsp_status(Painter& p) {
   if (errors == 0 && warnings == 0) return;
   double x = editor_x_ + 240;
   // 状态栏属于编辑区底部：面板展开时要跟着上移，否则被面板盖住
-  const double baseline = h_ - panel_.height() - status_h() + 17;
+  const double baseline = h_ - bottom_h_ - status_h() + 17;
   if (errors) {
     const std::string text = "✖ " + std::to_string(errors);
     p.text(x, baseline, text, theme_->syntax_error);

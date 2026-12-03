@@ -1,4 +1,4 @@
-#include "platform/posix/shell.h"
+#include "platform/shell.h"
 
 #include <fcntl.h>
 #include <pty.h>
@@ -9,13 +9,33 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <memory>
+#include <poll.h>
 #include <vector>
 
 namespace platform {
 
+struct Shell::State {
+  int fd = -1;
+  int pid = -1;
+};
+
+Shell::Shell() : state_(std::make_unique<State>()) {}
+
 Shell::~Shell() { stop(); }
 
+bool Shell::running() const { return state_->fd >= 0; }
+
+int Shell::fd() const { return state_->fd; }
+
+bool Shell::has_output() const {
+  if (state_->fd < 0) return false;
+  pollfd p{state_->fd, POLLIN, 0};
+  return ::poll(&p, 1, 0) > 0;
+}
+
 bool Shell::start(const std::string& dir) {
+  State& s = *state_;
   stop();
   int master = -1;
   const pid_t pid = forkpty(&master, nullptr, nullptr, nullptr);
@@ -31,38 +51,40 @@ bool Shell::start(const std::string& dir) {
     execl(sh, sh, "-i", static_cast<char*>(nullptr));
     _exit(127);
   }
-  fd_ = master;
-  pid_ = pid;
-  const int flags = fcntl(fd_, F_GETFL, 0);
-  if (flags >= 0) fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
+  s.fd = master;
+  s.pid = pid;
+  const int flags = fcntl(s.fd, F_GETFL, 0);
+  if (flags >= 0) fcntl(s.fd, F_SETFL, flags | O_NONBLOCK);
   resize(100, 30);
   return true;
 }
 
 void Shell::stop() {
-  if (fd_ >= 0) {
-    close(fd_);
-    fd_ = -1;
+  State& s = *state_;
+  if (s.fd >= 0) {
+    close(s.fd);
+    s.fd = -1;
   }
-  if (pid_ > 0) {
-    kill(pid_, SIGHUP);
+  if (s.pid > 0) {
+    kill(s.pid, SIGHUP);
     int status = 0;
     // shell 可能挡住 HUP：再补一发 KILL，保证「终止终端」真的结束
-    if (waitpid(pid_, &status, WNOHANG) != pid_) {
-      kill(pid_, SIGKILL);
-      waitpid(pid_, &status, 0);
+    if (waitpid(s.pid, &status, WNOHANG) != s.pid) {
+      kill(s.pid, SIGKILL);
+      waitpid(s.pid, &status, 0);
     }
-    pid_ = -1;
+    s.pid = -1;
   }
 }
 
 std::string Shell::read(int max) {
-  if (fd_ < 0) return {};
+  State& s = *state_;
+  if (s.fd < 0) return {};
   std::string out;
   std::vector<char> buf(8192);
   int total = 0;
   while (total < max) {
-    const ssize_t n = ::read(fd_, buf.data(), buf.size());
+    const ssize_t n = ::read(s.fd, buf.data(), buf.size());
     if (n > 0) {
       out.append(buf.data(), static_cast<size_t>(n));
       total += static_cast<int>(n);
@@ -70,8 +92,8 @@ std::string Shell::read(int max) {
     }
     if (n == 0) {
       // 对端关闭：shell 退出了
-      close(fd_);
-      fd_ = -1;
+      close(s.fd);
+      s.fd = -1;
       break;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
@@ -80,11 +102,12 @@ std::string Shell::read(int max) {
   return out;
 }
 
-void Shell::write(std::string_view s) {
-  if (fd_ < 0 || s.empty()) return;
+void Shell::write(std::string_view bytes) {
+  State& s = *state_;
+  if (s.fd < 0 || bytes.empty()) return;
   size_t off = 0;
-  while (off < s.size()) {
-    const ssize_t n = ::write(fd_, s.data() + off, s.size() - off);
+  while (off < bytes.size()) {
+    const ssize_t n = ::write(s.fd, bytes.data() + off, bytes.size() - off);
     if (n > 0) {
       off += static_cast<size_t>(n);
       continue;
@@ -95,11 +118,12 @@ void Shell::write(std::string_view s) {
 }
 
 void Shell::resize(int cols, int rows) {
-  if (fd_ < 0) return;
+  State& s = *state_;
+  if (s.fd < 0) return;
   winsize ws{};
   ws.ws_col = static_cast<unsigned short>(cols);
   ws.ws_row = static_cast<unsigned short>(rows);
-  ioctl(fd_, TIOCSWINSZ, &ws);
+  ioctl(s.fd, TIOCSWINSZ, &ws);
 }
 
 }  // namespace platform

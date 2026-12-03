@@ -3,6 +3,7 @@
 #include <fontconfig/fontconfig.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -10,35 +11,137 @@
 
 #include "core/text.h"
 
+#ifdef _WIN32
+#include <cairo-win32.h>
+#include <windows.h>
+
+#include <vector>
+#endif
+
 namespace ui {
 namespace {
 
-constexpr const char* kLatinFamily = "JetBrainsMono Nerd Font Mono";
-constexpr const char* kCjkFamily = "Noto Sans Mono CJK SC";
+#ifdef _WIN32
+// Windows 上通常没有 Nerd Font / Noto CJK，先试它们，再退到系统自带等宽字体。
+// 只要一项能用就行：等宽是 Paint 接口的硬假设，比例字体（Segoe UI）只能兜底。
+constexpr const char* kLatinFamilies[] = {"JetBrainsMono Nerd Font Mono", "Consolas", "Courier New"};
+constexpr const char* kCjkFamilies[] = {"Noto Sans Mono CJK SC", "Microsoft YaHei", "SimHei"};
+#else
+constexpr const char* kLatinFamilies[] = {"JetBrainsMono Nerd Font Mono"};
+constexpr const char* kCjkFamilies[] = {"Noto Sans Mono CJK SC"};
+#endif
 constexpr const char* kIconFamily = "Quanta Icons";
 
-/// 图标字体随仓库发（assets/fonts/QuantaIcons.ttf，MIT，Bootstrap Icons 子集）。
-/// cairo 只认 fontconfig 里的族名，所以进程起来先把它挂进 fontconfig 的应用字体表。
+/// fontconfig 里能不能解析到这个族名（解析不到时 cairo 会悄悄退回别的字体，字宽就对不上了）。
+bool family_exists(const char* name) {
+  FcPattern* pat = FcPatternCreate();
+  FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(name));
+  FcConfigSubstitute(nullptr, pat, FcMatchPattern);
+  FcDefaultSubstitute(pat);
+  FcResult result = FcResultNoMatch;
+  FcPattern* match = FcFontMatch(nullptr, pat, &result);
+  bool ok = false;
+  if (match) {
+    FcChar8* found = nullptr;
+    if (FcPatternGetString(match, FC_FAMILY, 0, &found) == FcResultMatch)
+      ok = std::string(reinterpret_cast<char*>(found)) == name;
+    FcPatternDestroy(match);
+  }
+  FcPatternDestroy(pat);
+  return ok;
+}
+
+template <size_t N>
+const char* pick_family(const char* const (&candidates)[N]) {
+  for (const char* name : candidates)
+    if (family_exists(name)) return name;
+  return candidates[N - 1];
+}
+
+std::string icon_font_path() {
+  const char* env = std::getenv("QUANTA_ASSET_DIR");
+  const std::string dir = env && *env ? env : QUANTA_ASSET_DIR;
+  return dir + "/fonts/QuantaIcons.ttf";
+}
+
+#ifdef _WIN32
+/// Windows 的 cairo 走 GDI 字体后端：`cairo_select_font_face` 的族名查询**不查 fontconfig**，
+/// 所以 FcConfigAppFontAddFile 注册的图标字体在这里完全看不到（实测 5 个图标画出来是同一个
+/// 豆腐块）。必须先用 AddFontResourceEx 挂进本进程，再按 LOGFONT 建 font face。
+///
+/// LOGFONT 把字号烘在 lfHeight 里，改字号就得重建；而 icon_width() 每帧被调用很多次，
+/// 所以按字号缓存，避免反复 CreateFontIndirect。
+cairo_font_face_t* make_icon_face(double size) {
+  struct Entry {
+    double size;
+    cairo_font_face_t* face;
+  };
+  static bool registered = false;
+  static bool available = false;
+  static std::vector<Entry> cache;
+
+  if (!registered) {
+    registered = true;
+    const std::string path = icon_font_path();
+    // AddFontResourceExW 只认 UTF-16 路径
+    const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (n > 0) {
+      std::wstring wide(static_cast<size_t>(n), L'\0');
+      ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), n);
+      available = ::AddFontResourceExW(wide.c_str(), FR_PRIVATE, nullptr) > 0;
+      if (!available) std::fprintf(stderr, "图标字体加载失败：%s（界面图标会缺字形）\n", path.c_str());
+    }
+  }
+  if (!available) return nullptr;
+
+  for (const Entry& e : cache)
+    if (e.size == size) return e.face;
+
+  LOGFONTW lf{};
+  lf.lfHeight = -static_cast<LONG>(size * 0.5 + 0.5);  // 负值 = 字符高度
+  lf.lfWeight = FW_NORMAL;
+  lf.lfCharSet = DEFAULT_CHARSET;
+  wcscpy_s(lf.lfFaceName, L"Quanta Icons");
+  HFONT font = ::CreateFontIndirectW(&lf);
+  if (font == nullptr) return nullptr;
+  cairo_font_face_t* face = cairo_win32_font_face_create_for_hfont(font);
+  ::DeleteObject(font);  // cairo 自己引用计数
+  cache.push_back(Entry{size, face});
+  return face;
+}
+#else
 void register_icon_font() {
   static bool done = false;
   if (done) return;
   done = true;
-  // 发布包里 assets 跟着可执行文件走，平台层会用 QUANTA_ASSET_DIR 指过去；否则用编译期路径
-  const char* env = std::getenv("QUANTA_ASSET_DIR");
-  const std::string path = std::string(env && *env ? env : QUANTA_ASSET_DIR) + "/fonts/QuantaIcons.ttf";
+  const std::string path = icon_font_path();
   if (!FcConfigAppFontAddFile(FcConfigGetCurrent(), reinterpret_cast<const FcChar8*>(path.c_str()))) {
     std::fprintf(stderr, "图标字体加载失败：%s（界面图标会缺字形）\n", path.c_str());
   }
 }
+#endif
 
 }  // namespace
 
 CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
     : cr_(cr), w_(width), h_(height), font_size_(font_size) {
-  register_icon_font();
-  cairo_select_font_face(cr_, kLatinFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  const char* latin_name = pick_family(kLatinFamilies);
+  const char* cjk_name = pick_family(kCjkFamilies);
+  auto make_scaled = [this] {
+    cairo_matrix_t fm{};
+    cairo_matrix_t ctm{};
+    cairo_get_font_matrix(cr_, &fm);
+    cairo_get_matrix(cr_, &ctm);
+    cairo_font_options_t* opts = cairo_font_options_create();
+    cairo_get_font_options(cr_, opts);
+    cairo_scaled_font_t* sf = cairo_scaled_font_create(cairo_get_font_face(cr_), &fm, &ctm, opts);
+    cairo_font_options_destroy(opts);
+    return sf;
+  };
+  cairo_select_font_face(cr_, latin_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
   cairo_set_font_size(cr_, font_size);
   latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  latin_scaled_ = make_scaled();
 
   cairo_font_extents_t fe{};
   cairo_font_extents(cr_, &fe);
@@ -49,23 +152,40 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
   cairo_text_extents(cr_, "M", &te);
   adv_ = te.x_advance;
 
-  // 宽字符按同样的字号量一次，避免全角字符错位。
-  cairo_select_font_face(cr_, kCjkFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+#ifdef _WIN32
+  icon_ = make_icon_face(font_size);
+  if (icon_ == nullptr) {  // 字体缺失：退回普通字体，图标会缺字形但界面还能用
+    cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  }
+#else
+  register_icon_font();
+  cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+#endif
+  cairo_set_font_face(cr_, icon_);
+  cairo_set_font_size(cr_, font_size);
+  icon_scaled_ = make_scaled();
+
+  // 宽字符按同样的字号量一次，避免全角字符错位。放在图标字体注册之后：
+  // Windows 上 AddFontResourceEx 会让 fontconfig 缓存失效，先建的 CJK face 会走
+  // 逐字回退，show_text 从 0.02ms 涨到 1ms 以上。
+  cairo_select_font_face(cr_, cjk_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
   cairo_set_font_size(cr_, font_size);
   cjk_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  cjk_scaled_ = make_scaled();
   cairo_text_extents_t tw{};
   cairo_text_extents(cr_, "中", &tw);
   adv_wide_ = tw.x_advance;
   if (adv_wide_ <= 0) adv_wide_ = adv_ * 2;
 
-  cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-
-  cairo_set_font_face(cr_, latin_);
+  cairo_set_scaled_font(cr_, latin_scaled_);
 }
 
 CairoPainter::~CairoPainter() {
+  if (latin_scaled_) cairo_scaled_font_destroy(latin_scaled_);
+  if (cjk_scaled_) cairo_scaled_font_destroy(cjk_scaled_);
+  if (icon_scaled_) cairo_scaled_font_destroy(icon_scaled_);
   if (icon_) cairo_font_face_destroy(icon_);
   if (cjk_) cairo_font_face_destroy(cjk_);
   if (latin_) cairo_font_face_destroy(latin_);
@@ -107,42 +227,94 @@ void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int s
     return;
   }
   cairo_save(cr_);
+  cairo_rectangle(cr_, dst.x, dst.y, dst.w, dst.h);
+  cairo_clip(cr_);
   cairo_translate(cr_, dst.x, dst.y);
   cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
   cairo_set_source_surface(cr_, src, 0, 0);
-  // 缩小看图时用双线性，否则缩略图全是锯齿
-  cairo_pattern_set_filter(cairo_get_source(cr_), CAIRO_FILTER_BILINEAR);
   cairo_paint(cr_);
   cairo_restore(cr_);
   cairo_surface_destroy(src);
 }
 
 void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, double x, double baseline) {
-  cairo_set_font_face(cr_, kind == RunKind::Icon ? icon_ : kind == RunKind::Wide ? cjk_ : latin_);
-  // 图标字形整体画在基线上方 0.13–0.94 em，直接共用文本基线会显得偏高。
-  const double y = kind == RunKind::Icon ? baseline + font_size_ * 0.18 : baseline;
-  cairo_new_path(cr_);
-  cairo_move_to(cr_, x, y);
-  cairo_show_text(cr_, std::string(s, bytes).c_str());
+  cairo_scaled_font_t* scaled =
+      kind == RunKind::Icon ? icon_scaled_ : kind == RunKind::Wide ? cjk_scaled_ : latin_scaled_;
+  // 长期持有 scaled font，字形缓存不会因为 Latin/CJK 来回切换而清空。
+  if (cairo_get_scaled_font(cr_) != scaled) cairo_set_scaled_font(cr_, scaled);
+  if (kind == RunKind::Icon) {
+    // 图标字形整体画在基线上方 0.13–0.94 em，直接共用文本基线会显得偏高。
+    cairo_new_path(cr_);
+    cairo_move_to(cr_, x, baseline + font_size_ * 0.18);
+    cairo_show_text(cr_, std::string(s, bytes).c_str());
+    return;
+  }
+
+  const double adv = kind == RunKind::Wide ? adv_wide_ : adv_;
+  cairo_scaled_font_t* sf = cairo_get_scaled_font(cr_);
+  const std::string_view utf8(s, bytes);
+  std::vector<cairo_glyph_t> glyphs;
+  glyphs.reserve(bytes);
+  size_t i = 0;
+  int n = 0;
+  while (i < utf8.size()) {
+    const size_t len = std::min(core::utf8_len(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
+    const uint64_t key = (static_cast<uint64_t>(kind) << 32) | core::codepoint_at(utf8, i);
+    auto it = glyph_cache_.find(key);
+    unsigned long index = 0;
+    if (it == glyph_cache_.end()) {
+      cairo_glyph_t* raw = nullptr;
+      int count = 0;
+      cairo_scaled_font_text_to_glyphs(sf, 0, 0, s + i, static_cast<int>(len), &raw, &count,
+                                       nullptr, nullptr, nullptr);
+      if (count > 0) index = raw[0].index;
+      if (raw) cairo_glyph_free(raw);
+      glyph_cache_.emplace(key, index);
+    } else {
+      index = it->second;
+    }
+    cairo_glyph_t glyph{};
+    glyph.index = index;
+    // 整数像素定位：小数坐标会让 GDI 后端逐字重新栅格化，中文一屏能差 10 倍。
+    glyph.x = std::round(x + static_cast<double>(n) * adv);
+    glyph.y = std::round(baseline);
+    glyphs.push_back(glyph);
+    i += len;
+    ++n;
+  }
+  if (!glyphs.empty()) cairo_show_glyphs(cr_, glyphs.data(), static_cast<int>(glyphs.size()));
 }
 
 void CairoPainter::icon(double x, double baseline, std::string_view glyph, double size, Color c) {
   if (glyph.empty()) return;
   cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+#ifdef _WIN32
+  // GDI font face 的尺寸烘在 LOGFONT 里，改字号要重建一个 face
+  cairo_font_face_t* face = make_icon_face(size);
+  if (face == nullptr) face = icon_;
+  cairo_set_font_face(cr_, face);
+  if (face != icon_) cairo_font_face_destroy(face);
+#else
   cairo_set_font_face(cr_, icon_);
   cairo_set_font_size(cr_, size);
+#endif
   cairo_new_path(cr_);
   cairo_move_to(cr_, x, baseline);
   cairo_show_text(cr_, std::string(glyph).c_str());
-  cairo_set_font_face(cr_, latin_);
-  cairo_set_font_size(cr_, font_size_);
 }
 
 double CairoPainter::icon_width(std::string_view glyph, double size) const {
   if (glyph.empty()) return 0;
   cairo_save(cr_);
+#ifdef _WIN32
+  cairo_font_face_t* face = make_icon_face(size);
+  if (face == nullptr) face = icon_;
+  cairo_set_font_face(cr_, face);
+  if (face != icon_) cairo_font_face_destroy(face);
+#else
   cairo_set_font_face(cr_, icon_);
   cairo_set_font_size(cr_, size);
+#endif
   cairo_text_extents_t te{};
   cairo_text_extents(cr_, std::string(glyph).c_str(), &te);
   cairo_restore(cr_);
@@ -151,7 +323,7 @@ double CairoPainter::icon_width(std::string_view glyph, double size) const {
 
 void CairoPainter::text(double x, double baseline, std::string_view utf8, Color c) {
   if (utf8.empty()) return;
-  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  if (!batching_) cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
 
   auto kind_at = [&](size_t pos) {
     return core::icon_codepoint(core::codepoint_at(utf8, pos)) ? RunKind::Icon
@@ -170,7 +342,11 @@ void CairoPainter::text(double x, double baseline, std::string_view utf8, Color 
       run += core::utf8_len(static_cast<unsigned char>(base[run]));
       ++chars;
     }
-    emit_run(base + i, run - i, kind, pen, baseline);
+    if (batching_) {
+      text_batch_.push_back(TextCmd{std::string(base + i, run - i), pen, baseline, c, kind});
+    } else {
+      emit_run(base + i, run - i, kind, pen, baseline);
+    }
     if (kind == RunKind::Icon) {
       pen += icon_width(std::string_view(base + i, run - i), font_size_);
     } else {
@@ -178,7 +354,25 @@ void CairoPainter::text(double x, double baseline, std::string_view utf8, Color 
     }
     i = run;
   }
-  cairo_set_font_face(cr_, latin_);
+}
+
+void CairoPainter::begin_text_batch() {
+  text_batch_.clear();
+  batching_ = true;
+}
+
+void CairoPainter::end_text_batch() {
+  if (!batching_) return;
+  batching_ = false;
+  // 同族连续绘制只让 cairo realize 一次字体面；同族内保持原绘制顺序。
+  std::stable_sort(text_batch_.begin(), text_batch_.end(), [](const TextCmd& a, const TextCmd& b) {
+    return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+  });
+  for (const TextCmd& cmd : text_batch_) {
+    cairo_set_source_rgba(cr_, cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+    emit_run(cmd.text.data(), cmd.text.size(), cmd.kind, cmd.x, cmd.baseline);
+  }
+  text_batch_.clear();
 }
 
 double CairoPainter::text_width(std::string_view utf8) const {

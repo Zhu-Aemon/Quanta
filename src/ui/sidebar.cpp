@@ -459,12 +459,14 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
   }
   select_only(i);
   if (n->dir) {
-    n->expanded = !n->expanded;
+    // 第一次单击已经展开/收起，双击的第二次点击不要再翻回去。
+    if (!dbl) n->expanded = !n->expanded;
     if (n->expanded) core::fs_load(*n);
     dirty_ = true;
     expanded_changed_ = true;
     return true;
   }
+  // 单击只选中，双击才打开文件。
   if (dbl) out = n->path;
   return true;
 }
@@ -544,14 +546,16 @@ void Sidebar::reload() {
   root_.loaded = false;
   core::fs_load(root_);
   std::function<void(core::FsNode&)> restore = [&](core::FsNode& n) {
+    if (&n == &root_) return;  // 根已经重新加载过，再调一次 fs_load 会追加一份
     if (!n.dir) return;
     if (std::find(opened.begin(), opened.end(), n.path) == opened.end()) return;
     n.expanded = true;
     n.loaded = false;
+    n.children.clear();  // fs_load 只追加；重读前必须清掉旧的一份
     core::fs_load(n);
     for (core::FsNode& c : n.children) restore(c);
   };
-  restore(root_);
+  for (core::FsNode& c : root_.children) restore(c);
   dirty_ = true;
 }
 

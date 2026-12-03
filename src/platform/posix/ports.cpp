@@ -1,4 +1,4 @@
-#include "platform/posix/ports.h"
+#include "platform/ports.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -65,7 +65,7 @@ std::map<unsigned long, int> socket_owners() {
   return owners;
 }
 
-void collect(const char* file, const std::map<unsigned long, int>& owners, std::vector<PortInfo>& out) {
+void collect(const char* file, const std::map<unsigned long, int>& owners, std::vector<core::PortInfo>& out) {
   std::ifstream in(file);
   if (!in) return;
   std::string line;
@@ -77,7 +77,7 @@ void collect(const char* file, const std::map<unsigned long, int>& owners, std::
     if (state != "0A") continue;  // 只留 LISTEN
     const size_t colon = local.rfind(':');
     if (colon == std::string::npos) continue;
-    PortInfo info;
+    core::PortInfo info;
     const std::string ip_hex = local.substr(0, colon);
     info.port = static_cast<int>(std::strtol(local.substr(colon + 1).c_str(), nullptr, 16));
     info.address = decode_address(ip_hex);
@@ -99,15 +99,15 @@ void collect(const char* file, const std::map<unsigned long, int>& owners, std::
 
 }  // namespace
 
-std::vector<PortInfo> list_listen_ports() {
-  std::vector<PortInfo> out;
+std::vector<core::PortInfo> list_listen_ports() {
+  std::vector<core::PortInfo> out;
 #if defined(__linux__)
   const std::map<unsigned long, int> owners = socket_owners();
   collect("/proc/net/tcp", owners, out);
   collect("/proc/net/tcp6", owners, out);
-  std::sort(out.begin(), out.end(), [](const PortInfo& a, const PortInfo& b) { return a.port < b.port; });
+  std::sort(out.begin(), out.end(), [](const core::PortInfo& a, const core::PortInfo& b) { return a.port < b.port; });
   out.erase(std::unique(out.begin(), out.end(),
-                        [](const PortInfo& a, const PortInfo& b) { return a.port == b.port && a.pid == b.pid; }),
+                        [](const core::PortInfo& a, const core::PortInfo& b) { return a.port == b.port && a.pid == b.pid; }),
             out.end());
 #endif
   return out;

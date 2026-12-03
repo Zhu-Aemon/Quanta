@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "platform/posix/ports.h"
+#include "core/ports.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
 
@@ -26,15 +26,15 @@ class Ports {
   }
   double height() const { return visible_ ? kHeight : 0; }
 
-  void set_rows(std::vector<platform::PortInfo> rows) { rows_ = std::move(rows); }
-  const std::vector<platform::PortInfo>& rows() const { return rows_; }
+  void set_rows(std::vector<core::PortInfo> rows) { rows_ = std::move(rows); }
+  const std::vector<core::PortInfo>& rows() const { return rows_; }
 
   void draw(Painter& p, const Theme& t);
   void scroll(int delta);
 
  private:
   Rect area_;
-  std::vector<platform::PortInfo> rows_;
+  std::vector<core::PortInfo> rows_;
   bool visible_ = false;
   bool show_header_ = true;
   double header_h_ = kHeaderH;

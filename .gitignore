@@ -23,8 +23,9 @@ compile_commands.json
 .idea/
 *.swp
 
-# 开发过程的截图，不随代码发布
+# 开发过程的截图/压测大文件，不随代码发布
 shots/
+bench/
 
 # 系统垃圾
 .DS_Store

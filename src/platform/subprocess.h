@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -7,9 +8,10 @@
 
 namespace platform {
 
+/// LSP/DAP 语言服务器的传输层：父写子进程 stdin、读子进程 stdout。
 class Subprocess : public core::LspTransport {
  public:
-  Subprocess() = default;
+  Subprocess();
   ~Subprocess() override;
   Subprocess(const Subprocess&) = delete;
   Subprocess& operator=(const Subprocess&) = delete;
@@ -17,15 +19,18 @@ class Subprocess : public core::LspTransport {
   bool start(const std::string& command, const std::string& cwd) override;
   void write(std::string_view data) override;
   std::string read_available() override;
-  int fd() const override { return out_[0]; }
-  bool alive() const override { return pid_ > 0; }
+  /// POSIX 是可 poll 的 fd；Windows 返回 -1（用 has_output 轮询）。
+  int fd() const override;
+  bool alive() const override;
   void stop() override;
 
+  /// 此刻有没有可读字节。两个平台的事件循环都用它。
+  bool has_output() const;
+
+  struct State;  // 各平台的实现细节（句柄/fd），定义在对应的 .cpp 里
+
  private:
-  void close_all();
-  int in_[2] = {-1, -1};   // 父写 in_[1]，子读 in_[0]
-  int out_[2] = {-1, -1};  // 子写 out_[1]，父读 out_[0]
-  int pid_ = -1;
+  std::unique_ptr<State> state_;
 };
 
 }  // namespace platform

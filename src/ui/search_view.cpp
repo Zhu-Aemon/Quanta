@@ -2,7 +2,20 @@
 
 #include <algorithm>
 
+#include "core/text.h"
+
 namespace ui {
+namespace {
+
+/// 按像素宽度从尾部截断，避免把 UTF-8 字符切成半个。
+std::string elide(Painter& p, std::string text, double avail) {
+  if (p.text_width(text) <= avail) return text;
+  while (!text.empty() && p.text_width(text + "...") > avail)
+    text.erase(core::prev_codepoint(text, text.size()));
+  return text + "...";
+}
+
+}  // namespace
 
 void SearchView::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
   adv_ = advance;
@@ -83,12 +96,11 @@ void SearchView::draw(Painter& p, const Theme& t) {
   for (int i = scroll_; i < static_cast<int>(hits_.size()) && y < area_.bottom(); ++i) {
     if (i == hot_) p.fill(Rect{area_.x, y, area_.w - 1, row_h()}, t.hover);
     const Hit& h = hits_[static_cast<size_t>(i)];
-    const std::string loc = h.rel + ":" + std::to_string(h.line);
+    const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
     p.text(area_.x + 12, y + asc, loc, t.text_primary);
     if (row_h() > lh + 2) {
-      std::string body_text = h.text;
-      if (body_text.size() > 90) body_text = body_text.substr(0, 90) + "...";
-      p.text(area_.x + 12, y + lh + asc - 2, body_text, t.text_secondary);
+      p.text(area_.x + 12, y + lh + asc - 2,
+             elide(p, h.text, area_.w - 24 - 4), t.text_secondary);
     }
     y += row_h();
   }

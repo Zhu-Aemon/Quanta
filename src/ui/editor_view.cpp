@@ -123,7 +123,8 @@ std::vector<EditorView::Symbol> EditorView::outline() const {
 std::vector<EditorView::Crumb> EditorView::breadcrumb() const {
   std::vector<Crumb> inner;
   int limit = indent_of(row_text(doc_, row_));
-  for (int i = row_ - 1; i >= 0 && inner.size() < 5; --i) {
+  // 无缩进的大文件不能一路扫到第 0 行，否则每帧都是 O(行号)。
+  for (int i = row_ - 1; i >= 0 && inner.size() < 5 && row_ - i <= 2000; --i) {
     const std::string_view line = row_text(doc_, i);
     const int ind = indent_of(line);
     if (ind >= limit) continue;
@@ -263,9 +264,20 @@ void EditorView::set_lang(core::Lang lang) {
 }
 
 void EditorView::refresh_spans() {
-  if (spans_version_ == doc_.version()) return;
+  const unsigned version = doc_.version();
+  if (spans_version_ == version) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (span_dirty_version_ != version) {
+    span_dirty_version_ = version;
+    span_dirty_at_ = now;
+  }
+  // 大文件高亮一次几十毫秒；连续输入时先把旧色留着，停手 300ms 再重算，
+  // 否则每个字符都会卡一下。小文件直接算，避免颜色延迟。
+  if (!spans_.empty() && doc_.text().size() > 200000 &&
+      now - span_dirty_at_ < std::chrono::milliseconds(300))
+    return;
   core::highlight(doc_.text(), lang(), spans_);
-  spans_version_ = doc_.version();
+  spans_version_ = version;
   // 括号深度：字符串、注释、预处理器行里的括号不参与配对
   const std::string& text = doc_.text();
   row_depth_.assign(static_cast<size_t>(doc_.line_count()) + 1, 0);
@@ -464,8 +476,26 @@ void EditorView::draw(Painter& p) {
   refresh_folds();
   rebuild_segs();
   const int total_v = visual_total();
-  const int top_i = std::clamp(scroll_, 0, std::max(0, total_v - 1));
-  const int shown = std::min(rows_, total_v - top_i);
+  if (scroll_animating_) {
+    const double t = std::clamp(
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                  scroll_anim_start_)
+                .count() /
+            90.0,
+        0.0, 1.0);
+    const double ease = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+    draw_scroll_ = scroll_anim_from_ + (scroll_anim_to_ - scroll_anim_from_) * ease;
+    if (t >= 1.0) {
+      draw_scroll_ = scroll_anim_to_;
+      scroll_animating_ = false;
+    }
+  } else {
+    draw_scroll_ = static_cast<double>(scroll_);
+  }
+  const double pos = std::clamp(draw_scroll_, 0.0, static_cast<double>(std::max(0, total_v - 1)));
+  const int top_i = static_cast<int>(std::floor(pos));
+  const double sub = pos - static_cast<double>(top_i);
+  const int shown = std::min(rows_ + 1, total_v - top_i);
   const auto is_bracket = [](char c) {
     return c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}';
   };
@@ -488,7 +518,7 @@ void EditorView::draw(Painter& p) {
     const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
     const int r = sg.row;
     const bool head = sg.begin == doc_.line_begin(r);
-    const double y = top_ + static_cast<double>(i) * lh_;
+    const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
     if (r == row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.elevated);
     if (r == debug_row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.syntax_type.with_alpha(0.22));
     if (!head) continue;
@@ -533,17 +563,22 @@ void EditorView::draw(Painter& p) {
   // 第二遍：选区 + 文本 + 光标
   p.save();
   p.clip({gutter_ + 1, 0, static_cast<double>(w_) - gutter_ - 1 - mm, editor_h});
+  p.begin_text_batch();
+  bool cursor_visible = false;
+  double cursor_x = 0;
+  double cursor_y = 0;
   // 配对括号不在同一行时，用一条竖线把开括号连到闭括号（VS Code 的 bracketPairGuides）
   if (b1_seg >= top_i && b2_seg > b1_seg && b2_seg < top_i + shown) {
-    const double gy1 = top_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
-    const double gy2 = top_ + static_cast<double>(b2_seg - top_i) * lh_;
+    const double gy1 =
+        top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
+    const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
     if (gy2 > gy1) p.fill({b1_x + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.4));
   }
   for (int i = 0; i < shown; ++i) {
     const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
     const int r = sg.row;
     const bool head = sg.begin == doc_.line_begin(r);
-    const double y = top_ + static_cast<double>(i) * lh_;
+    const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
     const double baseline = y + asc_;
     const size_t lb = sg.begin;
     const size_t le = sg.end;
@@ -616,13 +651,6 @@ void EditorView::draw(Painter& p) {
         p.text(ix, y + asc_, inline_text_, t.text_secondary);
     }
 
-    // 括号配对：光标旁边的括号和它配对的那个各描一个框
-    if (top_i + i == b1_seg || top_i + i == b2_seg) {
-      const Color c = t.text_secondary.with_alpha(0.5);
-      if (top_i + i == b1_seg) p.frame({b1_x - 1, y, adv_ + 1, lh_}, c, 1);
-      if (top_i + i == b2_seg) p.frame({b2_x - 1, y, adv_ + 1, lh_}, c, 1);
-    }
-
     // 诊断下划线：错误红、警告黄、提示蓝
     for (const Mark& m : marks_) {
       if (m.row != r) continue;
@@ -636,8 +664,23 @@ void EditorView::draw(Painter& p) {
     }
 
     if (top_i + i == cur_seg) {
-      const double cx = text_x_ + width_between(lb, std::clamp(cur, lb, le));
-      p.fill({cx, y + 2, 2.0, lh_ - 4}, t.accent);
+      cursor_visible = true;
+      cursor_x = text_x_ + width_between(lb, std::clamp(cur, lb, le));
+      cursor_y = y;
+    }
+  }
+  p.end_text_batch();
+  // 光标和括号框压在文字上面，批处理把文本延后绘制后必须单独补画。
+  if (cursor_visible) p.fill({cursor_x, cursor_y + 2, 2.0, lh_ - 4}, t.accent);
+  {
+    const Color c = t.text_secondary.with_alpha(0.5);
+    if (b1_seg >= top_i && b1_seg < top_i + shown) {
+      const double y = top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_;
+      p.frame({b1_x - 1, y, adv_ + 1, lh_}, c, 1);
+    }
+    if (b2_seg >= top_i && b2_seg < top_i + shown) {
+      const double y = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+      p.frame({b2_x - 1, y, adv_ + 1, lh_}, c, 1);
     }
   }
   p.restore();
@@ -691,7 +734,7 @@ void EditorView::draw(Painter& p) {
       p.fill({map.x + 8 + indentx, ry, bar, std::min(rh, 2.0)}, c.with_alpha(0.7));
     }
     const double vrh = std::max(0.7, editor_h / std::max(1, total_v));
-    const double vy = std::clamp(scroll_ * vrh, 0.0, std::max(0.0, editor_h - 2));
+    const double vy = std::clamp(pos * vrh, 0.0, std::max(0.0, editor_h - 2));
     const double vh = std::clamp(rows_ * vrh, 2.0, editor_h - vy);
     p.fill({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.10));
     p.frame({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.35), 1);
@@ -705,7 +748,7 @@ void EditorView::draw(Painter& p) {
     p.fill({track_x, track_y, 6, track_h}, t.text_tertiary.with_alpha(0.10));
     const double thumb_h = std::max(28.0, track_h * rows_ / total_v);
     const double max_scroll = static_cast<double>(total_v - rows_);
-    const double thumb_y = track_y + (track_h - thumb_h) * (scroll_ / max_scroll);
+    const double thumb_y = track_y + (track_h - thumb_h) * (pos / max_scroll);
     p.fill({track_x, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.55));
   }
 
@@ -717,27 +760,44 @@ void EditorView::draw(Painter& p) {
   eol_rect_ = Rect{};
   lang_rect_ = Rect{};
   if (status_h_ > 0) {
-  p.text(kPadLeft, sb, doc_.name() + (doc_.dirty() ? " ●" : ""), t.text_secondary);
+  // 和 VS Code 一样：左侧 Ln/Col，右侧缩进、编码、行尾、语言；分屏变窄时
+  // 从右往左丢弃次要段，不能让文件名和 Ln 挤在一起。
   const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +
                          std::to_string(cursor_column());
   const std::string spaces = "Spaces: " + std::to_string(indent_width_);
   const std::string eol = doc_.eol() == "\r\n" ? "CRLF" : "LF";
   const std::string lang_name = language_label(lang());
   const std::string enc_name = doc_.encoding();
-  const std::string right =
-      ln + "    " + spaces + "    " + enc_name + "    " + eol + "    " + lang_name;
-  const double rx = static_cast<double>(w_) - 14 - p.text_width(right);
-  p.text(rx, sb, right, t.text_tertiary);
   const double gap = p.text_width("    ");
-  double seg_x = rx + p.text_width(ln) + gap;
-  ln_rect_ = Rect{rx, sb - asc_, p.text_width(ln), lh_};
-  indent_rect_ = Rect{seg_x, sb - asc_, p.text_width(spaces), lh_};
-  seg_x += p.text_width(spaces) + gap;
-  enc_rect_ = Rect{seg_x, sb - asc_, p.text_width(enc_name), lh_};
-  seg_x += p.text_width(enc_name) + gap;
-  eol_rect_ = Rect{seg_x, sb - asc_, p.text_width(eol), lh_};
-  seg_x += p.text_width(eol) + gap;
-  lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang_name), lh_};
+
+  p.text(kPadLeft, sb, ln, t.text_secondary);
+  ln_rect_ = Rect{kPadLeft, sb - asc_, p.text_width(ln), lh_};
+  double left_end = kPadLeft + p.text_width(ln);
+  if (left_end + gap + p.text_width(spaces) + 16 < w_) {
+    p.text(left_end + gap, sb, spaces, t.text_tertiary);
+    indent_rect_ = Rect{left_end + gap, sb - asc_, p.text_width(spaces), lh_};
+    left_end += gap + p.text_width(spaces);
+  }
+
+  std::string right = enc_name + "    " + eol + "    " + lang_name;
+  double rx = static_cast<double>(w_) - 14 - p.text_width(right);
+  if (rx < left_end + 14) {
+    right = lang_name;
+    rx = static_cast<double>(w_) - 14 - p.text_width(right);
+  }
+  if (rx >= left_end + 14) {
+    p.text(rx, sb, right, t.text_tertiary);
+    if (right == lang_name) {
+      lang_rect_ = Rect{rx, sb - asc_, p.text_width(right), lh_};
+    } else {
+      double seg_x = rx;
+      enc_rect_ = Rect{seg_x, sb - asc_, p.text_width(enc_name), lh_};
+      seg_x += p.text_width(enc_name) + gap;
+      eol_rect_ = Rect{seg_x, sb - asc_, p.text_width(eol), lh_};
+      seg_x += p.text_width(eol) + gap;
+      lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang_name), lh_};
+    }
+  }
   }
 
   p.restore();
@@ -883,6 +943,7 @@ size_t EditorView::cursor_column() const {
 }
 
 void EditorView::ensure_visible() {
+  cancel_scroll_animation();
   if (hidden(row_)) {
     for (auto it = folds_.rbegin(); it != folds_.rend(); ++it)
       if (it->first < row_ && row_ < it->second) {
@@ -1195,6 +1256,9 @@ void EditorView::jump_to_matching_bracket() {
 }
 
 size_t EditorView::match_bracket(size_t at) const {
+  if (at == bracket_cache_at_ && bracket_cache_version_ == doc_.version() &&
+      bracket_cache_spans_ == spans_version_)
+    return bracket_cache_mate_;
   const std::string& t = doc_.text();
   if (at >= t.size()) return std::string::npos;
   // 落在字符串或注释里的括号不参与配对
@@ -1208,20 +1272,31 @@ size_t EditorView::match_bracket(size_t at) const {
   const char close = c == '(' ? ')' : c == '[' ? ']' : '}';
   const char open_c = c == ')' ? '(' : c == ']' ? '[' : '{';
   int depth = 0;
+  size_t result = std::string::npos;
   if (open) {
     for (size_t i = at; i < t.size(); ++i) {
       if (!bare(i)) continue;
       if (t[i] == c) ++depth;
-      else if (t[i] == close && --depth == 0) return i;
+      else if (t[i] == close && --depth == 0) {
+        result = i;
+        break;
+      }
     }
   } else {
     for (size_t i = at + 1; i-- > 0;) {
       if (!bare(i)) continue;
       if (t[i] == c) ++depth;
-      else if (t[i] == open_c && --depth == 0) return i;
+      else if (t[i] == open_c && --depth == 0) {
+        result = i;
+        break;
+      }
     }
   }
-  return std::string::npos;
+  bracket_cache_at_ = at;
+  bracket_cache_mate_ = result;
+  bracket_cache_version_ = doc_.version();
+  bracket_cache_spans_ = spans_version_;
+  return result;
 }
 
 void EditorView::backspace() {
@@ -1707,9 +1782,20 @@ void EditorView::select_all() {
   anchor_ = 0;
 }
 
+void EditorView::cancel_scroll_animation() {
+  scroll_animating_ = false;
+  draw_scroll_ = static_cast<double>(scroll_);
+}
+
 void EditorView::scroll_rows(int rows) {
   rebuild_segs();
+  const int old = scroll_;
   scroll_ = std::clamp(scroll_ + rows, 0, std::max(0, visual_total() - rows_));
+  if (scroll_ == old) return;
+  scroll_anim_from_ = scroll_animating_ ? draw_scroll_ : static_cast<double>(old);
+  scroll_anim_to_ = static_cast<double>(scroll_);
+  scroll_anim_start_ = std::chrono::steady_clock::now();
+  scroll_animating_ = true;
 }
 
 bool EditorView::on_scrollbar(double x, double y) const {
@@ -1718,12 +1804,39 @@ bool EditorView::on_scrollbar(double x, double y) const {
   return x >= sx - 3 && x <= sx + 9 && y >= top_ && y < h_ - status_h_;
 }
 
+bool EditorView::scrollbar_grab(double y, double& grab) const {
+  const int total_v = visual_total();
+  if (total_v <= rows_ || status_h_ >= h_) return false;
+  const double editor_h = h_ - status_h_;
+  const double track_y = top_;
+  const double track_h = std::max(0.0, editor_h - top_ - 6);
+  const double thumb_h = std::max(28.0, track_h * rows_ / total_v);
+  const double max_scroll = static_cast<double>(total_v - rows_);
+  const double thumb_y = track_y + (track_h - thumb_h) * (scroll_ / max_scroll);
+  if (y < thumb_y || y > thumb_y + thumb_h) return false;
+  grab = y - thumb_y;
+  return true;
+}
+
+void EditorView::scrollbar_drag_to(double y, double grab) {
+  const int total_v = visual_total();
+  if (total_v <= rows_ || status_h_ >= h_) return;
+  const double editor_h = h_ - status_h_;
+  const double track_y = top_;
+  const double track_h = std::max(0.0, editor_h - top_ - 6);
+  const double thumb_h = std::max(28.0, track_h * rows_ / total_v);
+  const double span = std::max(1.0, track_h - thumb_h);
+  const double top = std::clamp(y - grab, track_y, track_y + span);
+  scroll_to_frac((top - track_y) / span);
+}
+
 bool EditorView::on_minimap(double x, double y) const {
   const double mm = minimap_width();
   return mm > 0 && x >= static_cast<double>(w_) - mm && y >= 0 && y < h_ - status_h_;
 }
 
 void EditorView::scroll_to_frac(double f) {
+  cancel_scroll_animation();
   rebuild_segs();
   const int max_scroll = std::max(0, visual_total() - rows_);
   scroll_ = std::clamp(static_cast<int>(std::lround(std::clamp(f, 0.0, 1.0) * max_scroll)), 0,
@@ -1953,34 +2066,43 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
   };
   const auto is_open = [](char c) { return c == '(' || c == '[' || c == '{'; };
   const auto is_close = [](char c) { return c == ')' || c == ']' || c == '}'; };
-  size_t si = 0;
-  while (si < spans_.size() && spans_[si].end <= lb) ++si;
-  // spans_ 有序，正着扫一遍就行
+  // spans_ 按位置有序：二分定位到本行第一个可能覆盖的跨度，别再从头线性扫。
+  // （原来从 si = 0 起扫，20 万行时是 O(行数 x 跨度数)，滚动直接掉到 3fps）
+  size_t si = static_cast<size_t>(std::lower_bound(
+      spans_.begin(), spans_.end(), lb,
+      [](const core::Span& s, size_t v) { return s.end <= v; }) - spans_.begin());
   const auto tok_at = [&](size_t pos) {
     while (si < spans_.size() && spans_[si].end <= pos) ++si;
     return (si < spans_.size() && spans_[si].begin <= pos) ? spans_[si].tok : core::Tok::Plain;
   };
   size_t pos = lb;
+  double pen = 0;  // 从行首累计的像素宽度，避免每次 width_between(lb, pos) 重算整行
   while (pos < le) {
     const core::Tok tok = tok_at(pos);
     const char ch = text[pos];
     // 字符串、注释、宏里的括号不参与配对，按原来的语法色画
     const bool bare = tok != core::Tok::String && tok != core::Tok::Comment && tok != core::Tok::Preproc;
     if (bare && is_open(ch)) {
-      p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, pos + 1), bracket_color(depth));
+      p.text(text_x_ + pen, baseline, slice(text, pos, pos + 1), bracket_color(depth));
       ++depth;
+      pen += advance_at(text, pos);
       ++pos;
       continue;
     }
     if (bare && is_close(ch)) {
       if (depth > 0) --depth;
-      p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, pos + 1), bracket_color(depth));
+      p.text(text_x_ + pen, baseline, slice(text, pos, pos + 1), bracket_color(depth));
+      pen += advance_at(text, pos);
       ++pos;
       continue;
     }
     size_t end = pos + 1;
     while (end < le && tok_at(end) == tok && !(bare && (is_open(text[end]) || is_close(text[end])))) ++end;
-    p.text(text_x_ + width_between(lb, pos), baseline, slice(text, pos, end), tok_color(t, tok));
+    p.text(text_x_ + pen, baseline, slice(text, pos, end), tok_color(t, tok));
+    for (size_t i = pos; i < end;) {  // 一次扫完这段的宽度
+      pen += advance_at(text, i);
+      i += core::utf8_len(static_cast<unsigned char>(text[i]));
+    }
     pos = end;
   }
 }
@@ -1990,8 +2112,9 @@ std::vector<int> EditorView::sticky_rows() const {
   if (segs_.empty()) return out;
   const int top_i = std::clamp(scroll_, 0, std::max(0, visual_total() - 1));
   if (top_i >= static_cast<int>(segs_.size())) return out;
-  int limit = indent_of(row_text(doc_, segs_[static_cast<size_t>(top_i)].row));
-  for (int r = segs_[static_cast<size_t>(top_i)].row - 1; r >= 0 && out.size() < 3; --r) {
+  const int top_row = segs_[static_cast<size_t>(top_i)].row;
+  int limit = indent_of(row_text(doc_, top_row));
+  for (int r = top_row - 1; r >= 0 && out.size() < 3 && top_row - r <= 2000; --r) {
     if (hidden(r)) continue;
     const size_t lb = doc_.line_begin(r);
     if (lb == doc_.line_end(r)) continue;  // 空行不算作用域

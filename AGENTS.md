@@ -7,7 +7,8 @@
 
 ## 1. 项目定位（决定取舍）
 
-- **是什么**：C++20 写的原生代码编辑器。界面全部自绘（Cairo + X11），不引 Qt / GTK / wxWidgets / Electron。
+- **是什么**：C++20 写的原生代码编辑器。界面全部自绘（Cairo；窗口层 Linux 走 X11、Windows 走 Win32），
+  不引 Qt / GTK / wxWidgets / Electron。
 - **给谁用**：写 C++ 和 Python 的人，尤其是量化研究：改代码 → 编译 → 下断点 → 跑一遍 → 进 IPython 试因子。
 - **做多深**：C++ / Python 要做到「完整闭环」（LSP + DAP + 终端 + REPL）；JSON / Markdown / HTML / CSS 只要
   能看清、有高亮、有基本提示，**不需要**运行能力、不需要智能补全。
@@ -20,12 +21,13 @@
 ```
 src/core/       纯逻辑（文档模型、高亮、LSP/DAP 客户端协议、JSON、文件树）
 src/ui/         自绘控件（只依赖 ui::Painter 抽象）
-src/platform/   唯一碰 OS API 的地方：x11/ 窗口与事件、posix/ 进程与管道
+src/platform/   唯一碰 OS API 的地方；公共头（process/shell/subprocess/exec/ports/encoding）是平台抽象，
+                实现分 posix/、x11/（Linux）与 win32/（Windows）
 ```
 
 - `core` **不许** include `ui` 或 `platform`。
-- `ui` **不许** include `platform`，也不许直接调 X11 / POSIX（需要就抽象进 `Painter` / 平台回调）。
-- 新增平台 = 新写一个 `platform/<os>/`，实现与 `platform/x11/main_x11.cpp` 相同的入口约定。
+- `ui` **不许** include `platform`，也不许直接调 X11 / POSIX / Win32（需要就抽象成回调，由入口注入）。
+- 新增平台 = 新写一个 `platform/<os>/`，实现 `platform/*.h` 那套接口，并提供自己的 `main_<os>.cpp`。
 
 违反分层的代码一律不合并，哪怕能跑。
 
@@ -39,8 +41,21 @@ cmake --build build -j"$(nproc)" # 增量 2–4 秒；CMakeLists.txt 是**显式
 ./build/quanta --theme Monokai   # 指定主题
 ```
 
-依赖：`libcairo2-dev libx11-dev libjpeg-dev libwebp-dev cmake g++`（g++ ≥ 13）。
-可选运行时：`clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb ≥ 10`、`git`。
+Windows（MSYS2 `ucrt64` 环境，`-G Ninja` 更好用；`quanta.exe` 是 GUI 子系统程序）：
+
+```bash
+cmake -B build -S . -G Ninja
+cmake --build build
+./build/quanta.exe --png frame.png samples/demo.cpp    # 无头出图，和 Linux 行为一致
+cmake -B build -S . -DQUANTA_BUILD_TESTS=ON            # 可选：平台层自测
+./build/quanta_platform_test.exe
+```
+
+依赖（Linux）：`libcairo2-dev libx11-dev libjpeg-dev libwebp-dev cmake g++`（g++ ≥ 13）。
+依赖（Windows）：MSYS2 的 `ucrt64` 环境 —— `mingw-w64-ucrt-x86_64-gcc`（≥ 13）、`cmake`、`ninja`、
+`mingw-w64-ucrt-x86_64-cairo`、`-fontconfig`、`-libwebp`、`-libjpeg-turbo`。
+终端用 ConPTY（Win10 1809+），编码转换用 UCRT 的 `MultiByteToWideChar`，不需要 iconv。
+可选运行时：`clangd`、`pylsp`、`debugpy`、`ipython3`/`ipython`、`gdb ≥ 10`、`git`。
 
 ## 4. 怎么验证界面（没有显示器也能验）
 
@@ -135,7 +150,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 
 ## 9. 当前已知限制
 
-- 只有 X11 平台层；Windows 未实现。
+- Windows 平台层已可用（Win32 窗口 + ConPTY 终端 + 剪贴板 + 端口扫描），但未做 IME 组字框定位：
+  `WM_CHAR` 能收到输入法最终提交的字符，候选框不跟随光标。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 没有「转到声明 / 类型定义 / 实现」。

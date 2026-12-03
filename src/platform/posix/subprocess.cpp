@@ -1,4 +1,4 @@
-#include "platform/posix/subprocess.h"
+#include "platform/subprocess.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -7,19 +7,39 @@
 
 #include <cerrno>
 #include <cstring>
+#include <poll.h>
+#include <utility>
 
 namespace platform {
 
+struct Subprocess::State {
+  int in_[2] = {-1, -1};   // 父写 in_[1]，子读 in_[0]
+  int out_[2] = {-1, -1};  // 子写 out_[1]，父读 out_[0]
+  int pid = -1;
+};
+
+Subprocess::Subprocess() : state_(std::make_unique<State>()) {}
+
 Subprocess::~Subprocess() { stop(); }
 
-void Subprocess::close_all() {
-  for (int& end : in_) {
+int Subprocess::fd() const { return state_->out_[0]; }
+
+bool Subprocess::alive() const { return state_->pid > 0; }
+
+bool Subprocess::has_output() const {
+  if (state_->out_[0] < 0) return false;
+  pollfd p{state_->out_[0], POLLIN, 0};
+  return ::poll(&p, 1, 0) > 0;
+}
+
+void close_pipes(Subprocess::State& s) {
+  for (int& end : s.in_) {
     if (end >= 0) {
       ::close(end);
       end = -1;
     }
   }
-  for (int& end : out_) {
+  for (int& end : s.out_) {
     if (end >= 0) {
       ::close(end);
       end = -1;
@@ -28,44 +48,46 @@ void Subprocess::close_all() {
 }
 
 bool Subprocess::start(const std::string& command, const std::string& cwd) {
+  State& s = *state_;
   stop();
-  if (::pipe(in_) != 0) return false;
-  if (::pipe(out_) != 0) {
-    close_all();
+  if (::pipe(s.in_) != 0) return false;
+  if (::pipe(s.out_) != 0) {
+    close_pipes(s);
     return false;
   }
   const pid_t pid = ::fork();
   if (pid < 0) {
-    close_all();
+    close_pipes(s);
     return false;
   }
   if (pid == 0) {
-    ::dup2(in_[0], STDIN_FILENO);
-    ::dup2(out_[1], STDOUT_FILENO);
-    ::dup2(out_[1], STDERR_FILENO);
-    ::close(in_[0]);
-    ::close(in_[1]);
-    ::close(out_[0]);
-    ::close(out_[1]);
+    ::dup2(s.in_[0], STDIN_FILENO);
+    ::dup2(s.out_[1], STDOUT_FILENO);
+    ::dup2(s.out_[1], STDERR_FILENO);
+    ::close(s.in_[0]);
+    ::close(s.in_[1]);
+    ::close(s.out_[0]);
+    ::close(s.out_[1]);
     if (!cwd.empty()) ::chdir(cwd.c_str());
     ::setpgid(0, 0);
     ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
     ::_exit(127);
   }
-  pid_ = pid;
-  ::close(in_[0]);
-  in_[0] = -1;
-  ::close(out_[1]);
-  out_[1] = -1;
-  ::fcntl(out_[0], F_SETFL, ::fcntl(out_[0], F_GETFL) | O_NONBLOCK);
+  s.pid = pid;
+  ::close(s.in_[0]);
+  s.in_[0] = -1;
+  ::close(s.out_[1]);
+  s.out_[1] = -1;
+  ::fcntl(s.out_[0], F_SETFL, ::fcntl(s.out_[0], F_GETFL) | O_NONBLOCK);
   return true;
 }
 
 void Subprocess::write(std::string_view data) {
-  if (in_[1] < 0) return;
+  State& s = *state_;
+  if (s.in_[1] < 0) return;
   size_t sent = 0;
   while (sent < data.size()) {
-    const ssize_t n = ::write(in_[1], data.data() + sent, data.size() - sent);
+    const ssize_t n = ::write(s.in_[1], data.data() + sent, data.size() - sent);
     if (n > 0) {
       sent += static_cast<size_t>(n);
       continue;
@@ -81,18 +103,19 @@ void Subprocess::write(std::string_view data) {
 }
 
 std::string Subprocess::read_available() {
-  if (out_[0] < 0) return {};
+  State& s = *state_;
+  if (s.out_[0] < 0) return {};
   std::string data;
   char buf[8192];
   for (;;) {
-    const ssize_t n = ::read(out_[0], buf, sizeof(buf));
+    const ssize_t n = ::read(s.out_[0], buf, sizeof(buf));
     if (n > 0) {
       data.append(buf, static_cast<size_t>(n));
       continue;
     }
     if (n == 0) {  // EOF
-      ::close(out_[0]);
-      out_[0] = -1;
+      ::close(s.out_[0]);
+      s.out_[0] = -1;
       break;
     }
     if (errno == EINTR) continue;
@@ -102,18 +125,19 @@ std::string Subprocess::read_available() {
 }
 
 void Subprocess::stop() {
-  if (in_[1] >= 0) {
-    ::close(in_[1]);
-    in_[1] = -1;
+  State& s = *state_;
+  if (s.in_[1] >= 0) {
+    ::close(s.in_[1]);
+    s.in_[1] = -1;
   }
-  if (pid_ > 0) {
-    ::kill(-pid_, SIGTERM);
-    ::kill(pid_, SIGTERM);
+  if (s.pid > 0) {
+    ::kill(-s.pid, SIGTERM);
+    ::kill(s.pid, SIGTERM);
     int status = 0;
-    ::waitpid(pid_, &status, 0);
-    pid_ = -1;
+    ::waitpid(s.pid, &status, 0);
+    s.pid = -1;
   }
-  close_all();
+  close_pipes(s);
 }
 
 }  // namespace platform

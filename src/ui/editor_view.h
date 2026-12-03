@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -8,6 +9,7 @@
 
 #include "core/document.h"
 #include "core/highlight.h"
+#include "core/text.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
 
@@ -40,6 +42,13 @@ class EditorView {
   /// 手动指定语言（状态栏切换语言模式用）；不调用就按扩展名猜。
   void set_lang(core::Lang lang);
   core::Lang lang() const { return lang_set_ ? lang_ : core::lang_of(doc_.path()); }
+  /// 大文件编辑后高亮会延后重算；到点后主循环靠这个标志补最后一帧。
+  bool needs_highlight() const {
+    if (spans_version_ == doc_.version()) return false;
+    if (spans_.empty()) return true;
+    return std::chrono::steady_clock::now() - span_dirty_at_ >=
+           std::chrono::milliseconds(300);
+  }
   void resize(int width, int height);
   void draw(Painter& p);
 
@@ -103,11 +112,17 @@ class EditorView {
   void select_all();
 
   void scroll_rows(int rows);
+  /// 滚轮滚动动画是否还在跑：主循环据此继续出帧。
+  bool animating() const { return scroll_animating_; }
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
   /// 滚动条那一条竖带（含右侧留白）；点这里应该滚，不是把光标放过去。
   bool on_scrollbar(double x, double y) const;
+  /// 按在滚动条滑块上时返回抓取点相对滑块顶部的偏移；按在轨道空白处返回 false。
+  bool scrollbar_grab(double y, double& grab) const;
+  /// 按抓取偏移把滑块拖到 y（保持按下时的相对位置，不会一跳到底）。
+  void scrollbar_drag_to(double y, double grab);
   /// 缩略图那一条；点/拖它等价于挪滚动位置。
   bool on_minimap(double x, double y) const;
   /// 正文可视高度（不含状态栏），滚动条/缩略图换算比例用。
@@ -304,6 +319,13 @@ class EditorView {
   std::string inline_text_;
   bool selecting_ = false;
   int scroll_ = 0;  // 视口顶端的视觉行号（不折行时等于逻辑行号）
+  /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
+  double draw_scroll_ = 0;
+  bool scroll_animating_ = false;
+  double scroll_anim_from_ = 0;
+  double scroll_anim_to_ = 0;
+  std::chrono::steady_clock::time_point scroll_anim_start_{};
+  void cancel_scroll_animation();
   bool wrap_ = false;
   mutable std::vector<Seg> segs_;
   mutable std::vector<int> seg_start_;  // 每个逻辑行第一段的段号
@@ -317,6 +339,10 @@ class EditorView {
   void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t);
   /// 按语法 span 画一行正文（不含选区/光标），供正文和粘性滚动共用。
   void draw_line_text(Painter& p, double y, size_t lb, size_t le, const std::string& text) const;
+  /// 单码点像素宽度（全角 2 倍），行内推进用，避免反复从头量。
+  double advance_at(const std::string& text, size_t pos) const {
+    return core::utf8_wide(text, pos) ? adv_wide_ : adv_;
+  }
   /// 当前顶部行所属的作用域链（外层缩进更小的行），粘性滚动用。
   std::vector<int> sticky_rows() const;
 
@@ -329,6 +355,13 @@ class EditorView {
   std::map<int, char> git_marks_;
   std::vector<core::Span> spans_;
   unsigned spans_version_ = ~0u;  // 初值必须与 version() 不同，否则首帧不高亮
+  mutable unsigned span_dirty_version_ = ~0u;
+  mutable std::chrono::steady_clock::time_point span_dirty_at_{};
+  /// 括号配对结果缓存：滚动时字符不变，不必每帧重新扫到文件末尾。
+  mutable size_t bracket_cache_at_ = static_cast<size_t>(-1);
+  mutable size_t bracket_cache_mate_ = static_cast<size_t>(-1);
+  mutable unsigned bracket_cache_version_ = ~0u;
+  mutable unsigned bracket_cache_spans_ = ~0u;
   /// 每个逻辑行行首的括号嵌套深度，和 spans_ 一起重算，用来给括号按层级上色。
   std::vector<int> row_depth_;
 };

@@ -108,12 +108,13 @@ void Terminal::feed(std::string_view bytes) {
     if (c == '\007') continue;
     const uint8_t color = fg_;
     if (col_ < cur_.size()) {
-      cur_[col_] = c;
-      if (col_ < cur_colors_.size()) cur_colors_[col_] = color;
-    } else {
-      cur_.push_back(c);
-      cur_colors_.push_back(color);
+      // 从中间重写时把后半行截掉：ConPTY 的提示符有时不带 \r，光标停在行首，
+      // 逐字替换会把提示符尾巴留在屏幕上（"echo hita\\samples>"）。
+      cur_.resize(col_);
+      if (col_ < cur_colors_.size()) cur_colors_.resize(col_);
     }
+    cur_.push_back(c);
+    cur_colors_.push_back(color);
     ++col_;
   }
   trim();
@@ -134,8 +135,14 @@ void Terminal::apply_csi(const std::string& params, char fin) {
     }
   } else if (fin == 'J') {
     if (num == 2 || num == 3) clear();
+  } else if (fin == 'G') {
+    // CHA：把光标移到当前行的第 num 列（ConPTY 画提示符时会用）。
+    col_ = num > 0 ? static_cast<size_t>(num - 1) : 0;
   } else if (fin == 'H' || fin == 'f') {
-    col_ = 0;
+    // CUP：参数是 "行;列"，这里只关心列；行由 push_line 维护。
+    const size_t semi = params.find(';');
+    const long column = semi == std::string::npos ? 1 : std::strtol(params.c_str() + semi + 1, nullptr, 10);
+    col_ = column > 0 ? static_cast<size_t>(column - 1) : 0;
   }
 }
 

@@ -7,6 +7,8 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "core/file.h"
+
 namespace core {
 
 namespace {
@@ -14,7 +16,7 @@ constexpr size_t kUndoLimit = 200;
 constexpr size_t kHistoryLimit = 20;
 
 std::string read_file(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(to_path(path), std::ios::binary);
   if (!in) throw std::runtime_error("打不开文件: " + path);
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -27,7 +29,7 @@ std::filesystem::file_time_type mtime_of(const std::string& path) {
 }
 
 void write_file(const std::string& path, const std::string& text) {
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  std::ofstream out(to_path(path), std::ios::binary | std::ios::trunc);
   if (!out) throw std::runtime_error("写不了文件: " + path);
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
   out.flush();
@@ -269,17 +271,10 @@ void Document::snapshot() {
   std::error_code ec;
   std::filesystem::create_directories(history_dir_, ec);
   if (ec) return;
-  std::ifstream in(path_, std::ios::binary);
-  if (!in) return;  // 新文件第一次保存，没有旧版本可存
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  const std::string old = ss.str();
-  if (old.empty()) return;
+  const std::string old = read_all(path_);
+  if (old.empty()) return;  // 新文件第一次保存，没有旧版本可存
   const std::string name = std::to_string(static_cast<long long>(std::time(nullptr))) + ".txt";
-  std::ofstream out(std::filesystem::path(history_dir_) / name, std::ios::binary);
-  if (!out) return;
-  out.write(old.data(), static_cast<std::streamsize>(old.size()));
-  out.close();
+  write_all((std::filesystem::path(history_dir_) / name).string(), old);
   std::vector<std::filesystem::path> files;
   for (const auto& entry : std::filesystem::directory_iterator(history_dir_, ec)) {
     if (entry.is_regular_file(ec)) files.push_back(entry.path());

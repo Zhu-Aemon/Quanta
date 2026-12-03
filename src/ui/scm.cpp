@@ -139,13 +139,23 @@ void Scm::draw(Painter& p, const Theme& t) {
                                  : t.syntax_type;
     p.text(area_.right() - 24, baseline, std::string(1, st), sc);
 
-    const size_t slash = e.path.find_last_of('/');
+    // 右侧给状态字母留 34px；路径太长时从左边省略，别让 M/A/D 盖住文件名。
+    const double avail = area_.right() - 34 - (area_.x + 14);
+    std::string shown = e.path;
+    if (p.text_width(shown) > avail) {
+      const double ell = p.text_width("...");
+      size_t cut = 0;
+      while (cut < shown.size() && p.text_width(shown.substr(cut)) + ell > avail) ++cut;
+      shown = "..." + shown.substr(cut);
+    }
+    const size_t slash = shown.find_last_of('/');
     double x = area_.x + 14;
     if (slash != std::string::npos) {
-      p.text(x, baseline, e.path.substr(0, slash + 1), t.text_tertiary);
-      x += adv_ * static_cast<double>(slash + 1);
+      const std::string_view dir = std::string_view(shown).substr(0, slash + 1);
+      p.text(x, baseline, dir, t.text_tertiary);
+      x += p.text_width(dir);
     }
-    const std::string name = slash == std::string::npos ? e.path : e.path.substr(slash + 1);
+    const std::string name = slash == std::string::npos ? shown : shown.substr(slash + 1);
     p.text(x, baseline, name, t.text_primary.with_alpha(0.9));
   }
   p.restore();

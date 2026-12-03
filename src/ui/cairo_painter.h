@@ -2,6 +2,11 @@
 
 #include <cairo.h>
 
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include "ui/painter.h"
 
 namespace ui {
@@ -30,6 +35,9 @@ class CairoPainter : public Painter {
   void text(double x, double baseline, std::string_view utf8, Color c) override;
   double text_width(std::string_view utf8) const override;
 
+  void begin_text_batch() override;
+  void end_text_batch() override;
+
   void icon(double x, double baseline, std::string_view glyph, double size, Color c) override;
   double icon_width(std::string_view glyph, double size) const override;
 
@@ -40,6 +48,13 @@ class CairoPainter : public Painter {
 
  private:
   enum class RunKind { Latin, Wide, Icon };
+  struct TextCmd {
+    std::string text;
+    double x = 0;
+    double baseline = 0;
+    Color color;
+    RunKind kind = RunKind::Latin;
+  };
   void emit_run(const char* s, size_t bytes, RunKind kind, double x, double baseline);
 
   cairo_t* cr_;
@@ -48,11 +63,20 @@ class CairoPainter : public Painter {
   cairo_font_face_t* latin_;
   cairo_font_face_t* cjk_;
   cairo_font_face_t* icon_;
+  /// 长期持有的 scaled font：字形缓存挂在它身上，切 face 时不会丢掉缓存。
+  cairo_scaled_font_t* latin_scaled_ = nullptr;
+  cairo_scaled_font_t* cjk_scaled_ = nullptr;
+  cairo_scaled_font_t* icon_scaled_ = nullptr;
   double font_size_ = 0;
   double adv_ = 0;
   double adv_wide_ = 0;
   double lh_ = 0;
   double asc_ = 0;
+  std::vector<TextCmd> text_batch_;
+  bool batching_ = false;
+  /// 码点 → 字形索引。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，
+  /// 预先取一次 glyph index 后用 show_glyphs 画，等宽网格由调用方给。
+  std::unordered_map<uint64_t, unsigned long> glyph_cache_;
 };
 
 }  // namespace ui

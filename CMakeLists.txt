@@ -9,16 +9,11 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
-pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
-pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
-pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
-
-# core 与 ui 不依赖任何平台头文件；只有 platform/ 层碰 X11。
-add_executable(quanta
+# core 与 ui 只依赖平台抽象（ui/Painter、ui/ProcessHost、ui/Clipboard），
+# 真正碰 OS API 的东西全在 platform/<os>/ 下，源文件列表按平台二选一。
+set(QUANTA_CORE_SOURCES
   src/core/document.cpp
-    src/core/fs_tree.cpp
+  src/core/fs_tree.cpp
   src/core/highlight.cpp
   src/core/languages/languages.cpp
   src/core/languages/cpp.cpp
@@ -30,9 +25,12 @@ add_executable(quanta
   src/core/languages/css.cpp
   src/core/languages/markdown.cpp
   src/core/languages/plain.cpp
-    src/core/json.cpp
-    src/core/lsp_client.cpp
-    src/core/dap_client.cpp
+  src/core/json.cpp
+  src/core/lsp_client.cpp
+  src/core/dap_client.cpp
+)
+
+set(QUANTA_UI_SOURCES
   src/ui/themes/themes.cpp
   src/ui/themes/quanta_light.cpp
   src/ui/themes/quanta_dark.cpp
@@ -43,44 +41,99 @@ add_executable(quanta
   src/ui/keymap.cpp
   src/ui/menu_bar.cpp
   src/ui/file_dialog.cpp
-    src/ui/sidebar.cpp
-    src/ui/find_bar.cpp
+  src/ui/sidebar.cpp
+  src/ui/find_bar.cpp
   src/ui/picker.cpp
   src/ui/popup.cpp
-    src/ui/output_panel.cpp
+  src/ui/output_panel.cpp
   src/ui/terminal.cpp
   src/ui/scm.cpp
-    src/ui/search_view.cpp
+  src/ui/search_view.cpp
   src/ui/settings.cpp
   src/ui/outline.cpp
   src/ui/problems.cpp
   src/ui/ports.cpp
   src/ui/debug_panel.cpp
   src/ui/diff_view.cpp
-    src/ui/snippets.cpp
-    src/ui/emmet.cpp
-    src/ui/md_preview.cpp
+  src/ui/snippets.cpp
+  src/ui/emmet.cpp
+  src/ui/md_preview.cpp
   src/ui/workspace.cpp
-  src/platform/posix/process_posix.cpp
+)
+
+# core/ui 要用 cairo（ui/cairo_painter.cpp）与 jpeg/webp（ui/workspace.cpp 的图片预览），
+# 字体走 fontconfig；这些在 Windows 上从 MSYS2 的 ucrt64 环境里拿（pkg-config）。
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+find_package(Threads REQUIRED)
+set(QUANTA_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads)
+
+if(WIN32)
+  enable_language(RC)
+  set(QUANTA_PLATFORM_SOURCES
+    src/platform/win32/process_win32.cpp
+    src/platform/win32/subprocess.cpp
+    src/platform/win32/shell_win32.cpp
+    src/platform/win32/exec.cpp
+    src/platform/win32/ports.cpp
+    src/platform/win32/encoding.cpp
+    src/platform/win32/clipboard_win32.cpp
+    src/platform/win32/main_win32.cpp
+  )
+  list(APPEND QUANTA_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 jpeg webp)
+  # Windows 上没有 pkg-config 的 iconv（UCRT 自带 MultiByteToWideChar，encoding.cpp 直接用它）
+  add_executable(quanta WIN32 ${QUANTA_CORE_SOURCES} ${QUANTA_UI_SOURCES} ${QUANTA_PLATFORM_SOURCES})
+  target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
+else()
+  pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
+  pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
+  list(APPEND QUANTA_LIBS PkgConfig::X11 PkgConfig::GIO util webp)
+
+  # libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
+  # 发布包挑发行版；webp 的 soname 稳定，继续动态。
+  find_library(JPEG_STATIC_LIB NAMES libjpeg.a jpeg)
+  if(JPEG_STATIC_LIB AND JPEG_STATIC_LIB MATCHES "\\.a$")
+    list(APPEND QUANTA_LIBS "${JPEG_STATIC_LIB}")
+  else()
+    list(APPEND QUANTA_LIBS jpeg)
+  endif()
+
+  add_executable(quanta
+    ${QUANTA_CORE_SOURCES}
+    ${QUANTA_UI_SOURCES}
+    src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
     src/platform/posix/shell.cpp
     src/platform/posix/exec.cpp
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/linux/fcitx5_im.cpp
-    src/platform/x11/clipboard_x11.cpp src/platform/x11/main_x11.cpp)
+    src/platform/x11/clipboard_x11.cpp
+    src/platform/x11/main_x11.cpp)
+  target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
 
 target_include_directories(quanta PRIVATE src)
-target_link_libraries(quanta PRIVATE PkgConfig::CAIRO PkgConfig::FONTCONFIG PkgConfig::X11 PkgConfig::GIO util webp)
+target_link_libraries(quanta PRIVATE ${QUANTA_LIBS})
 
-# libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
-# 发布包挑发行版；webp 的 soname 稳定，继续动态。
-find_library(JPEG_STATIC_LIB NAMES libjpeg.a jpeg)
-if(JPEG_STATIC_LIB AND JPEG_STATIC_LIB MATCHES "\\.a$")
-  target_link_libraries(quanta PRIVATE "${JPEG_STATIC_LIB}")
-else()
-  target_link_libraries(quanta PRIVATE jpeg)
-endif()
-# 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig。
+# 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig；
+# 发布包里 assets 与可执行文件同级时，平台层用 QUANTA_ASSET_DIR 覆盖它。
 target_compile_definitions(quanta PRIVATE QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
-target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# 平台层自测（不依赖窗口）：进程管道、ConPTY、端口扫描、编码转换。
+# 只在显式开 QUANTA_BUILD_TESTS 时构建，发布包不受影响。
+option(QUANTA_BUILD_TESTS "构建平台层自测程序" OFF)
+if(QUANTA_BUILD_TESTS AND WIN32)
+  add_executable(quanta_platform_test
+    tools/platform_test_win32.cpp
+    src/platform/win32/process_win32.cpp
+    src/platform/win32/subprocess.cpp
+    src/platform/win32/shell_win32.cpp
+    src/platform/win32/exec.cpp
+    src/platform/win32/ports.cpp
+    src/platform/win32/encoding.cpp)
+  target_include_directories(quanta_platform_test PRIVATE src)
+  target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi)
+  target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()

@@ -1,0 +1,72 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace core {
+
+/// 拼「交给系统 shell 解释」的命令行。纯字符串逻辑，不含平台头文件。
+/// POSIX 走 sh 语法，Windows 走 cmd.exe 语法，两边的引用规则不一样，
+/// 所以 ui 层不要自己写引号，统一从这里出。
+namespace shell {
+
+#ifdef _WIN32
+inline constexpr std::string_view kPython = "python";
+inline constexpr std::string_view kIpython = "ipython";
+inline constexpr std::string_view kCxx = "g++";
+inline constexpr std::string_view kGdb = "gdb";
+inline constexpr std::string_view kDevNull = "NUL";
+#else
+inline constexpr std::string_view kPython = "python3";
+inline constexpr std::string_view kIpython = "ipython3";
+inline constexpr std::string_view kCxx = "g++";
+inline constexpr std::string_view kGdb = "gdb";
+inline constexpr std::string_view kDevNull = "/dev/null";
+#endif
+
+/// 把一个参数包成 shell 眼里「一整块」的字面量。
+inline std::string quote(std::string_view s) {
+#ifdef _WIN32
+  // cmd.exe：双引号包起来；内部的 " 折成两个（MSVCRT 的参数解析会还原回一个）。
+  std::string out = "\"";
+  for (const char c : s) {
+    if (c == '"') out += "\"\"";
+    else out.push_back(c);
+  }
+  out += "\"";
+  return out;
+#else
+  std::string out = "'";
+  for (const char c : s) {
+    if (c == '\'') out += "'\\''";
+    else out.push_back(c);
+  }
+  out += "'";
+  return out;
+#endif
+}
+
+/// 命令前置的环境变量赋值：POSIX 是 `K=V cmd`，cmd.exe 得先 set 再串。
+inline std::string env_prefix(std::string_view name, std::string_view value) {
+#ifdef _WIN32
+  return "set \"" + std::string(name) + "=" + std::string(value) + "\" && ";
+#else
+  return std::string(name) + "=" + quote(value) + " ";
+#endif
+}
+
+/// 把命令的输出（含 stderr）合并进 stdout；两边语法一致，单独列出来是为了可读性。
+inline constexpr std::string_view kMergeStderr = " 2>&1";
+
+/// 可执行文件名：Windows 上编出来的产物带 .exe，调试器按字面路径找文件，
+/// 少这个后缀 gdb 会说「找不到可执行文件」。
+inline std::string exe_name(std::string_view stem) {
+#ifdef _WIN32
+  return std::string(stem) + ".exe";
+#else
+  return std::string(stem);
+#endif
+}
+
+}  // namespace shell
+}  // namespace core

@@ -29,6 +29,10 @@ class OffsetPainter : public Painter {
   }
   double text_width(std::string_view utf8) const override { return inner_.text_width(utf8); }
 
+  // 批处理必须透传到真正的后端，否则编辑器视图拿到的只是一个空实现。
+  void begin_text_batch() override { inner_.begin_text_batch(); }
+  void end_text_batch() override { inner_.end_text_batch(); }
+
   void icon(double x, double baseline, std::string_view glyph, double size, Color c) override {
     inner_.icon(x + dx_, baseline + dy_, glyph, size, c);
   }

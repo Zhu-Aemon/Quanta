@@ -23,9 +23,21 @@ bool inside(const Rect& r, double x, double y) {
 void MenuBar::close() {
   open_ = -1;
   hot_entry_ = -1;
+  first_ = 0;
+  max_first_ = 0;
 }
 
-void MenuBar::draw(Painter& p, const Theme& t, double width) {
+bool MenuBar::hit(double x, double y) const {
+  return open_ >= 0 && inside(popup_, x, y);
+}
+
+void MenuBar::scroll(double rows) {
+  if (open_ < 0 || max_first_ <= 0) return;
+  const int step = rows > 0 ? 3 : -3;
+  first_ = std::clamp(first_ + step, 0, max_first_);
+}
+
+void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   p.fill(Rect{0, 0, width, kHeight}, t.panel);
   p.fill(Rect{0, kHeight - 1, width, 1}, t.hairline);
 
@@ -57,8 +69,26 @@ void MenuBar::draw(Painter& p, const Theme& t, double width) {
     if (!e.accel.empty()) ew += p.text_width(e.accel) + kPadX * 2;
     w = std::max(w, ew);
   }
-  double h = kPopupPad * 2;
-  for (const MenuEntry& e : m.entries) h += e.separator ? kSepH : kEntryH;
+  double content_h = kPopupPad * 2;
+  for (const MenuEntry& e : m.entries) content_h += e.separator ? kSepH : kEntryH;
+  content_h_ = content_h;
+  // 窗口矮时菜单收在窗口内，超出的条目逐条滚，不能把半行画到屏幕外。
+  const double available = std::max(kEntryH * 2, height - kHeight - 8);
+  const int last = static_cast<int>(m.entries.size()) - 1;
+  max_first_ = content_h > available ? std::max(0, last) : 0;
+  first_ = std::clamp(first_, 0, max_first_);
+
+  // 以第一页能放下的完整条目数固定面板高度；滚动时菜单不会忽高忽低。
+  double page_h = kPopupPad * 2;
+  int page_shown = 0;
+  for (int i = 0; i < static_cast<int>(m.entries.size()); ++i) {
+    const double step = m.entries[static_cast<size_t>(i)].separator ? kSepH : kEntryH;
+    if (page_shown > 0 && page_h + step > available) break;
+    page_h += step;
+    ++page_shown;
+  }
+  const double h = std::min(content_h, page_h);
+  const double content_bottom = kHeight + h - kPopupPad;
 
   const double px = titles_[static_cast<size_t>(open_)].x0;
   const double py = kHeight;
@@ -67,22 +97,40 @@ void MenuBar::draw(Painter& p, const Theme& t, double width) {
   p.fill(popup_, t.elevated);
   p.frame(popup_, t.border, 1);
 
+  p.save();
+  p.clip(popup_);
   double y = py + kPopupPad;
-  for (size_t i = 0; i < m.entries.size(); ++i) {
-    const MenuEntry& e = m.entries[i];
+  for (int i = first_; i < static_cast<int>(m.entries.size()); ++i) {
+    const MenuEntry& e = m.entries[static_cast<size_t>(i)];
+    if (y + (e.separator ? kSepH : kEntryH) > content_bottom + 0.5) break;
     if (e.separator) {
       p.fill(Rect{px + 8, y + kSepH / 2, w - 16, 1}, t.border);
       y += kSepH;
       continue;
     }
     const Rect r{px + 1, y, w - 2, kEntryH};
-    popup_entries_.push_back(PopupEntry{r, i});
-    if (hot_entry_ == static_cast<int>(i) && e.enabled) p.fill(r, t.hover);
-    p.text(px + kPadX, baseline_in(y, kEntryH, lh, asc), e.label, e.enabled ? t.text_primary : t.text_tertiary);
+    popup_entries_.push_back(PopupEntry{r, static_cast<size_t>(i)});
+    if (hot_entry_ == i && e.enabled) p.fill(r, t.hover);
+    p.text(px + kPadX, baseline_in(y, kEntryH, lh, asc), e.label,
+           e.enabled ? t.text_primary : t.text_tertiary);
     if (!e.accel.empty())
       p.text(px + w - kPadX - p.text_width(e.accel), baseline_in(y, kEntryH, lh, asc), e.accel,
              t.text_tertiary);
     y += kEntryH;
+  }
+  p.restore();
+
+  // 还有条目在视口外时，在右侧画一条细滚动条，别让人以为菜单被截断了。
+  if (content_h > available) {
+    const double track_x = px + w - 4;
+    const double track_y = py + 4;
+    const double track_h = std::max(1.0, h - 8);
+    const double thumb_h = std::max(18.0, track_h * h / content_h);
+    const double span = std::max(1.0, track_h - thumb_h);
+    const double frac = max_first_ > 0 ? static_cast<double>(first_) / max_first_ : 0.0;
+    p.fill(Rect{track_x, track_y, 2, track_h}, t.text_tertiary.with_alpha(0.12));
+    p.fill(Rect{track_x, track_y + span * frac, 2, thumb_h},
+           t.text_tertiary.with_alpha(0.55));
   }
 }
 
@@ -100,6 +148,7 @@ void MenuBar::mouse_down(double x, double y) {
     }
     open_ = (open_ == i) ? -1 : i;
     hot_entry_ = -1;
+    first_ = 0;
     return;
   }
   if (open_ < 0) return;

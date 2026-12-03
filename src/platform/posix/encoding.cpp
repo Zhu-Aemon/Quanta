@@ -1,4 +1,4 @@
-#include "platform/posix/encoding.h"
+#include "platform/encoding.h"
 
 #include <cerrno>
 #include <iconv.h>

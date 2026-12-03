@@ -1,6 +1,7 @@
 #include "core/lsp_client.h"
 
 #include <cstdlib>
+#include <cctype>
 #include <filesystem>
 #include <stdexcept>
 
@@ -12,7 +13,7 @@ std::string uri_escape(const std::string& s) {
   std::string out;
   for (const unsigned char c : s) {
     const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                      c == '-' || c == '_' || c == '.' || c == '~' || c == '/';
+                      c == '-' || c == '_' || c == '.' || c == '~' || c == '/' || c == ':';
     if (safe) {
       out.push_back(static_cast<char>(c));
     } else {
@@ -103,16 +104,27 @@ Json text_document(const std::string& path) {
 
 }  // namespace
 
+/// file URI：POSIX 是 file:///abs/path；Windows 盘符写成 file:///D:/path。
+/// 盘符里的冒号**不能**百分号编码，否则 LSP 服务器认不出这是本地路径。
 std::string path_to_uri(const std::string& path) {
-  std::string abs = path;
-  if (abs.empty() || abs[0] != '/') abs = (std::filesystem::current_path() / abs).string();
-  return "file://" + uri_escape(abs);
+  std::filesystem::path abs(path);
+  if (abs.is_relative()) abs = std::filesystem::current_path() / abs;
+  std::string text = abs.generic_string();  // 统一正斜杠
+  if (!text.empty() && text[0] != '/') text.insert(text.begin(), '/');  // D:/x → /D:/x
+  return "file://" + uri_escape(text);
 }
 
 std::string uri_to_path(const std::string& uri) {
   const std::string prefix = "file://";
   if (uri.rfind(prefix, 0) != 0) return uri;
-  return uri_unescape(uri.substr(prefix.size()));
+  std::string path = uri_unescape(uri.substr(prefix.size()));
+#ifdef _WIN32
+  // /D:/dir/file → D:/dir/file；UNC 的 //host/share 原样保留
+  if (path.size() >= 3 && path[0] == '/' && std::isalpha(static_cast<unsigned char>(path[1])) != 0 &&
+      path[2] == ':')
+    path.erase(path.begin());
+#endif
+  return path;
 }
 
 std::string language_of(const std::string& path) {

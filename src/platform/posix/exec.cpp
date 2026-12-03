@@ -1,4 +1,4 @@
-#include "platform/posix/exec.h"
+#include "platform/exec.h"
 
 #include <sys/wait.h>
 

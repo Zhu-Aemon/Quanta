@@ -35,10 +35,13 @@ class MenuBar {
   bool open() const { return open_ >= 0; }
   void close();
 
-  void draw(Painter& p, const Theme& t, double width);
+  void draw(Painter& p, const Theme& t, double width, double height);
   void mouse_move(double x, double y);
   void mouse_down(double x, double y);
   void key(const KeyEvent& ev);
+  /// 滚轮在展开的下拉里滚动条目（菜单比窗口高时必须能滚到底）。
+  void scroll(double rows);
+  bool hit(double x, double y) const;
 
  private:
   struct Box {
@@ -56,6 +59,9 @@ class MenuBar {
   std::vector<Box> titles_;
   std::vector<PopupEntry> popup_entries_;
   Rect popup_;
+  double content_h_ = 0;
+  int first_ = 0;       // 第一个可见条目（逐条滚，避免半行被裁掉）
+  int max_first_ = 0;
   int open_ = -1;
   int hot_title_ = -1;
   int hot_entry_ = -1;

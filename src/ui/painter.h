@@ -43,6 +43,13 @@ class Painter {
   virtual void text(double x, double baseline, std::string_view utf8, Color c) = 0;
   virtual double text_width(std::string_view utf8) const = 0;
 
+  /// 把一段区域内的文本先攒起来，最后按字形族分组绘制。
+  /// Windows 的 cairo/GDI 每次切换字体面都要重新 realize 一次（中文可达数毫秒），
+  /// 逐 run 切换会把一屏文本拖到 200ms 以上；分组后每帧只需切换两三次。
+  /// 批处理期间不能改变 clip/transform，且批内文本会晚于其他图元绘制。
+  virtual void begin_text_batch() {}
+  virtual void end_text_batch() {}
+
   /// 单个图标字形，按 size 像素见方绘制；给需要比正文更大的地方（活动栏）用。
   virtual void icon(double x, double baseline, std::string_view glyph, double size, Color c) = 0;
   virtual double icon_width(std::string_view glyph, double size) const = 0;

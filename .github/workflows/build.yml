@@ -66,3 +66,54 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
             --title "Quanta $GITHUB_REF_NAME" \
             --generate-notes
+
+  windows:
+    name: Windows（Win32 + Cairo）
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 安装 MSYS2 依赖
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-cairo
+            mingw-w64-ucrt-x86_64-fontconfig
+            mingw-w64-ucrt-x86_64-libwebp
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
+
+      - name: 配置
+        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: 编译
+        run: cmake --build build
+
+      - name: 冒烟测试（无头渲染一帧）
+        run: |
+          ./build/quanta.exe --png frame.png samples/demo.cpp
+          test -s frame.png
+          # PNG 的 IHDR 里就是 4 字节宽 + 4 字节高（大端），不依赖外部工具
+          python -c "import struct,sys;d=open('frame.png','rb').read(33);w,h=struct.unpack('>II',d[16:24]);print(f'PNG {w}x{h}');sys.exit(0 if (w,h)==(1280,860) else 1)"
+
+      - name: 平台层自测
+        run: |
+          cmake -B build -S . -DQUANTA_BUILD_TESTS=ON
+          cmake --build build --target quanta_platform_test
+          ./build/quanta_platform_test.exe
+
+      - name: 保存渲染结果
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: frame-windows
+          path: frame.png
+          if-no-files-found: ignore

@@ -1,4 +1,4 @@
-#include "platform/posix/process_posix.h"
+#include "platform/process.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -7,15 +7,31 @@
 
 #include <cerrno>
 #include <cstring>
-#include <utility>
+#include <poll.h>
 #include <stdexcept>
+#include <utility>
 
 namespace platform {
 
-ProcessPosix::~ProcessPosix() { kill(); }
+struct ProcessHost::State {
+  int pid = -1;
+  int pipe_[2] = {-1, -1};  // 子写 pipe_[1]，父读 pipe_[0]
+  int in_[2] = {-1, -1};    // 父写 in_[1]，子读 in_[0]
+  int exit_code = -1;
+  bool exited = false;
+  std::string out;
+};
 
-void ProcessPosix::close_pipe() {
-  for (int* pair : {pipe_, in_}) {
+ProcessHost::ProcessHost() : state_(std::make_unique<State>()) {}
+
+ProcessHost::~ProcessHost() { kill(); }
+
+bool ProcessHost::running() const { return state_->pid > 0; }
+
+int ProcessHost::fd() const { return state_->pipe_[0]; }
+
+void close_pipes(ProcessHost::State& s) {
+  for (int* pair : {s.pipe_, s.in_}) {
     for (int i = 0; i < 2; ++i) {
       if (pair[i] >= 0) {
         ::close(pair[i]);
@@ -25,11 +41,17 @@ void ProcessPosix::close_pipe() {
   }
 }
 
-void ProcessPosix::write(std::string_view data) {
-  if (in_[1] < 0 || data.empty()) return;
+bool ProcessHost::has_output() const {
+  if (state_->pipe_[0] < 0) return false;
+  pollfd p{state_->pipe_[0], POLLIN, 0};
+  return ::poll(&p, 1, 0) > 0;
+}
+
+void ProcessHost::write(std::string_view data) {
+  if (state_->in_[1] < 0 || data.empty()) return;
   size_t off = 0;
   while (off < data.size()) {
-    const ssize_t n = ::write(in_[1], data.data() + off, data.size() - off);
+    const ssize_t n = ::write(state_->in_[1], data.data() + off, data.size() - off);
     if (n > 0) {
       off += static_cast<size_t>(n);
       continue;
@@ -39,89 +61,93 @@ void ProcessPosix::write(std::string_view data) {
   }
 }
 
-void ProcessPosix::start(const std::string& command) {
+void ProcessHost::start(const std::string& command) {
+  State& s = *state_;
   if (running()) throw std::runtime_error("上一个命令还在运行");
-  close_pipe();
-  out_.clear();
-  exit_code_ = -1;
-  exited_ = false;
+  close_pipes(s);
+  s.out.clear();
+  s.exit_code = -1;
+  s.exited = false;
 
-  if (::pipe(pipe_) != 0) throw std::runtime_error(std::string("pipe 失败: ") + std::strerror(errno));
-  if (::pipe(in_) != 0) {
-    close_pipe();
+  if (::pipe(s.pipe_) != 0) throw std::runtime_error(std::string("pipe 失败: ") + std::strerror(errno));
+  if (::pipe(s.in_) != 0) {
+    close_pipes(s);
     throw std::runtime_error(std::string("pipe 失败: ") + std::strerror(errno));
   }
   const int pid = ::fork();
   if (pid < 0) {
-    close_pipe();
+    close_pipes(s);
     throw std::runtime_error(std::string("fork 失败: ") + std::strerror(errno));
   }
   if (pid == 0) {
-    ::close(pipe_[0]);
-    ::close(in_[1]);
-    ::dup2(pipe_[1], STDOUT_FILENO);
-    ::dup2(pipe_[1], STDERR_FILENO);
-    ::dup2(in_[0], STDIN_FILENO);
-    ::close(pipe_[1]);
-    ::close(in_[0]);
+    ::close(s.pipe_[0]);
+    ::close(s.in_[1]);
+    ::dup2(s.pipe_[1], STDOUT_FILENO);
+    ::dup2(s.pipe_[1], STDERR_FILENO);
+    ::dup2(s.in_[0], STDIN_FILENO);
+    ::close(s.pipe_[1]);
+    ::close(s.in_[0]);
     ::setpgid(0, 0);  // 独立进程组，杀掉时连带子进程
     ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
     ::_exit(127);
   }
-  pid_ = pid;
-  ::close(pipe_[1]);
-  pipe_[1] = -1;
-  ::close(in_[0]);
-  in_[0] = -1;
-  ::fcntl(pipe_[0], F_SETFL, ::fcntl(pipe_[0], F_GETFL) | O_NONBLOCK);
+  s.pid = pid;
+  ::close(s.pipe_[1]);
+  s.pipe_[1] = -1;
+  ::close(s.in_[0]);
+  s.in_[0] = -1;
+  ::fcntl(s.pipe_[0], F_SETFL, ::fcntl(s.pipe_[0], F_GETFL) | O_NONBLOCK);
 }
 
-std::string ProcessPosix::take_output() {
-  if (pipe_[0] < 0) return std::exchange(out_, std::string());
+std::string ProcessHost::take_output() {
+  State& s = *state_;
+  if (s.pipe_[0] < 0) return std::exchange(s.out, std::string());
   char buf[4096];
   for (;;) {
-    const ssize_t n = ::read(pipe_[0], buf, sizeof(buf));
+    const ssize_t n = ::read(s.pipe_[0], buf, sizeof(buf));
     if (n > 0) {
-      out_.append(buf, static_cast<size_t>(n));
+      s.out.append(buf, static_cast<size_t>(n));
       continue;
     }
     if (n == 0) {  // EOF：子进程关掉了写端，这里收尾
-      close_pipe();
+      close_pipes(s);
       break;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) break;
     if (errno == EINTR) continue;
     break;
   }
-  return std::exchange(out_, std::string());
+  return std::exchange(s.out, std::string());
 }
 
-int ProcessPosix::poll() {
-  if (pid_ <= 0) return exited_ ? exit_code_ : -1;
+int ProcessHost::poll() {
+  State& s = *state_;
+  if (s.pid <= 0) return s.exited ? s.exit_code : -1;
   int status = 0;
-  const pid_t r = ::waitpid(pid_, &status, WNOHANG);
+  const pid_t r = ::waitpid(s.pid, &status, WNOHANG);
   if (r == 0) return -1;
   if (r < 0) {
-    pid_ = -1;
-    exited_ = true;
-    exit_code_ = -1;
-    return exit_code_;
+    s.pid = -1;
+    s.exited = true;
+    s.exit_code = -1;
+    return s.exit_code;
   }
-  pid_ = -1;
-  exited_ = true;
-  exit_code_ = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  return exit_code_;
+  s.pid = -1;
+  s.exited = true;
+  s.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return s.exit_code;
 }
 
-void ProcessPosix::kill() {
-  if (pid_ > 0) {
-    ::kill(-pid_, SIGTERM);
-    ::kill(pid_, SIGTERM);
+void ProcessHost::kill() {
+  State& s = *state_;
+  if (s.pid > 0) {
+    ::kill(-s.pid, SIGTERM);
+    ::kill(s.pid, SIGTERM);
     int status = 0;
-    ::waitpid(pid_, &status, 0);
-    pid_ = -1;
+    ::waitpid(s.pid, &status, 0);
+    s.pid = -1;
   }
-  close_pipe();
+  close_pipes(s);
 }
 
 }  // namespace platform

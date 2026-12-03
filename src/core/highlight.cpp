@@ -10,13 +10,22 @@
 namespace core {
 namespace {
 
-bool ident_start(unsigned char c) { return std::isalpha(c) != 0 || c == '_' || c >= 0x80; }
-bool ident_char(unsigned char c) { return std::isalnum(c) != 0 || c == '_' || c >= 0x80; }
+// 不要用 std::isalpha 这类 locale-aware 函数：主窗口启动时 setlocale(LC_ALL, "")
+// 会把它们变成逐字节查 locale 的慢路径，20 万行文件一次高亮从 50ms 掉到 190ms。
+bool ascii_alpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+bool ascii_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+bool ascii_alnum(unsigned char c) { return ascii_alpha(c) || ascii_digit(c); }
+bool ascii_xdigit(unsigned char c) {
+  return ascii_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool ident_start(unsigned char c) { return ascii_alpha(c) || c == '_' || c >= 0x80; }
+bool ident_char(unsigned char c) { return ascii_alnum(c) || c == '_' || c >= 0x80; }
 
 bool is_number_start(const std::string& t, size_t i) {
   unsigned char c = static_cast<unsigned char>(t[i]);
-  if (std::isdigit(c) != 0) return true;
-  return c == '.' && i + 1 < t.size() && std::isdigit(static_cast<unsigned char>(t[i + 1])) != 0;
+  if (ascii_digit(c)) return true;
+  return c == '.' && i + 1 < t.size() && ascii_digit(static_cast<unsigned char>(t[i + 1]));
 }
 
 /// 一次从上到下扫完整个缓冲，产出行内片段（绝对偏移、按 begin/end 递增）。
@@ -208,7 +217,7 @@ class Scanner {
     const size_t from = i_;
     while (i_ < t_.size()) {
       unsigned char c = static_cast<unsigned char>(t_[i_]);
-      if (std::isalnum(c) != 0 || c == '.' || c == '_' || c == '\'') {
+      if (ascii_alnum(c) || c == '.' || c == '_' || c == '\'') {
         // 只吞构成数字的后缀：1.5f、0xFFu、1e-9 里的指数符号单独处理
         if (c == 'e' || c == 'E') {
           ++i_;
@@ -257,7 +266,7 @@ class Scanner {
         while (i_ < t_.size() && !(t_[i_] == '-' && peek(1) == '-' && peek(2) == '>')) ++i_;
         if (i_ < t_.size()) i_ += 3;
         emit(from, i_, Tok::Comment);
-      } else if (c == '<' && (std::isalpha(static_cast<unsigned char>(peek(1))) != 0 ||
+      } else if (c == '<' && (ascii_alpha(static_cast<unsigned char>(peek(1))) ||
                               peek(1) == '/' || peek(1) == '?' || peek(1) == '!')) {
         scan_tag();
       } else if (c == '&') {
@@ -349,10 +358,10 @@ class Scanner {
         emit(from, i_, Tok::Type);
         continue;
       }
-      if (c == '#' && peek(1) != '\0' && std::isxdigit(static_cast<unsigned char>(peek(1))) != 0) {
+      if (c == '#' && peek(1) != '\0' && ascii_xdigit(static_cast<unsigned char>(peek(1)))) {
         // #fff / #00ff88 当颜色，选择器的 #id 留给下面的分支
         size_t j = i_ + 1;
-        while (j < t_.size() && std::isxdigit(static_cast<unsigned char>(t_[j])) != 0) ++j;
+        while (j < t_.size() && ascii_xdigit(static_cast<unsigned char>(t_[j]))) ++j;
         const size_t digits = j - i_ - 1;
         if (digits == 3 || digits == 4 || digits == 6 || digits == 8) {
           emit(i_, j, Tok::Number);

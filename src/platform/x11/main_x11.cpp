@@ -23,11 +23,12 @@
 
 #include "core/lsp_client.h"
 #include "platform/linux/fcitx5_im.h"
-#include "platform/posix/process_posix.h"
-#include "platform/posix/exec.h"
-#include "platform/posix/shell.h"
-#include "platform/posix/encoding.h"
-#include "platform/posix/subprocess.h"
+#include "platform/ports.h"
+#include "platform/process.h"
+#include "platform/exec.h"
+#include "platform/shell.h"
+#include "platform/encoding.h"
+#include "platform/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
 #include "ui/keys.h"
@@ -50,8 +51,8 @@ struct App {
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
-  platform::ProcessPosix proc;
-  platform::ProcessPosix repl;
+  platform::ProcessHost proc;
+  platform::ProcessHost repl;
   std::map<int, std::unique_ptr<platform::Shell>> shells;  // 终端标签 id → shell
   platform::Subprocess lsp_cpp_transport;
   platform::Subprocess lsp_py_transport;
@@ -384,6 +385,7 @@ int main(int argc, char** argv) {
     std::string cmd = "cd '" + dir + "' && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
     if (std::system(cmd.c_str()) == -1) std::fprintf(stderr, "OPENFAIL %s\n", dir.c_str());
   };
+  app.ws->set_port_lister([] { return platform::list_listen_ports(); });
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
   app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
     const std::string ext = std::filesystem::path(path).extension().string();
@@ -449,8 +451,10 @@ int main(int argc, char** argv) {
     const Cursor arrow = XCreateFontCursor(app.dpy, XC_left_ptr);
     const Cursor horiz = XCreateFontCursor(app.dpy, XC_sb_h_double_arrow);
     const Cursor vert = XCreateFontCursor(app.dpy, XC_sb_v_double_arrow);
-    app.ws->on_cursor = [&app, arrow, horiz, vert](int kind) {
-      XDefineCursor(app.dpy, app.win, kind == 1 ? horiz : kind == 2 ? vert : arrow);
+    const Cursor text = XCreateFontCursor(app.dpy, XC_xterm);
+    app.ws->on_cursor = [&app, arrow, horiz, vert, text](int kind) {
+      XDefineCursor(app.dpy, app.win,
+                    kind == 1 ? horiz : kind == 2 ? vert : kind == 3 ? text : arrow);
       XFlush(app.dpy);
     };
   }
@@ -592,12 +596,12 @@ int main(int argc, char** argv) {
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(1);
               else
-                app.ws->scroll(-3);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3);
             } else if (ev.xbutton.button == Button5) {
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(-1);
               else
-                app.ws->scroll(3);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3);
             }
             break;
           case ButtonRelease:

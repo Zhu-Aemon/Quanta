@@ -66,7 +66,8 @@ class Workspace {
     return v;
   }
   void text(std::string_view s);
-  void mouse_down(double x, double y, bool shift, bool alt = false, bool ctrl = false);
+  void mouse_down(double x, double y, bool shift, bool alt = false, bool ctrl = false,
+                  bool double_click = false);
   /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
   void right_click(double x, double y);
   void mouse_move(double x, double y);
@@ -74,6 +75,8 @@ class Workspace {
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
   void scroll(double rows);
+  /// 滚轮事件带屏幕坐标：先更新滚动位置再分发，避免用过期的鼠标位置滚错面板。
+  void scroll_at(double x, double y, double rows);
 
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);
@@ -135,6 +138,8 @@ class Workspace {
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
   /// 平台层提供的一次性命令执行器（用于 git）。
   void set_git_runner(std::function<std::string(const std::string&)> runner);
+  /// 端口扫描器：平台层查本机监听端口，UI 只画。没有注入时面板显示为空。
+  void set_port_lister(std::function<std::vector<core::PortInfo>()> lister) { port_lister_ = std::move(lister); }
   /// 格式化器：传入路径、全文、行范围（1 基，0/0 表示整文件），返回格式化后的全文。
   void set_formatter(std::function<std::string(const std::string&, const std::string&, int, int)> fmt) {
     formatter_ = std::move(fmt);
@@ -224,6 +229,10 @@ class Workspace {
   }
   std::string title() const;
   bool dirty() const;
+  /// 大文件编辑后高亮还在防抖等待中：平台层靠它补最后一帧。
+  bool needs_highlight() const;
+  /// 编辑器滚动动画是否还在跑。
+  bool animating() const;
   bool quit() const { return quit_; }
   /// 请求退出：有未保存改动时先弹确认菜单，确认后才置 quit_。
   void request_quit();
@@ -545,6 +554,7 @@ class Workspace {
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
   std::function<std::string(const std::string&)> git_run_;
+  std::function<std::vector<core::PortInfo>()> port_lister_;
   bool term_focus_ = false;
   std::vector<char> term_pending_;  // 每个标签各自的待启动标记
   std::vector<char> term_kill_;     // 每个标签各自的终止请求
@@ -587,6 +597,7 @@ class Workspace {
   unsigned lsp_synced_version_ = 0;
   double lsp_change_ms_ = 0;         // 最近一次编辑时刻，用于防抖
   unsigned lsp_observed_version_ = 0;  // 上次 tick 看到的版本，用来判定"停止输入"
+  double lsp_retry_ms_ = 0;            // 启动失败后的下次重试时刻（没有 clangd 时别每帧 fork）
   bool lsp_dirty_ = false;
 
   // 悬停提示（LSP hover）：鼠标在正文里静置一小会儿再问服务器
@@ -691,6 +702,8 @@ class Workspace {
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
+  bool ed_scroll_minimap_ = false;  // 拖动目标是缩略图（否则是滚动条）
+  double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
   std::chrono::steady_clock::time_point last_edit_{};

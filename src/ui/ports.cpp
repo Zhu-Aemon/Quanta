@@ -44,7 +44,7 @@ void Ports::draw(Painter& p, const Theme& t) {
   scroll_ = std::clamp(scroll_, 0, std::max(0, static_cast<int>(rows_.size()) - visible_rows));
   const int end = std::min(static_cast<int>(rows_.size()), scroll_ + visible_rows);
   for (int i = scroll_; i < end; ++i) {
-    const platform::PortInfo& row = rows_[static_cast<size_t>(i)];
+    const core::PortInfo& row = rows_[static_cast<size_t>(i)];
     const double y = area_.y + header_h_ + (i - scroll_) * lh_;
     p.text(col_port, y + p.ascent(), std::to_string(row.port), t.accent);
     const std::string who = row.process.empty() ? "-" : row.process + " (" + std::to_string(row.pid) + ")";
