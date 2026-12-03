@@ -289,10 +289,21 @@ void EditorView::refresh_spans() {
   row_depth_[static_cast<size_t>(doc_.line_count())] = depth;
 }
 
+void EditorView::set_folds(bool on) {
+  if (folds_on_ == on) return;
+  folds_on_ = on;
+  folded_.clear();
+  folds_.clear();
+  folds_version_ = static_cast<size_t>(-1);
+  ++fold_rev_;
+  if (adv_ > 0) layout();
+}
+
 void EditorView::refresh_folds() {
   if (folds_version_ == doc_.version()) return;
   folds_version_ = doc_.version();
   folds_.clear();
+  if (!folds_on_) return;  // 折叠关掉时不扫区间，行号列也就没有箭头
   const int total = doc_.line_count();
   const std::string& text = doc_.text();
   std::vector<int> indent(static_cast<size_t>(total), 0);
@@ -356,6 +367,7 @@ bool EditorView::has_fold(int row) const {
 }
 
 void EditorView::toggle_fold(int row) {
+  if (!folds_on_) return;
   ++fold_rev_;
   if (folded_.count(row)) folded_.erase(row);
   else if (has_fold(row)) folded_.insert(row);
@@ -369,6 +381,7 @@ void EditorView::fold_current(bool expand) {
 }
 
 void EditorView::fold_all() {
+  if (!folds_on_) return;
   refresh_folds();
   for (const auto& f : folds_) folded_.insert(f.first);
   ++fold_rev_;
@@ -376,6 +389,7 @@ void EditorView::fold_all() {
 }
 
 void EditorView::fold_to_level(int level) {
+  if (!folds_on_) return;
   refresh_folds();
   folded_.clear();
   // 按实际出现过的缩进层级数，而不是固定的 4 空格——两空格缩进的文件也能用
@@ -479,7 +493,7 @@ void EditorView::draw(Painter& p) {
     if (r == debug_row_) p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_}, t.syntax_type.with_alpha(0.22));
     if (!head) continue;
     if (breakpoints_.count(r + 1)) p.fill({gutter_ - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
-    if (has_fold(r)) {
+    if (folds_on_ && has_fold(r)) {
       p.text(8, y + asc_, folded_.count(r) ? ">" : "v",
              folded_.count(r) ? t.accent : t.text_tertiary);
     }

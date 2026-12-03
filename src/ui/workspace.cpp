@@ -414,6 +414,7 @@ void Workspace::build_menus() {
                             if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
                           }});
   view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
+  view.entries.push_back({"代码折叠", "", [this] { toggle_folds(); }});
   view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"放大字号", "Ctrl+=", [this] { zoom(1); }});
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
@@ -793,6 +794,11 @@ void Workspace::toggle_minimap() {
   for (auto& tab : tabs_) tab.view->set_minimap(minimap_on_);
 }
 
+void Workspace::toggle_folds() {
+  folds_on_ = !folds_on_;
+  for (auto& tab : tabs_) tab.view->set_folds(folds_on_);
+}
+
 void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
   root_dir_ = absolute_path(std::filesystem::path(hint).parent_path().string());
@@ -918,6 +924,7 @@ void Workspace::apply_settings_now() {
     t.view->set_indent_width(settings_.indent());
     t.view->set_word_wrap(settings_.wrap());
     t.view->set_minimap(minimap_on_);
+    t.view->set_folds(folds_on_);
   }
   lsp_dirty_ = true;
 }

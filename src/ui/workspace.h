@@ -410,6 +410,7 @@ class Workspace {
   void toggle_zen();
   /// 视图菜单里的「缩略图」：对所有标签一起开关。
   void toggle_minimap();
+  void toggle_folds();
   void pick_theme();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
@@ -509,6 +510,7 @@ class Workspace {
   bool panel_max_ = false;
   bool status_hidden_ = false;
   bool minimap_on_ = true;  // 右键那列缩略图，全局一个开关
+  bool folds_on_ = false;   // 代码折叠默认关，视图菜单可打开
   bool activity_hidden_ = false;
   double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;

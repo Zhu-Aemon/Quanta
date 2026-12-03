@@ -119,6 +119,9 @@ class EditorView {
   /// 视图菜单里的「缩略图」开关。
   void set_minimap(bool on) { minimap_on_ = on; }
   bool minimap_on() const { return minimap_on_; }
+  /// 视图菜单里的「代码折叠」开关；默认关闭，打开后行号列才出折叠箭头。
+  void set_folds(bool on);
+  bool folds_on() const { return folds_on_; }
   void click(double x, double y, bool extend, bool add = false);
   void drag(double x, double y);
 
@@ -292,6 +295,7 @@ class EditorView {
   /// 缩略图宽度：窗口太窄时不画，开关关掉时也不占位。
   double minimap_width() const { return minimap_on_ && w_ > 620 ? 92.0 : 0.0; }
   bool minimap_on_ = true;
+  bool folds_on_ = false;  // 自动折叠默认关：不给箭头、不藏行
 
   int row_ = 0;
   size_t col_ = 0;
