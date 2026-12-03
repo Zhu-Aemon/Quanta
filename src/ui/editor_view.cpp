@@ -311,10 +311,15 @@ void EditorView::refresh_folds() {
   int r = 0;
   while (r < total) {
     if (blank[static_cast<size_t>(r)]) { ++r; continue; }
-    int end = r + 1;
-    while (end < total && (blank[static_cast<size_t>(end)] || indent[static_cast<size_t>(end)] > indent[static_cast<size_t>(r)]))
-      ++end;
-    if (end > r + 1) folds_.push_back({r, end});
+    // 只看下一个非空行：紧跟空行的普通语句不该长出折叠箭头
+    int next = r + 1;
+    while (next < total && blank[static_cast<size_t>(next)]) ++next;
+    if (next < total && indent[static_cast<size_t>(next)] > indent[static_cast<size_t>(r)]) {
+      int end = next;
+      while (end < total && (blank[static_cast<size_t>(end)] || indent[static_cast<size_t>(end)] > indent[static_cast<size_t>(r)]))
+        ++end;
+      folds_.push_back({r, end});
+    }
     ++r;
   }
   // 折叠区间是嵌套的，记下每个折叠的父折叠，判断某行是否被藏起来时顺着父链往上找
