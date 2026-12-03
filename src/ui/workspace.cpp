@@ -873,7 +873,7 @@ void Workspace::toggle_split() {
   layout_views();
 }
 
-void Workspace::add_tab(core::Document doc) {
+void Workspace::add_tab(core::Document doc, bool preview) {
   if (!doc.path().empty() && !root_dir_.empty()) {
     std::error_code ec;
     std::string key = std::filesystem::relative(doc.path(), root_dir_, ec).string();
@@ -891,6 +891,17 @@ void Workspace::add_tab(core::Document doc) {
   t.view->set_word_wrap(settings_.wrap());
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, h_ - static_cast<int>(editor_top_)));
+  t.preview = preview;
+  // 预览标签只占一个位置：已经有预览标签时直接把它换成新文件
+  if (preview) {
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      if (tabs_[i].preview) {
+        tabs_[i] = std::move(t);
+        active_ = static_cast<int>(i);
+        return;
+      }
+    }
+  }
   tabs_.push_back(std::move(t));
   active_ = static_cast<int>(tabs_.size()) - 1;
 }
@@ -1033,7 +1044,7 @@ static bool looks_binary(const std::string& path) {
   return std::find(buf, buf + n, '\0') != buf + n;
 }
 
-void Workspace::open_path(const std::string& path) {
+void Workspace::open_path(const std::string& path, bool preview) {
   ensure_root(path);
   const std::string ext = lower_ext(path);
   const bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp";
@@ -1041,21 +1052,21 @@ void Workspace::open_path(const std::string& path) {
     core::Document image_doc = core::Document::blank();
     image_doc.set_path(path);
     image_doc.set_read_only(true);
-    add_tab(std::move(image_doc));
+    add_tab(std::move(image_doc), preview);
     if (Tab* t = active()) load_image_preview(*t, path);
   } else if (std::filesystem::exists(path) && looks_binary(path)) {
     core::Document bin_doc = core::Document::blank();
     bin_doc.set_path(path);
     bin_doc.set_read_only(true);
-    add_tab(std::move(bin_doc));
+    add_tab(std::move(bin_doc), preview);
     notify("二进制文件，编辑器里打不开：" + std::filesystem::path(path).filename().string());
   } else if (std::filesystem::exists(path)) {
-    add_tab(core::Document::open(path));
+    add_tab(core::Document::open(path), preview);
   } else {
     // 和 VS Code 一样：打开一个还不存在的路径就当新建，保存时才落盘
     core::Document blank_doc = core::Document::blank();
     blank_doc.set_path(path);
-    add_tab(std::move(blank_doc));
+    add_tab(std::move(blank_doc), preview);
   }
   refresh_git_marks();
   const std::string full = absolute_path(path);
@@ -1688,16 +1699,18 @@ void Workspace::debug_log(const std::string& text) {
   lsp_dirty_ = true;
 }
 
-void Workspace::open_or_focus(const std::string& path) {
+void Workspace::open_or_focus(const std::string& path, bool preview) {
   // LSP 回来的路径是绝对的，标签里记的是用户输入的相对路径，比较前统一
   const std::string full = absolute_path(path);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (absolute_path(tabs_[i].doc->path()) == full) {
       active_ = static_cast<int>(i);
+      // 从文件树单击是预览，走命令面板/跳转之类打开则把预览标签转正
+      if (!preview) tabs_[i].preview = false;
       return;
     }
   }
-  open_path(path);
+  open_path(path, preview);
 }
 
 void Workspace::new_blank() {
@@ -2731,7 +2744,8 @@ void Workspace::draw_tabs(Painter& p) {
     p.save();
     p.clip(Rect{x + kTabPad + 18, kMenuH, w - 44, kTabH});
     p.text(x + kTabPad + 18, baseline_in(kMenuH, kTabH, lh, asc), name,
-           is_active ? theme_->text_primary : theme_->text_secondary);
+           is_active ? theme_->text_primary
+                     : (t.preview ? theme_->text_tertiary : theme_->text_secondary));
     p.restore();
     if (t.doc->dirty())
       p.text(t.box.right() - 30, baseline_in(kMenuH, kTabH, lh, asc), "●", theme_->accent);
@@ -4735,7 +4749,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl) 
     }
     const bool hitx = sidebar_.mouse_down(x, y, opened, ctrl, shift);
     if (hitx && !opened.empty()) {
-      open_or_focus(opened);
+      open_or_focus(opened, true);
       sidebar_focus_ = false;
       sidebar_.set_focused(false);
     }

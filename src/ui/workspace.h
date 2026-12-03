@@ -69,8 +69,8 @@ class Workspace {
   void middle_click(double x, double y);
   void scroll(double rows);
 
-  void open_path(const std::string& path);
-  void open_or_focus(const std::string& path);
+  void open_path(const std::string& path, bool preview = false);
+  void open_or_focus(const std::string& path, bool preview = false);
   void new_blank();
 
   void set_theme(const Theme& theme);
@@ -223,6 +223,8 @@ class Workspace {
     int image_h = 0;
     /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
     bool pinned = false;
+    /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
+    bool preview = false;
   };
 
   Tab* active();
@@ -239,7 +241,8 @@ class Workspace {
   void draw_breadcrumbs(Painter& p, Tab* t);
   std::vector<std::pair<Rect, int>> breadcrumb_hits_;
   const Tab* active() const;
-  void add_tab(core::Document doc);
+  /// preview=true 表示可被下一个预览文件顶掉的临时标签。
+  void add_tab(core::Document doc, bool preview = false);
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
   void load_image_preview(Tab& t, const std::string& path);
   void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
