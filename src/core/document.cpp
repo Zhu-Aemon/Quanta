@@ -216,7 +216,10 @@ void Document::checkpoint() {
   redo_.clear();
 }
 
-void Document::end_undo_group() { typing_group_ = false; }
+void Document::end_undo_group() {
+  typing_group_ = false;
+  erase_group_ = false;
+}
 
 void Document::insert(size_t offset, std::string_view s) {
   if (s.empty()) return;
@@ -229,6 +232,7 @@ void Document::insert(size_t offset, std::string_view s) {
   typing_group_ = single;
   typing_end_ = at + s.size();
   typing_at_ = now;
+  erase_group_ = false;
   text_.insert(at, s);
   rebuild_lines();
   dirty_ = true;
@@ -237,8 +241,16 @@ void Document::insert(size_t offset, std::string_view s) {
 
 void Document::erase(size_t offset, size_t len) {
   if (len == 0 || offset >= text_.size()) return;
-  end_undo_group();
-  checkpoint();
+  const auto now = std::chrono::steady_clock::now();
+  // 退格连续擦除时下一次起点是 offset-1，Delete 则是同一个 offset。
+  const bool continuing = len == 1 && erase_group_ &&
+                          (offset == erase_next_ || offset + 1 == erase_next_) &&
+                          now - erase_at_ < std::chrono::milliseconds(500);
+  if (!continuing) checkpoint();
+  typing_group_ = false;
+  erase_group_ = len == 1;
+  erase_next_ = offset;
+  erase_at_ = now;
   text_.erase(offset, std::min(len, text_.size() - offset));
   rebuild_lines();
   dirty_ = true;

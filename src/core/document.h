@@ -89,6 +89,9 @@ class Document {
   bool typing_group_ = false;
   size_t typing_end_ = 0;
   std::chrono::steady_clock::time_point typing_at_{};
+  bool erase_group_ = false;
+  size_t erase_next_ = 0;
+  std::chrono::steady_clock::time_point erase_at_{};
 };
 
 }  // namespace core
