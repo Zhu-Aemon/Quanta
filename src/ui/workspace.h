@@ -153,8 +153,13 @@ class Workspace {
   void zoom(int delta);
   std::function<void()> on_zoom;
   std::function<void()> on_fullscreen;
-  /// 光标悬停到可拖动的分界线上时通知平台层换指针：0=箭头 1=左右 2=上下。
+  /// 光标悬停到可拖动的分界线上时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本。
   std::function<void(int)> on_cursor;
+  /// 用系统文件夹选择器；参数是建议起点，返回空串表示用户取消。没有注入时退回自绘 FileDialog。
+  std::function<std::string(const std::string&)> pick_folder;
+  /// 系统打开/另存文件选择器；同样返回空串表示取消。
+  std::function<std::string()> pick_file;
+  std::function<std::string(const std::string&)> pick_save_file;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
   /// Ctrl+Shift+G：源代码管理视图。
@@ -361,6 +366,8 @@ class Workspace {
   std::string compare_path_;
   void compare_files(const std::string& left, const std::string& right);
   void show_open_folder();
+  /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
+  void apply_open_folder(const std::string& path);
   /// 多根工作区：再挂一个文件夹（不改 root_dir_，git/搜索仍用第一个根）。
   void add_workspace_folder(const std::string& path);
   /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
@@ -647,6 +654,7 @@ class Workspace {
   ContextMenu ctx_;
   Prompt prompt_;
   std::string root_dir_;
+  std::string pending_open_folder_;  // 等用户在“保存/不保存”菜单里做决定
   std::vector<std::string> extra_roots_;  // 多根工作区里追加的文件夹
   bool add_root_dialog_ = false;          // 文件对话框这次是"添加文件夹到工作区"
   std::string clip_path_;

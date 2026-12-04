@@ -135,7 +135,15 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
 }
 
 void MenuBar::mouse_move(double x, double y) {
-  hot_title_ = y < kHeight ? title_at(x) : -1;
+  const int title = y < kHeight ? title_at(x) : -1;
+  // 菜单已经打开时，鼠标横着扫过其他标题要直接切过去（VS Code/Windows 菜单的肌肉记忆）。
+  // 否则用户得先点空白关掉、再点下一个，手感很硬。
+  if (open_ >= 0 && title >= 0 && title != open_) {
+    open_ = title;
+    hot_entry_ = -1;
+    first_ = 0;
+  }
+  hot_title_ = title;
   hot_entry_ = entry_at(x, y);
 }
 
@@ -164,7 +172,52 @@ void MenuBar::mouse_down(double x, double y) {
 }
 
 void MenuBar::key(const KeyEvent& ev) {
-  if (ev.key == Key::Escape) close();
+  if (ev.key == Key::Escape) {
+    close();
+    return;
+  }
+  if (open_ < 0) return;
+
+  if (ev.key == Key::Left || ev.key == Key::Right) {
+    const int n = static_cast<int>(menus_.size());
+    if (n == 0) return;
+    const int step = ev.key == Key::Right ? 1 : -1;
+    open_ = (open_ + step + n) % n;
+    hot_entry_ = -1;
+    first_ = 0;
+    return;
+  }
+
+  if (ev.key == Key::Up || ev.key == Key::Down) {
+    const Menu& m = menus_[static_cast<size_t>(open_)];
+    const int n = static_cast<int>(m.entries.size());
+    if (n == 0) return;
+    int idx = hot_entry_;
+    if (idx < 0) idx = ev.key == Key::Down ? -1 : n;
+    for (int step = 0; step < n; ++step) {
+      idx = (idx + (ev.key == Key::Down ? 1 : -1) + n) % n;
+      const MenuEntry& e = m.entries[static_cast<size_t>(idx)];
+      if (!e.separator && e.enabled) break;
+    }
+    hot_entry_ = idx;
+    // 让键盘选中的条目落在已经画出来的那一页里；分页范围由上一帧 draw 记录。
+    if (!popup_entries_.empty()) {
+      const int first = static_cast<int>(popup_entries_.front().index);
+      const int last = static_cast<int>(popup_entries_.back().index);
+      if (idx < first) first_ = idx;
+      else if (idx > last) first_ = std::min(max_first_, idx - (last - first));
+    }
+    return;
+  }
+
+  if (ev.key == Key::Enter && hot_entry_ >= 0) {
+    const Menu& m = menus_[static_cast<size_t>(open_)];
+    if (hot_entry_ >= static_cast<int>(m.entries.size())) return;
+    const MenuEntry& e = m.entries[static_cast<size_t>(hot_entry_)];
+    const bool run = e.enabled && static_cast<bool>(e.run);
+    close();
+    if (run) e.run();
+  }
 }
 
 int MenuBar::title_at(double x) const {

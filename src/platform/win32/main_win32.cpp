@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <windowsx.h>
+#include <shobjidl.h>
 
 #include <cairo.h>
 
@@ -54,6 +55,106 @@ std::wstring to_wide(const std::string& utf8) {
   std::wstring out(static_cast<size_t>(n), L'\0');
   ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
   return out;
+}
+
+std::string shell_item_path(IShellItem* item) {
+  if (!item) return {};
+  PWSTR raw = nullptr;
+  std::string out;
+  if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw))) {
+    out = to_utf8(raw);
+    ::CoTaskMemFree(raw);
+  }
+  return out;
+}
+
+/// 和 VS Code 一样用系统文件夹选择器，而不是自绘的路径浏览器。
+std::string pick_folder_dialog(HWND owner, const std::string& start) {
+  const HRESULT init = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  const bool uninit = SUCCEEDED(init);
+  std::string result;
+  IFileOpenDialog* dialog = nullptr;
+  if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&dialog)))) {
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(L"打开文件夹");
+    if (!start.empty()) {
+      IShellItem* folder = nullptr;
+      const std::wstring dir = to_wide(start);
+      if (SUCCEEDED(::SHCreateItemFromParsingName(dir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+        dialog->SetFolder(folder);
+        folder->Release();
+      }
+    }
+    if (SUCCEEDED(dialog->Show(owner))) {
+      IShellItem* item = nullptr;
+      if (SUCCEEDED(dialog->GetResult(&item))) {
+        result = shell_item_path(item);
+        item->Release();
+      }
+    }
+    dialog->Release();
+  }
+  if (uninit) ::CoUninitialize();
+  return result;
+}
+
+std::string pick_file_dialog(HWND owner, bool save, const std::string& suggested) {
+  const HRESULT init = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  const bool uninit = SUCCEEDED(init);
+  std::string result;
+  const std::filesystem::path suggested_path(suggested);
+
+  if (save) {
+    IFileSaveDialog* dialog = nullptr;
+    if (SUCCEEDED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                     IID_PPV_ARGS(&dialog)))) {
+      DWORD options = 0;
+      dialog->GetOptions(&options);
+      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+      dialog->SetTitle(L"另存为");
+      if (!suggested_path.filename().empty())
+        dialog->SetFileName(to_wide(suggested_path.filename().string()).c_str());
+      if (!suggested_path.parent_path().empty()) {
+        IShellItem* folder = nullptr;
+        const std::wstring dir = suggested_path.parent_path().wstring();
+        if (SUCCEEDED(::SHCreateItemFromParsingName(dir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+          dialog->SetFolder(folder);
+          folder->Release();
+        }
+      }
+      if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+          result = shell_item_path(item);
+          item->Release();
+        }
+      }
+      dialog->Release();
+    }
+  } else {
+    IFileOpenDialog* dialog = nullptr;
+    if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                     IID_PPV_ARGS(&dialog)))) {
+      DWORD options = 0;
+      dialog->GetOptions(&options);
+      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+      dialog->SetTitle(L"打开文件");
+      if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+          result = shell_item_path(item);
+          item->Release();
+        }
+      }
+      dialog->Release();
+    }
+  }
+
+  if (uninit) ::CoUninitialize();
+  return result;
 }
 
 /// 与 X11 版一一对应的按键映射：虚拟键 → ui::Key。
@@ -545,6 +646,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     app.cursor_kind = kind;
     // IDC_* 是 MAKEINTRESOURCE 出来的序数指针，类型固定是 LPCWSTR
     ::SetCursor(::LoadCursorW(nullptr, cursor_name(kind)));
+  };
+  app.ws->pick_folder = [&app](const std::string& start) {
+    return pick_folder_dialog(app.hwnd, start);
+  };
+  app.ws->pick_file = [&app] { return pick_file_dialog(app.hwnd, false, {}); };
+  app.ws->pick_save_file = [&app](const std::string& suggested) {
+    return pick_file_dialog(app.hwnd, true, suggested);
   };
   app.ws->open_externally = [](const std::string& dir) {
     // 独立进程 + 不阻塞编辑器

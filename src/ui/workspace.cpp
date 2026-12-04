@@ -2167,6 +2167,11 @@ void Workspace::save_all() {
 }
 
 void Workspace::show_open_dialog() {
+  if (pick_file) {
+    const std::string chosen = pick_file();
+    if (!chosen.empty()) open_path(chosen);
+    return;
+  }
   std::filesystem::path start = std::filesystem::current_path();
   if (const Tab* t = active())
     if (!t->doc->path().empty()) start = t->doc->path();
@@ -2180,11 +2185,22 @@ void Workspace::show_save_dialog() {
   std::filesystem::path start = t->doc->path().empty() ? std::filesystem::current_path()
                                                        : std::filesystem::path(t->doc->path());
   const std::string name = t->doc->name().empty() ? "untitled.txt" : t->doc->name();
+  if (pick_save_file) {
+    const std::string chosen = pick_save_file((start / name).string());
+    if (!chosen.empty()) t->doc->save_as(chosen);
+    return;
+  }
   dialog_mode_ = FileMode::Save;
   dialog_.open(FileMode::Save, start, name);
 }
 
 void Workspace::show_open_folder() {
+  // VS Code 在 Windows 上就是系统文件夹选择器；只在平台层没注入时退回自绘对话框。
+  if (pick_folder) {
+    const std::string chosen = pick_folder(root_dir_);
+    if (!chosen.empty()) open_folder(chosen);
+    return;
+  }
   std::filesystem::path start = std::filesystem::current_path();
   if (!root_dir_.empty()) start = root_dir_;
   dialog_mode_ = FileMode::Folder;
@@ -2193,6 +2209,49 @@ void Workspace::show_open_folder() {
 
 void Workspace::open_folder(const std::string& path) {
   if (path.empty() || !std::filesystem::is_directory(path)) return;
+  if (!dirty()) {
+    apply_open_folder(path);
+    return;
+  }
+  pending_open_folder_ = path;
+  int unsaved = 0;
+  for (const Tab& t : tabs_)
+    if (t.doc->dirty()) ++unsaved;
+  const std::string what = "有 " + std::to_string(unsaved) + " 个文件未保存";
+  ctx_.open(editor_x_ + 40, kMenuH + 30,
+            {{what + "：保存全部并打开文件夹",
+              [this] {
+                save_all();
+                if (dirty()) {
+                  // 未命名标签没有路径，save_all 不会替它选路径；宁可取消也不静默丢。
+                  notify("还有未命名的文件没保存，已取消打开文件夹");
+                  pending_open_folder_.clear();
+                  return;
+                }
+                apply_open_folder(pending_open_folder_);
+              }},
+             {"不保存，直接打开文件夹",
+              [this] { apply_open_folder(pending_open_folder_); }},
+             {"取消", [this] { pending_open_folder_.clear(); }}});
+}
+
+void Workspace::apply_open_folder(const std::string& path) {
+  if (path.empty() || !std::filesystem::is_directory(path)) return;
+  // 切工作区等价于 VS Code 的 Open Folder：旧标签、对比/预览覆盖层都收掉，
+  // 否则文件树换了、编辑器里还留着上一个项目的文件。
+  tabs_.clear();
+  active_ = -1;
+  split_tab_ = -1;
+  focus_right_ = false;
+  sidebar_focus_ = false;
+  ed_scroll_drag_ = false;
+  diff_.close();
+  md_.hide();
+  panel_.clear();
+  problems_.clear();
+  closed_paths_.clear();
+  pending_open_folder_.clear();
+  extra_roots_.clear();
   root_dir_ = path;
   root_set_ = true;
   sidebar_.set_root(path);
@@ -2200,6 +2259,7 @@ void Workspace::open_folder(const std::string& path) {
   load_settings();
   layout_views();
   scm_refresh();
+  lsp_dirty_ = true;
   touch_workspace(path);
 }
 
@@ -4564,7 +4624,8 @@ void Workspace::key(const KeyEvent& ev) {
   {
     const bool chord = chord_k_;
     chord_k_ = false;
-    if (ev.ctrl && ev.code == 'k' && !chord) {
+    // Ctrl+K 才是组合键前缀；Ctrl+Shift+K 是删除行，不能被前缀吞掉。
+    if (ev.ctrl && ev.code == 'k' && !ev.shift && !ev.alt && !chord) {
       chord_k_ = true;
       return;
     }
@@ -5824,6 +5885,10 @@ std::string Workspace::title() const {
     if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
     if (t->doc->dirty()) s += " ●";
     return s;
+  }
+  if (!root_dir_.empty()) {
+    const std::string name = std::filesystem::path(root_dir_).filename().string();
+    if (!name.empty()) return "quanta — " + name;
   }
   return "quanta";
 }
