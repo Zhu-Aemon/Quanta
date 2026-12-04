@@ -253,6 +253,9 @@ struct App {
   bool mouse_moved = false;
   bool mouse_dragging = false;
   int cursor_kind = 0;
+  // Windows 在 Alt+Shift 切输入法时会先合成一次 Shift 抬起，导致紧接着的
+  // Shift+Alt+方向键被当成 Alt+方向键。这里在 Alt 还按着时先记住 Shift。
+  bool shift_latched = false;
 };
 
 void teardown_device(App& app) {
@@ -560,11 +563,21 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       app->dirty = true;
       return 0;
     }
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+      if (wparam == VK_MENU) {
+        app->shift_latched = false;
+      } else if (wparam == VK_SHIFT && (::GetKeyState(VK_MENU) & 0x8000) == 0) {
+        app->shift_latched = false;
+      }
+      return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
-      const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+      bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
       const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+      if (wparam == VK_SHIFT) app->shift_latched = true;
+      if (!shift && alt && app->shift_latched) shift = true;
       // Alt 组合（Alt+方向、Alt+Z）在系统看来是菜单键，必须吃掉否则会响一声
       if (msg == WM_SYSKEYDOWN && !alt) break;
       handle_key(*app, wparam, ctrl, shift, alt);
