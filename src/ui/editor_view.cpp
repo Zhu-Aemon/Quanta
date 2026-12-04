@@ -1568,45 +1568,57 @@ void EditorView::transpose_chars() {
 }
 
 void EditorView::move_lines(int dir) {
-  const int last = doc_.line_count() - 1;
-  int a = row_;
-  int b = row_;
+  const std::string& text = doc_.text();
+  std::vector<int> rows;
+  const auto add_span = [&](size_t a, size_t b) {
+    int r0 = doc_.row_of(a);
+    int r1 = doc_.row_of(b > a ? b - 1 : b);
+    if (r1 > r0 && b == doc_.line_begin(r1)) --r1;
+    for (int r = r0; r <= r1; ++r) rows.push_back(r);
+  };
   if (has_selection()) {
-    const size_t lo = std::min(anchor_, cursor_offset());
-    const size_t hi = std::max(anchor_, cursor_offset());
-    a = doc_.row_of(lo);
-    b = doc_.row_of(hi);
-    // 选区正好停在行首时，那一行不算被选中
-    if (b > a && hi == doc_.line_begin(b)) --b;
+    add_span(std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset()));
+  } else {
+    rows.push_back(row_);
   }
-  if (dir < 0 && a == 0) return;
-  if (dir > 0 && b >= last) return;
+  for (const auto& [a, b] : extra_sel_) add_span(a, b);
+  if (rows.empty()) return;
+  std::sort(rows.begin(), rows.end());
+  rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+  const int first = rows.front();
+  const int last = rows.back();
+  const int last_row = doc_.line_count() - 1;
+  if (dir < 0 && first == 0) return;
+  if (dir > 0 && last == last_row) return;
 
-  const int first = dir < 0 ? a - 1 : a;
-  const int tail = dir < 0 ? b : b + 1;
-  const size_t begin = doc_.line_begin(first);
-  size_t stop = doc_.line_end(tail);
-  bool has_nl = stop < doc_.text().size() && doc_.text()[stop] == '\n';
+  const int low = dir < 0 ? first - 1 : first;
+  const int high = dir > 0 ? last + 1 : last;
+  const size_t begin = doc_.line_begin(low);
+  size_t stop = doc_.line_end(high);
+  bool has_nl = stop < text.size() && text[stop] == '\n';
   if (has_nl) {
     ++stop;
-  } else if (tail == doc_.line_count() - 1 && !doc_.text().empty() && doc_.text().back() == '\n') {
-    // 末行本身没有换行，但文件整体以换行结尾，交换后要把它补回来
+  } else if (high == last_row && !text.empty() && text.back() == '\n') {
     has_nl = true;
   }
-  // 按行取内容，别整块切：末行可能是个零长度的空行，整块切会把它丢掉
   std::vector<std::string> parts;
-  for (int r = first; r <= tail; ++r) {
+  for (int r = low; r <= high; ++r) {
     const size_t b0 = doc_.line_begin(r);
-    parts.push_back(doc_.text().substr(b0, doc_.line_end(r) - b0));
+    parts.push_back(text.substr(b0, doc_.line_end(r) - b0));
   }
-  if (dir < 0) {
-    const std::string moved = parts.front();
-    parts.erase(parts.begin());
-    parts.push_back(moved);
+  // 内容按行交换；向下从后往前处理、向上从前往后，相邻目标行会作为一块整体移动。
+  if (dir > 0) {
+    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+      const int k = *it - low;
+      if (k < 0 || k + 1 >= static_cast<int>(parts.size())) continue;
+      std::swap(parts[static_cast<size_t>(k)], parts[static_cast<size_t>(k + 1)]);
+    }
   } else {
-    const std::string moved = parts.back();
-    parts.pop_back();
-    parts.insert(parts.begin(), moved);
+    for (const int r : rows) {
+      const int k = r - low;
+      if (k <= 0 || k >= static_cast<int>(parts.size())) continue;
+      std::swap(parts[static_cast<size_t>(k)], parts[static_cast<size_t>(k - 1)]);
+    }
   }
   std::string joined;
   for (size_t i = 0; i < parts.size(); ++i) {
@@ -1614,15 +1626,13 @@ void EditorView::move_lines(int dir) {
     joined += parts[i];
   }
   if (has_nl) joined.push_back('\n');
-  if (joined == doc_.text().substr(begin, stop - begin)) return;
+  if (joined == text.substr(begin, stop - begin)) return;
 
-  const int new_row = row_ + dir;
-  const size_t new_col = col_;
   doc_.splice(begin, stop, joined);
   selecting_ = false;
   extra_sel_.clear();
-  row_ = std::min(new_row, doc_.line_count() - 1);
-  col_ = std::min(new_col, doc_.line_end(row_) - doc_.line_begin(row_));
+  row_ = std::clamp(row_ + dir, 0, last_row);
+  col_ = std::min(col_, doc_.line_end(row_) - doc_.line_begin(row_));
   ensure_visible();
   refresh_spans();
 }
