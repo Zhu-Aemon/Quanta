@@ -5673,7 +5673,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     // 行号列：按 VS Code 习惯点一下就切换该行断点
     const double lx = local_x(x);
     const double ly = local_y(y);
-    if (lx >= 0 && lx < t->view->gutter_width()) {
+    // 最左边 22px 是折叠箭头列，交给 EditorView::click 处理；其余行号列才是断点。
+    if (lx > 22 && lx < t->view->gutter_width()) {
       size_t off = 0;
       if (t->view->offset_at_point(lx, ly, off)) toggle_breakpoint_at(t->doc->row_of(off) + 1);
       return;
