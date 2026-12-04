@@ -3400,7 +3400,9 @@ void Workspace::editor_key(const KeyEvent& ev) {
       return;
     case Key::Tab:
       if (ev.shift) {
-        v.outdent();
+        v.indent_lines(-1);  // 选区/多光标也能整块反缩进
+      } else if (v.has_selection()) {
+        v.indent_lines(1);
       } else if (!v.try_expand_snippet(std::filesystem::path(t->doc->path()).extension().string())) {
         v.tab();
       }
