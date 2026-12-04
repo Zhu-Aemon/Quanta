@@ -112,7 +112,7 @@ class EditorView {
   void goto_matching_bracket();
   /// Alt+拖动：记住按下点，往下拖时每行同一列各放一个光标（竖列选择）。
   void block_begin();
-  void block_extend(double y);
+  void block_extend(double x, double y);
   void select_all();
 
   void scroll_rows(int rows);

@@ -1634,26 +1634,34 @@ void EditorView::block_begin() {
   block_col_ = cursor_offset() - doc_.line_begin(row_);
 }
 
-void EditorView::block_extend(double y) {
+void EditorView::block_extend(double x, double y) {
   if (block_row_ < 0) return;
   rebuild_segs();
   const int idx = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const int target = segs_[static_cast<size_t>(idx)].row;
-  const auto clamp_col = [this](int r) {
-    return std::min(block_col_, doc_.line_end(r) - doc_.line_begin(r));
-  };
-  const size_t pri = doc_.offset(target, clamp_col(target));
-  std::vector<std::pair<size_t, size_t>> keep;
+  const size_t target_col = column_at(target, x);
+  const size_t col_a = std::min(block_col_, target_col);
+  const size_t col_b = std::max(block_col_, target_col);
   const int lo = std::min(block_row_, target);
   const int hi = std::max(block_row_, target);
+  std::vector<std::pair<size_t, size_t>> keep;
+  size_t pri_a = 0;
+  size_t pri_b = 0;
   for (int r = lo; r <= hi; ++r) {
-    if (r == target) continue;
-    const size_t off = doc_.offset(r, clamp_col(r));
-    if (off != pri) keep.push_back({off, off});
+    const size_t len = doc_.line_end(r) - doc_.line_begin(r);
+    const size_t a = doc_.offset(r, std::min(col_a, len));
+    const size_t b = doc_.offset(r, std::min(col_b, len));
+    if (r == target) {
+      pri_a = a;
+      pri_b = b;
+      continue;
+    }
+    if (b > a) keep.push_back({a, b});
   }
   std::sort(keep.begin(), keep.end());
-  set_cursor(target, clamp_col(target), false);
+  // select_range 用 extend 路径，不会清掉刚填好的其它行选区。
+  select_range(pri_a, pri_b);
   extra_sel_ = std::move(keep);
   ensure_visible();
 }

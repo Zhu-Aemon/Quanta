@@ -5783,7 +5783,7 @@ void Workspace::mouse_move(double x, double y) {
   if (dragging_)
     if (Tab* t = active()) {
       if (block_drag_)
-        t->view->block_extend(local_y(y));
+        t->view->block_extend(local_x(x), local_y(y));
       else
         t->view->drag(local_x(x), local_y(y));
     }
