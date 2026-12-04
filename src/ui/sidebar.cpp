@@ -615,14 +615,17 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
       const double gx = area_.x + 12 + d * 14 + 4;
       p.fill(Rect{gx, y, 1, rh}, t.hairline.with_alpha(0.45));
     }
+    // 目录箭头单独占一列，文件没有箭头也留同样宽度，图标与文件名才能纵向对齐。
+    const double icon_x = x + 18;
+    const double name_x = x + 36;
     if (row.node->dir) {
       p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
-      p.text(x + 10, baseline, "\uf3d1", Color::hex(0x7FA9C9));
-      p.text(x + 28, baseline, row.node->name, t.text_secondary);
+      p.text(icon_x, baseline, "\uf3d1", Color::hex(0x7FA9C9));
+      p.text(name_x, baseline, row.node->name, t.text_secondary);
     } else {
       const IconStyle icon = icon_for(row.node->name);
-      p.text(x + 10, baseline, icon.glyph, Color::hex(icon.color));
-      p.text(x + 28, baseline, row.node->name,
+      p.text(icon_x, baseline, icon.glyph, Color::hex(icon.color));
+      p.text(name_x, baseline, row.node->name,
              is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
       const auto mark = marks_.find(row.node->path);
       if (mark != marks_.end()) {
