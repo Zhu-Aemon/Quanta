@@ -216,10 +216,20 @@ void Document::checkpoint() {
   redo_.clear();
 }
 
+void Document::end_undo_group() { typing_group_ = false; }
+
 void Document::insert(size_t offset, std::string_view s) {
   if (s.empty()) return;
-  checkpoint();
-  text_.insert(std::min(offset, text_.size()), s);
+  const size_t at = std::min(offset, text_.size());
+  const auto now = std::chrono::steady_clock::now();
+  const bool single = s.size() == 1 && s[0] != '\n' && s[0] != '\r';
+  const bool continuing = single && typing_group_ && at == typing_end_ &&
+                          now - typing_at_ < std::chrono::milliseconds(500);
+  if (!continuing) checkpoint();
+  typing_group_ = single;
+  typing_end_ = at + s.size();
+  typing_at_ = now;
+  text_.insert(at, s);
   rebuild_lines();
   dirty_ = true;
   ++version_;
@@ -227,6 +237,7 @@ void Document::insert(size_t offset, std::string_view s) {
 
 void Document::erase(size_t offset, size_t len) {
   if (len == 0 || offset >= text_.size()) return;
+  end_undo_group();
   checkpoint();
   text_.erase(offset, std::min(len, text_.size() - offset));
   rebuild_lines();
@@ -237,6 +248,7 @@ void Document::erase(size_t offset, size_t len) {
 void Document::splice(size_t begin, size_t end, std::string_view with) {
   begin = std::min(begin, text_.size());
   end = std::min(std::max(end, begin), text_.size());
+  end_undo_group();
   checkpoint();
   text_.replace(begin, end - begin, with);
   rebuild_lines();
@@ -246,6 +258,7 @@ void Document::splice(size_t begin, size_t end, std::string_view with) {
 
 bool Document::undo() {
   if (undo_.empty()) return false;
+  end_undo_group();
   redo_.push_back(text_);
   text_ = std::move(undo_.back());
   undo_.pop_back();
@@ -257,6 +270,7 @@ bool Document::undo() {
 
 bool Document::redo() {
   if (redo_.empty()) return false;
+  end_undo_group();
   undo_.push_back(text_);
   text_ = std::move(redo_.back());
   redo_.pop_back();
@@ -288,6 +302,7 @@ void Document::snapshot() {
 
 void Document::save() {
   if (path_.empty() || read_only_) return;
+  end_undo_group();
   if (dirty_) snapshot();
   write_file(path_, encode_bytes(disk_text()));
   dirty_ = false;
@@ -296,6 +311,7 @@ void Document::save() {
 
 void Document::save_as(const std::string& path) {
   if (read_only_) return;
+  end_undo_group();
   if (dirty_) snapshot();
   write_file(path, encode_bytes(disk_text()));
   path_ = path;
@@ -324,6 +340,7 @@ void Document::reload() {
     text = std::move(norm);
   }
   text_ = std::move(text);
+  end_undo_group();
   undo_.clear();
   redo_.clear();
   dirty_ = false;

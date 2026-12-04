@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
@@ -60,6 +61,8 @@ class Document {
 
   bool undo();
   bool redo();
+  /// 光标移动/其它操作调用：结束当前连续输入，下一次输入单独占一步撤销。
+  void end_undo_group();
 
  private:
   void rebuild_lines();
@@ -83,6 +86,9 @@ class Document {
   std::string history_dir_;
   std::filesystem::file_time_type mtime_{};
   unsigned version_ = 0;
+  bool typing_group_ = false;
+  size_t typing_end_ = 0;
+  std::chrono::steady_clock::time_point typing_at_{};
 };
 
 }  // namespace core

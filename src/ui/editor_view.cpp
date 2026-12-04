@@ -1773,6 +1773,7 @@ bool EditorView::save() {
 }
 
 void EditorView::move(int dx, int dy, bool extend) {
+  doc_.end_undo_group();
   const std::string& t = doc_.text();
   if (dy != 0) {
     refresh_folds();
@@ -1808,6 +1809,7 @@ void EditorView::move(int dx, int dy, bool extend) {
 }
 
 void EditorView::to_line_start(bool extend) {
+  doc_.end_undo_group();
   // VS Code 的习惯：先到第一个非空白字符，已经在缩进处（或行首）再按才回 0。
   const std::string& text = doc_.text();
   const size_t lb = doc_.line_begin(row_);
@@ -1819,22 +1821,26 @@ void EditorView::to_line_start(bool extend) {
 }
 
 void EditorView::to_line_end(bool extend) {
+  doc_.end_undo_group();
   set_cursor(row_, doc_.line_end(row_) - doc_.line_begin(row_), extend);
 }
 
 void EditorView::to_file_start(bool extend) {
+  doc_.end_undo_group();
   set_cursor(0, 0, extend);
   scroll_ = 0;
   ensure_visible();
 }
 
 void EditorView::to_file_end(bool extend) {
+  doc_.end_undo_group();
   const int last = doc_.line_count() - 1;
   set_cursor(last, doc_.line_end(last) - doc_.line_begin(last), extend);
   ensure_visible();
 }
 
 void EditorView::page(int direction, bool extend) {
+  doc_.end_undo_group();
   rebuild_segs();
   const int target = std::clamp(scroll_ + direction * rows_, 0, std::max(0, visual_total() - 1));
   set_cursor(segs_[static_cast<size_t>(target)].row, col_, extend);
@@ -1941,6 +1947,7 @@ size_t EditorView::column_at(int row, double x) const {
 }
 
 void EditorView::click(double x, double y, bool extend, bool add) {
+  doc_.end_undo_group();
   const double mm = minimap_width();
   if (mm > 0 && x >= w_ - mm && y < h_ - status_h_) {
     const int total = std::max(1, doc_.line_count());
@@ -2016,6 +2023,7 @@ void EditorView::select_next_occurrence() {
 }
 
 void EditorView::select_range(size_t begin, size_t end) {
+  doc_.end_undo_group();
   const size_t n = doc_.text().size();
   begin = std::min(begin, n);
   end = std::min(end, n);
