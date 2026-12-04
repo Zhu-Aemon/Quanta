@@ -1189,36 +1189,53 @@ void EditorView::comment_lines(std::string_view prefix, int mode) {
 void EditorView::comment_block(std::string_view open, std::string_view close) {
   if (open.empty() || close.empty()) return;
   const std::string& t = doc_.text();
-  size_t a = 0;
-  size_t b = 0;
+  std::vector<std::pair<size_t, size_t>> ranges = extra_sel_;
   if (has_selection()) {
-    a = std::min(anchor_, cursor_offset());
-    b = std::max(anchor_, cursor_offset());
-  } else {
-    a = doc_.line_begin(row_);
-    b = doc_.line_end(row_);
+    ranges.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
+  } else if (ranges.empty()) {
+    ranges.push_back({doc_.line_begin(row_), doc_.line_end(row_)});
   }
-  if (b < a) std::swap(a, b);
-  const std::string body = t.substr(a, b - a);
-  const size_t os = open.size();
-  const size_t cs = close.size();
-  std::string out;
-  if (body.size() >= os + cs && body.compare(0, os, open) == 0 &&
-      body.compare(body.size() - cs, cs, close) == 0) {
-    // 已经包着：去掉定界符和它们两侧各一个空格
-    size_t inner_begin = os;
-    size_t inner_end = body.size() - cs;
-    if (inner_begin < inner_end && body[inner_begin] == ' ') ++inner_begin;
-    if (inner_end > inner_begin && body[inner_end - 1] == ' ') --inner_end;
-    out = body.substr(inner_begin, inner_end - inner_begin);
-  } else {
-    out = std::string(open) + " " + body + " " + std::string(close);
+  ranges.erase(std::remove_if(ranges.begin(), ranges.end(),
+                              [](const auto& r) { return r.second <= r.first; }),
+               ranges.end());
+  if (ranges.empty()) return;
+  std::sort(ranges.begin(), ranges.end());
+  ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+  const size_t first = ranges.front().first;
+  size_t first_len = ranges.front().second - ranges.front().first;
+
+  doc_.begin_edit_group();
+  for (auto it = ranges.rbegin(); it != ranges.rend(); ++it) {
+    const size_t a = it->first;
+    const size_t b = it->second;
+    const std::string body = t.substr(a, b - a);
+    const size_t os = open.size();
+    const size_t cs = close.size();
+    std::string out;
+    if (body.size() >= os + cs && body.compare(0, os, open) == 0 &&
+        body.compare(body.size() - cs, cs, close) == 0) {
+      // 已经包着：去掉定界符和它们两侧各一个空格
+      size_t inner_begin = os;
+      size_t inner_end = body.size() - cs;
+      if (inner_begin < inner_end && body[inner_begin] == ' ') ++inner_begin;
+      if (inner_end > inner_begin && body[inner_end - 1] == ' ') --inner_end;
+      out = body.substr(inner_begin, inner_end - inner_begin);
+    } else {
+      out = std::string(open) + " " + body + " " + std::string(close);
+    }
+    if (a == first) first_len = out.size();
+    doc_.splice(a, b, out);
   }
-  doc_.splice(a, b, out);
-  // 保留选区盖住整块，再按一次就能拆掉
-  anchor_ = a;
-  selecting_ = true;
-  set_cursor_offset(a + out.size(), true);
+  doc_.end_edit_group();
+  selecting_ = false;
+  extra_sel_.clear();
+  if (ranges.size() == 1) {
+    anchor_ = std::min(first, doc_.text().size());
+    selecting_ = true;
+    set_cursor_offset(std::min(first + first_len, doc_.text().size()), true);
+  } else {
+    set_cursor_offset(std::min(first, doc_.text().size()), false);
+  }
 }
 
 void EditorView::outdent() {
