@@ -63,6 +63,10 @@ class Document {
   bool redo();
   /// 光标移动/其它操作调用：结束当前连续输入，下一次输入单独占一步撤销。
   void end_undo_group();
+  /// 多光标一次编辑包成一个事务：只落一个撤销快照。
+  /// coalesce_typing=true 时，连续多光标输入共用同一个输入组。
+  void begin_edit_group(bool coalesce_typing = false);
+  void end_edit_group();
 
  private:
   void rebuild_lines();
@@ -92,6 +96,8 @@ class Document {
   bool erase_group_ = false;
   size_t erase_next_ = 0;
   std::chrono::steady_clock::time_point erase_at_{};
+  int edit_group_depth_ = 0;
+  bool edit_group_typing_ = false;
 };
 
 }  // namespace core

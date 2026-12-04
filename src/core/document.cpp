@@ -221,6 +221,28 @@ void Document::end_undo_group() {
   erase_group_ = false;
 }
 
+void Document::begin_edit_group(bool coalesce_typing) {
+  if (edit_group_depth_++ == 0) {
+    const auto now = std::chrono::steady_clock::now();
+    const bool continuing = coalesce_typing && typing_group_ &&
+                            now - typing_at_ < std::chrono::milliseconds(500);
+    if (!continuing) checkpoint();
+    edit_group_typing_ = coalesce_typing;
+    if (!coalesce_typing) {
+      typing_group_ = false;
+      erase_group_ = false;
+    }
+  }
+}
+
+void Document::end_edit_group() {
+  if (edit_group_depth_ > 0) --edit_group_depth_;
+  if (edit_group_depth_ == 0 && !edit_group_typing_) {
+    typing_group_ = false;
+    erase_group_ = false;
+  }
+}
+
 void Document::insert(size_t offset, std::string_view s) {
   if (s.empty()) return;
   const size_t at = std::min(offset, text_.size());
@@ -228,7 +250,7 @@ void Document::insert(size_t offset, std::string_view s) {
   const bool single = s.size() == 1 && s[0] != '\n' && s[0] != '\r';
   const bool continuing = single && typing_group_ && at == typing_end_ &&
                           now - typing_at_ < std::chrono::milliseconds(500);
-  if (!continuing) checkpoint();
+  if (edit_group_depth_ == 0 && !continuing) checkpoint();
   typing_group_ = single;
   typing_end_ = at + s.size();
   typing_at_ = now;
@@ -246,7 +268,7 @@ void Document::erase(size_t offset, size_t len) {
   const bool continuing = len == 1 && erase_group_ &&
                           (offset == erase_next_ || offset + 1 == erase_next_) &&
                           now - erase_at_ < std::chrono::milliseconds(500);
-  if (!continuing) checkpoint();
+  if (edit_group_depth_ == 0 && !continuing) checkpoint();
   typing_group_ = false;
   erase_group_ = len == 1;
   erase_next_ = offset;
@@ -261,7 +283,7 @@ void Document::splice(size_t begin, size_t end, std::string_view with) {
   begin = std::min(begin, text_.size());
   end = std::min(std::max(end, begin), text_.size());
   end_undo_group();
-  checkpoint();
+  if (edit_group_depth_ == 0) checkpoint();
   text_.replace(begin, end - begin, with);
   rebuild_lines();
   dirty_ = true;

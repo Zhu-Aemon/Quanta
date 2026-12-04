@@ -1002,8 +1002,10 @@ void EditorView::erase_selection() {
     all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
   std::sort(all.begin(), all.end());
   all.erase(std::unique(all.begin(), all.end()), all.end());
+  doc_.begin_edit_group();
   extra_sel_.clear();
   for (auto it = all.rbegin(); it != all.rend(); ++it) doc_.erase(it->first, it->second - it->first);
+  doc_.end_edit_group();
   selecting_ = false;
   set_cursor_offset(all.front().first, false);
 }
@@ -1015,6 +1017,7 @@ void EditorView::insert_text(std::string_view s) {
     all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
     std::sort(all.begin(), all.end());
     all.erase(std::unique(all.begin(), all.end()), all.end());
+    doc_.begin_edit_group(true);
     // 先按原始坐标算出替换后每个片段的起点，再从右往左改（右侧改动不影响左侧坐标）
     std::vector<size_t> starts(all.size());
     long delta = 0;
@@ -1034,6 +1037,7 @@ void EditorView::insert_text(std::string_view s) {
       const size_t p = starts[i] + s.size();
       extra_sel_.push_back({p, p});
     }
+    doc_.end_edit_group();
     return;
   }
   if (has_selection()) erase_selection();
@@ -1474,6 +1478,7 @@ void EditorView::transform_selection(bool upper) {
               return a.first > b.first;  // 从后往前改，前面的偏移不会失效
             });
   const std::string& text = doc_.text();
+  if (ranges.size() > 1) doc_.begin_edit_group();
   for (const std::pair<size_t, size_t>& r : ranges) {
     if (r.second <= r.first || r.second > text.size()) continue;
     std::string piece = text.substr(r.first, r.second - r.first);
@@ -1489,6 +1494,7 @@ void EditorView::transform_selection(bool upper) {
     }
     if (changed) doc_.splice(r.first, r.second, piece);  // 长度不变，光标不动
   }
+  if (ranges.size() > 1) doc_.end_edit_group();
 }
 
 void EditorView::sort_lines(bool ascending) {
