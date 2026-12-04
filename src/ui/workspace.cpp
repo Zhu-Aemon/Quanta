@@ -290,6 +290,12 @@ void Workspace::build_menus() {
   edit.entries.push_back({"删除行", "Ctrl+Shift+K", [this] {
                             if (Tab* t = active()) t->view->delete_lines();
                           }});
+  edit.entries.push_back({"删除前一个词", "Ctrl+Backspace", [this] {
+                            if (Tab* t = active()) t->view->delete_word_backward();
+                          }});
+  edit.entries.push_back({"删除后一个词", "Ctrl+Delete", [this] {
+                            if (Tab* t = active()) t->view->delete_word_forward();
+                          }});
   edit.entries.push_back({"上移行", "Alt+↑", [this] {
                             if (Tab* t = active()) t->view->move_lines(-1);
                           }});
@@ -3296,6 +3302,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
         swap_groups();
         return;
       }
+      if (ev.ctrl && !ev.alt) {
+        v.move_word(-1, ev.shift);
+        return;
+      }
       if (ev.alt && ev.shift) {
         v.expand_selection(-1);
         return;
@@ -3305,6 +3315,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::Right:
       if (ev.ctrl && ev.alt) {
         swap_groups();
+        return;
+      }
+      if (ev.ctrl && !ev.alt) {
+        v.move_word(1, ev.shift);
         return;
       }
       if (ev.alt && ev.shift) {
@@ -3354,8 +3368,18 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::Escape: v.clear_multi(); return;
     case Key::PageUp: v.page(-1, ev.shift); return;
     case Key::PageDown: v.page(1, ev.shift); return;
-    case Key::Backspace: v.backspace(); return;
-    case Key::Delete: v.delete_forward(); return;
+    case Key::Backspace:
+      if (ev.ctrl && !ev.alt)
+        v.delete_word_backward();
+      else
+        v.backspace();
+      return;
+    case Key::Delete:
+      if (ev.ctrl && !ev.alt)
+        v.delete_word_forward();
+      else
+        v.delete_forward();
+      return;
     case Key::Enter:
       if (ev.ctrl) {
         if (ev.shift) v.insert_line_above();

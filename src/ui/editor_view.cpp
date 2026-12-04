@@ -1330,6 +1330,55 @@ void EditorView::delete_forward() {
   }
 }
 
+namespace {
+bool is_word_byte(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+}  // namespace
+
+void EditorView::move_word(int dir, bool extend) {
+  const std::string& text = doc_.text();
+  if (has_selection() && !extend) {
+    const size_t edge = dir < 0 ? std::min(anchor_, cursor_offset())
+                                : std::max(anchor_, cursor_offset());
+    set_cursor_offset(edge, false);
+    return;
+  }
+  size_t pos = cursor_offset();
+  if (dir > 0) {
+    while (pos < text.size() && is_word_byte(static_cast<unsigned char>(text[pos]))) ++pos;
+    while (pos < text.size() && !is_word_byte(static_cast<unsigned char>(text[pos]))) ++pos;
+  } else {
+    while (pos > 0 && !is_word_byte(static_cast<unsigned char>(text[pos - 1]))) --pos;
+    while (pos > 0 && is_word_byte(static_cast<unsigned char>(text[pos - 1]))) --pos;
+  }
+  set_cursor_offset(pos, extend);
+}
+
+void EditorView::delete_word_backward() {
+  if (has_selection() || !extra_sel_.empty()) return erase_selection();
+  const std::string& text = doc_.text();
+  const size_t end = cursor_offset();
+  size_t begin = end;
+  while (begin > 0 && !is_word_byte(static_cast<unsigned char>(text[begin - 1]))) --begin;
+  while (begin > 0 && is_word_byte(static_cast<unsigned char>(text[begin - 1]))) --begin;
+  if (begin == end) return;
+  doc_.erase(begin, end - begin);
+  set_cursor_offset(begin, false);
+}
+
+void EditorView::delete_word_forward() {
+  if (has_selection() || !extra_sel_.empty()) return erase_selection();
+  const std::string& text = doc_.text();
+  const size_t begin = cursor_offset();
+  size_t end = begin;
+  while (end < text.size() && is_word_byte(static_cast<unsigned char>(text[end]))) ++end;
+  while (end < text.size() && !is_word_byte(static_cast<unsigned char>(text[end]))) ++end;
+  if (end == begin) return;
+  doc_.erase(begin, end - begin);
+  set_cursor_offset(begin, false);
+}
+
 void EditorView::indent_lines(int dir) {
   int a = row_;
   int b = row_;
@@ -1750,7 +1799,16 @@ void EditorView::move(int dx, int dy, bool extend) {
   }
 }
 
-void EditorView::to_line_start(bool extend) { set_cursor(row_, 0, extend); }
+void EditorView::to_line_start(bool extend) {
+  // VS Code 的习惯：先到第一个非空白字符，已经在缩进处（或行首）再按才回 0。
+  const std::string& text = doc_.text();
+  const size_t lb = doc_.line_begin(row_);
+  const size_t le = doc_.line_end(row_);
+  size_t indent = 0;
+  while (lb + indent < le && (text[lb + indent] == ' ' || text[lb + indent] == '\t')) ++indent;
+  const size_t target = (col_ == indent && indent > 0) ? 0 : indent;
+  set_cursor(row_, static_cast<int>(target), extend);
+}
 
 void EditorView::to_line_end(bool extend) {
   set_cursor(row_, doc_.line_end(row_) - doc_.line_begin(row_), extend);
