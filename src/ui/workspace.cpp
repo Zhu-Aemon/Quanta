@@ -24,6 +24,7 @@
 #include "core/ports.h"
 #include "core/shell.h"
 #include "core/time.h"
+#include "core/version.h"
 #include "ui/offset_painter.h"
 
 #include <cairo.h>
@@ -486,6 +487,7 @@ void Workspace::build_menus() {
   help.entries.push_back({"关于", "", [this] {
                             std::vector<Picker::Item> items;
                             items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
+                            items.push_back({"版本", core::kVersion, {}});
                             items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
                             items.push_back({"渲染", "Cairo 矢量绘制 + X11 原生窗口", {}});
                             items.push_back({"语言服务", "clangd / pylsp", {}});

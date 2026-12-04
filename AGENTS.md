@@ -51,6 +51,10 @@ cmake -B build -S . -DQUANTA_BUILD_TESTS=ON            # 可选：平台层自�
 ./build/quanta_platform_test.exe
 ```
 
+版本号不手写、不提交：CMake 默认从 `git describe` 推导；CI 在 tag 构建时直接用
+tag（去掉 `v`），main 构建显示 `0.2.0-N-g<hash>` 这类描述。发布就是把 `vX.Y.Z`
+tag 推上去，About 面板和二进制里会自动带同一版本。
+
 依赖（Linux）：`libcairo2-dev libx11-dev libjpeg-dev libwebp-dev cmake g++`（g++ ≥ 13）。
 依赖（Windows）：MSYS2 的 `ucrt64` 环境 —— `mingw-w64-ucrt-x86_64-gcc`（≥ 13）、`cmake`、`ninja`、
 `mingw-w64-ucrt-x86_64-cairo`、`-fontconfig`、`-libwebp`、`-libjpeg-turbo`。
@@ -150,8 +154,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 
 ## 9. 当前已知限制
 
-- Windows 平台层已可用（Win32 窗口 + ConPTY 终端 + 剪贴板 + 端口扫描），但未做 IME 组字框定位：
-  `WM_CHAR` 能收到输入法最终提交的字符，候选框不跟随光标。
+- Windows 平台层已可用（Win32 窗口 + ConPTY 终端 + 剪贴板 + 端口扫描）；IME 组字窗/候选窗已跟随
+  光标定位，仍建议用真实微软拼音/搜狗做一次端到端确认。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 没有「转到声明 / 类型定义 / 实现」。

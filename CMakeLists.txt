@@ -1,6 +1,25 @@
 cmake_minimum_required(VERSION 3.20)
 project(quanta LANGUAGES CXX)
 
+# 版本号不手写、不提交：CI 用 tag/提交距离自动传入；本地 CMake 配置时从 git describe 推导。
+set(QUANTA_VERSION "" CACHE STRING "Quanta version (empty = derive from git)")
+if(QUANTA_VERSION STREQUAL "")
+  find_package(Git QUIET)
+  if(Git_FOUND)
+    execute_process(
+      COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE QUANTA_VERSION
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET)
+  endif()
+endif()
+if(QUANTA_VERSION STREQUAL "")
+  set(QUANTA_VERSION "0.0.0-dev")
+endif()
+string(REGEX REPLACE "^v" "" QUANTA_VERSION "${QUANTA_VERSION}")
+message(STATUS "Quanta version: ${QUANTA_VERSION}")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -119,7 +138,9 @@ target_link_libraries(quanta PRIVATE ${QUANTA_LIBS})
 
 # 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig；
 # 发布包里 assets 与可执行文件同级时，平台层用 QUANTA_ASSET_DIR 覆盖它。
-target_compile_definitions(quanta PRIVATE QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+target_compile_definitions(quanta PRIVATE
+  QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+  QUANTA_VERSION="${QUANTA_VERSION}")
 
 # 平台层自测（不依赖窗口）：进程管道、ConPTY、端口扫描、编码转换。
 # 只在显式开 QUANTA_BUILD_TESTS 时构建，发布包不受影响。

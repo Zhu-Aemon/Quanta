@@ -17,6 +17,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 计算版本
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(git describe --tags --always --dirty 2>/dev/null || true)"
+            version="${version#v}"
+            [ -n "$version" ] || version="0.0.0-dev"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - name: 安装依赖
         run: |
@@ -27,7 +41,7 @@ jobs:
             xvfb xdotool
 
       - name: 配置
-        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DQUANTA_VERSION=${{ steps.version.outputs.value }}
 
       - name: 编译
         run: cmake --build build -j"$(nproc)"
@@ -75,6 +89,21 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 计算版本
+        id: version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(git describe --tags --always --dirty 2>/dev/null || true)"
+            version="${version#v}"
+            [ -n "$version" ] || version="0.0.0-dev"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - name: 安装 MSYS2 依赖
         uses: msys2/setup-msys2@v2
@@ -92,7 +121,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libjpeg-turbo
 
       - name: 配置
-        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUANTA_VERSION=${{ steps.version.outputs.value }}
 
       - name: 编译
         run: cmake --build build
