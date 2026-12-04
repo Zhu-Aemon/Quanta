@@ -1764,25 +1764,55 @@ void EditorView::select_all_occurrences() {
 }
 
 void EditorView::duplicate_lines(int dir) {
-  int a = row_, b = row_;
+  const std::string& text = doc_.text();
+  std::vector<int> rows;
+  const auto add_span = [&](size_t a, size_t b) {
+    int r0 = doc_.row_of(a);
+    int r1 = doc_.row_of(b > a ? b - 1 : b);
+    if (r1 > r0 && b == doc_.line_begin(r1)) --r1;
+    for (int r = r0; r <= r1; ++r) rows.push_back(r);
+  };
   if (has_selection()) {
-    const size_t lo = std::min(anchor_, cursor_offset());
-    const size_t hi = std::max(anchor_, cursor_offset());
-    a = doc_.row_of(lo);
-    b = doc_.row_of(hi);
-    if (b > a && hi == doc_.line_begin(b)) --b;
+    add_span(std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset()));
+  } else {
+    rows.push_back(row_);
   }
-  const size_t begin = doc_.line_begin(a);
-  const size_t stop = doc_.line_end(b);
-  const std::string block = doc_.text().substr(begin, stop - begin);
-  const int n = b - a + 1;
-  if (dir > 0) doc_.splice(stop, stop, "\n" + block);
-  else doc_.splice(begin, begin, block + "\n");
+  for (const auto& [a, b] : extra_sel_) add_span(a, b);
+  if (rows.empty()) return;
+  std::sort(rows.begin(), rows.end());
+  rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+  const int first = rows.front();
+  const int last = rows.back();
+  const auto is_target = [&](int r) {
+    return std::binary_search(rows.begin(), rows.end(), r);
+  };
+
+  const size_t begin = doc_.line_begin(first);
+  size_t stop = doc_.line_end(last);
+  const bool has_nl = stop < text.size() && text[stop] == '\n';
+  if (has_nl) ++stop;
+  std::string out;
+  for (int r = first; r <= last; ++r) {
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    const bool target = is_target(r);
+    if (dir < 0 && target) {
+      out.append(text, lb, le - lb);
+      out.push_back('\n');
+    }
+    out.append(text, lb, le - lb);
+    out.push_back('\n');
+    if (dir > 0 && target) {
+      out.append(text, lb, le - lb);
+      out.push_back('\n');
+    }
+  }
+  if (!has_nl && !out.empty()) out.pop_back();
+  doc_.splice(begin, stop, out);
   selecting_ = false;
   extra_sel_.clear();
-  // 光标跟着原来那段文字走
-  row_ = std::min(row_ + n, doc_.line_count() - 1);
-  col_ = std::min(col_, doc_.line_end(row_) - doc_.line_begin(row_));
+  row_ = std::min(first + (dir > 0 ? 1 : 0), doc_.line_count() - 1);
+  col_ = 0;
   ensure_visible();
   refresh_spans();
 }
