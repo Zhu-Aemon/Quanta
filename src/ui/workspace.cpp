@@ -1129,6 +1129,7 @@ const Workspace::Tab* Workspace::active() const {
 void Workspace::toggle_split() {
   if (split_tab_ >= 0) {
     split_tab_ = -1;
+    split_h_ = false;
     focus_right_ = false;
     layout_views();
     return;
@@ -2828,7 +2829,9 @@ void Workspace::draw(Painter& p) {
       draw_tab_image(p, lt, editor_x_, editor_top_, content_w(), top_h);
     }
     p.restore();
-    p.fill({editor_x_, split_y_, content_w(), 2}, theme_->hairline);
+    const bool hot = split_drag_ || std::abs(last_y_ - split_y_) <= 6;
+    p.fill({editor_x_, split_y_ - 1, content_w(), 4},
+           hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
     p.save();
     p.clip({editor_x_, split_y_ + 1, content_w(), bot_h});
     {
@@ -2850,7 +2853,9 @@ void Workspace::draw(Painter& p) {
       draw_tab_image(p, lt, editor_x_, editor_top_, left_w, body_h);
     }
     p.restore();
-    p.fill({split_x_, editor_top_, 2, body_h}, theme_->hairline);
+    const bool hot = split_drag_ || std::abs(last_x_ - split_x_) <= 6;
+    p.fill({split_x_ - 1, editor_top_, 4, body_h},
+           hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
     p.save();
     p.clip({split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h});
     {
@@ -3220,7 +3225,8 @@ void Workspace::draw_tabs(Painter& p) {
     widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + 52, kTabMin, kTabMax);
     total += widths[i];
   }
-  const double avail = content_w() - 40;
+  const double actions_w = split_on() ? 72.0 : 40.0;
+  const double avail = content_w() - actions_w - 36;
   if (total > avail && !tabs_.empty()) {
     const double share = std::max(46.0, avail / static_cast<double>(tabs_.size()));
     for (double& wd : widths) wd = std::min(wd, share);
@@ -3258,9 +3264,38 @@ void Workspace::draw_tabs(Painter& p) {
   plus_ = Rect{x + 6, kMenuH + 5, 24, kTabH - 10};
   if (hot_tab_ == -2) p.fill(plus_, theme_->hover);
   p.text(plus_.x + 7, baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
+
+  // 右上角编辑器动作：拆分 / 关闭分屏。没有图标的话只能靠 Ctrl+\ 猜。
+  const double btn_y = kMenuH + 5;
+  split_btn_ = Rect{content_right_ - 32, btn_y, 24, kTabH - 10};
+  const bool split_hot = inside(split_btn_, last_x_, last_y_);
+  if (split_hot) p.fill(split_btn_, theme_->hover);
+  const Color split_color = split_on() ? theme_->accent : theme_->text_secondary;
+  p.frame(split_btn_, split_color, 1);
+  p.fill({split_btn_.x + split_btn_.w / 2, split_btn_.y + 2, 1, split_btn_.h - 4}, split_color);
+  if (split_on()) {
+    close_split_btn_ = Rect{split_btn_.x - 30, btn_y, 24, kTabH - 10};
+    if (inside(close_split_btn_, last_x_, last_y_)) p.fill(close_split_btn_, theme_->hover);
+    p.frame(close_split_btn_, theme_->text_tertiary, 1);
+    p.text(close_split_btn_.x + 8, baseline_in(close_split_btn_.y, close_split_btn_.h, lh, asc),
+           "×", theme_->text_secondary);
+  } else {
+    close_split_btn_ = Rect{};
+  }
 }
 
 void Workspace::tab_mouse_down(double x, double y) {
+  if (inside(split_btn_, x, y)) {
+    if (!split_on()) toggle_split();
+    return;
+  }
+  if (!close_split_btn_.empty() && inside(close_split_btn_, x, y)) {
+    split_tab_ = -1;
+    split_h_ = false;
+    focus_right_ = false;
+    layout_views();
+    return;
+  }
   if (inside(plus_, x, y)) {
     new_blank();
     return;
@@ -5285,6 +5320,17 @@ int Workspace::drag_edge_at(double x, double y) const {
                                        : std::abs(y - (h_ - bottom_h_)) <= 8;
     if (on_panel) return 2;
   }
+  if (split_on()) {
+    const double limit_y = h_ - bottom_h_;
+    if (split_h_) {
+      if (std::abs(y - split_y_) <= 6 && y > editor_top_ && y < limit_y &&
+          x >= editor_x_ && x < content_right_)
+        return 2;
+    } else if (std::abs(x - split_x_) <= 6 && x > editor_x_ && x < content_right_ &&
+               y >= editor_top_ && y < limit_y) {
+      return 1;
+    }
+  }
   return 0;
 }
 
@@ -5311,6 +5357,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         welcome_activate(hit.second);
         return;
       }
+    }
+  }
+  // 分屏分割线优先于侧栏/面板边界：拖动它改两组比例。
+  if (split_on()) {
+    const double limit_y = h_ - bottom_h_;
+    const bool on_line =
+        split_h_ ? (std::abs(y - split_y_) <= 6 && y > editor_top_ && y < limit_y &&
+                    x >= editor_x_ && x < content_right_)
+                 : (std::abs(x - split_x_) <= 6 && x > editor_x_ && x < content_right_ &&
+                    y >= editor_top_ && y < limit_y);
+    if (on_line) {
+      split_drag_ = true;
+      return;
     }
   }
   // 侧栏边界：按住拖动改宽度；面板边界：拖上边界改高度
@@ -5639,8 +5698,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (split_on()) {
     const double limit_y = h_ - bottom_h_;
     const bool on_line =
-        split_h_ ? (std::abs(y - split_y_) <= 4 && y > editor_top_ && y < limit_y)
-                 : (std::abs(x - split_x_) <= 4 && x > editor_x_ && x < content_right_);
+        split_h_ ? (std::abs(y - split_y_) <= 6 && y > editor_top_ && y < limit_y)
+                 : (std::abs(x - split_x_) <= 6 && x > editor_x_ && x < content_right_);
     if (on_line) {
       split_drag_ = true;
       return;
@@ -5710,6 +5769,7 @@ void Workspace::mouse_move(double x, double y) {
   int cur = drag_edge_at(x, y);
   if (cur == 0 && side_drag_) cur = 1;
   if (cur == 0 && panel_drag_) cur = 2;
+  if (cur == 0 && split_drag_) cur = split_h_ ? 2 : 1;
   // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < h_ - bottom_h_) {

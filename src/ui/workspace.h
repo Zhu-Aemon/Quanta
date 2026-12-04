@@ -692,6 +692,8 @@ class Workspace {
   int active_ = -1;
   int hot_tab_ = -1;
   Rect plus_;
+  Rect split_btn_;        // 标签栏右侧：拆分编辑器
+  Rect close_split_btn_;  // 分屏时出现：关闭分屏
   bool dragging_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
