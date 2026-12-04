@@ -1610,22 +1610,44 @@ void EditorView::move_lines(int dir) {
 }
 
 void EditorView::delete_lines() {
-  int a = row_;
-  int b = row_;
+  const std::string& text = doc_.text();
+  std::vector<int> rows;
+  const auto add_span = [&](size_t a, size_t b) {
+    int r0 = doc_.row_of(a);
+    int r1 = doc_.row_of(b > a ? b - 1 : b);
+    if (r1 > r0 && b == doc_.line_begin(r1)) --r1;  // 选区停在行首时不算整行
+    for (int r = r0; r <= r1; ++r) rows.push_back(r);
+  };
   if (has_selection()) {
-    const size_t lo = std::min(anchor_, cursor_offset());
-    const size_t hi = std::max(anchor_, cursor_offset());
-    a = doc_.row_of(lo);
-    b = doc_.row_of(hi);
-    if (b > a && hi == doc_.line_begin(b)) --b;
+    add_span(std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset()));
+  } else {
+    rows.push_back(row_);
   }
-  const size_t begin = doc_.line_begin(a);
-  size_t stop = doc_.line_end(b);
-  if (stop < doc_.text().size() && doc_.text()[stop] == '\n') ++stop;
-  doc_.splice(begin, stop, "");
+  for (const auto& [a, b] : extra_sel_) add_span(a, b);
+  if (rows.empty()) return;
+  std::sort(rows.begin(), rows.end());
+  rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+  const int first = rows.front();
+  const int last = rows.back();
+  const auto is_target = [&](int r) {
+    return std::binary_search(rows.begin(), rows.end(), r);
+  };
+
+  const size_t begin = doc_.line_begin(first);
+  size_t stop = doc_.line_end(last);
+  if (is_target(last) && stop < text.size() && text[stop] == '\n') ++stop;
+  std::string out;
+  for (int r = first; r <= last; ++r) {
+    if (is_target(r)) continue;
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    out.append(text, lb, le - lb);
+    if (r != last) out.push_back('\n');
+  }
+  doc_.splice(begin, stop, out);
   selecting_ = false;
   extra_sel_.clear();
-  row_ = std::min(a, doc_.line_count() - 1);
+  row_ = std::min(first, doc_.line_count() - 1);
   col_ = 0;
   ensure_visible();
   refresh_spans();
