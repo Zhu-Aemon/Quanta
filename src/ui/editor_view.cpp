@@ -2023,6 +2023,23 @@ std::string EditorView::selection_text() const {
   return doc_.text().substr(a, b - a);
 }
 
+std::string EditorView::all_selection_text() const {
+  std::vector<std::pair<size_t, size_t>> ranges = extra_sel_;
+  if (has_selection()) {
+    const size_t cur = cursor_offset();
+    ranges.push_back({std::min(anchor_, cur), std::max(anchor_, cur)});
+  }
+  std::sort(ranges.begin(), ranges.end());
+  ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+  std::string out;
+  for (const auto& [a, b] : ranges) {
+    if (b <= a) continue;
+    if (!out.empty()) out.push_back('\n');
+    out += doc_.text().substr(a, b - a);
+  }
+  return out;
+}
+
 void EditorView::delete_selection() { erase_selection(); }
 
 size_t EditorView::find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const {

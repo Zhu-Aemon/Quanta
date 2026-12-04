@@ -3410,7 +3410,7 @@ void Workspace::editor_key(const KeyEvent& ev) {
 void Workspace::copy_selection(bool cut) {
   Tab* t = active();
   if (!t) return;
-  std::string sel = t->view->selection_text();
+  std::string sel = t->view->all_selection_text();
   if (sel.empty()) {
     // 没有选区时按 VS Code 的规矩操作整行：连换行一起复制/剪切
     const int row = t->view->cursor_row();

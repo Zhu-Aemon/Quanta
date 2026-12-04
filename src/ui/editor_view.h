@@ -192,6 +192,8 @@ class EditorView {
   /// 选区的另一端（光标本端用 cursor_offset()）。
   size_t selection_anchor() const { return anchor_; }
   std::string selection_text() const;
+  /// 多光标/多选区的全部文本，按 VS Code 习惯用换行拼接。
+  std::string all_selection_text() const;
   void delete_selection();
   size_t find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const;
   void collect_matches(std::string_view q, bool case_sensitive, bool whole_word, bool regex,
