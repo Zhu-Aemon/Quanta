@@ -2056,6 +2056,31 @@ std::string EditorView::all_selection_text() const {
   return out;
 }
 
+bool EditorView::selection_bounds(size_t& begin, size_t& end) const {
+  bool any = false;
+  size_t lo = 0;
+  size_t hi = 0;
+  const auto add = [&](size_t a, size_t b) {
+    if (b <= a) return;
+    if (!any) {
+      lo = a;
+      hi = b;
+      any = true;
+    } else {
+      lo = std::min(lo, a);
+      hi = std::max(hi, b);
+    }
+  };
+  if (has_selection()) {
+    const size_t cur = cursor_offset();
+    add(std::min(anchor_, cur), std::max(anchor_, cur));
+  }
+  for (const auto& [a, b] : extra_sel_) add(a, b);
+  begin = lo;
+  end = hi;
+  return any;
+}
+
 void EditorView::delete_selection() { erase_selection(); }
 
 size_t EditorView::find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const {

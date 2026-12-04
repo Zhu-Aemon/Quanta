@@ -12,7 +12,16 @@ namespace ui {
 
 /// 查找/替换浮层：贴在编辑区右上角，只认 Painter 和 KeyEvent。
 /// 自己不碰文档——每次状态变化返回一个动作，由 Workspace 去执行。
-enum class FindAction { Nothing, Query, Next, Prev, ReplaceOne, ReplaceAll, Close };
+enum class FindAction {
+  Nothing,
+  Query,
+  Next,
+  Prev,
+  ReplaceOne,
+  ReplaceAll,
+  ToggleInSelection,
+  Close
+};
 
 class FindBar {
  public:
@@ -25,6 +34,8 @@ class FindBar {
   bool case_sensitive() const { return case_sensitive_; }
   bool whole_word() const { return whole_word_; }
   bool regex() const { return regex_; }
+  bool in_selection() const { return in_selection_; }
+  void set_in_selection(bool on) { in_selection_ = on; }
   bool has_focus_query() const { return focus_ == 0; }
 
   /// 结果计数显示用；index 从 1 开始，0 表示没有当前项。
@@ -53,6 +64,7 @@ class FindBar {
   bool case_sensitive_ = false;
   bool whole_word_ = false;
   bool regex_ = false;
+  bool in_selection_ = false;
   bool fresh_ = false;  // 刚打开：输入框内容处于「全选」状态，第一次键入整体替换
   int focus_ = 0;
   int index_ = 0;
@@ -71,6 +83,7 @@ class FindBar {
   Rect case_;
   Rect word_;
   Rect regex_btn_;
+  Rect sel_btn_;
   Rect repl_one_;
   Rect repl_all_;
   Rect close_;

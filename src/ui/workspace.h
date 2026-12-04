@@ -677,6 +677,10 @@ class Workspace {
   std::vector<size_t> find_hits_;
   std::vector<size_t> find_lens_;
   size_t find_cur_ = static_cast<size_t>(-1);
+  // “查找选区内”的范围：打开查找时抓一次，避免搜索跳到命中后选区被改掉。
+  size_t find_scope_begin_ = 0;
+  size_t find_scope_end_ = 0;
+  bool find_scope_valid_ = false;
   FileMode dialog_mode_ = FileMode::Open;
 
   std::vector<Tab> tabs_;

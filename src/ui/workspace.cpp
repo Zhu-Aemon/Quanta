@@ -3476,7 +3476,9 @@ void Workspace::paste_clipboard() {
 
 void Workspace::show_find(bool replace) {
   std::string seed;
+  find_scope_valid_ = false;
   if (const Tab* t = active()) {
+    find_scope_valid_ = t->view->selection_bounds(find_scope_begin_, find_scope_end_);
     std::string sel = t->view->selection_text();
     // 选区跨行时取第一行、且限长，避免搜索框里塞一整段
     const size_t nl = sel.find('\n');
@@ -4366,9 +4368,17 @@ void Workspace::find_action(FindAction a) {
       break;
     case FindAction::ReplaceOne: replace_current(); break;
     case FindAction::ReplaceAll: replace_all_find(); break;
+    case FindAction::ToggleInSelection:
+      if (find_.in_selection() && !find_scope_valid_) {
+        if (Tab* t = active())
+          find_scope_valid_ = t->view->selection_bounds(find_scope_begin_, find_scope_end_);
+      }
+      refresh_find(false);
+      break;
     case FindAction::Close:
       find_hits_.clear();
       find_cur_ = static_cast<size_t>(-1);
+      find_scope_valid_ = false;
       if (Tab* t = active()) t->view->clear_matches();
       break;
     case FindAction::Nothing: break;
@@ -4388,6 +4398,27 @@ void Workspace::refresh_find(bool move_caret) {
   }
   t->view->collect_matches(find_.query(), find_.case_sensitive(), find_.whole_word(), find_.regex(),
                            find_hits_, find_lens_);
+  if (find_.in_selection()) {
+    if (!find_scope_valid_) {
+      find_hits_.clear();
+      find_lens_.clear();
+      t->view->clear_matches();
+      find_.set_status(0, 0);
+      return;
+    }
+    std::vector<size_t> in_hits;
+    std::vector<size_t> in_lens;
+    for (size_t i = 0; i < find_hits_.size(); ++i) {
+      const size_t match_len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
+      if (find_hits_[i] >= find_scope_begin_ &&
+          find_hits_[i] + match_len <= find_scope_end_) {
+        in_hits.push_back(find_hits_[i]);
+        in_lens.push_back(match_len);
+      }
+    }
+    find_hits_ = std::move(in_hits);
+    find_lens_ = std::move(in_lens);
+  }
   const size_t len = find_.query().size();
   if (find_hits_.empty()) {
     t->view->clear_matches();

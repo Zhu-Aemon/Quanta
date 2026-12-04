@@ -58,8 +58,9 @@ void FindBar::layout() {
   case_ = Rect{prev_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
   word_ = Rect{case_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
   regex_btn_ = Rect{word_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
+  sel_btn_ = Rect{regex_btn_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
 
-  field_a_ = Rect{x, y, regex_btn_.x - kGap - x, kRowH};
+  field_a_ = Rect{x, y, sel_btn_.x - kGap - x, kRowH};
   field_b_ = Rect{0, 0, 0, 0};
   repl_one_ = Rect{0, 0, 0, 0};
   repl_all_ = Rect{0, 0, 0, 0};
@@ -113,6 +114,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
   button(case_, "Aa", case_sensitive_);
   button(word_, "ab", whole_word_);
   button(regex_btn_, ".*", regex_);
+  button(sel_btn_, "选", in_selection_);
   button(close_, "×", false);
   if (replace_mode_) {
     button(repl_one_, "替换", false);
@@ -153,6 +155,10 @@ FindAction FindBar::key(const KeyEvent& ev) {
   if (ev.alt && (ev.code == 'r' || ev.code == 'R')) {
     regex_ = !regex_;
     return FindAction::Query;
+  }
+  if (ev.alt && (ev.code == 'l' || ev.code == 'L')) {
+    in_selection_ = !in_selection_;
+    return FindAction::ToggleInSelection;
   }
   switch (ev.key) {
     case Key::Escape:
@@ -236,6 +242,10 @@ FindAction FindBar::mouse_down(double x, double y) {
   if (inside(regex_btn_, x, y)) {
     regex_ = !regex_;
     return FindAction::Query;
+  }
+  if (inside(sel_btn_, x, y)) {
+    in_selection_ = !in_selection_;
+    return FindAction::ToggleInSelection;
   }
   if (inside(word_, x, y)) {
     whole_word_ = !whole_word_;
