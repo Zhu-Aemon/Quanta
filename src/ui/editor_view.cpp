@@ -1426,18 +1426,28 @@ void EditorView::indent_lines(int dir) {
   const bool has_nl = stop < text.size() && text[stop] == '\n';
   if (has_nl) ++stop;
   const size_t pad = static_cast<size_t>(std::max(1, indent_width_));
+  const int cur_row = row_;
+  const size_t cur_col = col_;
+  const int anchor_row = doc_.row_of(anchor_);
+  const size_t anchor_col = anchor_ - doc_.line_begin(anchor_row);
+  const bool had_sel = has_selection();
+  std::vector<long> delta(static_cast<size_t>(last - first + 1), 0);
   std::string out;
   for (int r = first; r <= last; ++r) {
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
     if (is_target(r)) {
       if (dir > 0) {
-        if (le > lb) out.append(pad, ' ');  // 空行不加缩进
+        if (le > lb) {
+          out.append(pad, ' ');  // 空行不加缩进
+          delta[static_cast<size_t>(r - first)] = static_cast<long>(pad);
+        }
         out.append(text, lb, le - lb);
       } else {
         size_t n = 0;
         while (n < pad && lb + n < le && text[lb + n] == ' ') ++n;
         if (n == 0 && lb < le && text[lb] == '\t') n = 1;
+        delta[static_cast<size_t>(r - first)] = -static_cast<long>(n);
         out.append(text, lb + n, le - lb - n);
       }
     } else {
@@ -1447,10 +1457,20 @@ void EditorView::indent_lines(int dir) {
   }
   if (out == text.substr(begin, stop - begin)) return;
   doc_.splice(begin, stop, out);
-  selecting_ = false;
+  const auto shifted = [&](int row, size_t col) {
+    if (row < first || row > last) return col;
+    const long d = delta[static_cast<size_t>(row - first)];
+    return static_cast<size_t>(std::max(0L, static_cast<long>(col) + d));
+  };
+  const size_t new_cursor =
+      std::min(doc_.line_begin(cur_row) + shifted(cur_row, cur_col), doc_.line_end(cur_row));
+  const size_t new_anchor =
+      std::min(doc_.line_begin(anchor_row) + shifted(anchor_row, anchor_col),
+               doc_.line_end(anchor_row));
+  set_cursor_offset(new_cursor, false);
+  anchor_ = std::min(new_anchor, doc_.text().size());
+  selecting_ = had_sel;
   extra_sel_.clear();
-  row_ = std::min(first, doc_.line_count() - 1);
-  col_ = 0;
   ensure_visible();
   refresh_spans();
 }
