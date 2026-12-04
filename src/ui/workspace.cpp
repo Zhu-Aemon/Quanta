@@ -3332,6 +3332,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
         v.add_cursor(-1);
         return;
       }
+      if (ev.ctrl && !ev.alt && !ev.shift) {
+        v.scroll_rows(-1);  // Ctrl+↑：只滚视口，光标不动
+        return;
+      }
       if (ev.alt && ev.shift) {
         v.duplicate_lines(-1);
         return;
@@ -3345,6 +3349,10 @@ void Workspace::editor_key(const KeyEvent& ev) {
     case Key::Down:
       if (ev.ctrl && ev.alt) {
         v.add_cursor(1);
+        return;
+      }
+      if (ev.ctrl && !ev.alt && !ev.shift) {
+        v.scroll_rows(1);
         return;
       }
       if (ev.alt && ev.shift) {
