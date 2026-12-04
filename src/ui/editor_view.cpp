@@ -1107,20 +1107,31 @@ void EditorView::toggle_comment(std::string_view prefix) { comment_lines(prefix,
 void EditorView::comment_lines(std::string_view prefix, int mode) {
   if (prefix.empty()) return;
   const std::string& t = doc_.text();
-  int first = row_;
-  int last = row_;
+  // 主选区/光标和所有额外选区所在的行都要参与，Ctrl+D 后 Ctrl+/ 才能一次注释多处。
+  std::vector<int> rows;
+  const auto add_span = [&](size_t a, size_t b) {
+    const int r0 = doc_.row_of(a);
+    const int r1 = doc_.row_of(b > a ? b - 1 : b);
+    for (int r = r0; r <= r1; ++r) rows.push_back(r);
+  };
   if (has_selection()) {
-    const size_t a = std::min(anchor_, cursor_offset());
-    const size_t b = std::max(anchor_, cursor_offset());
-    first = doc_.row_of(a);
-    last = doc_.row_of(b > a ? b - 1 : b);
+    add_span(std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset()));
+  } else {
+    rows.push_back(row_);
   }
-  const size_t begin = doc_.line_begin(first);
-  const size_t end = doc_.line_end(last);
+  for (const auto& [a, b] : extra_sel_) add_span(a, b);
+  if (rows.empty()) return;
+  std::sort(rows.begin(), rows.end());
+  rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+  const int first = rows.front();
+  const int last = rows.back();
+  const auto is_target = [&](int r) {
+    return std::binary_search(rows.begin(), rows.end(), r);
+  };
 
   bool all_commented = true;
   bool any_content = false;
-  for (int r = first; r <= last; ++r) {
+  for (const int r : rows) {
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
     size_t ws = lb;
@@ -1135,10 +1146,17 @@ void EditorView::comment_lines(std::string_view prefix, int mode) {
   if (!any_content) all_commented = false;  // 空行也要能加注释
   const bool do_add = mode > 0 || (mode == 0 && !all_commented);
 
+  const size_t begin = doc_.line_begin(first);
+  const size_t end = doc_.line_end(last);
   std::string out;
   for (int r = first; r <= last; ++r) {
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
+    if (!is_target(r)) {
+      out.append(t, lb, le - lb);
+      if (r != last) out.push_back('\n');
+      continue;
+    }
     size_t ws = lb;
     while (ws < le && (t[ws] == ' ' || t[ws] == '\t')) ++ws;
     if (!do_add) {
@@ -1158,15 +1176,9 @@ void EditorView::comment_lines(std::string_view prefix, int mode) {
     }
     if (r != last) out.push_back('\n');
   }
-  const bool whole_block = last > first;
   doc_.splice(begin, end, out);
-  // 整块注释后保留选区，方便接着 Ctrl+K Ctrl+U 或再次切换
-  if (whole_block) {
-    anchor_ = begin;
-    selecting_ = true;
-    set_cursor_offset(begin + out.size(), true);
-    return;
-  }
+  extra_sel_.clear();
+  selecting_ = false;
   set_cursor(std::min(row_, doc_.line_count() - 1), col_, false);
 }
 
