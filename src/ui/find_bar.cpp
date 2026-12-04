@@ -24,6 +24,7 @@ void FindBar::open(bool replace, std::string_view seed) {
   focus_ = 0;
   index_ = 0;
   total_ = 0;
+  in_selection_ = false;
   fresh_ = true;  // 和 VS Code 一致：打开后第一次输入覆盖上次的搜索词
   if (!seed.empty()) query_.assign(seed);
 }
