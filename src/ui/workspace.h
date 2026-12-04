@@ -72,6 +72,8 @@ class Workspace {
   void right_click(double x, double y);
   void mouse_move(double x, double y);
   void mouse_up(double x, double y);
+  /// 拖动选区到编辑区上下边缘时自动滚屏；返回是否滚了。
+  bool auto_scroll(double x, double y);
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
   void scroll(double rows);

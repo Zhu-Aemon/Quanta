@@ -791,6 +791,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
       app.ws->mouse_move(app.mouse_x, app.mouse_y);
       app.dirty = true;
     }
+    // 拖选到编辑区边缘外时持续滚屏，不要求鼠标继续移动。
+    if (app.mouse_dragging && app.ws->auto_scroll(app.mouse_x, app.mouse_y)) app.dirty = true;
     pump_shells(app);
     pump_services(app);
     if (app.ws->quit()) {

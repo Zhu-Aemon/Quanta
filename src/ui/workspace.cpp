@@ -5847,6 +5847,22 @@ void Workspace::middle_click(double x, double y) {
   }
 }
 
+bool Workspace::auto_scroll(double x, double y) {
+  if (!dragging_ || zen_ || tabs_.empty()) return false;
+  if (x < editor_x_ || x >= content_right_) return false;
+  const double bottom = static_cast<double>(h_) - bottom_h_ - status_h();
+  if (y >= editor_top_ && y <= bottom) return false;
+  Tab* t = active();
+  if (!t) return false;
+  t->view->scroll_rows(y < editor_top_ ? -1 : 1);
+  const double cy = std::clamp(y, editor_top_ + 1.0, std::max(editor_top_ + 1.0, bottom - 1.0));
+  if (block_drag_)
+    t->view->block_extend(local_x(x), local_y(cy));
+  else
+    t->view->drag(local_x(x), local_y(cy));
+  return true;
+}
+
 void Workspace::mouse_up(double x, double y) {
   sidebar_.mouse_up();
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
