@@ -81,7 +81,7 @@ if(WIN32)
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/main_win32.cpp
   )
-  list(APPEND QUANTA_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 jpeg webp)
+  list(APPEND QUANTA_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 jpeg webp)
   # Windows 上没有 pkg-config 的 iconv（UCRT 自带 MultiByteToWideChar，encoding.cpp 直接用它）
   add_executable(quanta WIN32 ${QUANTA_CORE_SOURCES} ${QUANTA_UI_SOURCES} ${QUANTA_PLATFORM_SOURCES})
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)

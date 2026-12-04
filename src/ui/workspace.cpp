@@ -5863,6 +5863,19 @@ bool Workspace::auto_scroll(double x, double y) {
   return true;
 }
 
+bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
+  const Tab* t = active();
+  if (!t || zen_) return false;
+  double lx = 0, ly = 0, lh = 0;
+  if (!t->view->caret_view_rect(lx, ly, lh)) return false;
+  const double ox = split_on() && focus_right_ && !split_h_ ? split_x_ + 1 : editor_x_;
+  const double oy = split_on() && focus_right_ && split_h_ ? split_y_ + 1 : editor_top_;
+  x = static_cast<int>(std::lround(ox + lx));
+  y = static_cast<int>(std::lround(oy + ly + lh));
+  h = static_cast<int>(std::lround(lh));
+  return true;
+}
+
 void Workspace::mouse_up(double x, double y) {
   sidebar_.mouse_up();
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {

@@ -146,6 +146,8 @@ class EditorView {
 
   int cursor_row() const { return row_; }
   size_t cursor_column() const;
+  /// 光标在编辑区本地坐标里的 caret 顶部位置和行高，供 IME 候选框定位。
+  bool caret_view_rect(double& x, double& y, double& h) const;
   /// 光标在视图内的像素位置（相对编辑区左上角），补全弹窗要用。
   void cursor_screen(double& x, double& y) const;
   /// 行号槽里的断点（1 基行号）；调试停住的行高亮。

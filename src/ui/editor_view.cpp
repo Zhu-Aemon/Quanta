@@ -944,6 +944,18 @@ size_t EditorView::cursor_column() const {
   return core::codepoint_count(doc_.text(), doc_.line_begin(row_), cursor_offset()) + 1;
 }
 
+bool EditorView::caret_view_rect(double& x, double& y, double& h) const {
+  if (rows_ <= 0 || segs_.empty()) return false;
+  const size_t off = cursor_offset();
+  const int vi = std::clamp(visual_index(row_, off), 0, static_cast<int>(segs_.size()) - 1);
+  const Seg& sg = segs_[static_cast<size_t>(vi)];
+  x = text_x_ + width_between(sg.begin, std::min(off, sg.end));
+  const double pos = scroll_animating_ ? draw_scroll_ : static_cast<double>(scroll_);
+  y = top_ + (static_cast<double>(vi) - pos) * lh_;
+  h = lh_;
+  return true;
+}
+
 void EditorView::ensure_visible() {
   cancel_scroll_animation();
   if (hidden(row_)) {

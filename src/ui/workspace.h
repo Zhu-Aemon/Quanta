@@ -74,6 +74,8 @@ class Workspace {
   void mouse_up(double x, double y);
   /// 拖动选区到编辑区上下边缘时自动滚屏；返回是否滚了。
   bool auto_scroll(double x, double y);
+  /// 当前插入光标在窗口客户区里的 caret 位置（IME 候选框定位用）。
+  bool ime_caret_rect(int& x, int& y, int& h) const;
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
   void scroll(double rows);

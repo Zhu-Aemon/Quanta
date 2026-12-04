@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <windowsx.h>
+#include <imm.h>
 #include <shobjidl.h>
 
 #include <cairo.h>
@@ -489,6 +490,24 @@ bool any_activity(const App& app) {
   return false;
 }
 
+void update_ime_position(App& app) {
+  int x = 0, y = 0, h = 0;
+  if (!app.ws || !app.ws->ime_caret_rect(x, y, h)) return;
+  (void)h;
+  HIMC context = ::ImmGetContext(app.hwnd);
+  if (!context) return;
+  COMPOSITIONFORM comp{};
+  comp.dwStyle = CFS_POINT;
+  comp.ptCurrentPos = POINT{x, y};
+  ::ImmSetCompositionWindow(context, &comp);
+  CANDIDATEFORM cand{};
+  cand.dwIndex = 0;
+  cand.dwStyle = CFS_CANDIDATEPOS;
+  cand.ptCurrentPos = POINT{x, y};
+  ::ImmSetCandidateWindow(context, &cand);
+  ::ImmReleaseContext(app.hwnd, context);
+}
+
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   App* app = reinterpret_cast<App*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   if (msg == WM_CREATE) return 0;
@@ -594,7 +613,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         return TRUE;
       }
       break;
+    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_COMPOSITION:
+      // 先让输入法把候选框摆到当前 caret，再交给 DefWindowProc 处理组字。
+      update_ime_position(*app);
+      break;
     case WM_SETFOCUS:
+      update_ime_position(*app);
       app->dirty = true;
       return 0;
     case WM_KILLFOCUS:
