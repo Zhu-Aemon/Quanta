@@ -184,9 +184,9 @@ void EditorView::resize(int width, int height) {
 
 void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
-  // 折叠箭头单独占一列，行号整体右移，避免 v 和行号贴在一起。
+  // 折叠箭头单独占一列，行号整体右移，避免箭头和行号贴在一起；折叠关掉时不占空列。
   constexpr double kFoldCol = 14;
-  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + kFoldCol;
+  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0);
   rows_ = std::max(1, static_cast<int>((h_ - status_h_ - kTopPad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = kTopPad;
