@@ -20,6 +20,14 @@ bool inside(const Rect& r, double x, double y) {
 
 }  // namespace
 
+void MenuBar::open_index(int index) {
+  if (index < 0 || index >= static_cast<int>(menus_.size())) return;
+  open_ = index;
+  hot_title_ = index;
+  hot_entry_ = -1;
+  first_ = 0;
+}
+
 void MenuBar::close() {
   open_ = -1;
   hot_entry_ = -1;

@@ -4531,6 +4531,27 @@ void Workspace::key(const KeyEvent& ev) {
     diff_.key(ev);
     return;
   }
+  // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
+  if (!zen_ && ev.alt && !ev.ctrl && !ev.shift && ev.code != 0 && !find_.active() &&
+      !settings_.active() && !dialog_.active() && !picker_.active()) {
+    int menu_index = -1;
+    switch (ev.code) {
+      case 'f': menu_index = 0; break;
+      case 'e': menu_index = 1; break;
+      case 's': menu_index = 2; break;
+      case 'g': menu_index = 3; break;
+      case 'v': menu_index = 4; break;
+      case 'r': menu_index = 5; break;
+      case 't': menu_index = 6; break;
+      case 'c': menu_index = 7; break;
+      case 'h': menu_index = 8; break;
+      default: break;
+    }
+    if (menu_index >= 0) {
+      menu_.open_index(menu_index);
+      return;
+    }
+  }
   if (ev.ctrl && ev.alt && (ev.code == 'p' || ev.code == 'P')) {
     toggle_panel_right();
     return;

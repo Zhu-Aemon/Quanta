@@ -33,6 +33,8 @@ class MenuBar {
   /// 命令面板要把所有菜单项摊平成一份命令清单。
   const std::vector<Menu>& menus() const { return menus_; }
   bool open() const { return open_ >= 0; }
+  /// Alt+F / Alt+E 这类助记键：直接展开对应菜单。
+  void open_index(int index);
   void close();
 
   void draw(Painter& p, const Theme& t, double width, double height);
