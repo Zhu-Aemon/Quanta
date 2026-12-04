@@ -45,6 +45,7 @@ constexpr double kBreadcrumbH = 22;
 constexpr double kTabPad = 12;
 constexpr double kTabMin = 110;
 constexpr double kTabMax = 240;
+constexpr int kFoldLineLimit = 20000;  // 再大就为了滚动帧率先不画折叠
 
 double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
 
@@ -938,7 +939,7 @@ void Workspace::apply_settings_now() {
     t.view->set_indent_width(settings_.indent());
     t.view->set_word_wrap(settings_.wrap());
     t.view->set_minimap(minimap_on_);
-    t.view->set_folds(folds_on_);
+    t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   }
   lsp_dirty_ = true;
 }
@@ -1206,6 +1207,7 @@ void Workspace::add_tab(core::Document doc, bool preview) {
   t.view->set_status_visible(!status_hidden_);
   t.view->set_indent_width(settings_.indent());
   t.view->set_word_wrap(settings_.wrap());
+  t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, h_ - static_cast<int>(editor_top_)));
   t.preview = preview;

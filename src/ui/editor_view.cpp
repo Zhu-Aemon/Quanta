@@ -184,7 +184,9 @@ void EditorView::resize(int width, int height) {
 
 void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
-  gutter_ = show_numbers_ ? digits * adv_ + 26 : 10;
+  // 折叠箭头单独占一列，行号整体右移，避免 v 和行号贴在一起。
+  constexpr double kFoldCol = 14;
+  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + kFoldCol;
   rows_ = std::max(1, static_cast<int>((h_ - status_h_ - kTopPad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = kTopPad;
@@ -524,7 +526,7 @@ void EditorView::draw(Painter& p) {
     if (!head) continue;
     if (breakpoints_.count(r + 1)) p.fill({gutter_ - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
     if (folds_on_ && has_fold(r)) {
-      p.text(8, y + asc_, folded_.count(r) ? ">" : "v",
+      p.text(4, y + asc_, folded_.count(r) ? "\uf285" : "\uf282",
              folded_.count(r) ? t.accent : t.text_tertiary);
     }
     if (const auto git = git_marks_.find(r); git != git_marks_.end()) {
