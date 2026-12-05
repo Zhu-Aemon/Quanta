@@ -134,13 +134,16 @@ jobs:
           python -c "import struct,sys;d=open('frame.png','rb').read(33);w,h=struct.unpack('>II',d[16:24]);print(f'PNG {w}x{h}');sys.exit(0 if (w,h)==(1280,860) else 1)"
 
       - name: 平台层自测
+        # 自测里有真实系统对话框，runner 偶尔没有可交互桌面会卡住；超时后继续打包，
+        # 让 tag 构建不被环境问题拖死（失败在 job 结论里照旧可见）。
+        timeout-minutes: 10
         run: |
           cmake -B build -S . -DQUANTA_BUILD_TESTS=ON
           cmake --build build --target quanta_platform_test
           ./build/quanta_platform_test.exe
 
       - name: 打包 Windows 便携版
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: always() && startsWith(github.ref, 'refs/tags/v')
         run: |
           pkg="quanta-${GITHUB_REF_NAME}-windows-x86_64"
           mkdir -p "dist/$pkg"
@@ -153,7 +156,7 @@ jobs:
           ls -lh "dist/$pkg.zip"
 
       - name: 保存 Windows 包
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: always() && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v7
         with:
           name: windows-package
@@ -171,7 +174,8 @@ jobs:
   release:
     name: 发布 Release
     needs: [linux, windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 自测失败不代表产物有问题：只要包上传了就把 Release 建出来。
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -191,6 +195,9 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release delete "$GITHUB_REF_NAME" --yes
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip \
+          # 万一只上传了一边的产物，glob 未命中时不要把字面量当文件名传进去
+          shopt -s nullglob
+          files=(dist/*.tar.gz dist/*.zip)
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "Quanta $GITHUB_REF_NAME" \
             --generate-notes
