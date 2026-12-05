@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "core/text.h"
+#include "ui/clipboard.h"
 
 namespace ui {
 
@@ -27,6 +28,29 @@ Color term_color(uint8_t idx) {
   return Color::hex(static_cast<unsigned>((gray << 16) | (gray << 8) | gray));
 }
 
+size_t byte_at_display_column(std::string_view line, size_t target) {
+  size_t column = 0;
+  size_t pos = 0;
+  while (pos < line.size()) {
+    const size_t next = std::min(line.size(), pos + core::utf8_len(
+        static_cast<unsigned char>(line[pos])));
+    const size_t width = core::utf8_wide(line, pos) ? 2 : 1;
+    if (column + width > target) return pos;
+    column += width;
+    pos = next;
+    if (column == target) return pos;
+  }
+  return line.size();
+}
+
+size_t display_at_byte(std::string_view line, size_t bytes) {
+  size_t width = 0;
+  const size_t end = std::min(bytes, line.size());
+  for (size_t pos = 0; pos < end; pos += core::utf8_len(static_cast<unsigned char>(line[pos])))
+    width += core::utf8_wide(line, pos) ? 2 : 1;
+  return width;
+}
+
 }  // namespace
 
 void Terminal::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -37,57 +61,122 @@ void Terminal::set_metrics(double advance, double advance_wide, double line_heig
 }
 
 void Terminal::push_line() {
+  if (line_dropped_ > 0) {
+    const std::string marker = " ... [" + std::to_string(line_dropped_) + " bytes omitted]";
+    cur_ += marker;
+    cur_colors_.insert(cur_colors_.end(), marker.size(), 0);
+  }
+  buffer_bytes_ += cur_.size();
   lines_.push_back(cur_);
   colors_.push_back(cur_colors_);
   cur_.clear();
   cur_colors_.clear();
+  line_dropped_ = 0;
   col_ = 0;
 }
 
-void Terminal::trim() {
+void Terminal::trim(size_t previous_lines) {
   constexpr size_t kMaxLines = 5000;
-  if (lines_.size() <= kMaxLines) return;
-  const size_t drop = lines_.size() - kMaxLines;
+  const size_t added = lines_.size() - previous_lines;
+  size_t drop = 0;
+  size_t dropped_bytes = 0;
+  while (drop < lines_.size() &&
+         (lines_.size() - drop > kMaxLines || buffer_bytes_ - dropped_bytes > kMaxBufferBytes)) {
+    dropped_bytes += lines_[drop].size();
+    ++drop;
+  }
+  if (drop == 0) return;
+  buffer_bytes_ -= dropped_bytes;
   lines_.erase(lines_.begin(), lines_.begin() + static_cast<std::ptrdiff_t>(drop));
   if (colors_.size() >= drop)
     colors_.erase(colors_.begin(), colors_.begin() + static_cast<std::ptrdiff_t>(drop));
+
+  if (scroll_back_ > 0) {
+    const size_t viewed_begin = previous_lines - static_cast<size_t>(scroll_back_);
+    if (drop >= viewed_begin) {
+      scroll_back_ = 0;  // 回看到的旧内容已整体裁掉，回到最新输出。
+    } else {
+      // 旧行在目标之前，不影响目标后面的行数；新增行才需要增加回退量。
+      const size_t oldest = lines_.size() - 1;
+      scroll_back_ = static_cast<int>(
+          std::min(oldest, static_cast<size_t>(scroll_back_) + added));
+    }
+  }
+  if (sel_row0_ >= 0 || sel_row1_ >= 0) {
+    const int removed = static_cast<int>(drop);
+    if (sel_row0_ < removed || sel_row1_ < removed) {
+      clear_selection();
+    } else {
+      sel_row0_ -= removed;
+      sel_row1_ -= removed;
+    }
+  }
 }
 
 void Terminal::clear() {
   lines_.clear();
   colors_.clear();
+  buffer_bytes_ = 0;
   cur_.clear();
   cur_colors_.clear();
+  pending_.clear();
+  line_dropped_ = 0;
   col_ = 0;
+  search_cur_ = -1;
+  search_hits_dirty_ = true;
+  scroll_back_ = 0;
+  clear_selection();
 }
 
 void Terminal::feed(std::string_view bytes) {
-  for (size_t i = 0; i < bytes.size(); ++i) {
-    const char c = bytes[i];
+  search_hits_dirty_ = true;
+  const size_t previous_lines = lines_.size();
+  std::string joined;
+  if (!pending_.empty()) {
+    joined.reserve(pending_.size() + bytes.size());
+    joined = pending_;
+    joined += bytes;
+    pending_.clear();
+  }
+  const std::string_view data = joined.empty() ? bytes : joined;
+  for (size_t i = 0; i < data.size(); ++i) {
+    const char c = data[i];
     if (c == '\033') {
-      if (i + 1 < bytes.size() && bytes[i + 1] == '[') {
-        // CSI：一直扫到 0x40-0x7e 的终结符，中间允许 '?' ';' ':' 这类参数
+      if (i + 1 >= data.size()) {
+        pending_.assign(data.substr(i));
+        break;
+      }
+      if (data[i + 1] == '[') {
+        // CSI：一直扫到终结符；分包末尾没有终结符时留给下一次 feed。
         size_t j = i + 2;
         std::string params;
-        while (j < bytes.size() && !(static_cast<unsigned char>(bytes[j]) >= 0x40 &&
-                                     static_cast<unsigned char>(bytes[j]) <= 0x7e)) {
-          params.push_back(bytes[j]);
+        while (j < data.size() && !(static_cast<unsigned char>(data[j]) >= 0x40 &&
+                                    static_cast<unsigned char>(data[j]) <= 0x7e)) {
+          params.push_back(data[j]);
           ++j;
         }
-        if (j < bytes.size()) {
-          apply_csi(params, bytes[j]);
-          i = j;
-        } else {
-          i = bytes.size();
+        if (j >= data.size()) {
+          pending_.assign(data.substr(i));
+          break;
         }
+        apply_csi(params, data[j]);
+        i = j;
         continue;
       }
-      if (i + 1 < bytes.size() && bytes[i + 1] == ']') {
-        // OSC：标题、超链接一类，整段忽略到 BEL 或 ST
+      if (data[i + 1] == ']') {
+        // OSC：标题、超链接一类，整段忽略到 BEL 或 ST。
         size_t j = i + 2;
-        while (j < bytes.size() && bytes[j] != '\007' && bytes[j] != '\033') ++j;
-        if (j < bytes.size() && bytes[j] == '\033') ++j;
-        i = j;
+        while (j < data.size() && data[j] != '\007' && data[j] != '\033') ++j;
+        if (j >= data.size() || (data[j] == '\033' && j + 1 >= data.size())) {
+          pending_.assign(data.substr(i));
+          break;
+        }
+        if (data[j] == '\007')
+          i = j;
+        else if (data[j + 1] == '\\')
+          i = j + 1;
+        else
+          i = j - 1;  // OSC 后的新 ESC 序列仍需正常解析。
         continue;
       }
       ++i;
@@ -102,7 +191,8 @@ void Terminal::feed(std::string_view bytes) {
       continue;
     }
     if (c == '\b') {
-      if (col_ > 0) --col_;
+      const size_t column = display_at_byte(cur_, col_);
+      col_ = column > 0 ? byte_at_display_column(cur_, column - 1) : 0;
       continue;
     }
     if (c == '\007') continue;
@@ -112,12 +202,20 @@ void Terminal::feed(std::string_view bytes) {
       // 逐字替换会把提示符尾巴留在屏幕上（"echo hita\\samples>"）。
       cur_.resize(col_);
       if (col_ < cur_colors_.size()) cur_colors_.resize(col_);
+      line_dropped_ = 0;
+    }
+    const size_t char_bytes = std::max<size_t>(1, core::utf8_len(c));
+    if (line_dropped_ > 0 || cur_.size() + char_bytes > kMaxLineBytes) {
+      ++line_dropped_;  // 整行已达上限；多字节字符也不会只保留一半。
+      continue;
     }
     cur_.push_back(c);
     cur_colors_.push_back(color);
     ++col_;
   }
-  trim();
+  // 恶意或损坏输出不能靠永不终结的控制序列无限占内存。
+  if (pending_.size() > 4096) pending_.clear();
+  trim(previous_lines);
 }
 
 void Terminal::apply_csi(const std::string& params, char fin) {
@@ -129,20 +227,33 @@ void Terminal::apply_csi(const std::string& params, char fin) {
   const bool private_seq = !params.empty() && (params[0] == '?' || params[0] == '>');
   const long num = private_seq || params.empty() ? 0 : std::strtol(params.c_str(), nullptr, 10);
   if (fin == 'K') {
-    if (col_ < cur_.size()) {
+    line_dropped_ = 0;
+    if (num == 2) {
+      cur_.clear();
+      cur_colors_.clear();
+      col_ = 0;
+    } else if (num == 1) {
+      size_t end = std::min(col_, cur_.size());
+      if (end < cur_.size()) end = core::next_codepoint(cur_, end);
+      const size_t cells = display_at_byte(cur_, end);
+      cur_.replace(0, end, cells, ' ');
+      cur_colors_.erase(cur_colors_.begin(),
+                        cur_colors_.begin() + std::min(end, cur_colors_.size()));
+      cur_colors_.insert(cur_colors_.begin(), cells, 0);
+    } else if (col_ < cur_.size()) {
       cur_.resize(col_);
       if (col_ < cur_colors_.size()) cur_colors_.resize(col_);
     }
   } else if (fin == 'J') {
     if (num == 2 || num == 3) clear();
   } else if (fin == 'G') {
-    // CHA：把光标移到当前行的第 num 列（ConPTY 画提示符时会用）。
-    col_ = num > 0 ? static_cast<size_t>(num - 1) : 0;
+    // CHA/CUP 的列是显示单元，不是 UTF-8 字节数。
+    col_ = num > 0 ? byte_at_display_column(cur_, static_cast<size_t>(num - 1)) : 0;
   } else if (fin == 'H' || fin == 'f') {
     // CUP：参数是 "行;列"，这里只关心列；行由 push_line 维护。
     const size_t semi = params.find(';');
     const long column = semi == std::string::npos ? 1 : std::strtol(params.c_str() + semi + 1, nullptr, 10);
-    col_ = column > 0 ? static_cast<size_t>(column - 1) : 0;
+    col_ = column > 0 ? byte_at_display_column(cur_, static_cast<size_t>(column - 1)) : 0;
   }
 }
 
@@ -195,9 +306,10 @@ void Terminal::draw_row(Painter& p, const std::string& s, const std::vector<uint
   if (s.empty()) return;
   const bool has_color = cs.size() == s.size();
   const Color def = t.text_primary;
+  const double right = area_.right();
   double x = area_.x + kPadX;
   size_t i = 0;
-  while (i < s.size()) {
+  while (i < s.size() && x < right) {
     const uint8_t c = has_color ? cs[i] : 0;
     size_t j = i;
     double w = 0;
@@ -205,6 +317,7 @@ void Terminal::draw_row(Painter& p, const std::string& s, const std::vector<uint
       const unsigned char lead = static_cast<unsigned char>(s[j]);
       w += core::utf8_wide(s, j) ? adv_wide_ : adv_;
       j += std::max<size_t>(1, core::utf8_len(lead));
+      if (x + w >= right) break;  // 屏幕外后缀不再测量，也不创建绘制字符串。
     }
     p.text(x, y + asc_, std::string_view(s).substr(i, j - i), c == 0 ? def : term_color(c));
     x += w;
@@ -212,7 +325,7 @@ void Terminal::draw_row(Painter& p, const std::string& s, const std::vector<uint
   }
 }
 
-double Terminal::text_width(const std::string& s, size_t n) const {
+double Terminal::text_width(const std::string& s, size_t n, double limit) const {
   n = std::min(n, s.size());
   double w = 0;
   for (size_t i = 0; i < n;) {
@@ -220,6 +333,7 @@ double Terminal::text_width(const std::string& s, size_t n) const {
     const size_t len = std::max<size_t>(1, core::utf8_len(lead));
     w += core::utf8_wide(s, i) ? adv_wide_ : adv_;
     i += len;
+    if (limit >= 0 && w >= limit) break;
   }
   return w;
 }
@@ -261,6 +375,11 @@ void Terminal::key(const KeyEvent& ev) {
 void Terminal::open_search() {
   search_open_ = true;
   search_.clear();
+  search_cursor_ = search_anchor_ = 0;
+  search_scroll_x_ = 0;
+  search_dragging_ = false;
+  search_hits_.clear();
+  search_hits_dirty_ = true;
   search_cur_ = -1;
   scroll_back_ = 0;
 }
@@ -268,25 +387,75 @@ void Terminal::open_search() {
 void Terminal::close_search() {
   search_open_ = false;
   search_.clear();
+  search_cursor_ = search_anchor_ = 0;
+  search_scroll_x_ = 0;
+  search_dragging_ = false;
+  search_hits_.clear();
+  search_hits_dirty_ = true;
   search_cur_ = -1;
   scroll_back_ = 0;
 }
 
-void Terminal::search_text(std::string_view s) { search_ += std::string(s); }
+void Terminal::search_selection(size_t& begin, size_t& end) const {
+  begin = std::min(search_cursor_, search_anchor_);
+  end = std::max(search_cursor_, search_anchor_);
+}
 
-void Terminal::jump_to_match() {
-  std::vector<int> hits;
-  for (size_t i = 0; i < lines_.size(); ++i) {
-    if (lines_[i].find(search_) != std::string::npos) hits.push_back(static_cast<int>(i));
+void Terminal::search_move(size_t pos, bool selecting) {
+  search_cursor_ = std::min(pos, search_.size());
+  if (!selecting) search_anchor_ = search_cursor_;
+}
+
+void Terminal::search_replace_selection(std::string_view text) {
+  size_t begin = 0;
+  size_t end = 0;
+  search_selection(begin, end);
+  std::string clean;
+  clean.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\r' || text[i] == '\n') {
+      if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') ++i;
+      clean.push_back(' ');
+    } else {
+      clean.push_back(text[i]);
+    }
   }
-  if (hits.empty()) {
+  search_.replace(begin, end - begin, clean);
+  search_cursor_ = search_anchor_ = begin + clean.size();
+  search_hits_dirty_ = true;
+  search_cur_ = -1;
+}
+
+void Terminal::search_text(std::string_view s) {
+  search_replace_selection(s);
+}
+
+void Terminal::rebuild_search_hits() {
+  if (!search_hits_dirty_) return;
+  search_hits_dirty_ = false;
+  search_hits_.clear();
+  if (search_.empty()) return;
+  for (size_t i = 0; i < lines_.size(); ++i)
+    if (lines_[i].find(search_) != std::string::npos)
+      search_hits_.push_back(static_cast<int>(i));
+  if (search_cur_ >= static_cast<int>(search_hits_.size())) search_cur_ = -1;
+}
+
+void Terminal::jump_to_match(bool previous) {
+  // 空串在每行都能命中，但不能因此把视口跳到缓冲区开头。
+  rebuild_search_hits();
+  if (search_hits_.empty()) {
     search_cur_ = -1;
     scroll_back_ = 0;
     return;
   }
-  search_cur_ = (search_cur_ + 1) % static_cast<int>(hits.size());
+  const int count = static_cast<int>(search_hits_.size());
+  if (previous)
+    search_cur_ = search_cur_ < 0 ? count - 1 : (search_cur_ + count - 1) % count;
+  else
+    search_cur_ = (search_cur_ + 1) % count;
   const int total = static_cast<int>(lines_.size());
-  scroll_back_ = std::max(0, total - 1 - hits[static_cast<size_t>(search_cur_)]);
+  scroll_back_ = std::max(0, total - 1 - search_hits_[static_cast<size_t>(search_cur_)]);
 }
 
 bool Terminal::search_key(const KeyEvent& ev) {
@@ -296,16 +465,64 @@ bool Terminal::search_key(const KeyEvent& ev) {
     return true;
   }
   if (ev.key == Key::Enter) {
-    jump_to_match();
+    jump_to_match(ev.shift);
     return true;
   }
-  if (ev.key == Key::Backspace) {
-    if (!search_.empty()) search_.pop_back();
-    search_cur_ = -1;
-    jump_to_match();
+  size_t begin = 0;
+  size_t end = 0;
+  search_selection(begin, end);
+  const bool selected = begin < end;
+  if (ev.ctrl && ev.code != 0) {
+    const char c = ev.code;
+    if (c == 'a') {
+      search_anchor_ = 0;
+      search_cursor_ = search_.size();
+    } else if (c == 'c') {
+      if (selected && clipboard_) clipboard_->set(search_.substr(begin, end - begin));
+    } else if (c == 'x') {
+      if (selected && clipboard_) clipboard_->set(search_.substr(begin, end - begin));
+      if (selected) search_replace_selection({});
+    } else if (c == 'v') {
+      if (clipboard_) search_replace_selection(clipboard_->get());
+    }
     return true;
   }
-  return true;  // 搜索框吞掉其余按键，别漏给 shell
+  switch (ev.key) {
+    case Key::Left:
+      search_move(selected && !ev.shift ? begin : core::prev_codepoint(search_, search_cursor_),
+                  ev.shift);
+      return true;
+    case Key::Right:
+      search_move(selected && !ev.shift ? end : core::next_codepoint(search_, search_cursor_),
+                  ev.shift);
+      return true;
+    case Key::Home:
+      search_move(0, ev.shift);
+      return true;
+    case Key::End:
+      search_move(search_.size(), ev.shift);
+      return true;
+    case Key::Backspace:
+      if (selected) {
+        search_replace_selection({});
+      } else if (search_cursor_ > 0) {
+        search_anchor_ = core::prev_codepoint(search_, search_cursor_);
+        search_replace_selection({});
+      }
+      jump_to_match();
+      return true;
+    case Key::Delete:
+      if (selected) {
+        search_replace_selection({});
+      } else if (search_cursor_ < search_.size()) {
+        search_anchor_ = core::next_codepoint(search_, search_cursor_);
+        search_replace_selection({});
+      }
+      jump_to_match();
+      return true;
+    default:
+      return true;  // 搜索框吞掉其余按键，别漏给 shell
+  }
 }
 
 int Terminal::viewport_bottom() const {
@@ -322,12 +539,52 @@ void Terminal::row_col_at(double x, double y, int& row, size_t& col) const {
   const int first = viewport_first();
   const int idx = first + static_cast<int>(std::max(0.0, (y - (area_.y + header_h_ + kPadY)) / lh_));
   row = std::clamp(idx, 0, std::max(0, total - 1));
-  col = static_cast<size_t>(std::max(0.0, (x - (area_.x + kPadX)) / adv_ + 0.5));
-  if (row < total) col = std::min(col, lines_[static_cast<size_t>(row)].size());
+  col = 0;
+  if (row >= total) return;
+  const std::string& line = lines_[static_cast<size_t>(row)];
+  const double offset = x - (area_.x + kPadX);
+  double left = 0;
+  for (size_t i = 0; i < line.size();) {
+    const size_t next = core::next_codepoint(line, i);
+    const double width = core::utf8_wide(line, i) ? adv_wide_ : adv_;
+    if (offset < left + width / 2) {
+      col = i;
+      return;
+    }
+    left += width;
+    i = next;
+    col = i;
+  }
 }
 
-bool Terminal::mouse_down(double x, double y) {
-  if (!visible_ || y < area_.y + header_h_) return false;
+size_t Terminal::search_offset_at(double x) const {
+  const double bx = area_.right() - 240 - 12 + 10;
+  const double offset = x - bx + search_scroll_x_;
+  if (offset <= 0) return 0;
+  double left = 0;
+  for (size_t i = 0; i < search_.size();) {
+    const size_t next = core::next_codepoint(search_, i);
+    const double width = core::utf8_wide(search_, i) ? adv_wide_ : adv_;
+    if (offset < left + width / 2) return i;
+    left += width;
+    i = next;
+  }
+  return search_.size();
+}
+
+bool Terminal::mouse_down(double x, double y, bool shift) {
+  if (!visible_) return false;
+  const Rect search_box{area_.right() - 240 - 12, area_.y + 8, 240, lh_ + 10};
+  if (search_open_ && x >= search_box.x && x < search_box.right() && y >= search_box.y &&
+      y < search_box.bottom()) {
+    const size_t pos = search_offset_at(x);
+    if (!shift) search_anchor_ = pos;
+    search_cursor_ = pos;
+    search_dragging_ = true;
+    clear_selection();
+    return true;
+  }
+  if (y < area_.y + header_h_) return false;
   row_col_at(x, y, sel_row0_, sel_col0_);
   sel_row1_ = sel_row0_;
   sel_col1_ = sel_col0_;
@@ -336,6 +593,10 @@ bool Terminal::mouse_down(double x, double y) {
 }
 
 void Terminal::mouse_move(double x, double y) {
+  if (search_dragging_) {
+    search_cursor_ = search_offset_at(x);
+    return;
+  }
   if (!selecting_) return;
   row_col_at(x, y, sel_row1_, sel_col1_);
 }
@@ -372,6 +633,7 @@ void Terminal::draw(Painter& p, const Theme& t) {
            running_ ? t.accent : t.text_tertiary);
   }
 
+  rebuild_search_hits();
   p.save();
   p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
   const int visible = static_cast<int>((area_.h - header_h_ - kPadY) / lh_);
@@ -380,7 +642,7 @@ void Terminal::draw(Painter& p, const Theme& t) {
   const int first = std::max(0, bottom - (visible - 1));
   double y = area_.y + header_h_ + kPadY;
   for (int i = first; i < bottom && i < first + visible; ++i) {
-    if (!search_.empty() && lines_[static_cast<size_t>(i)].find(search_) != std::string::npos) {
+    if (std::binary_search(search_hits_.begin(), search_hits_.end(), i)) {
       p.fill(Rect{area_.x, y, area_.w, lh_}, t.accent.with_alpha(0.18));
     }
     if (has_selection()) {
@@ -392,8 +654,8 @@ void Terminal::draw(Painter& p, const Theme& t) {
         const std::string& ln = lines_[static_cast<size_t>(i)];
         const size_t a = (i == r0) ? std::min(c0, ln.size()) : 0;
         const size_t b = (i == r1) ? std::min(c1, ln.size()) : ln.size();
-        const double x1 = area_.x + kPadX + text_width(ln, a);
-        const double x2 = area_.x + kPadX + text_width(ln, b);
+        const double x1 = area_.x + kPadX + text_width(ln, a, area_.w);
+        const double x2 = area_.x + kPadX + text_width(ln, b, area_.w);
         if (x2 > x1) p.fill(Rect{x1, y, x2 - x1, lh_}, t.selection);
       }
     }
@@ -403,9 +665,13 @@ void Terminal::draw(Painter& p, const Theme& t) {
     y += lh_;
   }
   if (scroll_back_ == 0 && y + lh_ <= area_.bottom()) {
-    const double cx = area_.x + kPadX + text_width(cur_, col_);
-    // 光标先画底，字符压在它上面，中文和制表符都不会把光标挤歪
-    p.fill(Rect{cx, y + 1, std::max(2.0, adv_ * 0.55), lh_ - 2}, t.accent.with_alpha(0.55));
+    const double available = std::max(0.0, area_.w - kPadX);
+    const double width = text_width(cur_, col_, available);
+    if (width < available) {
+      const double cx = area_.x + kPadX + width;
+      // 光标先画底，字符压在它上面，中文和制表符都不会把光标挤歪
+      p.fill(Rect{cx, y + 1, std::max(2.0, adv_ * 0.55), lh_ - 2}, t.accent.with_alpha(0.55));
+    }
     draw_row(p, cur_, cur_colors_, y, t);
   }
   p.restore();
@@ -419,17 +685,36 @@ void Terminal::draw(Painter& p, const Theme& t) {
     p.frame(box, t.accent, 1);
     const double bx = box.x + 10;
     const double by = box.y + (box.h - lh_) / 2 + asc_;
-    p.text(bx, by, search_.empty() ? "搜索…" : search_,
+    const size_t hits = search_hits_.size();
+    const std::string count = hits > 0 ? std::to_string(search_cur_ + 1) + "/" + std::to_string(hits)
+                                       : "无匹配";
+    const double reserved = search_.empty() ? 0 : std::max(48.0, text_width(count, count.size()) + 8);
+    const double available = std::max(0.0, box.w - 20 - reserved);
+    const double caret_offset = text_width(search_, search_cursor_);
+    if (available > 4) {
+      if (caret_offset - search_scroll_x_ > available - 4)
+        search_scroll_x_ = caret_offset - available + 4;
+      if (caret_offset < search_scroll_x_) search_scroll_x_ = caret_offset;
+    }
+    search_scroll_x_ = std::max(0.0, search_scroll_x_);
+    p.save();
+    p.clip(Rect{bx - 2, box.y + 2, available, box.h - 4});
+    size_t begin = 0;
+    size_t end = 0;
+    search_selection(begin, end);
+    if (begin < end) {
+      const double x0 = bx - search_scroll_x_ + text_width(search_, begin);
+      const double x1 = bx - search_scroll_x_ + text_width(search_, end);
+      p.fill(Rect{x0, box.y + 3, x1 - x0, box.h - 6}, t.selection);
+    }
+    p.text(bx - search_scroll_x_, by, search_.empty() ? "搜索…" : search_,
            search_.empty() ? t.text_tertiary : t.text_primary);
-    if (!search_.empty()) {
-      int hits = 0;
-      for (const auto& ln : lines_)
-        if (ln.find(search_) != std::string::npos) ++hits;
-      const std::string count = hits > 0 ? std::to_string(search_cur_ + 1) + "/" + std::to_string(hits)
-                                         : "无匹配";
+    const double caret = bx + caret_offset - search_scroll_x_;
+    p.fill(Rect{caret, box.y + 4, 1.5, box.h - 8}, t.accent);
+    p.restore();
+    if (!search_.empty())
       p.text(box.right() - 10 - p.text_width(count), by, count,
              hits > 0 ? t.text_secondary : t.text_tertiary);
-    }
   }
 }
 

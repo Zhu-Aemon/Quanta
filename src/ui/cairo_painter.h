@@ -47,7 +47,7 @@ class CairoPainter : public Painter {
   double ascent() const override { return asc_; }
 
  private:
-  enum class RunKind { Latin, Wide, Icon };
+  enum class RunKind { Latin, Wide, Emoji, Icon };
   struct TextCmd {
     std::string text;
     double x = 0;
@@ -62,10 +62,12 @@ class CairoPainter : public Painter {
   int h_;
   cairo_font_face_t* latin_;
   cairo_font_face_t* cjk_;
+  cairo_font_face_t* emoji_;
   cairo_font_face_t* icon_;
   /// 长期持有的 scaled font：字形缓存挂在它身上，切 face 时不会丢掉缓存。
   cairo_scaled_font_t* latin_scaled_ = nullptr;
   cairo_scaled_font_t* cjk_scaled_ = nullptr;
+  cairo_scaled_font_t* emoji_scaled_ = nullptr;
   cairo_scaled_font_t* icon_scaled_ = nullptr;
   double font_size_ = 0;
   double adv_ = 0;

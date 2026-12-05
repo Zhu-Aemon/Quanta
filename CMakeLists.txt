@@ -47,6 +47,7 @@ set(QUANTA_CORE_SOURCES
   src/core/json.cpp
   src/core/lsp_client.cpp
   src/core/dap_client.cpp
+  src/core/search.cpp
 )
 
 set(QUANTA_UI_SOURCES
@@ -97,7 +98,9 @@ if(WIN32)
     src/platform/win32/exec.cpp
     src/platform/win32/ports.cpp
     src/platform/win32/encoding.cpp
+    src/platform/win32/file_ops.cpp
     src/platform/win32/clipboard_win32.cpp
+    src/platform/win32/dialogs.cpp
     src/platform/win32/main_win32.cpp
   )
   list(APPEND QUANTA_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 jpeg webp)
@@ -127,6 +130,7 @@ else()
     src/platform/posix/exec.cpp
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
+    src/platform/posix/file_ops.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp
     src/platform/x11/main_x11.cpp)
@@ -142,19 +146,82 @@ target_compile_definitions(quanta PRIVATE
   QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   QUANTA_VERSION="${QUANTA_VERSION}")
 
-# 平台层自测（不依赖窗口）：进程管道、ConPTY、端口扫描、编码转换。
-# 只在显式开 QUANTA_BUILD_TESTS 时构建，发布包不受影响。
-option(QUANTA_BUILD_TESTS "构建平台层自测程序" OFF)
+# 核心、UI 与平台层自测，只在显式开 QUANTA_BUILD_TESTS 时构建，发布包不受影响。
+option(QUANTA_BUILD_TESTS "构建核心、UI 与平台层自测程序" OFF)
+if(QUANTA_BUILD_TESTS)
+  add_executable(quanta_core_test
+    tools/core_test.cpp
+    src/core/document.cpp
+    src/core/fs_tree.cpp
+    src/core/json.cpp
+    src/core/lsp_client.cpp
+    src/core/dap_client.cpp
+    src/core/search.cpp)
+  target_include_directories(quanta_core_test PRIVATE src)
+  target_compile_options(quanta_core_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+  add_executable(quanta_ui_test
+    tools/ui_test.cpp
+    src/ui/menu_bar.cpp
+    src/ui/file_dialog.cpp
+    src/ui/find_bar.cpp
+    src/ui/picker.cpp
+    src/ui/popup.cpp
+    src/ui/problems.cpp
+    src/ui/search_view.cpp
+    src/ui/sidebar.cpp
+    src/ui/terminal.cpp
+    src/ui/editor_view.cpp
+    src/ui/snippets.cpp
+    src/ui/emmet.cpp
+    src/core/document.cpp
+    src/core/fs_tree.cpp
+    src/core/highlight.cpp
+    src/core/search.cpp
+    src/core/languages/languages.cpp
+    src/core/languages/cpp.cpp
+    src/core/languages/python.cpp
+    src/core/languages/javascript.cpp
+    src/core/languages/json.cpp
+    src/core/languages/shell.cpp
+    src/core/languages/html.cpp
+    src/core/languages/css.cpp
+    src/core/languages/markdown.cpp
+    src/core/languages/plain.cpp)
+  target_include_directories(quanta_ui_test PRIVATE src)
+  target_compile_options(quanta_ui_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
 if(QUANTA_BUILD_TESTS AND WIN32)
   add_executable(quanta_platform_test
     tools/platform_test_win32.cpp
+    src/core/dap_client.cpp
+    src/core/json.cpp
     src/platform/win32/process_win32.cpp
     src/platform/win32/subprocess.cpp
     src/platform/win32/shell_win32.cpp
     src/platform/win32/exec.cpp
     src/platform/win32/ports.cpp
-    src/platform/win32/encoding.cpp)
+    src/platform/win32/encoding.cpp
+    src/platform/win32/file_ops.cpp
+    src/platform/win32/dialogs.cpp)
   target_include_directories(quanta_platform_test PRIVATE src)
-  target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi)
+  target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid)
   target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  add_executable(quanta_workspace_test
+    tools/workspace_test.cpp
+    ${QUANTA_CORE_SOURCES}
+    ${QUANTA_UI_SOURCES}
+    src/platform/win32/process_win32.cpp
+    src/platform/win32/subprocess.cpp
+    src/platform/win32/shell_win32.cpp
+    src/platform/win32/exec.cpp
+    src/platform/win32/ports.cpp
+    src/platform/win32/encoding.cpp
+    src/platform/win32/file_ops.cpp)
+  target_include_directories(quanta_workspace_test PRIVATE src)
+  target_link_libraries(quanta_workspace_test PRIVATE ${QUANTA_LIBS})
+  target_compile_options(quanta_workspace_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_compile_definitions(quanta_workspace_test PRIVATE
+    QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    QUANTA_VERSION="${QUANTA_VERSION}")
 endif()

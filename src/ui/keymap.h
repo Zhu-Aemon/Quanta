@@ -21,6 +21,10 @@ class Keymap {
   bool load_text(const std::string& text, std::string* error);
   /// 事件 → 命令 id；没绑定返回 nullptr。
   const std::string* lookup(const KeyEvent& ev) const;
+  /// 已规范化的完整键位（可含第二键）→ 命令 id。
+  const std::string* lookup_spec(const std::string& spec) const;
+  /// 是否存在以这次按键为第一键的两键绑定，例如 ctrl+k n。
+  bool has_prefix(const std::string& spec) const;
   /// {命令 id, 键位}，给“键盘快捷方式”面板展示。
   const std::vector<std::pair<std::string, std::string>>& entries() const { return entries_; }
   bool empty() const { return entries_.empty(); }

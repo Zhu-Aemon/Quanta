@@ -2,6 +2,10 @@
 
 #include <algorithm>
 
+#include "core/file.h"
+#include "core/text.h"
+#include "ui/clipboard.h"
+
 namespace ui {
 
 namespace {
@@ -33,6 +37,10 @@ void FileDialog::open(FileMode mode, const std::filesystem::path& start, const s
   active_ = true;
   has_result_ = false;
   typed_ = name;
+  cursor_ = typed_.size();
+  anchor_ = cursor_;
+  input_dragging_ = false;
+  input_scroll_ = 0;
   error_.clear();
   last_click_row_ = -1;
   std::error_code ec;
@@ -53,12 +61,12 @@ void FileDialog::reload() {
   std::filesystem::directory_iterator it(cwd_, ec);
   const std::filesystem::directory_iterator end;
   if (ec) {
-    error_ = "打不开目录: " + cwd_.string();
+    error_ = "打不开目录: " + core::from_path(cwd_);
   } else {
     while (it != end) {
       std::error_code entry_ec;
       const bool dir = it->is_directory(entry_ec);
-      const std::string name = it->path().filename().string();
+      const std::string name = core::from_path(it->path().filename());
       if (!entry_ec && !name.empty()) (dir ? dirs : files).push_back(Entry{name, dir});
       it.increment(ec);
       if (ec) break;
@@ -76,6 +84,10 @@ void FileDialog::reload() {
 void FileDialog::enter(const std::filesystem::path& p) {
   cwd_ = p;
   typed_.clear();
+  cursor_ = 0;
+  anchor_ = 0;
+  input_dragging_ = false;
+  input_scroll_ = 0;
   error_.clear();
   reload();
 }
@@ -88,18 +100,88 @@ void FileDialog::up_dir() {
 void FileDialog::cancel() {
   active_ = false;
   has_result_ = false;
+  input_dragging_ = false;
 }
 
 void FileDialog::layout(int win_w, int win_h) {
-  const double x = std::max(0.0, (win_w - kBoxW) / 2);
-  const double y = std::max(0.0, (win_h - kBoxH) / 2);
-  box_ = Rect{x, y, kBoxW, kBoxH};
+  const double box_w = std::min(kBoxW, std::max(0.0, static_cast<double>(win_w)));
+  const double box_h = std::min(kBoxH, std::max(0.0, static_cast<double>(win_h)));
+  const double x = std::max(0.0, (win_w - box_w) / 2);
+  const double y = std::max(0.0, (win_h - box_h) / 2);
+  box_ = Rect{x, y, box_w, box_h};
   const double path_y = y + kTitleH;
-  list_ = Rect{x + kPad, path_y + kPathH + 6, kBoxW - kPad * 2, kBoxH - kTitleH - kPathH - 6 - kFooterH};
+  list_ = Rect{x + kPad, path_y + kPathH + 6, std::max(0.0, box_w - kPad * 2),
+               std::max(0.0, box_h - kTitleH - kPathH - 6 - kFooterH)};
   rows_ = std::max(1, static_cast<int>(list_.h / kRowH));
-  input_ = Rect{x + kPad, box_.bottom() - kFooterH + 12, kBoxW - kPad * 2 - 232, 26};
+  input_ = Rect{x + kPad, box_.bottom() - kFooterH + 12,
+                std::max(0.0, box_w - kPad * 2 - 232), 26};
   ok_ = Rect{box_.right() - kPad - 100, input_.y, 100, 26};
   cancel_ = Rect{box_.right() - kPad - 212, input_.y, 100, 26};
+}
+
+double FileDialog::measure(std::string_view text) const {
+  double width = 0;
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char lead = static_cast<unsigned char>(text[i]);
+    width += core::utf8_wide(text, i) ? adv_wide_ : adv_;
+    i += std::max<size_t>(1, core::utf8_len(lead));
+  }
+  return width;
+}
+
+size_t FileDialog::offset_at(double x) const {
+  const double target = x - (input_.x + 8 - input_scroll_);
+  double pen = 0;
+  size_t pos = 0;
+  while (pos < typed_.size()) {
+    const size_t next = core::next_codepoint(typed_, pos);
+    const double width = measure(std::string_view(typed_).substr(pos, next - pos));
+    if (target < pen + width / 2) return pos;
+    pen += width;
+    pos = next;
+  }
+  return typed_.size();
+}
+
+void FileDialog::selection_range(size_t& begin, size_t& end) const {
+  begin = std::min(anchor_, cursor_);
+  end = std::max(anchor_, cursor_);
+}
+
+std::string FileDialog::selected_text() const {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  return typed_.substr(begin, end - begin);
+}
+
+void FileDialog::replace_selection(std::string_view text) {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  typed_.replace(begin, end - begin, text);
+  cursor_ = begin + text.size();
+  anchor_ = cursor_;
+  error_.clear();  // 输入已经变化，上次的路径错误不能继续冒充当前结果。
+}
+
+void FileDialog::move_cursor(size_t pos, bool selecting) {
+  cursor_ = std::min(pos, typed_.size());
+  if (!selecting) anchor_ = cursor_;
+}
+
+bool FileDialog::caret_view_rect(double& x, double& y, double& h) const {
+  if (!active_) return false;
+  const double caret = measure(std::string_view(typed_).substr(0, cursor_));
+  const double view_w = std::max(1.0, input_.w - 16);
+  double scroll = input_scroll_;
+  if (caret < scroll) scroll = caret;
+  if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
+  scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(typed_) - view_w + 2));
+  x = input_.x + 8 - scroll + caret;
+  y = input_.y + 4;
+  h = input_.h - 8;
+  return true;
 }
 
 void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
@@ -108,6 +190,7 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   lh_ = p.line_height();
   asc_ = p.ascent();
   adv_ = p.advance();
+  adv_wide_ = p.text_width("中");
 
   p.fill(Rect{0, 0, static_cast<double>(win_w), static_cast<double>(win_h)}, Color::hex(0x000000, 0.45));
   p.fill(Rect{box_.x + 4, box_.y + 6, box_.w, box_.h}, Color::hex(0x000000, 0.30));
@@ -125,7 +208,7 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   const double path_base = baseline_in(box_.y + kTitleH, kPathH, lh_, asc_);
   p.save();
   p.clip(Rect{box_.x + kPad, box_.y + kTitleH, box_.w - kPad * 2, kPathH});
-  p.text(box_.x + kPad, path_base, cwd_.string(), t.text_secondary);
+  p.text(box_.x + kPad, path_base, core::from_path(cwd_), t.text_secondary);
   p.restore();
 
   p.fill(list_, t.window);
@@ -148,9 +231,26 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   p.frame(input_, t.border, 1);
   p.save();
   p.clip(Rect{input_.x + 1, input_.y + 1, input_.w - 2, input_.h - 2});
-  p.text(input_.x + 8, baseline_in(input_.y, input_.h, lh_, asc_), typed_, t.text_primary);
-  const double caret_x = input_.x + 8 + p.text_width(typed_);
-  p.fill(Rect{caret_x, input_.y + 4, 1.5, input_.h - 8}, t.accent);
+  const double caret_offset = p.text_width(std::string_view(typed_).substr(0, cursor_));
+  const double view_w = std::max(1.0, input_.w - 16);
+  if (caret_offset < input_scroll_) input_scroll_ = caret_offset;
+  if (caret_offset > input_scroll_ + view_w - 2)
+    input_scroll_ = caret_offset - view_w + 2;
+  const double max_scroll = std::max(0.0, p.text_width(typed_) - view_w + 2);
+  input_scroll_ = std::clamp(input_scroll_, 0.0, max_scroll);
+  const double text_x = input_.x + 8 - input_scroll_;
+  if (has_selection()) {
+    size_t begin = 0;
+    size_t end = 0;
+    selection_range(begin, end);
+    const std::string_view text = typed_;
+    const double selection_x = text_x + p.text_width(text.substr(0, begin));
+    const double selection_w = p.text_width(text.substr(begin, end - begin));
+    p.fill(Rect{selection_x, input_.y + 4, selection_w, input_.h - 8},
+           t.accent.with_alpha(0.35));
+  }
+  p.text(text_x, baseline_in(input_.y, input_.h, lh_, asc_), typed_, t.text_primary);
+  p.fill(Rect{text_x + caret_offset, input_.y + 4, 1.5, input_.h - 8}, t.accent);
   p.restore();
 
   p.fill(ok_, t.accent);
@@ -186,23 +286,75 @@ void FileDialog::key(const KeyEvent& ev) {
     case Key::PageDown:
       move_selection(rows_);
       return;
+    case Key::Left:
+    case Key::Right: {
+      size_t begin = 0;
+      size_t end = 0;
+      selection_range(begin, end);
+      if (has_selection() && !ev.shift) {
+        move_cursor(ev.key == Key::Left ? begin : end, false);
+      } else {
+        const size_t pos = ev.key == Key::Left ? core::prev_codepoint(typed_, cursor_)
+                                               : core::next_codepoint(typed_, cursor_);
+        move_cursor(pos, ev.shift);
+      }
+      return;
+    }
     case Key::Home:
-      sel_ = 0;
-      ensure_visible();
+      move_cursor(0, ev.shift);
       return;
     case Key::End:
-      sel_ = static_cast<int>(entries_.size()) - 1;
-      ensure_visible();
+      move_cursor(typed_.size(), ev.shift);
       return;
     case Key::Backspace:
-      if (!typed_.empty()) typed_.pop_back();
+    case Key::Delete:
+      if (has_selection()) {
+        replace_selection("");
+      } else if (ev.key == Key::Backspace && cursor_ > 0) {
+        const size_t begin = core::prev_codepoint(typed_, cursor_);
+        typed_.erase(begin, cursor_ - begin);
+        cursor_ = begin;
+        anchor_ = begin;
+        error_.clear();
+      } else if (ev.key == Key::Delete && cursor_ < typed_.size()) {
+        typed_.erase(cursor_, core::next_codepoint(typed_, cursor_) - cursor_);
+        error_.clear();
+      }
       return;
     case Key::Tab:
       return;
     default:
       break;
   }
-  if (!ev.text.empty()) typed_ += ev.text;
+  if (ev.ctrl && !ev.alt) {
+    const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
+    if (code == 'a') {
+      anchor_ = 0;
+      cursor_ = typed_.size();
+      return;
+    }
+    if ((code == 'c' || code == 'x') && clipboard_ && has_selection()) {
+      clipboard_->set(selected_text());
+      if (code == 'x') replace_selection("");
+      return;
+    }
+    if (code == 'v' && clipboard_) {
+      const std::string pasted = clipboard_->get();
+      std::string clean;
+      clean.reserve(pasted.size());
+      for (size_t i = 0; i < pasted.size(); ++i) {
+        if (pasted[i] == '\r' || pasted[i] == '\n') {
+          if (pasted[i] == '\r' && i + 1 < pasted.size() && pasted[i + 1] == '\n') ++i;
+          clean.push_back(' ');
+        } else {
+          clean.push_back(pasted[i]);
+        }
+      }
+      if (!clean.empty()) replace_selection(clean);
+      return;
+    }
+  }
+  if (!ev.text.empty()) replace_selection(ev.text);
 }
 
 void FileDialog::move_selection(int delta) {
@@ -230,7 +382,7 @@ void FileDialog::confirm() {
     std::error_code fec;
     std::filesystem::path dir;
     if (!typed_.empty()) {
-      const std::filesystem::path typed = normalize_name(typed_);
+      const std::filesystem::path typed = core::to_path(normalize_name(typed_));
       dir = typed.is_absolute() ? typed : cwd_ / typed;
     } else if (sel_ > 0 && sel_ < static_cast<int>(entries_.size())) {
       const Entry& e = entries_[static_cast<size_t>(sel_)];
@@ -252,7 +404,8 @@ void FileDialog::confirm() {
   std::error_code ec;
 
   if (!typed.empty()) {
-    target = std::filesystem::path(typed).is_absolute() ? std::filesystem::path(typed) : cwd_ / typed;
+    const std::filesystem::path typed_path = core::to_path(typed);
+    target = typed_path.is_absolute() ? typed_path : cwd_ / typed_path;
     if (std::filesystem::is_directory(target, ec)) {
       enter(target);
       return;
@@ -272,7 +425,7 @@ void FileDialog::confirm() {
   if (target.empty()) return;
 
   if (mode_ == FileMode::Open && !std::filesystem::is_regular_file(target, ec)) {
-    error_ = "不是文件: " + target.filename().string();
+    error_ = "不是文件: " + core::from_path(target.filename());
     return;
   }
   result_ = target;
@@ -288,7 +441,7 @@ int FileDialog::row_at(double y) const {
   return idx < static_cast<int>(entries_.size()) ? idx : -1;
 }
 
-void FileDialog::mouse_down(double x, double y) {
+void FileDialog::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
   if (inside(ok_, x, y)) {
     confirm();
@@ -302,6 +455,13 @@ void FileDialog::mouse_down(double x, double y) {
     cancel();
     return;
   }
+  if (inside(input_, x, y)) {
+    move_cursor(offset_at(x), shift);
+    input_dragging_ = true;
+    last_click_row_ = -1;
+    return;
+  }
+  input_dragging_ = false;
   const int row = row_at(y);
   if (row < 0) return;
   const Entry& e = entries_[static_cast<size_t>(row)];
@@ -315,14 +475,23 @@ void FileDialog::mouse_down(double x, double y) {
     enter(cwd_ / e.name);
   } else {
     typed_ = e.name;
+    cursor_ = typed_.size();
+    anchor_ = cursor_;
     confirm();
   }
 }
 
 void FileDialog::mouse_move(double x, double y) {
   if (!active_) return;
+  if (input_dragging_) {
+    move_cursor(offset_at(x), true);
+    last_click_row_ = -1;
+    return;
+  }
   if (!inside(list_, x, y)) last_click_row_ = -1;
 }
+
+void FileDialog::mouse_up() { input_dragging_ = false; }
 
 std::filesystem::path FileDialog::take_result() {
   has_result_ = false;

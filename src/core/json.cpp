@@ -18,7 +18,21 @@ struct Parser {
     return false;
   }
   void skip_ws() {
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+    for (;;) {
+      while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+      // VS Code 的 launch/settings 使用 JSONC；字符串内容不经过这里。
+      if (i + 1 < s.size() && s[i] == '/' && s[i + 1] == '/') {
+        i += 2;
+        while (i < s.size() && s[i] != '\n' && s[i] != '\r') ++i;
+        continue;
+      }
+      if (i + 1 < s.size() && s[i] == '/' && s[i + 1] == '*') {
+        const size_t end = s.find("*/", i + 2);
+        i = end == std::string_view::npos ? s.size() : end + 2;
+        continue;
+      }
+      break;
+    }
   }
   bool parse_value(Json& out) {
     skip_ws();
@@ -59,6 +73,12 @@ struct Parser {
       skip_ws();
       if (i < s.size() && s[i] == ',') {
         ++i;
+        skip_ws();
+        if (i < s.size() && s[i] == '}') {
+          ++i;
+          out = std::move(obj);
+          return true;
+        }
         continue;
       }
       if (i < s.size() && s[i] == '}') {
@@ -85,6 +105,12 @@ struct Parser {
       skip_ws();
       if (i < s.size() && s[i] == ',') {
         ++i;
+        skip_ws();
+        if (i < s.size() && s[i] == ']') {
+          ++i;
+          out = std::move(arr);
+          return true;
+        }
         continue;
       }
       if (i < s.size() && s[i] == ']') {

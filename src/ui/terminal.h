@@ -10,6 +10,8 @@
 
 namespace ui {
 
+class Clipboard;
+
 /// 底部终端：只管显示与输入缓冲，真正的 shell 进程由平台层驱动。
 class Terminal {
  public:
@@ -41,15 +43,19 @@ class Terminal {
   void open_search();
   void close_search();
   bool search_open() const { return search_open_; }
-  /// 搜索框打开时吃掉按键：Esc 关、Enter 下一个、Backspace 删字。
+  void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
+  /// 搜索框打开时吃掉按键：支持光标、选区、剪贴板和正反向查找。
   bool search_key(const KeyEvent& ev);
   void search_text(std::string_view s);
   const std::string& search_query() const { return search_; }
 
   /// 鼠标选择：按下开始、拖动扩展，松开结束（Ctrl+Shift+C 复制）。
-  bool mouse_down(double x, double y);
+  bool mouse_down(double x, double y, bool shift = false);
   void mouse_move(double x, double y);
-  void mouse_up() { selecting_ = false; }
+  void mouse_up() {
+    selecting_ = false;
+    search_dragging_ = false;
+  }
   bool selecting() const { return selecting_; }
   bool has_selection() const { return sel_row0_ >= 0 && sel_row1_ >= 0; }
   std::string selection_text() const;
@@ -62,31 +68,42 @@ class Terminal {
 
   static constexpr double kHeight = 220;
   static constexpr double kHeaderH = 26;
+  static constexpr size_t kMaxLineBytes = 256 * 1024;
+  static constexpr size_t kMaxBufferBytes = 16 * 1024 * 1024;
+  size_t buffered_bytes() const { return buffer_bytes_ + cur_.size(); }
   static constexpr double kPadX = 16;  // 正文左边距
   static constexpr double kPadY = 6;   // 正文上边距
 
  private:
   void push_line();
-  void trim();
+  void trim(size_t previous_lines);
   /// CSI 序列：参数已经剥出来，fin 是终结符。
   void apply_csi(const std::string& params, char fin);
   /// SGR（ESC[...m）：只留前景色，足够看清 ls、编译器报错和 git 的着色。
   void sgr(const std::string& params);
-  /// 从行首量到第 n 个字节的像素宽度；中文按宽字符算。
-  double text_width(const std::string& s, size_t n) const;
+  /// 从行首量到第 n 个字节的像素宽度；达到 limit 后可提前停止。
+  double text_width(const std::string& s, size_t n, double limit = -1) const;
   /// 按颜色分段画一行；色号 0 用主题正文色。
   void draw_row(Painter& p, const std::string& s, const std::vector<uint8_t>& cs, double y,
                 const Theme& t);
-  void jump_to_match();
+  void rebuild_search_hits();
+  void jump_to_match(bool previous = false);
   int viewport_bottom() const;
   int viewport_first() const;
   void row_col_at(double x, double y, int& row, size_t& col) const;
+  void search_selection(size_t& begin, size_t& end) const;
+  void search_move(size_t pos, bool selecting);
+  void search_replace_selection(std::string_view text);
+  size_t search_offset_at(double x) const;
 
   std::vector<std::string> lines_;
+  size_t buffer_bytes_ = 0;
   /// 和 lines_ 一一对应的前景色（xterm 256 色号，0 表示用主题默认色）
   std::vector<std::vector<uint8_t>> colors_;
   std::string cur_;
   std::vector<uint8_t> cur_colors_;
+  std::string pending_;  // 跨 feed() 的未完成 CSI/OSC，避免网络或管道分片截断序列。
+  size_t line_dropped_ = 0;
   uint8_t fg_ = 0;
   bool bold_ = false;
   size_t col_ = 0;
@@ -98,6 +115,13 @@ class Terminal {
   bool running_ = false;
   bool search_open_ = false;
   std::string search_;
+  size_t search_cursor_ = 0;
+  size_t search_anchor_ = 0;
+  double search_scroll_x_ = 0;
+  bool search_dragging_ = false;
+  Clipboard* clipboard_ = nullptr;
+  std::vector<int> search_hits_;
+  bool search_hits_dirty_ = true;
   int search_cur_ = -1;   // 第几个命中
   int scroll_back_ = 0;   // 视口往后翻多少行（搜索跳转用）
   int sel_row0_ = -1, sel_row1_ = -1;

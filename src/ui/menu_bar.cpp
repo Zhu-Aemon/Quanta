@@ -98,7 +98,10 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   const double h = std::min(content_h, page_h);
   const double content_bottom = kHeight + h - kPopupPad;
 
-  const double px = titles_[static_cast<size_t>(open_)].x0;
+  // 右侧菜单和长快捷键也可能超出窗口；先限宽，再整体向左收。
+  w = std::min(w, std::max(0.0, width - 4));
+  const double px = std::clamp(titles_[static_cast<size_t>(open_)].x0, 0.0,
+                               std::max(0.0, width - w));
   const double py = kHeight;
   popup_ = Rect{px, py, w, h};
   p.fill(Rect{px + 3, py + 4, w, h}, Color::hex(0x000000, 0.28));
@@ -174,9 +177,9 @@ void MenuBar::mouse_down(double x, double y) {
     return;
   }
   const MenuEntry& e = menus_[static_cast<size_t>(open_)].entries[static_cast<size_t>(i)];
-  const bool run = e.enabled && static_cast<bool>(e.run);
+  if (!e.enabled || !e.run) return;
   close();
-  if (run) e.run();
+  e.run();
 }
 
 void MenuBar::key(const KeyEvent& ev) {

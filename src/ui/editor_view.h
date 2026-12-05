@@ -53,6 +53,8 @@ class EditorView {
   void draw(Painter& p);
 
   void insert_text(std::string_view s);
+  /// Workspace 直接修改文档前调用，确保格式化/LSP 编辑也能恢复视图。
+  void prepare_edit() { remember_view(); }
   /// 键入单个可见字符：括号和引号自动成对，掠过已有闭合符。
   void type_char(char ch);
   /// 追加 line_comment 前缀（// 或 #），有选区时作用于选中行。
@@ -116,6 +118,11 @@ class EditorView {
   void select_all();
 
   void scroll_rows(int rows);
+  void scroll_horizontal(double pixels);
+  int scroll_row() const { return scroll_; }
+  double horizontal_scroll() const { return scroll_x_; }
+  /// 会话恢复专用：直接恢复视口，不再被光标位置强制改写。
+  void set_scroll_row(int row);
   /// 滚轮滚动动画是否还在跑：主循环据此继续出帧。
   bool animating() const { return scroll_animating_; }
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
@@ -157,6 +164,7 @@ class EditorView {
   void set_status_visible(bool on) { status_h_ = on ? kStatusHeight : 0; }
   double status_h() const { return status_h_; }
   void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
+  void set_use_tabs(bool on) { use_tabs_ = on; }
   /// 选区里是否把空格/制表符画成小点（VS Code 的 renderWhitespace=selection）。
   void toggle_render_whitespace() { render_ws_ = !render_ws_; }
   void set_debug_row(int row) { debug_row_ = row; }
@@ -183,8 +191,12 @@ class EditorView {
   void expand_selection(int dir);
   /// Tab 展开代码片段：光标前的词匹配上就整词替换成片段正文。
   bool try_expand_snippet(const std::string& ext);
-  /// 把光标移到指定行列（补全/跳转定位用）。
+  /// 把光标移到指定行和 UTF-8 字节列（LSP/内部跳转定位用）。
   void goto_position(int row, size_t column);
+  /// 把光标移到指定行和用户可见字符列（0 基，供“转到行:列”使用）。
+  void goto_character(int row, size_t column);
+  /// 外部格式化／WorkspaceEdit 替换全文后，收敛旧光标、选区和折叠状态。
+  void sync_to_document();
 
   // 查找 / 替换 / 剪贴板需要的接口
   size_t caret() const { return doc_.offset(row_, col_); }
@@ -200,8 +212,12 @@ class EditorView {
   bool selection_bounds(size_t& begin, size_t& end) const;
   void delete_selection();
   size_t find_from(std::string_view q, size_t from, bool case_sensitive, bool forward) const;
+  static constexpr size_t kMaxMatchResults = 100000;
   void collect_matches(std::string_view q, bool case_sensitive, bool whole_word, bool regex,
-                       std::vector<size_t>& out, std::vector<size_t>& lens) const;
+                       std::vector<size_t>& out, std::vector<size_t>& lens,
+                       std::vector<std::vector<std::string>>* groups = nullptr,
+                       size_t max_results = kMaxMatchResults,
+                       bool* truncated = nullptr) const;
   void set_matches(std::vector<size_t> starts, std::vector<size_t> lens, size_t current);
   void clear_matches();
 
@@ -258,6 +274,11 @@ class EditorView {
   void refresh_spans();
   void layout();
   void erase_selection();
+  void remember_view();
+  void restore_view(uint64_t state);
+  void document_insert(size_t offset, std::string_view text);
+  void document_erase(size_t offset, size_t length);
+  void document_splice(size_t begin, size_t end, std::string_view with);
 
   double width_between(size_t begin, size_t end) const;
   size_t column_at(int row, double x) const;
@@ -279,6 +300,7 @@ class EditorView {
   bool indent_guides_ = true;
   bool render_ws_ = true;
   int indent_width_ = 4;
+  bool use_tabs_ = false;
   int debug_row_ = -1;
   double text_x_ = 0;
   double top_ = 0;
@@ -322,6 +344,16 @@ class EditorView {
   bool minimap_on_ = true;
   bool folds_on_ = false;  // 自动折叠默认关：不给箭头、不藏行
 
+  struct ViewState {
+    size_t cursor = 0;
+    size_t anchor = 0;
+    std::vector<std::pair<size_t, size_t>> extra;
+    bool selecting = false;
+    int scroll = 0;
+    double scroll_x = 0;
+  };
+  std::map<uint64_t, ViewState> view_history_;
+
   int row_ = 0;
   size_t col_ = 0;
   size_t anchor_ = 0;
@@ -336,6 +368,7 @@ class EditorView {
   double scroll_anim_to_ = 0;
   std::chrono::steady_clock::time_point scroll_anim_start_{};
   void cancel_scroll_animation();
+  double scroll_x_ = 0;  // 不折行时正文向左移动的像素数。
   bool wrap_ = false;
   mutable std::vector<Seg> segs_;
   mutable std::vector<int> seg_start_;  // 每个逻辑行第一段的段号
@@ -346,11 +379,23 @@ class EditorView {
   mutable int segs_fold_ = 0;
   int fold_rev_ = 0;
 
-  void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t);
+  struct WidthCheckpoint {
+    size_t pos = 0;
+    double width = 0;
+    int depth = 0;
+  };
+  mutable unsigned width_cache_version_ = ~0u;
+  mutable size_t width_cache_line_ = static_cast<size_t>(-1);
+  mutable std::vector<WidthCheckpoint> width_cache_;
+
+  void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t,
+                    double offset_x = 0);
   /// 按语法 span 画一行正文（不含选区/光标），供正文和粘性滚动共用。
-  void draw_line_text(Painter& p, double y, size_t lb, size_t le, const std::string& text) const;
-  /// 单码点像素宽度（全角 2 倍），行内推进用，避免反复从头量。
+  void draw_line_text(Painter& p, double y, size_t lb, size_t le, const std::string& text,
+                      double offset_x = 0) const;
+  /// 单码点像素宽度（全角 2 倍）；Tab 按当前缩进宽度展开。
   double advance_at(const std::string& text, size_t pos) const {
+    if (text[pos] == '\t') return adv_ * std::max(1, indent_width_);
     return core::utf8_wide(text, pos) ? adv_wide_ : adv_;
   }
   /// 当前顶部行所属的作用域链（外层缩进更小的行），粘性滚动用。

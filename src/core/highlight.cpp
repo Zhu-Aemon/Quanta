@@ -486,6 +486,8 @@ class Scanner {
 
 void highlight(const std::string& text, Lang lang, std::vector<Span>& out) {
   out.clear();
+  // 常见源码每 10–20 字节一个着色片段；预留可减少扩容浪费，密度更高时仍自然增长。
+  out.reserve(text.size() / 12);
   if (lang == Lang::Plain) return;
   Scanner(text, lang, out).run();
 }

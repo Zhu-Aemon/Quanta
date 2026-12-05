@@ -1,0 +1,4399 @@
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <clocale>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "core/file.h"
+#include "core/paths.h"
+#include "core/shell.h"
+#include "platform/exec.h"
+#include "platform/file_ops.h"
+#include "platform/process.h"
+#include "platform/subprocess.h"
+#include "ui/cairo_painter.h"
+#include "ui/themes/themes.h"
+#include "ui/workspace.h"
+
+namespace {
+namespace fs = std::filesystem;
+int g_failed = 0;
+
+void check(bool ok, const char* what) {
+  std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+  if (!ok) ++g_failed;
+}
+
+struct TempDir {
+  fs::path path;
+  TempDir() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path = fs::temp_directory_path() / ("quanta-workspace-test-" + std::to_string(stamp));
+    fs::create_directories(path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+void write_file(const fs::path& path, const std::string& text) {
+  fs::create_directories(path.parent_path());
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << text;
+}
+
+void write_external(const fs::path& path, const std::string& text) {
+  write_file(path, text);
+  std::error_code ec;
+  fs::last_write_time(path, fs::last_write_time(path, ec) + std::chrono::seconds(2), ec);
+}
+
+std::string read_file(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void save(ui::Workspace& workspace) {
+  ui::KeyEvent event;
+  event.ctrl = true;
+  event.code = 's';
+  workspace.key(event);
+}
+
+class MemoryClipboard : public ui::Clipboard {
+ public:
+  std::string get() override { return value; }
+  void set(std::string_view text) override { value = text; }
+  std::string value;
+};
+
+class ToastPainter : public ui::Painter {
+ public:
+  int width() const override { return 1280; }
+  int height() const override { return 860; }
+  void save() override {}
+  void restore() override {}
+  void clip(ui::Rect) override {}
+  void fill(ui::Rect, ui::Color) override {}
+  void frame(ui::Rect, ui::Color, double) override {}
+  void image(ui::Rect, const unsigned char*, int, int) override {}
+  void text(double, double, std::string_view text, ui::Color) override {
+    texts.emplace_back(text);
+  }
+  double text_width(std::string_view text) const override { return text.size() * 8.0; }
+  void icon(double, double, std::string_view, double, ui::Color) override {}
+  double icon_width(std::string_view, double size) const override { return size; }
+  double advance() const override { return 8; }
+  double line_height() const override { return 20; }
+  double ascent() const override { return 15; }
+  std::vector<std::string> texts;
+};
+
+class PositionPainter : public ToastPainter {
+ public:
+  struct Entry {
+    double x = 0;
+    double baseline = 0;
+    std::string text;
+  };
+  void text(double x, double baseline, std::string_view text, ui::Color color) override {
+    entries.push_back({x, baseline, std::string(text)});
+    ToastPainter::text(x, baseline, text, color);
+  }
+  void icon(double x, double baseline, std::string_view glyph, double size, ui::Color) override {
+    entries.push_back({x, baseline, std::string(glyph)});
+  }
+  std::vector<Entry> entries;
+};
+
+class ScriptedTransport : public core::LspTransport {
+ public:
+  bool start(const std::string& command_value, const std::string& cwd_value) override {
+    ++starts;
+    command = command_value;
+    cwd = cwd_value;
+    alive_ = true;
+    return true;
+  }
+  void write(std::string_view data) override { outgoing += data; }
+  std::string read_available() override {
+    std::string data = std::move(incoming);
+    incoming.clear();
+    return data;
+  }
+  int fd() const override { return -1; }
+  bool alive() const override { return alive_; }
+  void stop() override { alive_ = false; }
+  int starts = 0;
+  bool alive_ = false;
+  std::string outgoing;
+  std::string incoming;
+  std::string command;
+  std::string cwd;
+};
+
+class RecordingProcessHost : public ui::ProcessHost {
+ public:
+  void start(const std::string& command) override {
+    commands.push_back(command);
+    alive = true;
+    exit_code = -1;
+  }
+  bool running() const override { return alive; }
+  std::string take_output() override { return {}; }
+  int poll() override {
+    if (exit_code >= 0) alive = false;
+    return exit_code;
+  }
+  void kill() override { alive = false; }
+  int fd() const override { return -1; }
+  void write(std::string_view data) override { input += data; }
+
+  bool alive = false;
+  int exit_code = -1;
+  std::vector<std::string> commands;
+  std::string input;
+};
+
+class FailingTransport : public core::LspTransport {
+ public:
+  bool start(const std::string&, const std::string&) override {
+    ++starts;
+    return false;
+  }
+  void write(std::string_view) override {}
+  std::string read_available() override { return {}; }
+  int fd() const override { return -1; }
+  bool alive() const override { return false; }
+  void stop() override {}
+  int starts = 0;
+};
+
+void test_named_recovery(const fs::path& root) {
+  const fs::path source = root / "main.cpp";
+  write_file(source, "int main() {}\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(source.string());
+    workspace.text("// recovered\n");
+    workspace.save_settings();
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    save(workspace);
+  }
+  check(read_file(source).find("// recovered") != std::string::npos,
+        "新实例恢复并保存未保存修改");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.save_settings();
+  }
+  check(read_file(root / ".quanta" / "settings.json").find("\"recovery\":[]") != std::string::npos,
+        "文档保存后清空过期恢复快照");
+}
+
+void test_deleted_source_recovery(const fs::path& root) {
+  const fs::path source = root / "deleted.py";
+  write_file(source, "print('before')\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(source.string());
+    workspace.text("# deleted-source-backup\n");
+    workspace.save_settings();
+  }
+  std::error_code ec;
+  fs::remove(source, ec);
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    save(workspace);
+  }
+  check(read_file(source).find("deleted-source-backup") != std::string::npos,
+        "原文件删除后仍从恢复快照还原内容");
+}
+
+void test_untitled_recovery(const fs::path& root) {
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.new_blank();
+    workspace.text("untitled-backup");
+    workspace.save_settings();
+  }
+  const fs::path saved = root / "untitled.txt";
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    workspace.pick_save_file = [&saved](const std::string&) { return saved.string(); };
+    save(workspace);
+  }
+  check(read_file(saved) == "untitled-backup", "未命名标签也能恢复并另存");
+}
+
+void goto_line(ui::Workspace& workspace, int line) {
+  ui::KeyEvent open;
+  open.ctrl = true;
+  open.code = 'g';
+  workspace.key(open);
+  workspace.text(std::to_string(line));
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+}
+
+void test_view_recovery(const fs::path& root) {
+  const fs::path first = root / "first.cpp";
+  const fs::path second = root / "second.cpp";
+  write_file(first, "first\n");
+  write_file(second, "x\ny\nz\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(first.string());
+    workspace.open_or_focus(second.string());
+    goto_line(workspace, 2);
+    workspace.text("R");
+    workspace.save_settings();
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    workspace.text("Q");
+    save(workspace);
+  }
+  check(read_file(second).find("x\nRQy") != std::string::npos, "会话恢复活动标签和光标行列");
+  const fs::path unicode = root / "unicode-cursor.cpp";
+  write_file(unicode, "中x\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(unicode.string());
+    ui::KeyEvent right;
+    right.key = ui::Key::Right;
+    workspace.key(right);
+    workspace.save_settings();
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    workspace.text("!");
+    save(workspace);
+  }
+  check(read_file(unicode) == "中!x\n", "会话恢复中文后的光标按相同 UTF-8 字节位置还原");
+}
+
+void test_goto_line_and_column(const fs::path& root) {
+  const fs::path source = root / "goto-column.cpp";
+  write_file(source, "中x\nab\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.open_path(source.string());
+  ui::KeyEvent goto_cmd;
+  goto_cmd.ctrl = true;
+  goto_cmd.code = 'g';
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(goto_cmd);
+  workspace.text("1:2");
+  workspace.key(enter);
+  workspace.text("!");
+  save(workspace);
+  check(read_file(source) == "中!x\nab\n", "Ctrl+G 行:列按中文字符列定位");
+  workspace.key(goto_cmd);
+  workspace.text("99:99");
+  workspace.key(enter);
+  workspace.text("!");
+  save(workspace);
+  check(read_file(source) == "中!x\nab\n!", "转到超出行列时收敛到文件末尾");
+  ui::KeyEvent quick;
+  quick.ctrl = true;
+  quick.code = 'p';
+  workspace.key(quick);
+  workspace.text(":1:1");
+  workspace.key(enter);
+  workspace.text(">");
+  save(workspace);
+  check(read_file(source) == ">中!x\nab\n!", "快速打开支持 :行:列 字符定位");
+}
+
+void test_selection_recovery(const fs::path& root) {
+  const fs::path source = root / "select.cpp";
+  write_file(source, "abc\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(source.string());
+    ui::KeyEvent select;
+    select.key = ui::Key::Right;
+    select.shift = true;
+    workspace.key(select);
+    workspace.save_settings();
+  }
+  MemoryClipboard clipboard;
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_clipboard(&clipboard);
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    ui::KeyEvent copy;
+    copy.ctrl = true;
+    copy.code = 'c';
+    workspace.key(copy);
+  }
+  check(clipboard.value == "a", "会话恢复选区后可复制原选中内容");
+}
+
+void test_split_recovery(const fs::path& root) {
+  const fs::path first = root / "split-a.cpp";
+  const fs::path second = root / "split-b.cpp";
+  write_file(first, "a\n");
+  write_file(second, "b\n");
+  const auto split = [&root] {
+    ui::KeyEvent event;
+    event.ctrl = true;
+    event.code = '\\';
+    return event;
+  };
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(first.string());
+    workspace.open_or_focus(second.string());
+    workspace.key(split());
+    workspace.save_settings();
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    workspace.save_settings();
+    check(read_file(root / ".quanta" / "settings.json").find("\"split\":0") != std::string::npos,
+          "会话恢复分屏组");
+    workspace.key(split());
+    workspace.save_settings();
+  }
+  check(read_file(root / ".quanta" / "settings.json").find("\"split\":-1") != std::string::npos,
+        "恢复后的分屏可以正常关闭");
+}
+
+void test_scroll_recovery(const fs::path& root) {
+  const fs::path source = root / "scroll.cpp";
+  std::string text;
+  for (int i = 0; i < 100; ++i) text += "line" + std::to_string(i) + "\n";
+  write_file(source, text);
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(source.string());
+    workspace.scroll_at(600, 400, 12);
+    workspace.save_settings();
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(root.string());
+    workspace.restore_session();
+    workspace.save_settings();
+  }
+  check(read_file(root / ".quanta" / "settings.json").find("\"scroll\":12") != std::string::npos,
+        "会话恢复滚动位置");
+}
+
+void test_global_empty_replace(const fs::path& root) {
+  const fs::path project = root / "global-replace";
+  const fs::path closed = project / "closed.cpp";
+  const fs::path opened = project / "opened.cpp";
+  const std::string needle = "QUANTA_EMPTY_NEEDLE";
+  write_file(closed, needle + " closed\n");
+  write_file(opened, needle + " opened\n");
+
+  ui::Workspace workspace(ui::resolve_theme("Quanta Light"));
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_or_focus(opened.string());
+  ui::KeyEvent end;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  workspace.text("-dirty");
+
+  ui::KeyEvent replace;
+  replace.ctrl = true;
+  replace.shift = true;
+  replace.code = 'h';
+  workspace.key(replace);
+  workspace.text(needle);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  workspace.key(enter);  // 空替换串应当进入搜索，而不是被输入框吞掉。
+
+  bool ready = false;
+  for (int i = 0; i < 2000 && !ready; ++i) {
+    ready = workspace.poll_search();
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(ready, "空替换提交后收到后台搜索确认");
+
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+  cairo_t* cr = cairo_create(surface);
+  {
+    ui::CairoPainter painter(cr, 1280, 860, 15);
+    workspace.draw(painter);
+  }
+  const bool rendered = cairo_surface_write_to_png(
+                            surface, "build/agent/global-replace-confirm.png") == CAIRO_STATUS_SUCCESS;
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  check(rendered, "全局替换确认菜单真实 Cairo 渲染");
+  if (!ready) return;
+
+  workspace.key(enter);
+  check(read_file(closed) == " closed\n", "空替换通过确认菜单修改未打开文件");
+  check(read_file(opened) == needle + " opened\n",
+        "已打开脏文件替换不会绕过正式保存直接落盘");
+  save(workspace);
+  check(read_file(opened) == " opened-dirty\n", "已打开脏文件通过正式保存路径落盘");
+
+  ui::KeyEvent commands;
+  commands.ctrl = true;
+  commands.shift = true;
+  commands.code = 'p';
+  workspace.key(commands);
+  workspace.text("撤销全局替换");
+  workspace.key(enter);
+  check(read_file(closed) == needle + " closed\n", "全局撤销恢复未打开文件");
+  check(read_file(opened) == " opened-dirty\n", "全局撤销保留原本脏文件的未保存状态");
+  save(workspace);
+  check(read_file(opened) == needle + " opened-dirty\n", "全局撤销恢复已打开脏文件内容");
+
+  const std::string before_view = read_file(opened);
+  ui::Workspace selected(ui::resolve_theme("Quanta Light"));
+  selected.resize(1280, 860);
+  MemoryClipboard clipboard;
+  selected.set_clipboard(&clipboard);
+  selected.open_folder(project.string());
+  selected.open_or_focus(opened.string());
+  ui::KeyEvent all;
+  all.ctrl = true;
+  all.code = 'a';
+  selected.key(all);
+  selected.key(replace);
+  selected.text(needle);
+  selected.key(enter);
+  selected.key(enter);
+  bool view_ready = false;
+  for (int i = 0; i < 2000 && !view_ready; ++i) {
+    view_ready = selected.poll_search();
+    if (!view_ready) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(view_ready, "带全选的全局替换收到确认");
+  if (!view_ready) return;
+  selected.key(enter);
+  save(selected);
+  ui::KeyEvent undo;
+  undo.ctrl = true;
+  undo.code = 'z';
+  selected.key(undo);
+  ui::KeyEvent copy;
+  copy.ctrl = true;
+  copy.code = 'c';
+  selected.key(copy);
+  check(clipboard.value == before_view && selected.dirty(),
+        "全局替换的编辑器撤销恢复原文和全选");
+  ui::KeyEvent redo;
+  redo.ctrl = true;
+  redo.code = 'y';
+  selected.key(redo);
+  save(selected);
+  check(read_file(opened) == " opened-dirty\n" && !selected.dirty(),
+        "全局替换撤销后重做保持结果和保存状态");
+}
+
+void test_global_replace_cancellation(const fs::path& root) {
+  const fs::path project = root / "replace-cancel";
+  const fs::path latest = project / "latest.cpp";
+  const fs::path cancelled = project / "cancelled.cpp";
+  const fs::path repeated = project / "repeated.cpp";
+  write_file(latest, "OLD_NEEDLE\nCURRENT_NEEDLE\n");
+  write_file(cancelled, "CANCEL_NEEDLE\n");
+  write_file(repeated, "DOUBLE_NEEDLE\n");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.open_folder(project.string());
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  const auto submit_replace = [&workspace, &enter](const std::string& query,
+                                                   const std::string& replacement) {
+    ui::KeyEvent show;
+    show.ctrl = true;
+    show.shift = true;
+    show.code = 'h';
+    workspace.key(show);
+    workspace.text(query);
+    workspace.key(enter);
+    workspace.text(replacement);
+    workspace.key(enter);
+  };
+  const auto wait_confirmation = [&workspace] {
+    for (int i = 0; i < 2000; ++i) {
+      if (workspace.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+
+  submit_replace("OLD_NEEDLE", "-stale");
+  workspace.key(escape);
+  submit_replace("CURRENT_NEEDLE", "-latest");
+  check(wait_confirmation(), "取消旧替换后仍收到最新搜索确认");
+  workspace.key(enter);
+  check(read_file(latest) == "OLD_NEEDLE\n-latest\n",
+        "取消和过期搜索结果不会修改文件");
+
+  submit_replace("CANCEL_NEEDLE", "-cancelled");
+  check(wait_confirmation(), "替换确认菜单可以再次打开");
+  workspace.key(escape);
+  check(read_file(cancelled) == "CANCEL_NEEDLE\n", "取消确认菜单不会替换文件");
+
+  submit_replace("DOUBLE_NEEDLE", "DOUBLE_NEEDLE_DOUBLE_NEEDLE");
+  check(wait_confirmation(), "重复确认测试收到搜索确认");
+  workspace.key(enter);
+  check(read_file(repeated) == "DOUBLE_NEEDLE_DOUBLE_NEEDLE\n", "确认菜单执行一次替换");
+  workspace.key(enter);
+  check(read_file(repeated) == "DOUBLE_NEEDLE_DOUBLE_NEEDLE\n",
+        "确认后重复回车不会再次执行全局替换");
+}
+
+void test_global_replace_partial_failure(const fs::path& root) {
+  const fs::path project = root / "replace-partial-failure";
+  const fs::path good = project / "good.cpp";
+  const fs::path missing = project / "missing.cpp";
+  const fs::path locked = project / "locked.cpp";
+  write_file(good, "PARTIAL_NEEDLE good\n");
+  write_file(missing, "PARTIAL_NEEDLE missing\n");
+  write_file(locked, "PARTIAL_NEEDLE locked\n");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.open_folder(project.string());
+  ui::KeyEvent show;
+  show.ctrl = true;
+  show.shift = true;
+  show.code = 'h';
+  workspace.key(show);
+  workspace.text("PARTIAL_NEEDLE");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  workspace.text("-saved");
+  workspace.key(enter);
+  bool ready = false;
+  for (int i = 0; i < 2000 && !ready; ++i) {
+    ready = workspace.poll_search();
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(ready, "部分失败测试收到替换确认");
+  if (!ready) return;
+
+  std::error_code ec;
+  fs::remove(missing, ec);
+  check(ec == std::error_code{}, "部分失败测试成功移除待替换文件");
+  fs::permissions(locked, fs::perms::owner_write, fs::perm_options::remove, ec);
+  check(ec == std::error_code{}, "部分失败测试成功设置只读文件");
+  workspace.key(enter);
+  check(read_file(good) == "-saved good\n", "单文件读取或保存失败不阻断其他文件替换");
+  check(!fs::exists(missing), "读取失败的文件不会被静默重建");
+  check(read_file(locked) == "PARTIAL_NEEDLE locked\n", "保存失败保留只读文件原内容");
+
+  ui::KeyEvent commands;
+  commands.ctrl = true;
+  commands.shift = true;
+  commands.code = 'p';
+  workspace.key(commands);
+  workspace.text("撤销全局替换");
+  workspace.key(enter);
+  check(read_file(good) == "PARTIAL_NEEDLE good\n", "部分失败后仍能撤销成功文件");
+  check(!fs::exists(missing), "撤销部分替换不会恢复未执行的文件");
+  check(read_file(locked) == "PARTIAL_NEEDLE locked\n", "撤销不会改动保存失败的文件");
+  fs::permissions(locked, fs::perms::owner_write, fs::perm_options::add, ec);
+}
+
+void test_local_regex_replace(const fs::path& root) {
+  const auto replace_all = [](ui::Workspace& workspace, const std::string& query,
+                              const std::string& replacement, bool in_selection = false) {
+    ui::KeyEvent open;
+    open.ctrl = true;
+    open.code = 'h';
+    workspace.key(open);
+    ui::KeyEvent regex;
+    regex.alt = true;
+    regex.code = 'r';
+    workspace.key(regex);
+    if (in_selection) {
+      ui::KeyEvent selection;
+      selection.alt = true;
+      selection.code = 'l';
+      workspace.key(selection);
+    }
+    workspace.text(query);
+    ui::KeyEvent tab;
+    tab.key = ui::Key::Tab;
+    workspace.key(tab);
+    workspace.text(replacement);
+    ui::KeyEvent all;
+    all.ctrl = true;
+    all.alt = true;
+    all.key = ui::Key::Enter;
+    workspace.key(all);
+    ui::KeyEvent escape;
+    escape.key = ui::Key::Escape;
+    workspace.key(escape);
+  };
+  const auto undo = [](ui::Workspace& workspace) {
+    ui::KeyEvent event;
+    event.ctrl = true;
+    event.code = 'z';
+    workspace.key(event);
+  };
+
+  const fs::path captures = root / "local-captures.txt";
+  write_file(captures, "abc-123\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(captures.string());
+    replace_all(workspace, "([a-z]+)-([0-9]+)", "${2}:$1:$0:$$:\\n");
+    save(workspace);
+    check(read_file(captures) == "123:abc:abc-123:$:\n\n",
+          "单文件正则替换统一捕获组美元符和换行展开");
+    undo(workspace);
+    save(workspace);
+    check(read_file(captures) == "abc-123\n", "单文件全部替换只需一次撤销");
+  }
+
+  const fs::path empty = root / "local-empty-match.txt";
+  write_file(empty, "ab\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(empty.string());
+    replace_all(workspace, "(?=a|b)", "X");
+    save(workspace);
+    check(read_file(empty) == "XaXb\n", "单文件替换支持多个零长度正则命中");
+    undo(workspace);
+    save(workspace);
+    check(read_file(empty) == "ab\n", "零长度全部替换也能一次撤销");
+  }
+
+  const fs::path selection = root / "local-selection-regex.txt";
+  write_file(selection, "skip-111\nkeep-222\nskip-333\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(selection.string());
+    ui::KeyEvent down;
+    down.key = ui::Key::Down;
+    workspace.key(down);
+    ui::KeyEvent end;
+    end.key = ui::Key::End;
+    end.shift = true;
+    workspace.key(end);
+    replace_all(workspace, "([a-z]+)-([0-9]+)", "$2:$1", true);
+    save(workspace);
+    check(read_file(selection) == "skip-111\n222:keep\nskip-333\n",
+          "选区内替换保留过滤后命中的正确捕获组");
+  }
+
+  const fs::path dangerous = root / "local-dangerous-regex.txt";
+  const std::string dangerous_text = "aaaaaaaaaaaaaaaaaaaaaaaab\n";
+  write_file(dangerous, dangerous_text);
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(dangerous.string());
+    replace_all(workspace, "(a+)+$", "X");
+    save(workspace);
+    check(read_file(dangerous) == dangerous_text, "单文件高风险正则不会执行或修改文档");
+  }
+
+  const fs::path excessive = root / "local-excessive-matches.txt";
+  const std::string excessive_text(ui::EditorView::kMaxMatchResults, 'a');
+  write_file(excessive, excessive_text);
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(excessive.string());
+    replace_all(workspace, "x*", "X");
+    save(workspace);
+    check(read_file(excessive) == excessive_text,
+          "命中超过上限时全部替换不会只修改前一批结果");
+  }
+}
+
+void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
+  const fs::path source = root / "compile-temp.cpp";
+  write_file(source,
+             "#include <span>\n"
+             "consteval int answer() { return 42; }\n"
+             "int main() { int values[] = {1, 2}; std::span<int> view(values); "
+             "return answer() == 42 && view.size() == 2 ? 0 : 1; }\n");
+  _putenv_s("TMPDIR", "Z:\\quanta-no-write");
+  _putenv_s("TEMP", "Z:\\quanta-no-write");
+  _putenv_s("TMP", "Z:\\quanta-no-write");
+  platform::ProcessHost process;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.open_path(source.string());
+  ui::KeyEvent compile;
+  compile.ctrl = true;
+  compile.alt = true;
+  compile.code = 'b';
+  workspace.key(compile);
+  int code = -1;
+  std::string output;
+  for (int i = 0; i < 1500; ++i) {
+    output += process.take_output();
+    code = process.poll();
+    if (code >= 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  output += process.take_output();
+  if (code != 0) std::printf("%s\n", output.c_str());
+  check(code == 0, "Workspace 编译不依赖系统临时目录");
+  check(fs::exists(root / ".quanta" / "compile-temp.exe"),
+        "Workspace 在项目目录生成真实可执行文件");
+  _putenv_s("TMPDIR", "");
+  _putenv_s("TEMP", "");
+  _putenv_s("TMP", "");
+}
+
+void test_workspace_f5_gdb(const fs::path& root) {
+  const fs::path source = root / "workspace-f5.cpp";
+  write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  bool stopped = false;
+  bool terminated = false;
+  int stack_line = 0;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    stopped = true;
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) stack_line = frames.front().line;
+    workspace.debug_on_stack(frames);
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+  dap.on_log = [&](const std::string& text) { workspace.debug_log(text); };
+
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(3);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  bool stepped = false;
+  bool restarted = false;
+  bool continued = false;
+  for (int i = 0; i < 2000 && !terminated; ++i) {
+    workspace.poll_process();
+    dap.pump();
+    if (stack_line == 3 && !stepped) {
+      stepped = true;
+      workspace.debug_step_over();
+    } else if (stack_line == 4 && !restarted) {
+      restarted = true;
+      workspace.debug_restart();
+      terminated = false;  // 上一次会话的终止事件不能终止新会话的轮询。
+    } else if (restarted && stack_line == 3 && !continued) {
+      continued = true;
+      workspace.debug_start_or_continue();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(stopped && stack_line == 3, "Workspace F5 预编译后命中原始源码断点");
+  check(stepped && restarted, "Workspace 单步后重启回到原始启动文件");
+  check(continued && terminated, "Workspace F5 继续后程序正常退出");
+  check(!workspace.debugging(), "Workspace 调试退出后状态正确复位");
+  dap.stop();
+}
+
+void test_launch_json_comments(const fs::path& root) {
+  const fs::path project = root / "launch-comments";
+  const fs::path source = project / "main.cpp";
+  const fs::path target = project / "custom-target.exe";
+  write_file(source, "int main() {}\n");
+  write_file(target, "test target\n");
+  std::error_code time_ec;
+  fs::last_write_time(target, fs::last_write_time(source) + std::chrono::seconds(2), time_ec);
+  write_file(project / ".vscode" / "launch.json", R"({
+  // VS Code 配置允许行注释
+  "configurations": [{
+    /* 块注释也不能让整份配置失效 */
+    "program": "${workspaceFolder}/custom-target.exe",
+    "cwd": "${workspaceFolder}/run-cwd",
+    "args": ["--flag", "${fileBasename}", "${fileBasenameNoExtension}", "${fileExtname}", "${workspaceFolderBasename}", "${fileDirname}"],
+  }],
+})");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::DapClient dap;
+  dap.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_path(source.string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  const std::string response =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+  scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+  dap.pump();
+  check(scripted->outgoing.find("custom-target.exe") != std::string::npos &&
+            scripted->outgoing.find("run-cwd") != std::string::npos &&
+            scripted->outgoing.find("--flag") != std::string::npos &&
+            scripted->outgoing.find("main.cpp") != std::string::npos &&
+            scripted->outgoing.find("launch-comments") != std::string::npos &&
+            scripted->outgoing.find("\"main\"") != std::string::npos &&
+            scripted->outgoing.find("\".cpp\"") != std::string::npos &&
+            scripted->outgoing.find("${fileDirname}") == std::string::npos,
+        "带注释 launch.json 的程序目录和常用路径变量进入 DAP 启动请求");
+  dap.stop();
+}
+
+void test_launch_language_selection(const fs::path& root) {
+  const fs::path project = root / "launch-language";
+  const fs::path cpp = project / "main.cpp";
+  const fs::path python = project / "main.py";
+  const fs::path target = project / "cpp-target.exe";
+  write_file(cpp, "int main() {}\n");
+  write_file(python, "print('debug')\n");
+  write_file(target, "test target\n");
+  std::error_code time_ec;
+  fs::last_write_time(target, fs::last_write_time(cpp) + std::chrono::seconds(2), time_ec);
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations": [
+      {"name":"Python","type":"debugpy","program":"${workspaceFolder}/python-target.py","args":["python-arg"]},
+      {"name":"C++","type":"cppdbg","program":"${workspaceFolder}/cpp-target.exe","args":["cpp-arg"]}
+    ]
+  })");
+  auto launch = [&](const fs::path& source, const std::string& expected,
+                    const std::string& rejected) {
+    auto transport = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* scripted = transport.get();
+    core::DapClient dap;
+    dap.attach(std::move(transport));
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_dap_client(&dap);
+    workspace.open_path(source.string());
+    ui::KeyEvent start;
+    start.key = ui::Key::F5;
+    workspace.key(start);
+    const std::string response =
+        R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+    scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+    dap.pump();
+    const bool matched = scripted->outgoing.find(expected) != std::string::npos &&
+                         scripted->outgoing.find(rejected) == std::string::npos;
+    if (!matched) std::fprintf(stderr, "     多配置 DAP 请求=[%s]\n", scripted->outgoing.c_str());
+    dap.stop();
+    return matched;
+  };
+  check(launch(cpp, "cpp-target.exe", "python-target.py") &&
+            launch(cpp, "cpp-arg", "python-arg"),
+        "C++ 调试从多配置 launch.json 选择 cppdbg");
+  check(launch(python, "python-target.py", "cpp-target.exe") &&
+            launch(python, "python-arg", "cpp-arg"),
+        "Python 调试从多配置 launch.json 选择 debugpy");
+}
+
+void test_launch_unicode_workspace_path(const fs::path& root) {
+  const char* active_locale = std::setlocale(LC_ALL, nullptr);
+  const std::string previous_locale = active_locale ? active_locale : "";
+  std::setlocale(LC_ALL, "");  // 与真实 Win32 入口一致，覆盖窄字符路径转换环境。
+  const fs::path project = root / core::to_path("调试 工作区");
+  const fs::path source = project / "main.py";
+  write_file(source, "print('debug')\n");
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations":[{"type":"debugpy","program":"${workspaceFolder}/main.py"}]
+  })");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::DapClient dap;
+  dap.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_folder(core::from_path(project));
+  workspace.open_path(core::from_path(source));
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  const std::string response =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+  scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+  dap.pump();
+  const std::string expected = core::Json(core::from_path(source)).dump();
+  const bool matched = scripted->outgoing.find(expected) != std::string::npos;
+  if (!matched) std::fprintf(stderr, "     中文工作区 DAP 请求=[%s]\n", scripted->outgoing.c_str());
+  check(matched, "debugpy 收到中文工作区下的完整 program 路径");
+  dap.stop();
+  if (!previous_locale.empty()) std::setlocale(LC_ALL, previous_locale.c_str());
+}
+
+void test_prelaunch_task(const fs::path& root) {
+  const fs::path project = root / "prelaunch";
+  const fs::path source = project / "main.py";
+  write_file(source, "print('debug')\n");
+  const std::string python(core::shell::kPython);
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations": [{
+      "type":"debugpy", "program":"${workspaceFolder}/main.py", "preLaunchTask":"prepare"
+    }]
+  })");
+  write_file(project / ".vscode" / "tasks.json",
+             "{\"tasks\":[{\"label\":\"prepare\",\"command\":\"" + python +
+                 "\",\"args\":[\"-c\",\"import os;open('prepared.txt','w',encoding='utf-8').write(os.environ[\\\"PREPARE_VALUE\\\"])\"],"
+                 "\"options\":{\"cwd\":\"${workspaceFolder}\",\"env\":{\"PREPARE_VALUE\":\"ready\"}}}]}");
+  {
+    platform::ProcessHost process;
+    core::DapClient dap;
+    dap.attach(std::make_unique<ScriptedTransport>());
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.set_dap_client(&dap);
+    workspace.open_folder(project.string());
+    workspace.open_path(source.string());
+    ui::KeyEvent start;
+    start.key = ui::Key::F5;
+    workspace.key(start);
+    check(process.running() && !dap.running() && !fs::exists(project / "prepared.txt"),
+          "F5 先执行 preLaunchTask 而不是直接启动 DAP");
+    for (int i = 0; i < 1000 && process.running(); ++i) {
+      workspace.poll_process();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    workspace.poll_process();
+    check(dap.running() && read_file(project / "prepared.txt") == "ready",
+          "preLaunchTask 真实成功且环境变量正确后才启动 DAP");
+    dap.stop();
+  }
+  {
+    RecordingProcessHost process;
+    core::DapClient dap;
+    dap.attach(std::make_unique<ScriptedTransport>());
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.set_dap_client(&dap);
+    workspace.open_folder(project.string());
+    workspace.open_path(source.string());
+    ui::KeyEvent start;
+    start.key = ui::Key::F5;
+    workspace.key(start);
+    process.exit_code = 9;
+    workspace.poll_process();
+    check(!dap.running() && process.commands.size() == 1,
+          "preLaunchTask 失败不会启动 DAP");
+    workspace.key(start);
+    check(process.commands.size() == 2,
+          "preLaunchTask 失败后重试不会错误跳过任务");
+    dap.stop();
+  }
+  {
+    const fs::path cpp = project / "main.cpp";
+    write_file(cpp, "int main() { return 0; }\n");
+    write_file(project / ".vscode" / "launch.json", R"({
+      "configurations": [{
+        "type":"cppdbg", "program":"${workspaceFolder}/not-built.exe", "preLaunchTask":"prepare"
+      }]
+    })");
+    write_file(project / ".vscode" / "tasks.json",
+               R"({"tasks":[{"label":"prepare","command":"prepare-command"}]})");
+    RecordingProcessHost process;
+    core::DapClient dap;
+    dap.attach(std::make_unique<ScriptedTransport>());
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.set_dap_client(&dap);
+    workspace.open_folder(project.string());
+    workspace.open_path(cpp.string());
+    ui::KeyEvent start;
+    start.key = ui::Key::F5;
+    workspace.key(start);
+    process.exit_code = 0;
+    workspace.poll_process();
+    const bool compiled = process.commands.size() == 2 && !dap.running();
+    write_file(project / "not-built.exe", "test binary\n");
+    process.exit_code = 0;
+    workspace.poll_process();
+    check(compiled && dap.running() && process.commands.size() == 2 &&
+              process.commands.front().find("prepare-command") != std::string::npos,
+          "preLaunchTask 后需要编译时不会重复执行任务");
+    dap.stop();
+  }
+}
+
+void test_task_dependencies(const fs::path& root) {
+  const fs::path project = root / "task-dependencies";
+  const std::string python(core::shell::kPython);
+  auto append_task = [&](const std::string& label, const std::string& value) {
+    return std::string("{\"label\":\"") + label + "\",\"command\":\"" + python +
+           "\",\"args\":[\"-c\",\"open('chain.txt','a',encoding='utf-8').write('" + value +
+           ";')\"]}";
+  };
+  const std::string tasks =
+      "{\"tasks\":["
+      "{\"label\":\"build\",\"dependsOrder\":\"sequence\",\"dependsOn\":[\"first\",\"second\"]},"
+      "{\"label\":\"first\",\"dependsOn\":\"setup\",\"command\":\"" + python +
+      "\",\"args\":[\"-c\",\"open('chain.txt','a',encoding='utf-8').write('A;')\"]},"
+      "{\"label\":\"second\",\"dependsOn\":[\"setup\"],\"command\":\"" + python +
+      "\",\"args\":[\"-c\",\"open('chain.txt','a',encoding='utf-8').write('B;')\"]}," +
+      append_task("setup", "S") + "]}";
+  write_file(project / ".vscode" / "tasks.json", tasks);
+  {
+    platform::ProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    for (int i = 0; i < 1000; ++i) {
+      workspace.poll_process();
+      if (!process.running() && read_file(project / "chain.txt") == "S;A;B;") break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    workspace.poll_process();
+    check(read_file(project / "chain.txt") == "S;A;B;",
+          "顺序 dependsOn 按依赖优先执行且共享依赖只运行一次");
+  }
+  {
+    write_file(project / ".vscode" / "tasks.json", R"({
+      "tasks":[
+        {"label":"root","command":"root-command","dependsOn":"a"},
+        {"label":"a","command":"a-command","dependsOn":"root"}
+      ]
+    })");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    PositionPainter painter;
+    workspace.draw(painter);
+    check(process.commands.empty() &&
+              std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+                return entry.text.find("循环依赖") != std::string::npos;
+              }),
+          "循环任务依赖明确报错且不启动任何进程");
+  }
+  {
+    write_file(project / ".vscode" / "tasks.json", R"({
+      "tasks":[
+        {"label":"root","command":"root-command","dependsOrder":"parallel","dependsOn":["a","b"]},
+        {"label":"a","command":"a-command"},
+        {"label":"b","command":"b-command"}
+      ]
+    })");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    PositionPainter painter;
+    workspace.draw(painter);
+    check(process.commands.empty() &&
+              std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+                return entry.text.find("parallel") != std::string::npos;
+              }),
+          "parallel 多依赖明确报不支持而不是静默改变顺序");
+  }
+}
+
+void test_invalid_launch_json(const fs::path& root) {
+  const fs::path project = root / "invalid-launch";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "int main() {}\n");
+  write_file(project / ".vscode" / "launch.json", "{\"configurations\":[}");
+  core::DapClient dap;
+  dap.attach(std::make_unique<ScriptedTransport>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_path(source.string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  PositionPainter painter;
+  workspace.draw(painter);
+  check(!dap.running() &&
+            std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+              return entry.text.find("launch.json 解析失败") != std::string::npos;
+            }),
+        "无效 launch.json 明确报错且不会误启动默认目标");
+  dap.stop();
+}
+
+void test_task_working_directory(const fs::path& root) {
+  const fs::path project = root / "task-cwd";
+  const fs::path target = project / "child";
+  fs::create_directories(target);
+  const std::string python(core::shell::kPython);
+  write_file(project / "active.py", "print('active')\n");
+  write_file(project / ".vscode" / "tasks.json",
+             "{\"tasks\":[{\"label\":\"cwd\",\"command\":\"" + python +
+                 "\",\"args\":[\"-c\",\"import os,sys;open('result.txt','w',encoding='utf-8').write(os.getcwd()+os.linesep+os.environ[\\\"QUANTA_TASK_TEST\\\"]+os.linesep+'|'.join(sys.argv[1:]))\",\"${fileBasename}\",\"${fileBasenameNoExtension}\",\"${fileExtname}\",\"${workspaceFolderBasename}\",\"${fileDirname}\"],"
+                 "\"options\":{\"cwd\":\"${workspaceFolder}/child\",\"env\":{\"QUANTA_TASK_TEST\":\"环境正常\"}}}]}");
+  platform::ProcessHost process;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.open_folder(project.string());
+  workspace.open_path((project / "active.py").string());
+  ui::KeyEvent run;
+  run.ctrl = true;
+  run.shift = true;
+  run.code = 'b';
+  workspace.key(run);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  std::string process_output;
+  for (int i = 0; i < 1000 && process.running(); ++i) {
+    process_output += process.take_output();
+    process.poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  process.poll();
+  process_output += process.take_output();
+  std::string actual = read_file(target / "result.txt");
+  actual.erase(std::remove(actual.begin(), actual.end(), '\r'), actual.end());
+  const size_t newline = actual.find('\n');
+  const std::string actual_dir = actual.substr(0, newline);
+  const std::string expected = "\n环境正常\nactive.py|active|.py|task-cwd|" + project.string();
+  std::error_code path_ec;
+  if (newline == std::string::npos || actual.substr(newline) != expected) {
+    std::fprintf(stderr, "     任务环境实际输出=[%s]，进程输出=[%s]\n", actual.c_str(),
+                 process_output.c_str());
+    std::fprintf(stderr, "     环境值字节=");
+    if (newline != std::string::npos)
+      for (const unsigned char c : actual.substr(newline)) std::fprintf(stderr, "%02X", c);
+    std::fprintf(stderr, "\n");
+  }
+  check(newline != std::string::npos && !actual_dir.empty() &&
+            fs::equivalent(core::to_path(actual_dir), target, path_ec) && !path_ec &&
+            actual.substr(newline) == expected && !fs::exists(project / "result.txt"),
+        "VS Code 任务工作目录、环境和常用路径变量在真实子进程中生效");
+}
+
+void test_process_lifecycle(const fs::path& root) {
+  const fs::path source = root / "cancel-build.cpp";
+  const fs::path python = root / "after-cancel.py";
+  write_file(source, "int main() { return 0; }\n");
+  write_file(python, "print('after cancel')\n");
+  {
+    RecordingProcessHost process;
+    core::DapClient dap;
+    dap.attach(std::make_unique<ScriptedTransport>());
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.set_dap_client(&dap);
+    workspace.open_path(source.string());
+    ui::KeyEvent start;
+    start.key = ui::Key::F5;
+    workspace.key(start);
+    check(process.commands.size() == 1 && process.alive, "调试预编译测试启动");
+    workspace.stop_process();
+    workspace.open_path(python.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.key = ui::Key::F5;
+    workspace.key(run);
+    process.exit_code = 0;
+    workspace.poll_process();
+    check(process.commands.size() == 2 && !dap.running(),
+          "停止调试预编译后普通任务退出不会误启动调试");
+    dap.stop();
+  }
+  {
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_path(python.string());
+    workspace.text("# unsaved\n");
+    process.start("already running");
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.key = ui::Key::F5;
+    workspace.key(run);
+    PositionPainter painter;
+    workspace.draw(painter);
+    check(process.commands.size() == 1 &&
+              read_file(python).find("# unsaved") == std::string::npos &&
+              std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+                return entry.text.find("已有命令仍在运行") != std::string::npos;
+              }),
+          "已有命令运行时不会清输出或重复启动当前文件");
+  }
+  {
+    write_file(root / ".vscode" / "tasks.json",
+               R"({"tasks":[{"label":"second","command":"second-command"}]})");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(root.string());
+    process.start("already running");
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    check(process.commands.size() == 1 && process.commands.front() == "already running",
+          "已有命令运行时任务选择不会启动第二个进程");
+  }
+}
+
+void test_python_run_and_repl(const fs::path& root) {
+  const fs::path source = root / "python-run.py";
+  const fs::path cwd_source = root / "python-cwd.py";
+  write_file(source, "value = 1\nprint('PYTHON_RUN_OK')\n");
+  write_file(cwd_source,
+             "from pathlib import Path\n"
+             "Path('python-relative-result.txt').write_text('ok', encoding='utf-8')\n"
+             "print('PYTHON_RUN_OK')\n"
+             "print('中文输出')\n");
+  {
+    RecordingProcessHost repl;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_repl_host(&repl);
+    workspace.open_path(source.string());
+    ui::KeyEvent send;
+    send.ctrl = true;
+    send.alt = true;
+    send.key = ui::Key::Enter;
+    workspace.key(send);
+    check(repl.input == "value = 1\n", "REPL 无选区时发送当前行");
+    ui::KeyEvent all;
+    all.ctrl = true;
+    all.code = 'a';
+    workspace.key(all);
+    workspace.key(send);
+    check(repl.input.find("exec(\"value = 1\\nprint('PYTHON_RUN_OK')\\n\")\n") !=
+              std::string::npos,
+          "REPL 多行选区通过 exec 保留缩进和换行");
+  }
+  {
+    platform::ProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_path(cwd_source.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.key = ui::Key::F5;
+    workspace.key(run);
+    std::string output;
+    for (int i = 0; i < 1000 && process.running(); ++i) {
+      output += process.take_output();
+      process.poll();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    process.poll();
+    output += process.take_output();
+    check(output.find("PYTHON_RUN_OK") != std::string::npos,
+          "运行当前 Python 文件得到真实解释器输出");
+    check(output.find("中文输出") != std::string::npos,
+          "Python 中文输出在 Windows 管道中保持 UTF-8");
+    check(read_file(root / "python-relative-result.txt") == "ok" &&
+              !fs::exists(fs::current_path() / "python-relative-result.txt"),
+          "Python 相对路径以当前源码目录而不是编辑器启动目录解析");
+  }
+  {
+#ifdef _WIN32
+    const fs::path venv_python = root / ".venv" / "Scripts" / "python.exe";
+#else
+    const fs::path venv_python = root / ".venv" / "bin" / "python";
+#endif
+    write_file(venv_python, "selection placeholder\n");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(root.string());
+    workspace.open_path(source.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.key = ui::Key::F5;
+    workspace.key(run);
+    check(process.commands.size() == 1 && process.commands.front().find(".venv") != std::string::npos,
+          "Python 单文件运行自动选择项目 .venv 解释器");
+  }
+  {
+    const fs::path project = root / "python-interpreter";
+    write_file(project / "main.py", "print('configured')\n");
+#ifdef _WIN32
+    write_file(project / ".venv" / "Scripts" / "python.exe", "selection placeholder\n");
+#else
+    write_file(project / ".venv" / "bin" / "python", "selection placeholder\n");
+#endif
+    write_file(project / "custom" / "python.exe", "selection placeholder\n");
+    write_file(project / ".vscode" / "settings.json",
+               R"({"python.defaultInterpreterPath":"${workspaceFolder}/custom/python.exe"})");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    workspace.open_path((project / "main.py").string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.key = ui::Key::F5;
+    workspace.key(run);
+    check(process.commands.size() == 1 &&
+              process.commands.front().find("custom") != std::string::npos &&
+              process.commands.front().find(".venv") == std::string::npos,
+          "python.defaultInterpreterPath 优先于自动发现的 .venv");
+  }
+  {
+    const fs::path project = root / "real-venv";
+    write_file(project / "main.py",
+               "import sys\nprint(sys.executable)\nprint(sys.prefix)\nprint('REAL_VENV_OK')\n");
+    const std::string create = core::shell::in_dir(
+        core::from_path(project),
+        std::string(core::shell::kPython) + " -m venv --without-pip .venv");
+    const platform::ExecResult created = platform::exec(create);
+    if (created.code != 0) std::fprintf(stderr, "     创建 venv 失败=[%s]\n", created.out.c_str());
+    check(created.code == 0, "为真实运行测试创建隔离 Python venv");
+    if (created.code != 0) return;
+    platform::ProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    workspace.open_path((project / "main.py").string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.key = ui::Key::F5;
+    workspace.key(run);
+    std::string output;
+    for (int i = 0; i < 1000 && process.running(); ++i) {
+      output += process.take_output();
+      process.poll();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    process.poll();
+    output += process.take_output();
+    if (output.find("REAL_VENV_OK") == std::string::npos ||
+        output.find(".venv") == std::string::npos)
+      std::fprintf(stderr, "     真实 venv 输出=[%s]\n", output.c_str());
+    check(output.find("REAL_VENV_OK") != std::string::npos &&
+              output.find(".venv") != std::string::npos,
+          "QUANTA 自动发现并执行真实隔离 .venv 中的 Python");
+  }
+}
+
+void test_python_debugpy_integration(const fs::path& root) {
+  const char* configured = std::getenv("QUANTA_TEST_PYTHON");
+  if (!configured || !*configured) {
+    std::printf("SKIP 未设置 QUANTA_TEST_PYTHON，不运行可选 debugpy 集成测试\n");
+    return;
+  }
+  const fs::path project = root / "python-debugpy";
+  const fs::path source = project / "main.py";
+  write_file(source, "value = 1\nvalue += 1\nprint(value)\n");
+  const std::string interpreter = core::from_path(
+      fs::absolute(core::to_path(configured)).lexically_normal());
+  core::Json settings = core::Json::object();
+  settings.set("python.defaultInterpreterPath", core::Json(interpreter));
+  write_file(project / ".vscode" / "settings.json", settings.dump());
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations":[{"type":"debugpy","program":"${workspaceFolder}/main.py"}]
+  })");
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  bool stopped = false;
+  bool continued = false;
+  bool terminated = false;
+  std::string output;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    stopped = true;
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) { workspace.debug_on_stack(frames); };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) { workspace.debug_on_variables(vars); };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { output += text; };
+  dap.on_log = [&](const std::string& text) {
+    output += "[log] " + text + "\n";
+    workspace.debug_log(text);
+  };
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(2);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  for (int i = 0; i < 2000 && !terminated; ++i) {
+    dap.pump();
+    if (stopped && !continued) {
+      continued = true;
+      workspace.debug_start_or_continue();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (!(stopped && continued && terminated && output.find("2") != std::string::npos)) {
+    std::fprintf(stderr, "     debugpy stopped=%d continued=%d terminated=%d output=[%s]\n",
+                 stopped, continued, terminated, output.c_str());
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries)
+      if (entry.text.find("python") != std::string::npos || entry.text.find("失败") != std::string::npos ||
+          entry.text.find("启动") != std::string::npos || entry.text.find("路径") != std::string::npos)
+        std::fprintf(stderr, "     面板=[%s]\n", entry.text.c_str());
+  }
+  check(stopped && continued && terminated && output.find("2") != std::string::npos,
+        "真实 debugpy 命中 Python 断点、继续并输出后正常退出");
+  dap.stop();
+}
+
+void test_python_lsp_uses_project_environment(const fs::path& root) {
+  const fs::path project = root / "python-lsp-venv";
+  const fs::path source = project / "package" / "module.py";
+  write_file(source, "value = 1\n");
+#ifdef _WIN32
+  write_file(project / ".venv" / "bin" / "python.exe", "selection placeholder\n");
+#else
+  write_file(project / ".venv" / "bin" / "python", "selection placeholder\n");
+#endif
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient python;
+  python.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(nullptr, &python);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  std::error_code ec;
+  check(scripted->starts == 1 && scripted->command.find(".venv") != std::string::npos &&
+            scripted->command.find("-m pylsp") != std::string::npos &&
+            fs::equivalent(core::to_path(scripted->cwd), project, ec) && !ec,
+        "Python LSP 使用项目 venv 并以工作区根而不是嵌套文件目录启动");
+}
+
+void test_workspace_conditional_logpoint(const fs::path& root) {
+  const fs::path source = root / "conditional-log.cpp";
+  write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
+  struct Result {
+    bool stopped = false;
+    bool terminated = false;
+    std::string output;
+  };
+  const auto run = [&](bool logpoint) {
+    Result result;
+    platform::ProcessHost process;
+    core::DapClient dap;
+    dap.attach(std::make_unique<platform::Subprocess>());
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_process_host(&process);
+    workspace.set_dap_client(&dap);
+    dap.on_ready = [&] { workspace.debug_on_ready(); };
+    dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+      result.stopped = true;
+      workspace.debug_on_stopped(reason);
+    };
+    dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+      workspace.debug_on_stack(frames);
+    };
+    dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+      workspace.debug_on_variables(vars);
+    };
+    dap.on_continued = [&] { workspace.debug_on_continued(); };
+    dap.on_terminated = [&] {
+      result.terminated = true;
+      workspace.debug_on_terminated();
+    };
+    dap.on_output = [&](const std::string& text) {
+      result.output += text;
+      workspace.debug_output(text);
+    };
+    dap.on_log = [&](const std::string& text) {
+      result.output += text;
+      workspace.debug_log(text);
+    };
+    workspace.open_path(source.string());
+    if (logpoint) {
+      workspace.set_logpoint();
+      workspace.text("HIT {value}");
+    } else {
+      workspace.set_condition_breakpoint();
+      workspace.text("value == 99");
+    }
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    ui::KeyEvent start;
+    start.key = ui::Key::F5;
+    workspace.key(start);
+    bool continued = false;
+    for (int i = 0; i < 2000 && !result.terminated; ++i) {
+      workspace.poll_process();
+      dap.pump();
+      if (result.stopped && !continued) {
+        continued = true;
+        workspace.debug_start_or_continue();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    dap.stop();
+    return result;
+  };
+  const Result conditional = run(false);
+  check(!conditional.stopped && conditional.terminated,
+        "条件不满足时断点不会暂停程序");
+  const Result log = run(true);
+  check(log.output.find("HIT") != std::string::npos, "日志点输出表达式值");
+  check(!log.stopped && log.terminated, "日志点不会暂停程序");
+}
+
+void test_workspace_step_in_out(const fs::path& root) {
+  const fs::path source = root / "step-in-out.cpp";
+  write_file(source,
+             "int increment(int value) {\n"
+             "  return value + 1;\n"
+             "}\n"
+             "int main() {\n"
+             "  int value = 42;\n"
+             "  value = increment(value);\n"
+             "  return value - 43;\n"
+             "}\n");
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  bool terminated = false;
+  int stack_line = 0;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) stack_line = frames.front().line;
+    workspace.debug_on_stack(frames);
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+  dap.on_log = [&](const std::string& text) { workspace.debug_log(text); };
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(6);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  bool entered = false;
+  bool returned = false;
+  bool continued = false;
+  for (int i = 0; i < 2000 && !terminated; ++i) {
+    workspace.poll_process();
+    dap.pump();
+    if (stack_line == 6 && !entered) {
+      entered = true;
+      workspace.debug_step_in();
+    } else if (stack_line == 2 && !returned) {
+      returned = true;
+      workspace.debug_step_out();
+    } else if (returned && stack_line >= 6 && !continued) {
+      continued = true;
+      workspace.debug_start_or_continue();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(entered && returned, "F11 进入函数且 Shift+F11 跳出函数");
+  check(stack_line >= 6 && continued && terminated, "跳出后继续执行并正常退出");
+  check(!workspace.debugging(), "单步进出后调试状态正确复位");
+  dap.stop();
+}
+
+void test_workspace_watch_and_frames(const fs::path& root) {
+  const fs::path source = root / "watch-frames.cpp";
+  write_file(source,
+             "int increment(int value) {\n"
+             "  int result = value + 1;\n"
+             "  return result;\n"
+             "}\n"
+             "int main() {\n"
+             "  int value = 42;\n"
+             "  value = increment(value);\n"
+             "  return value - 43;\n"
+             "}\n");
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  bool terminated = false;
+  bool switched = false;
+  std::string watch_value;
+  std::vector<core::DapFrame> frames;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& next) {
+    frames = next;
+    workspace.debug_on_stack(next);
+    if (frames.size() > 1 && !switched) {
+      switched = true;
+      workspace.debug_goto_frame(1);
+    }
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_evaluate = [&](const std::string& value) {
+    watch_value = value;
+    workspace.debug_show_value(value);
+  };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+  dap.on_log = [&](const std::string& text) { workspace.debug_log(text); };
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(2);
+  workspace.add_watch();
+  workspace.text("value");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  bool continued = false;
+  for (int i = 0; i < 2000 && !terminated; ++i) {
+    workspace.poll_process();
+    dap.pump();
+    if (!watch_value.empty() && !continued) {
+      continued = true;
+      workspace.debug_start_or_continue();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(watch_value.find("42") != std::string::npos, "监视表达式返回真实变量值");
+  check(switched && frames.size() > 1, "调试面板可切换到父调用栈帧");
+  check(continued && terminated && !workspace.debugging(),
+        "监视与栈帧切换后继续执行并正常退出");
+  dap.stop();
+}
+
+void test_lsp_request_timeout(const fs::path& root) {
+  const fs::path source = root / "lsp-timeout.cpp";
+  write_file(source, "int main() {}\n");
+  ScriptedTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  const std::string initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+  transport.incoming += "Content-Length: " + std::to_string(initialize.size()) +
+                        "\r\n\r\n" + initialize;
+  client.pump();
+  workspace.lsp_tick();
+  ui::KeyEvent complete;
+  complete.ctrl = true;
+  complete.code = ' ';
+  workspace.key(complete);
+  std::this_thread::sleep_for(std::chrono::milliseconds(10100));
+  workspace.lsp_tick();
+  const std::string stale =
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"label\":\"STALE_COMPLETION\"}]}";
+  transport.incoming += "Content-Length: " + std::to_string(stale.size()) + "\r\n\r\n" + stale;
+  client.pump();
+  ui::KeyEvent accept;
+  accept.key = ui::Key::Enter;
+  workspace.key(accept);
+  save(workspace);
+  check(read_file(source).find("STALE_COMPLETION") == std::string::npos,
+        "LSP 请求超时后迟到补全不会落入当前文档");
+}
+
+void test_lsp_completion_request_identity(const fs::path& root) {
+  const fs::path source = root / "lsp-request-id.cpp";
+  write_file(source, "int main() {}\n");
+  ScriptedTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  const std::string initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+  transport.incoming += "Content-Length: " + std::to_string(initialize.size()) +
+                        "\r\n\r\n" + initialize;
+  client.pump();
+  workspace.lsp_tick();
+  ui::KeyEvent complete;
+  complete.ctrl = true;
+  complete.code = ' ';
+  const auto request = [&] { workspace.key(complete); };
+  const auto result = [&](int id, const char* label) {
+    const std::string body = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+                             ",\"result\":[{\"label\":\"" + label + "\"}]}";
+    transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    client.pump();
+  };
+  request();  // id=2，随后取消。
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  request();  // id=3，这次仍在等待。
+  result(2, "STALE_COMPLETION");
+  ToastPainter stale;
+  workspace.draw(stale);
+  check(std::none_of(stale.texts.begin(), stale.texts.end(), [](const std::string& text) {
+          return text.find("STALE_COMPLETION") != std::string::npos;
+        }),
+        "旧补全响应不会落入下一次请求");
+
+  const std::string error =
+      "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-1,\"message\":\"failed\"}}";
+  transport.incoming += "Content-Length: " + std::to_string(error.size()) + "\r\n\r\n" + error;
+  client.pump();  // 错误没有 result，也应结束 id=3 的等待。
+  request();      // id=4，验证错误之后可以立即重试。
+  result(4, "FRESH_COMPLETION");
+  ui::KeyEvent accept;
+  accept.key = ui::Key::Enter;
+  workspace.key(accept);
+  save(workspace);
+  const std::string saved = read_file(source);
+  check(saved.find("FRESH_COMPLETION") != std::string::npos &&
+            saved.find("STALE_COMPLETION") == std::string::npos,
+        "错误响应结束等待且最新补全可正常接受");
+}
+
+void test_lsp_navigation_request_identity(const fs::path& root) {
+  const fs::path source = root / "lsp-navigation-id.cpp";
+  write_file(source, "int value = 0;\n");
+  {
+    ScriptedTransport transport;
+    core::LspClient client;
+    client.attach(&transport);
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_lsp_servers(&client, nullptr);
+    workspace.open_path(source.string());
+    workspace.lsp_tick();
+    const std::string init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+    transport.incoming += "Content-Length: " + std::to_string(init.size()) + "\r\n\r\n" + init;
+    client.pump();
+    workspace.lsp_tick();
+    const auto rename = [&](const char* name) {
+      ui::KeyEvent right;
+      right.key = ui::Key::Right;
+      for (int i = 0; i < 3; ++i) workspace.key(right);
+      ui::KeyEvent f2;
+      f2.key = ui::Key::F2;
+      workspace.key(f2);
+      workspace.text(name);
+      ui::KeyEvent enter;
+      enter.key = ui::Key::Enter;
+      workspace.key(enter);
+    };
+    const auto edit = [&](int id, const char* replacement) {
+      const std::string body =
+          "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+          ",\"result\":{\"changes\":{\"" + core::path_to_uri(source.string()) +
+          "\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+          "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"" + replacement +
+          "\"}]}}}";
+      transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+      client.pump();
+    };
+    rename("first");
+    rename("second");
+    edit(2, "STALE");
+    save(workspace);
+    check(read_file(source) == "int value = 0;\n", "旧重命名响应不会修改文档");
+    edit(3, "fresh");
+    save(workspace);
+    check(read_file(source) == "fresh value = 0;\n", "最新重命名响应正常应用");
+  }
+
+  {
+    write_file(source, "int value = 0;\n");
+    ScriptedTransport transport;
+    core::LspClient client;
+    client.attach(&transport);
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_lsp_servers(&client, nullptr);
+    workspace.open_path(source.string());
+    workspace.lsp_tick();
+    const std::string init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+    transport.incoming += "Content-Length: " + std::to_string(init.size()) + "\r\n\r\n" + init;
+    client.pump();
+    workspace.lsp_tick();
+    ui::KeyEvent actions;
+    actions.ctrl = true;
+    actions.code = '.';
+    workspace.key(actions);  // id=2
+    workspace.key(actions);  // id=3
+    const std::string old_actions =
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"title\":\"STALE_ACTION\"}]}";
+    transport.incoming += "Content-Length: " + std::to_string(old_actions.size()) +
+                          "\r\n\r\n" + old_actions;
+    client.pump();
+    ToastPainter action_view;
+    workspace.draw(action_view);
+    check(std::none_of(action_view.texts.begin(), action_view.texts.end(),
+                       [](const std::string& text) {
+                         return text.find("STALE_ACTION") != std::string::npos;
+                       }),
+          "旧代码操作响应不会覆盖新选择器");
+    const std::string latest_actions = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[]}";
+    transport.incoming += "Content-Length: " + std::to_string(latest_actions.size()) +
+                          "\r\n\r\n" + latest_actions;
+    client.pump();
+
+    const auto symbols = [&] {
+      ui::KeyEvent show;
+      show.ctrl = true;
+      show.code = 't';
+      workspace.key(show);
+      workspace.text("value");
+      ui::KeyEvent enter;
+      enter.key = ui::Key::Enter;
+      workspace.key(enter);
+    };
+    symbols();  // id=4
+    symbols();  // id=5
+    const std::string old_symbols =
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[{\"name\":\"STALE_SYMBOL\","
+        "\"kind\":12,\"location\":{\"uri\":\"" + core::path_to_uri(source.string()) +
+        "\",\"range\":{\"start\":{\"line\":0,\"character\":0},"
+        "\"end\":{\"line\":0,\"character\":3}}}}]}";
+    transport.incoming += "Content-Length: " + std::to_string(old_symbols.size()) +
+                          "\r\n\r\n" + old_symbols;
+    client.pump();
+    ToastPainter symbol_view;
+    workspace.draw(symbol_view);
+    check(std::none_of(symbol_view.texts.begin(), symbol_view.texts.end(),
+                       [](const std::string& text) {
+                         return text.find("STALE_SYMBOL") != std::string::npos;
+                       }),
+          "旧工作区符号响应不会覆盖新选择器");
+    const std::string latest_symbols = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":[]}";
+    transport.incoming += "Content-Length: " + std::to_string(latest_symbols.size()) +
+                          "\r\n\r\n" + latest_symbols;
+    client.pump();
+  }
+}
+
+void test_lsp_disconnect_discards_pending(const fs::path& root) {
+  const fs::path source = root / "lsp-stale.cpp";
+  const std::string original = "int main() {}\n";
+  write_file(source, original);
+  ScriptedTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  const std::string initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+  transport.incoming += "Content-Length: " + std::to_string(initialize.size()) +
+                        "\r\n\r\n" + initialize;
+  client.pump();
+  workspace.lsp_tick();
+  ui::KeyEvent complete;
+  complete.ctrl = true;
+  complete.code = ' ';
+  workspace.key(complete);
+  transport.alive_ = false;
+  workspace.lsp_tick();
+  const std::string stale =
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"label\":\"STALE_COMPLETION\"}]}";
+  transport.incoming += "Content-Length: " + std::to_string(stale.size()) + "\r\n\r\n" + stale;
+  client.pump();
+  ui::KeyEvent accept;
+  accept.key = ui::Key::Enter;
+  workspace.key(accept);
+  save(workspace);
+  check(read_file(source).find("STALE_COMPLETION") == std::string::npos,
+        "LSP 断开后旧补全响应不会落入当前文档");
+}
+
+void test_lsp_restart_resync() {
+  ScriptedTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  const auto initialize = [&transport] {
+    const std::string body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+    transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  };
+  const auto open_document = [&] {
+    client.did_open("restart.cpp", "int main() {}\n");
+    initialize();
+    client.pump();
+    return transport.outgoing.find("textDocument/didOpen") != std::string::npos &&
+           transport.outgoing.find("\"version\":1") != std::string::npos;
+  };
+  check(client.start("mock", ".") && open_document(), "LSP 首次初始化后同步文档");
+  client.stop();
+  transport.outgoing.clear();
+  check(client.start("mock", ".") && open_document() && transport.starts == 2,
+        "LSP 重启后重新 didOpen 且版本从一重新开始");
+}
+
+void test_lsp_start_failure_backoff(const fs::path& root) {
+  const fs::path cpp_file = root / "lsp-backoff.cpp";
+  const fs::path py_file = root / "lsp-backoff.py";
+  write_file(cpp_file, "int main() {}\n");
+  write_file(py_file, "print('ok')\n");
+  core::LspClient cpp;
+  core::LspClient python;
+  FailingTransport cpp_transport;
+  FailingTransport python_transport;
+  cpp.attach(&cpp_transport);
+  python.attach(&python_transport);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&cpp, &python);
+  workspace.open_path(cpp_file.string());
+  for (int i = 0; i < 50; ++i) workspace.lsp_tick();
+  check(cpp_transport.starts == 1, "clangd 启动失败后不会连续重复拉起");
+  workspace.open_or_focus(py_file.string());
+  for (int i = 0; i < 50; ++i) workspace.lsp_tick();
+  check(python_transport.starts == 1, "pylsp 使用独立的启动失败退避状态");
+  check(cpp_transport.starts == 1, "切换语言不会清除已有退避状态");
+}
+
+void test_lsp_manual_restart(const fs::path& root) {
+  const fs::path source = root / "lsp-restart.cpp";
+  write_file(source, "int main() {}\n");
+  core::LspClient client;
+  FailingTransport failing;
+  client.attach(&failing);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  ToastPainter before;
+  workspace.draw(before);
+  check(std::any_of(before.texts.begin(), before.texts.end(), [](const std::string& text) {
+          return text.find("clangd 未运行") != std::string::npos;
+        }),
+        "语言服务不可用后状态栏持续显示");
+
+  ScriptedTransport available;
+  client.attach(&available);
+  ui::KeyEvent commands;
+  commands.ctrl = true;
+  commands.shift = true;
+  commands.code = 'p';
+  workspace.key(commands);
+  workspace.text("重新启动语言服务器");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(available.starts == 1 &&
+            available.outgoing.find("\"method\":\"initialize\"") != std::string::npos,
+        "手动重启立即恢复语言服务初始化");
+  ToastPainter after;
+  workspace.draw(after);
+  check(std::none_of(after.texts.begin(), after.texts.end(), [](const std::string& text) {
+          return text.find("clangd 未运行") != std::string::npos;
+        }),
+        "语言服务恢复后清除未运行状态");
+}
+
+void test_formatter_failure_guidance(const fs::path& root) {
+  const struct {
+    const char* filename;
+    const char* tool;
+  } cases[] = {{"format-fail.cpp", "clang-format"}, {"format-fail.py", "black"}};
+  for (const auto& item : cases) {
+    const fs::path source = root / item.filename;
+    write_file(source, "int  main() {}\n");
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.set_formatter(
+        [](const std::string&, const std::string&, int, int) { return std::string(); });
+    workspace.open_path(source.string());
+    ui::KeyEvent format;
+    format.alt = true;
+    format.shift = true;
+    format.code = 'f';
+    workspace.key(format);
+    ToastPainter painter;
+    workspace.draw(painter);
+    check(std::any_of(painter.texts.begin(), painter.texts.end(), [&](const std::string& text) {
+            return text.find(item.tool) != std::string::npos &&
+                   text.find("安装") != std::string::npos;
+          }) && read_file(source) == "int  main() {}\n",
+          item.tool == std::string("black") ? "black 失败提示安装且不改文档"
+                                           : "clang-format 失败提示安装且不改文档");
+  }
+}
+
+void test_format_shorter_document_cursor(const fs::path& root) {
+  const fs::path source = root / "format-shorter.cpp";
+  std::string original;
+  for (int i = 0; i < 100; ++i)
+    original += "int value" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+  write_file(source, original);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_formatter([](const std::string&, const std::string&, int, int) {
+    return std::string("int main() {}\n");
+  });
+  workspace.open_path(source.string());
+  ui::KeyEvent end;
+  end.ctrl = true;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  ui::KeyEvent format;
+  format.alt = true;
+  format.shift = true;
+  format.code = 'f';
+  workspace.key(format);
+  int x = 0, y = 0, h = 0;
+  check(workspace.ime_caret_rect(x, y, h) && x >= 0 && y >= 0,
+        "格式化缩短文档后 IME 光标定位仍有效");
+  workspace.text("// after format\n");
+  save(workspace);
+  const std::string edited = read_file(source);
+  check(edited.find("// after format\n") != std::string::npos &&
+            edited.find("int main() {}\n") != std::string::npos &&
+            edited.size() == std::string("// after format\nint main() {}\n").size(),
+        "格式化缩短文档后可继续输入并保存");
+  ui::KeyEvent undo;
+  undo.ctrl = true;
+  undo.code = 'z';
+  workspace.key(undo);
+  workspace.key(undo);
+  save(workspace);
+  check(read_file(source) == original, "继续输入和格式化均可逐级撤销");
+
+  ui::Workspace history(ui::Theme{});
+  history.resize(1280, 860);
+  MemoryClipboard clipboard;
+  history.set_clipboard(&clipboard);
+  history.set_formatter([](const std::string&, const std::string&, int, int) {
+    return std::string("int main() {}\n");
+  });
+  history.open_path(source.string());
+  ui::KeyEvent all;
+  all.ctrl = true;
+  all.code = 'a';
+  history.key(all);
+  history.key(format);
+  history.key(undo);
+  ui::KeyEvent copy;
+  copy.ctrl = true;
+  copy.code = 'c';
+  history.key(copy);
+  check(clipboard.value == original && !history.dirty(),
+        "格式化撤销恢复原始全选和已保存状态");
+  ui::KeyEvent redo;
+  redo.ctrl = true;
+  redo.code = 'y';
+  history.key(redo);
+  save(history);
+  check(read_file(source) == "int main() {}\n", "格式化视图恢复后重做结果仍可保存");
+}
+
+void test_workspace_edit_syncs_cursor(const fs::path& root) {
+  const fs::path source = root / "workspace-edit.cpp";
+  std::string original;
+  for (int i = 0; i < 100; ++i) original += "int old_name" + std::to_string(i) + " = 0;\n";
+  write_file(source, original);
+  ScriptedTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  const std::string initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+  transport.incoming += "Content-Length: " + std::to_string(initialize.size()) +
+                        "\r\n\r\n" + initialize;
+  client.pump();
+  workspace.lsp_tick();
+
+  ui::KeyEvent right;
+  right.key = ui::Key::Right;
+  for (int i = 0; i < 3; ++i) workspace.key(right);  // 落在首个 int 标识符末尾。
+  ui::KeyEvent rename;
+  rename.key = ui::Key::F2;
+  workspace.key(rename);
+  workspace.text("new_name");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  ui::KeyEvent end;
+  end.ctrl = true;
+  end.key = ui::Key::End;
+  workspace.key(end);  // 请求尚未返回时移到旧文档末尾，模拟真实异步响应。
+  const std::string uri = core::path_to_uri(source.string());
+  const std::string result =
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"changes\":{\"" + uri +
+      "\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+      "\"end\":{\"line\":100,\"character\":0}},\"newText\":\"int main() {}\\n\"}]}}}";
+  transport.incoming += "Content-Length: " + std::to_string(result.size()) + "\r\n\r\n" + result;
+  client.pump();
+  int x = 0, y = 0, h = 0;
+  check(workspace.ime_caret_rect(x, y, h) && x >= 0 && y >= 0,
+        "WorkspaceEdit 缩短文档后光标定位有效");
+  save(workspace);
+  const std::string saved = read_file(source);
+  if (saved != "int main() {}\n")
+    std::fprintf(stderr, "LSP 重命名诊断：请求=%s\n保存正文=%s\n", transport.outgoing.c_str(),
+                 saved.c_str());
+  check(saved == "int main() {}\n", "LSP 重命名结果可正确保存");
+  ui::KeyEvent undo;
+  undo.ctrl = true;
+  undo.code = 'z';
+  workspace.key(undo);
+  PositionPainter status;
+  workspace.draw(status);
+  check(std::any_of(status.texts.begin(), status.texts.end(), [](const std::string& text) {
+          return text == "Ln 101, Col 1";
+        }),
+        "WorkspaceEdit 撤销恢复原文末尾光标");
+  ui::KeyEvent redo;
+  redo.ctrl = true;
+  redo.code = 'y';
+  workspace.key(redo);
+  save(workspace);
+  check(read_file(source) == "int main() {}\n" && !workspace.dirty(),
+        "WorkspaceEdit 重做恢复结果和已保存状态");
+}
+
+void test_document_changes_and_apply_edit(const fs::path& root) {
+  for (bool server_request : {false, true}) {
+    const fs::path source = root / (server_request ? "server-apply.cpp" : "document-changes.cpp");
+    write_file(source, "int value = 0;\n");
+    ScriptedTransport transport;
+    core::LspClient client;
+    client.attach(&transport);
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_lsp_servers(&client, nullptr);
+    workspace.open_path(source.string());
+    workspace.lsp_tick();
+    const std::string initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+    transport.incoming += "Content-Length: " + std::to_string(initialize.size()) +
+                          "\r\n\r\n" + initialize;
+    client.pump();
+    workspace.lsp_tick();
+    if (!server_request) {
+      ui::KeyEvent right;
+      right.key = ui::Key::Right;
+      for (int i = 0; i < 3; ++i) workspace.key(right);
+      ui::KeyEvent rename;
+      rename.key = ui::Key::F2;
+      workspace.key(rename);
+      workspace.text("renamed");
+      ui::KeyEvent enter;
+      enter.key = ui::Key::Enter;
+      workspace.key(enter);
+    }
+    const std::string uri = core::path_to_uri(source.string());
+    const std::string edit =
+        "{\"documentChanges\":[{\"textDocument\":{\"uri\":\"" + uri +
+        "\"},\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":4},"
+        "\"end\":{\"line\":0,\"character\":9}},\"newText\":\"renamed\"}]}]}";
+    const std::string body =
+        server_request
+            ? "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"workspace/applyEdit\","
+              "\"params\":{\"edit\":" + edit + "}}"
+            : "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":" + edit + "}";
+    transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    client.pump();
+    save(workspace);
+    check(read_file(source) == "int renamed = 0;\n",
+          server_request ? "服务器主动 applyEdit 应用 documentChanges"
+                         : "重命名响应应用 documentChanges");
+    if (server_request)
+      check(transport.outgoing.find("\"id\":77") != std::string::npos &&
+                transport.outgoing.find("\"applied\":true") != std::string::npos,
+            "workspace/applyEdit 成功后回复 applied=true");
+  }
+}
+
+void test_apply_edit_failure_and_partial(const fs::path& root) {
+  for (bool partial : {false, true}) {
+    const fs::path target = root / (partial ? "partial-target.cpp" : "failed-target.cpp");
+    const fs::path missing = root / (partial ? "partial-missing.cpp" : "failed-missing.cpp");
+    write_file(target, "int value = 0;\n");
+    ScriptedTransport transport;
+    core::LspClient client;
+    client.attach(&transport);
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_lsp_servers(&client, nullptr);
+    client.start("mock", root.string());
+    if (partial) workspace.open_path(target.string());
+    const auto edit_for = [](const fs::path& path, const char* replacement) {
+      return "\"" + core::path_to_uri(path.string()) +
+             "\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+             "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"" + replacement +
+             "\"}]";
+    };
+    const std::string body =
+        "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"workspace/applyEdit\","
+        "\"params\":{\"edit\":{\"changes\":{" +
+        edit_for(target, "changed") + "," + edit_for(missing, "missing") + "}}}}";
+    transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    client.pump();
+    if (partial) save(workspace);
+    check(read_file(target) == (partial ? "changed value = 0;\n" : "int value = 0;\n"),
+          partial ? "部分 applyEdit 保留真实修改" : "空 applyEdit 不修改文件");
+    const std::string expected = partial ? "\"applied\":true" : "\"applied\":false";
+    check(transport.outgoing.find(expected) != std::string::npos &&
+              (partial || transport.outgoing.find("failureReason") != std::string::npos),
+          partial ? "部分 applyEdit 回复已应用" : "空 applyEdit 回复失败及原因");
+  }
+}
+
+void test_malformed_workspace_edit(const fs::path& root) {
+  const fs::path source = root / "malformed-edit.cpp";
+  write_file(source, "int value = 0;\n");
+  ScriptedTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&client, nullptr);
+  client.start("mock", root.string());
+  workspace.open_path(source.string());
+  const std::string uri = core::path_to_uri(source.string());
+  const std::vector<std::string> malformed = {
+      "{}",
+      "[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+      "\"end\":{\"line\":0,\"character\":3}},\"newText\":0}]",
+      "[{\"range\":{\"start\":{\"character\":0}},\"newText\":\"bad\"}]",
+      "[{\"range\":{\"start\":{\"line\":1e300,\"character\":0},"
+      "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"bad\"}]",
+      "null"};
+  for (size_t i = 0; i < malformed.size(); ++i) {
+    const std::string body =
+        "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(100 + i) +
+        ",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"changes\":{\"" + uri +
+        "\":" + malformed[i] + "}}}}";
+    transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    client.pump();
+  }
+  size_t failures = 0;
+  for (size_t at = 0;
+       (at = transport.outgoing.find("\"applied\":false", at)) != std::string::npos; ++at)
+    ++failures;
+  check(failures == malformed.size() && read_file(source) == "int value = 0;\n",
+        "连续畸形 WorkspaceEdit 均安全拒绝且不改文档");
+
+  const std::string valid =
+      "{\"jsonrpc\":\"2.0\",\"id\":200,\"method\":\"workspace/applyEdit\","
+      "\"params\":{\"edit\":{\"changes\":{\"" + uri +
+      "\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+      "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"changed\"}]}}}}";
+  transport.incoming += "Content-Length: " + std::to_string(valid.size()) + "\r\n\r\n" + valid;
+  client.pump();
+  save(workspace);
+  check(read_file(source) == "changed value = 0;\n" &&
+            transport.outgoing.find("\"applied\":true") != std::string::npos,
+        "拒绝畸形请求后仍能应用下一条正常编辑");
+}
+
+void test_long_line_cairo_render(const fs::path& root) {
+  const fs::path source = root / "long-line.cpp";
+  write_file(source, std::string(1024 * 1024, 'a'));
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+  cairo_t* cr = cairo_create(surface);
+  ui::CairoPainter painter(cr, 1280, 860, 15);
+  ui::Workspace workspace(ui::resolve_theme("Quanta Light"));
+  workspace.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                        painter.ascent());
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  ui::KeyEvent end;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  workspace.draw(painter);
+  const auto begin = std::chrono::steady_clock::now();
+  for (int i = 0; i < 20; ++i) workspace.draw(painter);
+  const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - begin).count();
+  std::printf("     1 MiB 长行真实 Cairo 绘制 20 帧耗时=%.2f ms\n", ms);
+  const bool ok = cairo_surface_write_to_png(surface, "build/agent/long-line-editor.png") ==
+                  CAIRO_STATUS_SUCCESS;
+
+  ui::KeyEvent wrap;
+  wrap.alt = true;
+  wrap.code = 'z';
+  const auto wrap_begin = std::chrono::steady_clock::now();
+  workspace.key(wrap);
+  workspace.draw(painter);
+  const double wrap_ms = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - wrap_begin)
+                             .count();
+  std::printf("     1 MiB 长行开启自动换行耗时=%.2f ms\n", wrap_ms);
+  check(wrap_ms < 16.7, "1 MiB 长行开启自动换行保持单帧预算");
+
+  ui::KeyEvent home;
+  home.ctrl = true;
+  home.key = ui::Key::Home;
+  workspace.key(home);
+  workspace.draw(painter);
+  std::vector<double> frames;
+  for (int i = 0; i < 60; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto frame_begin = std::chrono::steady_clock::now();
+    workspace.scroll_at(600, 400, 3);
+    workspace.draw(painter);
+    frames.push_back(std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - frame_begin)
+                         .count());
+  }
+  std::sort(frames.begin(), frames.end());
+  const double median = frames[frames.size() / 2];
+  std::printf("     1 MiB 长行换行滚动：中位 %.2f ms，p95 %.2f ms\n", median,
+              frames[static_cast<size_t>(frames.size() * 95 / 100)]);
+  check(median < 16.7, "1 MiB 长行换行后连续滚动保持帧预算");
+  const bool wrapped = cairo_surface_write_to_png(surface, "build/agent/long-line-wrapped.png") ==
+                       CAIRO_STATUS_SUCCESS;
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  check(ok && wrapped, "超长行真实 Cairo 连续绘制");
+}
+
+void test_hundredk_scroll_performance(const fs::path& root) {
+  const fs::path source = root / "hundredk.cpp";
+  std::string text;
+  text.reserve(100000 * 32);
+  for (int i = 0; i < 100000; ++i) {
+    if (i % 1000 == 0)
+      text += "const char* wrapped = \"" + std::string(240, 'x') + "\";\n";
+    else
+      text += "const int value" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+  }
+  write_file(source, text);
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+  cairo_t* cr = cairo_create(surface);
+  ui::CairoPainter painter(cr, 1280, 860, 15);
+  ui::Workspace workspace(ui::resolve_theme("Quanta Light"));
+  workspace.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                        painter.ascent());
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  workspace.draw(painter);  // 预热字体与首帧缓存，不计入连续滚动。
+  const auto scroll = [&](const char* label) {
+    std::vector<double> frames;
+    for (int i = 0; i < 180; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      const auto begin = std::chrono::steady_clock::now();
+      workspace.scroll_at(600, 400, 3);
+      workspace.draw(painter);
+      frames.push_back(std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - begin)
+                           .count());
+    }
+    std::sort(frames.begin(), frames.end());
+    const double median = frames[frames.size() / 2];
+    const double p95 = frames[static_cast<size_t>(frames.size() * 95 / 100)];
+    std::printf("     %s：中位 %.2f ms，p95 %.2f ms，最大 %.2f ms\n", label, median, p95,
+                frames.back());
+    check(median < 16.7, label);
+  };
+  scroll("10 万行普通滚动保持 60fps 中位帧预算");
+
+  ui::KeyEvent wrap;
+  wrap.alt = true;
+  wrap.code = 'z';
+  auto begin = std::chrono::steady_clock::now();
+  workspace.key(wrap);
+  workspace.draw(painter);
+  double action_ms = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - begin)
+                         .count();
+  std::printf("     10 万行开启自动换行：%.2f ms\n", action_ms);
+  check(action_ms < 16.7, "10 万行开启自动换行保持单帧预算");
+  scroll("10 万行自动换行滚动保持 60fps 中位帧预算");
+
+  begin = std::chrono::steady_clock::now();
+  workspace.text("// rebuild visual index\n");
+  workspace.draw(painter);
+  action_ms = std::chrono::duration<double, std::milli>(
+                  std::chrono::steady_clock::now() - begin)
+                  .count();
+  std::printf("     10 万行编辑并重建视觉行索引：%.2f ms\n", action_ms);
+  check(action_ms < 16.7, "10 万行编辑重建保持单帧预算");
+  const bool rendered = cairo_surface_write_to_png(surface, "build/agent/hundredk-scroll.png") ==
+                        CAIRO_STATUS_SUCCESS;
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  check(rendered, "10 万行换行编辑后的真实 Cairo 渲染");
+}
+
+void test_terminal_output_performance() {
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 400);
+  cairo_t* cr = cairo_create(surface);
+  ui::CairoPainter painter(cr, 1280, 400, 15);
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                       painter.ascent());
+  terminal.resize({0, 0, 1280, 400});
+  std::vector<double> frames;
+  for (int frame = 0; frame < 180; ++frame) {
+    std::string chunk;
+    for (int row = 0; row < 64; ++row) {
+      chunk += "line " + std::to_string(frame * 64 + row) +
+               " \x1b[31merror\x1b[0m payload payload payload\n";
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    terminal.feed(chunk);
+    terminal.draw(painter, ui::resolve_theme("Quanta Dark"));
+    frames.push_back(std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - begin)
+                         .count());
+  }
+  std::sort(frames.begin(), frames.end());
+  const double median = frames[frames.size() / 2];
+  const double p95 = frames[static_cast<size_t>(frames.size() * 95 / 100)];
+  std::printf("     终端持续输出 180 帧：中位 %.2f ms，p95 %.2f ms，最大 %.2f ms，缓冲 %.1f KiB\n",
+              median, p95, frames.back(), terminal.buffered_bytes() / 1024.0);
+  const bool rendered = cairo_surface_write_to_png(surface, "build/agent/terminal-stream.png") ==
+                        CAIRO_STATUS_SUCCESS;
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  check(rendered && median < 16.7 && terminal.buffered_bytes() <= ui::Terminal::kMaxBufferBytes,
+        "终端持续输出保持帧预算和缓冲上限");
+}
+
+void test_debug_panel_rendering() {
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 240, 600);
+  cairo_t* cr = cairo_create(surface);
+  {
+    ui::CairoPainter painter(cr, 240, 600, 15);
+    ui::DebugPanel panel;
+  panel.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                    painter.ascent());
+  panel.resize({0, 0, 240, 600});
+  panel.set_visible(true);
+  panel.set_breakpoints({
+      {"main.cpp", "main.cpp", 3, "", "输出 value 与一个很长很长的日志消息用于检查省略"},
+      {"other.cpp", "other.cpp", 9, "value == 42 且条件文本也需要被截断", ""}});
+  panel.set_exception_flags(true, false);
+  panel.set_variables({
+      {"value", "42", "int"},
+      {"long_variable_name_for_layout", "一段很长很长的变量值用于检查面板边界", "std::string"},
+      {"result", "success", "std::string"}});
+  panel.set_watches({
+      {"value", "42"},
+      {"long_expression_name", "另一段很长很长的监视结果用于检查文本重叠"}});
+  std::vector<core::DapFrame> frames;
+  for (int i = 0; i < 12; ++i) {
+    frames.push_back({i, i == 0 ? "main" : "very_long_function_name_for_stack_layout",
+                      "debug-panel.cpp", i + 1});
+  }
+    panel.set_frames(frames);
+    ui::Theme theme = ui::resolve_theme("Quanta Light");
+    panel.draw(painter, theme);
+    panel.scroll(3);
+    check(panel.mouse_down(20, 560) >= 0, "调试面板滚动后调用栈点击命中正确");
+  }
+  const bool ok = cairo_surface_write_to_png(surface, "build/agent/debug-panel.png") ==
+                  CAIRO_STATUS_SUCCESS;
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  check(ok, "调试面板长文本真实 Cairo 渲染");
+}
+
+void test_font_face_lifecycle_stress() {
+  bool ok = true;
+  for (int i = 0; i < 100; ++i) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 100);
+    cairo_t* cr = cairo_create(surface);
+    const double size = 10 + i % 20;
+    {
+      ui::CairoPainter painter(cr, 320, 100, size);
+      painter.text(12, 40, "中文 abc 😀", ui::Color::hex(0x202020));
+      painter.icon(12, 75, "\uf750", size, ui::Color::hex(0x3478c8));
+      ok = ok && painter.text_width("中文") > 0;
+    }
+    ok = ok && cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+    if (i == 99)
+      ok = ok && cairo_surface_write_to_png(surface, "build/agent/font-stress.png") ==
+                     CAIRO_STATUS_SUCCESS;
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+  }
+  check(ok, "多字号字体引用反复创建销毁保持稳定");
+}
+
+void test_disk_reload_safety(const fs::path& root) {
+  const fs::path clean = root / "disk-clean.txt";
+  write_file(clean, "before\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(clean.string());
+    write_external(clean, "external clean\n");
+    check(workspace.disk_tick(), "干净文档检测到外部修改并重载");
+    save(workspace);
+    check(read_file(clean) == "external clean\n", "干净文档重载后使用磁盘新内容");
+  }
+  const fs::path dirty = root / "disk-dirty.txt";
+  write_file(dirty, "before\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(dirty.string());
+    workspace.text("local unsaved\n");
+    write_external(dirty, "external while dirty\n");
+    check(workspace.disk_tick() && workspace.dirty(),
+          "外部修改立即提醒但不会重载覆盖未保存文档");
+    workspace.save_settings();
+    check(read_file(dirty) == "external while dirty\n",
+          "脏文档保护不会擅自覆盖外部文件");
+    check(read_file(root / ".quanta" / "settings.json").find("local unsaved") !=
+              std::string::npos,
+          "未保存内容仍保留在恢复快照中");
+  }
+
+  const fs::path warned = root / "disk-warning.txt";
+  write_file(warned, "before\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.open_path(warned.string());
+    const auto warning_count = [&workspace] {
+      ToastPainter painter;
+      workspace.draw(painter);
+      return std::count_if(painter.texts.begin(), painter.texts.end(), [](const std::string& text) {
+        return text.find("在磁盘上已更改") != std::string::npos;
+      });
+    };
+    workspace.text("first local\n");
+    write_external(warned, "first external\n");
+    workspace.disk_tick();
+    const int first_count = warning_count();
+    save(workspace);
+    workspace.text("second local\n");
+    write_external(warned, "second external\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    workspace.disk_tick();
+    check(first_count == 1 && warning_count() == 2,
+          "保存后再次外部修改仍会重新提醒");
+  }
+
+  const fs::path deleted = root / "disk-deleted.txt";
+  write_file(deleted, "original\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.open_path(deleted.string());
+    workspace.text("local before delete\n");
+    std::error_code ec;
+    fs::remove(deleted, ec);
+    check(ec == std::error_code{} && workspace.disk_tick(),
+          "外部删除立即触发界面提醒");
+    ToastPainter painter;
+    workspace.draw(painter);
+    check(std::count_if(painter.texts.begin(), painter.texts.end(), [](const std::string& text) {
+            return text.find("已从磁盘删除") != std::string::npos;
+          }) == 1,
+          "外部删除提示明确保留编辑器内容");
+    save(workspace);
+    check(read_file(deleted) == "local before delete\noriginal\n",
+          "外部删除后保存可用未丢失内容重建文件");
+  }
+}
+
+void test_scm_workspace_generation(const fs::path& root) {
+  const fs::path old_root = root / "scm-old";
+  const fs::path new_root = root / "scm-new";
+  write_file(old_root / "old.cpp", "old\n");
+  write_file(new_root / "new.cpp", "new\n");
+  write_file(new_root / "second.cpp", "second\n");
+  std::atomic<bool> old_started{false};
+  std::atomic<bool> new_started{false};
+  std::atomic<bool> release_old{false};
+  std::atomic<bool> release_new{false};
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_git_runner([&](const std::string& command) {
+    if (command.find(old_root.string()) != std::string::npos) {
+      old_started = true;
+      while (!release_old) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return std::string("## main\n?? old.cpp\n");
+    }
+    if (command.find(new_root.string()) != std::string::npos) {
+      new_started = true;
+      while (!release_new) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return std::string("## main\n?? new.cpp\n?? second.cpp\n");
+    }
+    return std::string();
+  });
+  workspace.open_folder(old_root.string());
+  for (int i = 0; i < 2000 && !old_started; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  workspace.open_folder(new_root.string());
+  release_old = true;
+  for (int i = 0; i < 2000 && !new_started; ++i) {
+    workspace.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(new_started && workspace.scm_change_count() == 0,
+        "切换工作区后旧 Git 状态不落入新项目且补发刷新");
+  release_new = true;
+  for (int i = 0; i < 2000 && workspace.scm_change_count() != 2; ++i) {
+    workspace.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(workspace.scm_change_count() == 2, "新工作区自己的 Git 状态正常到达");
+}
+
+void test_scm_multi_root_refresh(const fs::path& root) {
+  const fs::path main_root = root / "multi-main";
+  const fs::path extra_root = root / "multi-extra";
+  write_file(main_root / "main.cpp", "main\n");
+  write_file(extra_root / "extra.cpp", "extra\n");
+  std::atomic<int> main_statuses{0};
+  std::atomic<int> extra_statuses{0};
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+  cairo_t* cr = cairo_create(surface);
+  ui::CairoPainter painter(cr, 1280, 860, 15);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                        painter.ascent());
+  workspace.resize(1280, 860);
+  workspace.set_git_runner([&](const std::string& command) {
+    if (command.find(extra_root.string()) != std::string::npos) {
+      ++extra_statuses;
+      return std::string("?? extra.cpp\n");
+    }
+    ++main_statuses;
+    return std::string("## main\n");
+  });
+  workspace.pick_folder = [&](const std::string&) { return extra_root.string(); };
+  workspace.open_folder(main_root.string());
+  for (int i = 0; i < 20; ++i) {
+    workspace.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ui::KeyEvent commands;
+  commands.ctrl = true;
+  commands.shift = true;
+  commands.code = 'p';
+  workspace.key(commands);
+  workspace.text("添加文件夹到工作区");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  for (int i = 0; i < 2000 && extra_statuses == 0; ++i) {
+    workspace.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  // Scm 面板的变更数只统计主根；新增根的状态显示在文件树徽标里。
+  for (int i = 0; i < 20; ++i) {
+    workspace.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(extra_statuses > 0, "添加工作区目录后立即刷新新增根的 Git 状态");
+
+  const int before_remove = main_statuses;
+  workspace.right_click(60, 131);  // 多根树的第三行是新增根，前两项是主根及其文件。
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  for (int i = 0; i < 5; ++i) workspace.key(down);
+  workspace.key(enter);
+  for (int i = 0; i < 2000 && main_statuses <= before_remove; ++i) {
+    workspace.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(read_file(main_root / ".quanta" / "settings.json").find("multi-extra") ==
+            std::string::npos,
+        "从工作区移除菜单删除新增根配置");
+  check(main_statuses > before_remove && workspace.scm_change_count() == 0,
+        "移除工作区目录后刷新剩余根的 Git 状态");
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+}
+
+void test_git_diff_does_not_block_open(const fs::path& root) {
+  const fs::path source = root / "async-git.cpp";
+  write_file(source, "int main() {}\n");
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_git_runner([&](const std::string& command) {
+    if (command.find(" diff -U0 ") == std::string::npos) return std::string();
+    entered = true;
+    while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return std::string();
+  });
+  const auto begin = std::chrono::steady_clock::now();
+  workspace.open_path(source.string());
+  const double elapsed = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - begin)
+                             .count();
+  for (int i = 0; i < 2000 && !entered; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  check(entered && elapsed < 100.0, "打开文件不会被后台 git diff 阻塞");
+  release = true;
+  for (int i = 0; i < 100; ++i) {
+    workspace.poll_git_marks();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+void test_git_diff_latest_request_wins(const fs::path& root) {
+  std::mutex mutex;
+  std::vector<std::string> commands;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_git_runner([&](const std::string& command) {
+    if (command.find(" diff -U0 ") == std::string::npos) return std::string();
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      commands.push_back(command);
+    }
+    // 拉开两次请求的窗口，确保测试覆盖“忙碌期间来了新文件”的分支。
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return std::string("@@ -0,0 +1 @@\n+new\n");
+  });
+  for (int i = 0; i < 24; ++i) {
+    const fs::path source = root / ("async-" + std::to_string(i) + ".cpp");
+    write_file(source, "int value" + std::to_string(i) + " = 0;\n");
+    workspace.open_path(source.string());
+  }
+  bool applied = false;
+  for (int i = 0; i < 5000 && !applied; ++i) {
+    const bool changed = workspace.poll_git_marks();
+    std::lock_guard<std::mutex> lock(mutex);
+    applied = changed && !commands.empty() &&
+              commands.back().find("async-23.cpp") != std::string::npos;
+    if (!applied) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(applied && workspace.title().find("async-23.cpp") != std::string::npos,
+        "快速打开文件后只应用最后一个后台 git diff 请求");
+}
+
+void test_git_diff_same_file_generation(const fs::path& root) {
+  const fs::path source = root / "same-file-generation.cpp";
+  write_file(source, "int value = 0;\n");
+  std::atomic<int> calls{0};
+  std::atomic<bool> release_first{false};
+  std::atomic<bool> release_second{false};
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_git_runner([&](const std::string& command) {
+    if (command.find(" diff -U0 ") == std::string::npos) return std::string();
+    const int call = ++calls;
+    if (call == 1)
+      while (!release_first) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (call == 2)
+      while (!release_second) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return std::string("@@ -0,0 +1 @@\n+new\n");
+  });
+  workspace.open_path(source.string());
+  for (int i = 0; i < 2000 && calls < 1; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  workspace.text("// new revision\n");
+  save(workspace);  // 同一路径的第二次请求，在第一请求仍阻塞时入队。
+  release_first = true;
+  bool stale_applied = false;
+  for (int i = 0; i < 2000 && calls < 2; ++i) {
+    stale_applied = workspace.poll_git_marks() || stale_applied;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(!stale_applied, "同文件的新请求等待时丢弃旧 git diff 结果");
+  release_second = true;
+  bool latest_applied = false;
+  for (int i = 0; i < 2000 && !latest_applied; ++i) {
+    latest_applied = workspace.poll_git_marks();
+    if (!latest_applied) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(latest_applied, "同文件最新 git diff 结果正常应用");
+}
+
+void test_save_then_close_untitled(const fs::path& root) {
+  const fs::path project = root / "save-close";
+  fs::create_directories(project);
+  const auto run = [&](bool native, const char* name) {
+    const fs::path saved = project / name;
+    std::string suggested;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(project.string());
+    workspace.new_blank();
+    workspace.text("save then close\n");
+    if (native)
+      workspace.pick_save_file = [&](const std::string& start) {
+        suggested = start;
+        return saved.string();
+      };
+    ui::KeyEvent close;
+    close.ctrl = true;
+    close.code = 'w';
+    workspace.key(close);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    if (!native) {
+      ui::KeyEvent all;
+      all.ctrl = true;
+      all.code = 'a';
+      workspace.key(all);
+      workspace.text(saved.string());
+      workspace.key(enter);
+    }
+    check(read_file(saved) == "save then close\n",
+          native ? "原生另存窗口保存未命名标签" : "自绘另存窗口保存未命名标签");
+    check(workspace.title().find(name) == std::string::npos,
+          native ? "原生另存成功后继续关闭标签" : "自绘另存成功后继续关闭标签");
+    if (native)
+      check(core::to_path(suggested).parent_path().lexically_normal() == project.lexically_normal(),
+            "未命名文档的原生另存为从当前工作区开始");
+  };
+  run(true, "native.txt");
+  run(false, "fallback.txt");
+
+  const auto cancel = [&](bool native) {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(project.string());
+    workspace.new_blank();
+    workspace.text("do not close\n");
+    if (native) workspace.pick_save_file = [](const std::string&) { return std::string(); };
+    ui::KeyEvent close;
+    close.ctrl = true;
+    close.code = 'w';
+    workspace.key(close);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    if (!native) {
+      ui::KeyEvent escape;
+      escape.key = ui::Key::Escape;
+      workspace.key(escape);
+    }
+    check(workspace.dirty() && workspace.title().find("未命名") != std::string::npos,
+          native ? "取消原生另存保留未命名标签" : "取消自绘另存保留未命名标签");
+  };
+  cancel(true);
+  cancel(false);
+}
+
+void test_quit_never_discards_failed_saves(const fs::path& root) {
+  const fs::path project = root / "quit-save-guard";
+  const fs::path source = project / "readonly.txt";
+  write_file(source, "original\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(source.string());
+    workspace.text("unsaved\n");
+    std::error_code ec;
+    fs::permissions(source, fs::perms::owner_write, fs::perm_options::remove, ec);
+    check(ec == std::error_code{}, "退出保存测试成功设置只读文件");
+    workspace.request_quit();
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    check(!workspace.quit(), "保存失败时全部保存并退出不会关闭程序");
+    check(read_file(source) == "original\n", "退出保存失败不会覆盖原文件");
+    fs::permissions(source, fs::perms::owner_write, fs::perm_options::add, ec);
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(project.string());
+    workspace.new_blank();
+    workspace.text("untitled\n");
+    workspace.request_quit();
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    check(!workspace.quit(), "未命名文档未保存时不会直接退出");
+  }
+}
+
+void test_unicode_workspace(const fs::path& root, const std::string& original_config) {
+  const fs::path project = root / core::to_path("中文工作区");
+  const fs::path config = root / core::to_path("中文配置");
+  const fs::path source = project / core::to_path("主程序.cpp");
+  fs::create_directories(project);
+  write_file(source, "中文路径\n");
+  const std::string utf8_config = core::from_path(config);
+  _putenv_s("XDG_CONFIG_HOME", utf8_config.c_str());
+  _putenv_s("APPDATA", utf8_config.c_str());
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(core::from_path(project));
+    workspace.open_or_focus(core::from_path(source));
+    workspace.text("// restored\n");
+    workspace.save_settings();
+  }
+  check(fs::is_regular_file(config / "quanta" / "state.json"),
+        "中文配置目录保存全局工作区状态");
+  check(fs::is_regular_file(project / ".quanta" / "settings.json"),
+        "中文工作区保存项目设置和恢复数据");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_folder(core::from_path(project));
+    workspace.restore_session();
+    save(workspace);
+  }
+  check(read_file(source) == "// restored\n中文路径\n", "中文工作区恢复并保存文档");
+  _putenv_s("XDG_CONFIG_HOME", original_config.c_str());
+  _putenv_s("APPDATA", original_config.c_str());
+}
+
+void test_tree_external_sync(const fs::path& root) {
+  const fs::path project = root / core::to_path("文件树外部同步");
+  const fs::path nested = project / core::to_path("展开目录");
+  const fs::path added = project / core::to_path("新增 中文.cpp");
+  const fs::path nested_added = nested / core::to_path("内部新增.py");
+  write_file(nested / core::to_path("原始.cpp"), "keep\n");
+  const auto visible = [](ui::Workspace& workspace, const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text == label && entry.x < 288;
+    });
+  };
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
+    workspace.open_folder(core::from_path(project));
+    check(visible(workspace, "原始.cpp") == false, "折叠目录不会提前展示内部文件");
+    workspace.disk_tick();  // 先吸收工作区初始化时创建的 .quanta 会话目录。
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    check(!workspace.disk_tick(), "文件树稳定后没有磁盘变化时不重复刷新");
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
+    workspace.open_folder(core::from_path(project));
+    visible(workspace, core::from_path(project.filename()));
+    write_file(added, "external\n");
+    check(workspace.disk_tick() && visible(workspace, "新增 中文.cpp"),
+          "外部新增中文文件自动出现在文件树");
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
+    workspace.open_folder(core::from_path(project));
+    visible(workspace, "新增 中文.cpp");
+    std::error_code ec;
+    fs::remove(added, ec);
+    check(!ec && workspace.disk_tick() && !visible(workspace, "新增 中文.cpp"),
+          "外部删除文件自动从文件树移除");
+  }
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
+    workspace.open_folder(core::from_path(project));
+    PositionPainter painter;
+    workspace.draw(painter);
+    bool clicked = false;
+    for (const auto& entry : painter.entries) {
+      if (entry.text != "展开目录" || entry.x >= 288) continue;
+      clicked = true;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      break;
+    }
+    write_file(nested_added, "external = True\n");
+    check(clicked && workspace.disk_tick() && visible(workspace, "内部新增.py"),
+          "展开目录内的外部新增自动刷新且保持展开");
+  }
+  {
+    const fs::path second = root / core::to_path("外部同步第二根");
+    write_file(second / "before.cpp", "before\n");
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
+    workspace.open_folder(core::from_path(project));
+    workspace.add_workspace_folder(core::from_path(second));
+    visible(workspace, core::from_path(second.filename()));
+    write_file(second / core::to_path("第二根新增.cpp"), "second\n");
+    check(workspace.disk_tick() && visible(workspace, "第二根新增.cpp") &&
+              visible(workspace, core::from_path(project.filename())) &&
+              visible(workspace, core::from_path(second.filename())),
+          "多根工作区外部同步保留两个真实根目录");
+  }
+}
+
+void test_tree_file_operations(const fs::path& root) {
+  const fs::path project = root / core::to_path("文件树操作");
+  const fs::path source = project / core::to_path("原始.cpp");
+  write_file(source, "keep\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(core::from_path(project));
+  const auto click = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (auto it = painter.entries.rbegin(); it != painter.entries.rend(); ++it) {
+      if (it->text != label) continue;
+      workspace.mouse_down(it->x + 1,
+                           it->baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto right_file = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.x >= 288) continue;
+      workspace.right_click(entry.x + 1,
+                            entry.baseline - painter.ascent() + painter.line_height() / 2);
+      return true;
+    }
+    return false;
+  };
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  check(right_file("原始.cpp") && click("新建文件"), "文件树菜单打开新建文件输入框");
+  workspace.text("新建.cpp");
+  workspace.key(enter);
+  const fs::path created = project / core::to_path("新建.cpp");
+  check(fs::is_regular_file(created), "文件树可创建中文名称文件");
+  workspace.text("preserve\n");
+  save(workspace);
+  check(right_file("新建.cpp") && click("新建文件"), "文件树可对已有名称再次执行新建");
+  workspace.text("新建.cpp");
+  workspace.key(enter);
+  check(read_file(created) == "preserve\n", "新建同名文件不会清空已有内容");
+  workspace.text("// dirty\n");
+  workspace.toggle_breakpoint_at(1);
+  check(right_file("新建.cpp") && click("重命名"), "文件树菜单打开重命名输入框");
+  workspace.text("重命名.cpp");
+  workspace.key(enter);
+  const fs::path renamed = project / core::to_path("重命名.cpp");
+  check(!fs::exists(created) && fs::is_regular_file(renamed), "文件树可重命名中文名称文件");
+  check(workspace.title().find("重命名.cpp") != std::string::npos &&
+            workspace.dap_points(core::from_path(created)).empty() &&
+            workspace.dap_points(core::from_path(renamed)).size() == 1,
+        "重命名同步活动标签和断点路径");
+  save(workspace);
+  check(!fs::exists(created) && read_file(renamed) == "preserve\n// dirty\n",
+        "重命名后保存未保存内容且不会重建旧文件");
+  check(right_file("重命名.cpp") && click("删除") && click("删除 重命名.cpp"),
+        "文件树删除操作经过确认");
+  check(!fs::exists(renamed), "文件树可删除中文名称文件");
+}
+
+void test_tree_copy_paste(const fs::path& root) {
+  const fs::path project = root / core::to_path("剪贴板操作");
+  const fs::path source = project / core::to_path("中文.cpp");
+  const fs::path target = project / core::to_path("目标");
+  write_file(source, "clipboard\n");
+  fs::create_directories(target);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(core::from_path(project));
+  workspace.open_path(core::from_path(source));
+  const auto click_tree = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.x >= 288) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  ui::KeyEvent copy;
+  copy.ctrl = true;
+  copy.code = 'c';
+  ui::KeyEvent paste;
+  paste.ctrl = true;
+  paste.code = 'v';
+  check(click_tree("中文.cpp"), "复制测试定位中文树节点");
+  workspace.key(copy);
+  workspace.key(paste);
+  const fs::path copied = project / core::to_path("中文 copy.cpp");
+  check(read_file(copied) == "clipboard\n", "文件树复制中文文件并保留内容");
+  workspace.key(paste);
+  const fs::path copied2 = project / core::to_path("中文 copy 2.cpp");
+  check(read_file(copied2) == "clipboard\n", "重复粘贴递增副本名称");
+
+  workspace.open_path(core::from_path(source));
+  check(click_tree("中文.cpp"), "移动测试定位中文树节点");
+  ui::KeyEvent cut;
+  cut.ctrl = true;
+  cut.code = 'x';
+  workspace.key(cut);
+  check(click_tree("目标"), "移动测试定位目标目录");
+  workspace.key(paste);
+  const fs::path moved = target / core::to_path("中文.cpp");
+  check(!fs::exists(source) && read_file(moved) == "clipboard\n", "文件树移动中文文件到目录");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  ui::KeyEvent end;
+  end.ctrl = true;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  workspace.text("// moved\n");
+  save(workspace);
+  check(!fs::exists(source) && read_file(moved) == "clipboard\n// moved\n",
+        "移动已打开文件后保存使用新路径");
+}
+
+void test_tree_drag_move(const fs::path& root) {
+  const fs::path project = root / core::to_path("拖拽移动");
+  const fs::path source = project / core::to_path("源文件.cpp");
+  const fs::path target = project / core::to_path("目标目录");
+  write_file(source, "drag\n");
+  fs::create_directories(target);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(core::from_path(project));
+  workspace.open_path(core::from_path(source));
+  const auto position = [&](const std::string& label, double& x, double& y) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.x >= 288) continue;
+      x = entry.x + 1;
+      y = entry.baseline - painter.ascent() + painter.line_height() / 2;
+      return true;
+    }
+    return false;
+  };
+  double sx = 0, sy = 0, tx = 0, ty = 0;
+  check(position("源文件.cpp", sx, sy) && position("目标目录", tx, ty),
+        "拖拽测试定位源文件和目标目录");
+  workspace.mouse_down(sx, sy, false);
+  workspace.mouse_move(tx, ty);
+  workspace.mouse_up(tx, ty);
+  const fs::path moved = target / core::to_path("源文件.cpp");
+  check(!fs::exists(source) && read_file(moved) == "drag\n", "文件树拖拽移动中文文件");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  ui::KeyEvent end;
+  end.ctrl = true;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  workspace.text("// dragged\n");
+  save(workspace);
+  check(!fs::exists(source) && read_file(moved) == "drag\n// dragged\n",
+        "拖拽移动已打开文件后保存使用新路径");
+}
+
+void test_tree_directory_recursion_guard(const fs::path& root) {
+  const fs::path project = root / "directory-recursion";
+  const fs::path folder = project / "folder";
+  const fs::path child_path = folder / "child";
+  const fs::path alias = project / "alias";
+  write_file(folder / "keep.txt", "keep\n");
+  fs::create_directories(child_path);
+  std::error_code ec;
+  fs::create_directory_symlink(child_path, alias, ec);
+  bool alias_ok = !ec && fs::is_directory(alias);
+#ifdef _WIN32
+  if (!alias_ok) {
+    // Windows 的目录 junction 不需要符号链接权限，同样能验证真实路径别名。
+    const std::string quoted_alias = core::shell::quote(core::from_path(alias));
+    const std::string quoted_child = core::shell::quote(core::from_path(child_path));
+    const auto linked = platform::exec("mklink /J " + quoted_alias + " " + quoted_child +
+                                       std::string(core::shell::kMergeStderr));
+    alias_ok = linked.code == 0 && fs::is_directory(alias);
+  }
+#endif
+  if (!alias_ok) std::printf("SKIP 当前系统不允许创建目录链接\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(core::from_path(project));
+  PositionPainter painter;
+  workspace.draw(painter);
+  const auto entry = std::find_if(painter.entries.begin(), painter.entries.end(), [](const auto& item) {
+    return item.text == "folder" && item.x < 288;
+  });
+  check(entry != painter.entries.end(), "目录递归测试定位树节点");
+  if (entry != painter.entries.end())
+    workspace.mouse_down(entry->x + 1,
+                         entry->baseline - painter.ascent() + painter.line_height() / 2, false);
+  ui::KeyEvent copy;
+  copy.ctrl = true;
+  copy.code = 'c';
+  workspace.key(copy);
+  ui::KeyEvent paste;
+  paste.ctrl = true;
+  paste.code = 'v';
+  workspace.key(paste);
+  check(!fs::exists(folder / "folder") && read_file(folder / "keep.txt") == "keep\n",
+        "目录粘贴到自身不会递归嵌套或改动原内容");
+  PositionPainter child_painter;
+  workspace.draw(child_painter);
+  const auto child = std::find_if(child_painter.entries.begin(), child_painter.entries.end(),
+                                  [](const auto& item) {
+                                    return item.text == "child" && item.x < 288;
+                                  });
+  check(child != child_painter.entries.end(), "目录递归测试定位子目录");
+  if (child != child_painter.entries.end())
+    workspace.mouse_down(child->x + 1,
+                         child->baseline - child_painter.ascent() + child_painter.line_height() / 2,
+                         false);
+  workspace.key(paste);
+  check(!fs::exists(child_path / "folder") && read_file(folder / "keep.txt") == "keep\n",
+        "目录粘贴到子目录同样被阻止");
+  if (alias_ok) {
+    PositionPainter alias_painter;
+    workspace.draw(alias_painter);
+    const auto link = std::find_if(alias_painter.entries.begin(), alias_painter.entries.end(),
+                                   [](const auto& item) {
+                                     return item.text == "alias" && item.x < 288;
+                                   });
+    check(link != alias_painter.entries.end(), "目录递归测试定位符号链接别名");
+    if (link != alias_painter.entries.end())
+      workspace.mouse_down(link->x + 1,
+                           link->baseline - alias_painter.ascent() + alias_painter.line_height() / 2,
+                           false);
+    workspace.key(paste);
+    check(!fs::exists(child_path / "folder") && !fs::exists(alias / "folder") &&
+              read_file(folder / "keep.txt") == "keep\n",
+          "目录粘贴到指向子目录的符号链接同样被阻止");
+
+    const auto locate = [&workspace](const std::string& label, double& x, double& y) {
+      PositionPainter positions;
+      workspace.draw(positions);
+      for (const auto& item : positions.entries) {
+        if (item.text != label || item.x >= 288) continue;
+        x = item.x + 1;
+        y = item.baseline - positions.ascent() + positions.line_height() / 2;
+        return true;
+      }
+      return false;
+    };
+    double sx = 0, sy = 0, tx = 0, ty = 0;
+    const bool source_found = locate("folder", sx, sy);
+    if (source_found) workspace.mouse_down(sx, sy, false);
+    const bool target_found = locate("alias", tx, ty);
+    if (source_found && target_found) {
+      workspace.mouse_move(tx, ty);
+      workspace.mouse_up(tx, ty);
+    }
+    check(source_found && target_found && fs::is_directory(folder) &&
+              !fs::exists(child_path / "folder") && read_file(folder / "keep.txt") == "keep\n",
+          "拖拽目录到其子目录的链接别名同样被阻止");
+  }
+}
+
+void test_dropped_folder_rules(const fs::path& root) {
+  const fs::path folder = root / "dropped-folder";
+  const fs::path file = folder / "inside.cpp";
+  write_file(file, "int main() {}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_dropped_path(core::from_path(folder), true);
+  std::error_code ec;
+  check(!workspace.last_workspace().empty() &&
+            fs::equivalent(core::to_path(workspace.last_workspace()), folder, ec) && !ec,
+        "单独拖入目录可打开工作区");
+  workspace.open_dropped_path(core::from_path(file), false);
+  check(workspace.title().find("inside.cpp") != std::string::npos,
+        "混合拖放中的文件正常打开");
+  workspace.open_dropped_path(core::from_path(folder), false);
+  ToastPainter painter;
+  workspace.draw(painter);
+  check(workspace.title().find("inside.cpp") != std::string::npos &&
+            std::any_of(painter.texts.begin(), painter.texts.end(), [](const std::string& text) {
+              return text.find("目录请单独拖入") != std::string::npos;
+            }),
+        "混合拖放目录不会清除当前文件标签");
+}
+
+void test_welcome_button_clicks(const fs::path& root) {
+  const fs::path file = root / "welcome-file.cpp";
+  const fs::path folder = root / "welcome-folder";
+  write_file(file, "int main() {}\n");
+  fs::create_directories(folder);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  bool open_called = false;
+  bool folder_called = false;
+  workspace.pick_file = [&](const std::string&) {
+    open_called = true;
+    return file.string();
+  };
+  workspace.pick_folder = [&](const std::string&) {
+    folder_called = true;
+    return folder.string();
+  };
+  const auto click = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label) continue;
+      workspace.mouse_down(entry.x,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  check(click("新建文件") && workspace.title().find("未命名") != std::string::npos,
+        "欢迎屏新建文件按钮执行正确命令");
+  ui::KeyEvent close;
+  close.ctrl = true;
+  close.code = 'w';
+  workspace.key(close);
+  check(click("打开文件…") && open_called && workspace.title().find("welcome-file.cpp") != std::string::npos,
+        "欢迎屏打开文件按钮调用原生选择器");
+  workspace.key(close);
+  check(click("打开文件夹…") && folder_called &&
+            workspace.last_workspace().find("welcome-folder") != std::string::npos,
+        "欢迎屏打开文件夹按钮调用原生选择器");
+  check(click("显示所有命令…"), "欢迎屏命令按钮命中");
+  PositionPainter commands;
+  workspace.draw(commands);
+  check(std::any_of(commands.entries.begin(), commands.entries.end(), [](const auto& entry) {
+          return entry.text == "命令";
+        }),
+        "欢迎屏命令按钮打开命令面板");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  check(click("welcome-file.cpp") && workspace.title().find("welcome-file.cpp") != std::string::npos,
+        "欢迎屏最近文件按钮打开对应文件");
+}
+
+void test_activity_and_bottom_button_clicks(const fs::path& root) {
+  const fs::path folder = root / "ui-buttons";
+  fs::create_directories(folder);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_folder(folder.string());
+  const auto click = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto shown = [&](std::string_view needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  check(click("\uf52a") && shown("输入关键字后回车"), "活动栏搜索图标打开搜索视图");
+  check(click("\uf69d") && shown("源代码管理"), "活动栏图标打开源代码管理");
+  check(click("\uf1dc") && shown("调用栈"), "活动栏图标打开运行和调试");
+  check(click("\uf3e5") && shown("自动保存"), "活动栏齿轮打开设置页");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  check(click("\uf3d8") && shown("ui-buttons"), "活动栏资源管理器恢复文件树");
+
+  ui::KeyEvent terminal;
+  terminal.ctrl = true;
+  terminal.code = '`';
+  workspace.key(terminal);
+  check(click("输出"), "底部输出标签可点击");
+  workspace.debug_output("OUTPUT_PANEL_MARKER\n");
+  check(shown("OUTPUT_PANEL_MARKER"), "底部输出标签显示输出面板");
+  check(click("问题") && shown("筛选…"), "底部问题标签显示问题筛选");
+  check(click("端口") && shown("没有监听中的端口"), "底部端口标签显示端口面板");
+  check(click("终端") && !shown("OUTPUT_PANEL_MARKER"), "底部终端标签切回终端");
+}
+
+void test_status_bar_menus(const fs::path& root) {
+  const fs::path source = root / "status-menu.cpp";
+  write_file(source, "int main() {}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  const auto click = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto click_segment = [&](const std::string& line, const std::string& segment) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != line) continue;
+      const size_t at = entry.text.find(segment);
+      if (at == std::string::npos) return false;
+      const double x = entry.x + painter.text_width(entry.text.substr(0, at)) +
+                       painter.text_width(segment) / 2;
+      workspace.mouse_down(x, entry.baseline - painter.ascent() + painter.line_height() / 2,
+                           false);
+      return true;
+    }
+    return false;
+  };
+  const auto shown = [&](std::string_view needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  check(click("Ln 1, Col 1") && shown("跳转到行"), "状态栏行列打开转到行");
+  workspace.text("1");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+
+  check(click("Spaces: 4") && shown("缩进 2 个空格"), "状态栏缩进打开宽度菜单");
+  check(click("缩进 2 个空格") && shown("Spaces: 2"), "选择缩进宽度后状态实际更新");
+  check(click_segment("UTF-8    LF    C++", "UTF-8") && shown("保留 UTF-8 BOM"),
+        "UTF-8 编码菜单提供保留 BOM 操作");
+  check(click("保留 UTF-8 BOM") && shown("UTF-8 BOM    LF    C++"),
+        "编码菜单切换后状态栏立即显示 UTF-8 BOM");
+  save(workspace);
+  check(read_file(source).starts_with("\xEF\xBB\xBF"),
+        "编码菜单添加 BOM 后保存实际写入 BOM");
+  check(click_segment("UTF-8 BOM    LF    C++", "UTF-8") && shown("GBK（GB18030）"),
+        "状态栏编码段打开编码菜单");
+  check(click("GBK（GB18030）") && shown("GBK    LF    C++"),
+        "选择 GBK 后状态实际更新");
+  check(click_segment("GBK    LF    C++", "LF") && shown("CRLF（\\r\\n）"),
+        "状态栏行尾段打开行尾菜单");
+  check(click("CRLF（\\r\\n）") && shown("GBK    CRLF    C++"),
+        "选择 CRLF 后状态实际更新");
+  check(click_segment("GBK    CRLF    C++", "C++") && shown("Python"),
+        "状态栏语言段打开语言菜单");
+  check(click("Python") && shown("GBK    CRLF    Python"),
+        "选择语言模式后状态实际更新");
+}
+
+void test_top_menu_commands(const fs::path& root) {
+  const fs::path source = root / "menu-command.cpp";
+  const std::string content = "int selected;\n";
+  write_file(source, content);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  MemoryClipboard clipboard;
+  workspace.set_clipboard(&clipboard);
+  const auto click = [&](const std::string& label, bool title = false) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || (title && entry.baseline >= 30)) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto shown = [&](std::string_view needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  check(click("文件") && click("新建") && workspace.title().find("未命名") != std::string::npos,
+        "顶部文件菜单执行新建");
+  ui::KeyEvent close;
+  close.ctrl = true;
+  close.code = 'w';
+  workspace.key(close);
+  check(click("编辑") && click("查找…") && shown("查找"), "顶部编辑菜单打开查找框");
+  workspace.key(escape);
+  check(click("选择") && click("全选"), "顶部选择菜单执行全选");
+  ui::KeyEvent copy;
+  copy.ctrl = true;
+  copy.code = 'c';
+  workspace.key(copy);
+  check(clipboard.value == content, "菜单全选范围可完整复制");
+  check(click("转到") && click("转到行…") && shown("跳转到行"), "顶部转到菜单打开转到行");
+  workspace.key(escape);
+  check(click("视图") && click("命令面板") && shown("命令"), "顶部视图菜单打开命令面板");
+  workspace.key(escape);
+  check(click("运行") && click("输出面板") && shown("输出"), "顶部运行菜单打开输出面板");
+  const int terminals = workspace.term_tab_count();
+  check(click("终端", true) && click("新建终端") && workspace.term_tab_count() == terminals + 1,
+        "顶部终端菜单新建终端标签");
+  check(click("帮助") && click("关于") && shown("Quanta 原生 IDE"), "顶部帮助菜单打开关于");
+  workspace.key(escape);
+}
+
+void test_debug_stop_menu(const fs::path& root) {
+  const fs::path project = root / "debug-stop-menu";
+  const fs::path source = project / "main.cpp";
+  const fs::path target = project / "main.exe";
+  write_file(source, "int main() { return 0; }\n");
+  write_file(target, "test target\n");
+  std::error_code time_ec;
+  fs::last_write_time(target, fs::last_write_time(source) + std::chrono::seconds(2), time_ec);
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations":[{"type":"cppdbg","program":"${workspaceFolder}/main.exe"}]
+  })");
+  core::DapClient dap;
+  dap.attach(std::make_unique<ScriptedTransport>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  const auto click = [&](const std::string& label, bool title = false) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || (title && entry.baseline >= 30)) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  check(workspace.debugging() && dap.running() && click("运行") && click("停止") &&
+            !workspace.debugging() && !dap.running(),
+        "顶部运行菜单的停止会终止当前 DAP 调试会话");
+  dap.stop();
+}
+
+void test_debug_evaluation_reset(const fs::path& root) {
+  const fs::path source = root / "debug-evaluation.py";
+  write_file(source, "value = 42\n");
+  core::DapClient dap;
+  dap.attach(std::make_unique<ScriptedTransport>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  auto add_watch = [&](const std::string& expr) {
+    workspace.add_watch();
+    workspace.text(expr);
+    workspace.key(enter);
+  };
+  workspace.key(start);
+  add_watch("old");
+  workspace.debug_stop();
+  workspace.key(start);
+  add_watch("new-long");
+  workspace.debug_show_value("42");
+  PositionPainter painter;
+  workspace.draw(painter);
+  auto value_after = [&](const std::string& expr) {
+    for (size_t i = 0; i + 1 < painter.entries.size(); ++i)
+      if (painter.entries[i].text == expr) return painter.entries[i + 1].text;
+    return std::string();
+  };
+  check(value_after("old") == "= …" && value_after("new-long") == "= 42",
+        "停止调试后迟到求值不会写入下一次会话的旧监视表达式");
+  dap.stop();
+}
+
+void test_terminal_tab_clicks() {
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  ui::KeyEvent terminal;
+  terminal.ctrl = true;
+  terminal.code = '`';
+  workspace.key(terminal);
+  const auto click_title = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.baseline >= 30) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto click = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (auto it = painter.entries.rbegin(); it != painter.entries.rend(); ++it) {
+      if (it->text != label) continue;
+      workspace.mouse_down(it->x + 1,
+                           it->baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto bottom = [&](const std::string& label, bool right = false) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.baseline < 86) continue;
+      const double x = entry.x + 1;
+      const double y = entry.baseline - painter.ascent() + painter.line_height() / 2;
+      if (right)
+        workspace.right_click(x, y);
+      else
+        workspace.mouse_down(x, y, false);
+      return true;
+    }
+    return false;
+  };
+  const auto shown = [&](std::string_view needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  for (int i = 0; i < 2; ++i) {
+    check(click_title("终端") && click("新建终端"), "顶部菜单新增终端用于标签测试");
+  }
+  workspace.term_feed(0, "FIRST_TERMINAL\r\n");
+  workspace.term_feed(1, "SECOND_TERMINAL\r\n");
+  workspace.term_feed(2, "THIRD_TERMINAL\r\n");
+  check(bottom("终端 2") && shown("SECOND_TERMINAL") && !shown("THIRD_TERMINAL"),
+        "点击终端标签切换输出");
+  check(click_title("终端") && click("拆分终端") && shown("SECOND_TERMINAL") &&
+            shown("THIRD_TERMINAL"),
+        "终端拆分同时显示两个标签");
+  check(click_title("终端") && click("拆分终端") && !shown("THIRD_TERMINAL"),
+        "再次拆分命令恢复单终端视图");
+  check(bottom("终端", true) && click("关闭终端") && shown("SECOND_TERMINAL") &&
+            !shown("THIRD_TERMINAL"),
+        "关闭左侧终端后仍保持原活动终端");
+  check(bottom("终端", true) && click("关闭其它终端") && workspace.term_tab_count() == 1 &&
+            shown("SECOND_TERMINAL"),
+        "关闭其它终端保留当前输出");
+  const int closed_id = workspace.term_tab_id(0);
+  check(bottom("终端", true) && click("关闭终端") && !shown("SECOND_TERMINAL") &&
+            workspace.term_tab_id(0) != closed_id,
+        "关闭最后一个终端后收起面板并使旧 shell 失效");
+  std::string start_dir;
+  check(!workspace.term_wants_start(0, start_dir), "关闭最后终端不会立即启动新 shell");
+  workspace.key(terminal);
+  check(workspace.term_wants_start(0, start_dir) && start_dir == ".",
+        "重新打开终端按需启动全新 shell");
+}
+
+void test_modal_scroll_isolation(const fs::path& root) {
+  const fs::path source = root / "modal-scroll.txt";
+  std::string content;
+  for (int i = 0; i < 200; ++i) content += "line-" + std::to_string(i) + "\n";
+  write_file(source, content);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  workspace.scroll_at(600, 300, 10);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto visible_lines = [&] {
+    PositionPainter painter;
+    workspace.draw(painter);
+    std::vector<std::string> lines;
+    for (const auto& entry : painter.entries)
+      if (entry.text.starts_with("line-")) lines.push_back(entry.text);
+    return lines;
+  };
+  ui::KeyEvent prompt;
+  prompt.ctrl = true;
+  prompt.code = 'g';
+  workspace.key(prompt);
+  const auto prompt_before = visible_lines();
+  workspace.scroll_at(600, 300, 10);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  check(!prompt_before.empty() && visible_lines() == prompt_before,
+        "输入弹窗打开时滚轮不改变后台编辑器");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+
+  ui::KeyEvent picker;
+  picker.ctrl = true;
+  picker.shift = true;
+  picker.code = 'p';
+  workspace.key(picker);
+  const auto picker_before = visible_lines();
+  workspace.scroll_at(600, 300, 10);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  check(!picker_before.empty() && visible_lines() == picker_before,
+        "命令面板打开时滚轮不改变后台编辑器");
+  workspace.key(escape);
+}
+
+void test_modal_drag_isolation(const fs::path& root) {
+  const fs::path project = root / "modal-drag";
+  fs::create_directories(project);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(core::from_path(project));
+  workspace.mouse_down(288, 400, false);
+  workspace.mouse_move(340, 400);
+  workspace.mouse_up(340, 400);
+  core::Json saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* initial_width = saved.find("sidebar_width");
+  check(initial_width && initial_width->is_number() && initial_width->number() == 292,
+        "侧栏分隔线在无弹窗时可正常拖动");
+  ui::KeyEvent settings;
+  settings.ctrl = true;
+  settings.code = ',';
+  workspace.key(settings);
+  workspace.mouse_down(340, 400, false);
+  workspace.mouse_move(400, 400);
+  workspace.mouse_up(400, 400);
+  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* width = saved.find("sidebar_width");
+  check(width && width->is_number() && width->number() == 292,
+        "设置弹窗下拖动侧栏分隔线不改变后台布局");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+}
+
+void test_modal_right_click_isolation(const fs::path& root) {
+  const fs::path source = root / "modal-right.cpp";
+  write_file(source, "int main() {}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  const auto shown = [&](std::string_view needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  ui::KeyEvent prompt;
+  prompt.ctrl = true;
+  prompt.code = 'g';
+  workspace.key(prompt);
+  workspace.right_click(600, 200);
+  check(shown("跳转到行") && !shown("转到声明"), "输入弹窗打开时右键不穿透到编辑器");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  check(!shown("转到声明"), "关闭输入弹窗后不残留编辑器右键菜单");
+
+  ui::KeyEvent picker;
+  picker.ctrl = true;
+  picker.shift = true;
+  picker.code = 'p';
+  workspace.key(picker);
+  workspace.right_click(60, 100);
+  check(shown("命令") && !shown("新建文件夹"), "命令面板打开时右键不穿透到文件树");
+  workspace.key(escape);
+  check(!shown("新建文件夹"), "关闭命令面板后不残留文件树右键菜单");
+}
+
+void test_settings_single_click(const fs::path& root) {
+  const fs::path project = root / "settings-click";
+  fs::create_directories(project);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(core::from_path(project));
+  ui::KeyEvent open;
+  open.ctrl = true;
+  open.code = ',';
+  workspace.key(open);
+  PositionPainter painter;
+  workspace.draw(painter);
+  const auto entry = std::find_if(painter.entries.begin(), painter.entries.end(), [](const auto& item) {
+    return item.text == "自动保存";
+  });
+  check(entry != painter.entries.end(), "设置单击测试定位自动保存行");
+  if (entry != painter.entries.end())
+    workspace.mouse_down(entry->x + 1,
+                         entry->baseline - painter.ascent() + painter.line_height() / 2, false);
+  const core::Json saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* automatic = saved.find("auto_save");
+  check(automatic && automatic->is_bool() && automatic->boolean(),
+        "设置行单击一次即可启用自动保存");
+}
+
+void test_settings_apply_and_persist(const fs::path& root) {
+  const fs::path project = root / "settings-persist";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "int main() {}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.open_folder(core::from_path(project));
+  workspace.open_path(source.string());
+  ui::KeyEvent open;
+  open.ctrl = true;
+  open.code = ',';
+  workspace.key(open);
+  ui::KeyEvent right;
+  right.key = ui::Key::Right;
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  workspace.key(right);
+  workspace.key(down);
+  workspace.key(right);
+  workspace.key(down);
+  workspace.key(right);
+  workspace.key(down);
+  workspace.key(right);
+  workspace.key(down);
+  workspace.key(right);
+  workspace.key(down);
+  workspace.key(right);
+  workspace.key(down);
+  workspace.key(right);  // 使用 Tab 缩进
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  const std::string saved = read_file(project / ".quanta" / "settings.json");
+  core::Json settings = core::Json::parse(saved);
+  const core::Json* indent = settings.find("indent");
+  const core::Json* font = settings.find("font_size");
+  const core::Json* wrap = settings.find("word_wrap");
+  const core::Json* automatic = settings.find("auto_save");
+  const core::Json* tabs = settings.find("use_tabs");
+  check(indent && indent->is_number() && indent->number() == 8 && font && font->is_number() &&
+            font->number() == 16 && wrap && wrap->is_bool() && wrap->boolean() && automatic &&
+            automatic->is_bool() && automatic->boolean() && tabs && tabs->is_bool() &&
+            tabs->boolean(),
+        "设置页修改立即写入项目配置，包括使用 Tab 缩进");
+  {
+    ui::Workspace restored(ui::Theme{});
+    restored.open_folder(core::from_path(project));
+    restored.open_path(source.string());
+    check(restored.font_px() == 16, "新实例恢复设置页字号");
+    restored.text("// autosave\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(900));
+    restored.lsp_tick();
+    check(read_file(source).find("// autosave\n") != std::string::npos,
+          "设置页自动保存在编辑停手后实际落盘");
+    ui::KeyEvent tab;
+    tab.key = ui::Key::Tab;
+    restored.key(tab);
+    std::this_thread::sleep_for(std::chrono::milliseconds(900));
+    restored.lsp_tick();
+    check(read_file(source).find('\t') != std::string::npos,
+          "新实例恢复使用 Tab 缩进并应用到实际编辑");
+  }
+}
+
+void test_tab_button_clicks(const fs::path& root) {
+  const fs::path first = root / "tab-first.cpp";
+  const fs::path second = root / "tab-second.cpp";
+  const std::string original = "int main() {}\n";
+  write_file(first, original);
+  write_file(second, "int second;\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(first.string());
+  workspace.open_path(second.string());
+  const auto click = [&](const std::string& label, bool tab_only = false, bool last = false) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (size_t i = 0; i < painter.entries.size(); ++i) {
+      const auto& entry = painter.entries[last ? painter.entries.size() - 1 - i : i];
+      if (entry.text != label || (tab_only && (entry.baseline < 30 || entry.baseline >= 64)))
+        continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto right_tab = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.baseline < 30 || entry.baseline >= 64) continue;
+      workspace.right_click(entry.x + 1,
+                            entry.baseline - painter.ascent() + painter.line_height() / 2);
+      return true;
+    }
+    return false;
+  };
+  const auto middle_tab = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label || entry.baseline < 30 || entry.baseline >= 64) continue;
+      workspace.middle_click(entry.x + 1,
+                             entry.baseline - painter.ascent() + painter.line_height() / 2);
+      return true;
+    }
+    return false;
+  };
+  check(click("tab-first.cpp", true) && workspace.title().find("tab-first.cpp") != std::string::npos,
+        "点击标签文本切换到对应文件");
+  check(middle_tab("tab-second.cpp") && workspace.title().find("tab-first.cpp") != std::string::npos,
+        "中键只关闭目标标签且保留当前文件");
+  check(click("+", true) && workspace.title().find("未命名") != std::string::npos,
+        "标签栏加号新建未命名文件");
+  check(click("×", true, true) && workspace.title().find("tab-first.cpp") != std::string::npos,
+        "标签关闭按钮关闭未命名文件");
+  check(right_tab("tab-first.cpp") && click("固定标签") && middle_tab("tab-first.cpp") &&
+            workspace.title().find("tab-first.cpp") != std::string::npos,
+        "固定标签不会被中键误关");
+  check(click("×", true) && workspace.title().find("tab-first.cpp") != std::string::npos,
+        "固定标签不会被关闭按钮误关");
+  check(right_tab("tab-first.cpp") && click("取消固定"), "标签菜单可取消固定");
+  workspace.text("// unsaved\n");
+  check(click("×", true), "未保存标签的关闭按钮打开确认菜单");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  PositionPainter painter;
+  workspace.draw(painter);
+  check(workspace.title().find("tab-first.cpp") != std::string::npos &&
+            read_file(first) == original &&
+            std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+              return entry.text == "●";
+            }),
+        "取消关闭后保留未保存修改且不写磁盘");
+}
+
+void test_tab_drag_and_overflow(const fs::path& root) {
+  ui::Workspace reordered(ui::Theme{});
+  reordered.set_metrics(8, 16, 20, 15);
+  reordered.resize(1280, 860);
+  write_file(root / "drag-first.cpp", "int first;\n");
+  write_file(root / "drag-second.cpp", "int second;\n");
+  reordered.open_path((root / "drag-first.cpp").string());
+  reordered.open_path((root / "drag-second.cpp").string());
+  PositionPainter before;
+  reordered.draw(before);
+  const auto first = std::find_if(before.entries.begin(), before.entries.end(), [](const auto& entry) {
+    return entry.text == "drag-first.cpp";
+  });
+  const auto second = std::find_if(before.entries.begin(), before.entries.end(), [](const auto& entry) {
+    return entry.text == "drag-second.cpp";
+  });
+  check(first != before.entries.end() && second != before.entries.end(), "拖拽测试找到两个标签");
+  if (first != before.entries.end() && second != before.entries.end()) {
+    const double y = first->baseline - before.ascent() + before.line_height() / 2;
+    reordered.mouse_down(first->x + 1, y, false);
+    reordered.mouse_move(second->x + 1, y);
+    reordered.mouse_up(second->x + 1, y);
+  }
+  PositionPainter after;
+  reordered.draw(after);
+  const auto moved_first = std::find_if(after.entries.begin(), after.entries.end(), [](const auto& entry) {
+    return entry.text == "drag-first.cpp";
+  });
+  const auto moved_second = std::find_if(after.entries.begin(), after.entries.end(), [](const auto& entry) {
+    return entry.text == "drag-second.cpp";
+  });
+  check(moved_first != after.entries.end() && moved_second != after.entries.end() &&
+            moved_second->x < moved_first->x && reordered.title().find("drag-first.cpp") != std::string::npos,
+        "拖动标签可重排且保持被拖文件处于活动状态");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(640, 860);
+  for (int i = 0; i < 16; ++i) {
+    const fs::path file = root / ("overflow-" + std::to_string(i) + ".cpp");
+    write_file(file, "int value;\n");
+    workspace.open_path(file.string());
+  }
+  PositionPainter crowded;
+  workspace.draw(crowded);
+  const auto plus = std::find_if(crowded.entries.begin(), crowded.entries.end(), [](const auto& entry) {
+    return entry.text == "+" && entry.baseline >= 30 && entry.baseline < 64;
+  });
+  check(plus != crowded.entries.end() && plus->x + crowded.text_width("+") <= 608,
+        "窄窗口大量标签不会把新建按钮挤到拆分按钮上");
+  const auto initial_first = std::find_if(crowded.entries.begin(), crowded.entries.end(), [](const auto& entry) {
+    return entry.text == "overflow-0.cpp";
+  });
+  const std::string active_title = workspace.title();
+  if (plus != crowded.entries.end()) workspace.scroll_at(plus->x - 20, 47, -20);
+  PositionPainter scrolled;
+  workspace.draw(scrolled);
+  const auto scrolled_first = std::find_if(scrolled.entries.begin(), scrolled.entries.end(), [](const auto& entry) {
+    return entry.text == "overflow-0.cpp";
+  });
+  check(scrolled_first != scrolled.entries.end() &&
+            (initial_first == crowded.entries.end() || initial_first->x < 288) &&
+            scrolled_first->x >= 288 && workspace.title() == active_title,
+        "标签栏滚轮浏览早期标签且不切换文件");
+  ui::KeyEvent previous;
+  previous.ctrl = true;
+  previous.key = ui::Key::PageUp;
+  for (int i = 0; i < 15; ++i) workspace.key(previous);
+  PositionPainter keyboard_first;
+  workspace.draw(keyboard_first);
+  check(workspace.title().find("overflow-0.cpp") != std::string::npos &&
+            std::any_of(keyboard_first.entries.begin(), keyboard_first.entries.end(), [](const auto& entry) {
+              return entry.text == "overflow-0.cpp" && entry.x >= 288 && entry.x < 564;
+            }),
+        "Ctrl+PageUp 切换到首个标签并自动滚动到可视区");
+  workspace.key(previous);
+  PositionPainter keyboard_last;
+  workspace.draw(keyboard_last);
+  check(workspace.title().find("overflow-15.cpp") != std::string::npos &&
+            std::any_of(keyboard_last.entries.begin(), keyboard_last.entries.end(), [](const auto& entry) {
+              return entry.text == "overflow-15.cpp" && entry.x >= 288 && entry.x < 564;
+            }),
+        "Ctrl+PageUp 循环到末尾标签并自动向右滚动");
+}
+
+void test_custom_keymap() {
+  const fs::path file = core::to_path(ui::keybindings_path());
+  write_file(file, R"({"bindings":{"file.new":"ctrl+alt+b","file.close":"ctrl+k n"}})");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    ui::KeyEvent single;
+    single.ctrl = true;
+    single.alt = true;
+    single.code = 'b';
+    workspace.key(single);
+    check(workspace.title().find("未命名") != std::string::npos,
+          "单键自定义快捷键执行新建命令");
+    ui::KeyEvent chord;
+    chord.ctrl = true;
+    chord.code = 'k';
+    workspace.key(chord);
+    check(workspace.title().find("未命名") != std::string::npos,
+          "自定义组合键只按前缀不会执行命令");
+    ui::KeyEvent second;
+    second.code = 'n';
+    workspace.key(second);
+    check(workspace.title().find("未命名") == std::string::npos,
+          "自定义 Ctrl+K N 组合键执行关闭命令");
+  }
+  std::error_code ec;
+  fs::remove(file, ec);
+}
+
+void test_command_arguments(const fs::path& root) {
+  const fs::path first = root / "argument-first";
+  const fs::path second = root / "argument-second";
+  const fs::path file = first / "opened.cpp";
+  write_file(file, "int main() {}\n");
+  write_file(second / "other.cpp", "int other;\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.open_arguments({core::from_path(first), core::from_path(second), core::from_path(file)});
+  std::error_code ec;
+  check(fs::equivalent(core::to_path(workspace.last_workspace()), first, ec) && !ec,
+        "命令行首目录成为主工作区且后续目录保留");
+  check(workspace.title().find("opened.cpp") != std::string::npos &&
+            read_file(first / ".quanta" / "settings.json").find("argument-second") !=
+                std::string::npos,
+        "目录与文件混合参数不会丢掉文件或新增根");
+}
+
+void test_similar_workspace_roots(const fs::path& root) {
+  const fs::path app = root / "app";
+  const fs::path other = root / "app-other";
+  write_file(app / "main.cpp", "int main() {}\n");
+  write_file(other / "other.cpp", "int other;\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(app.string());
+  workspace.add_workspace_folder(other.string());
+  ui::KeyEvent quick;
+  quick.ctrl = true;
+  quick.code = 'p';
+  workspace.key(quick);
+  PositionPainter painter;
+  workspace.draw(painter);
+  const bool wrong_relative = std::any_of(
+      painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+        return entry.text.find("../app-other") != std::string::npos ||
+               entry.text.find("..\\app-other") != std::string::npos;
+      });
+  check(!wrong_relative, "相似前缀的相邻工作区不会显示错误的 ../ 相对路径");
+}
+
+void test_reopen_same_file(const fs::path& root) {
+  const fs::path source = root / "case-open.txt";
+  write_file(source, "original\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  workspace.text("unsaved\n");
+  workspace.open_path(source.string());
+  const fs::path upper = root / "CASE-OPEN.TXT";
+  workspace.open_path(upper.string());
+  ui::KeyEvent save;
+  save.ctrl = true;
+  save.code = 's';
+  workspace.key(save);
+  PositionPainter painter;
+  workspace.draw(painter);
+  int names = 0;
+  for (const auto& entry : painter.entries)
+    if (entry.text == "case-open.txt" && entry.baseline >= 30 && entry.baseline < 64) ++names;
+  check(names == 1 && read_file(source).find("unsaved") != std::string::npos,
+        "重复打开及 Windows 大小写路径只聚焦原标签并保留未保存内容");
+  {
+    ui::Workspace reopened(ui::Theme{});
+    reopened.open_path(source.string());
+    ui::KeyEvent close;
+    close.ctrl = true;
+    close.code = 'w';
+    reopened.key(close);
+    reopened.open_path(upper.string());
+    const std::string saved = read_file(root / ".quanta" / "settings.json");
+    check(saved.find("case-open.txt") == std::string::npos &&
+              saved.find("CASE-OPEN.TXT") != std::string::npos,
+          "大小写变体重开后最近记录不保留重复旧路径");
+  }
+}
+
+void test_native_path_pickers(const fs::path& root) {
+  const fs::path file = root / "native-open.txt";
+  const fs::path added = root / "added";
+  write_file(file, "native open\n");
+  fs::create_directories(added);
+  ui::Workspace workspace(ui::Theme{});
+  bool open_called = false;
+  bool folder_called = false;
+  std::string open_start;
+  workspace.pick_file = [&](const std::string& start) {
+    open_called = true;
+    open_start = start;
+    return file.string();
+  };
+  workspace.pick_folder = [&](const std::string&) {
+    folder_called = true;
+    return added.string();
+  };
+  workspace.open_folder(root.string());
+  ui::KeyEvent open;
+  open.ctrl = true;
+  open.code = 'o';
+  workspace.key(open);
+  check(open_called, "打开文件调用原生路径选择器");
+  check(core::to_path(open_start).lexically_normal() == root.lexically_normal(),
+        "原生打开文件以当前工作区根目录为起点");
+
+  ui::KeyEvent commands;
+  commands.ctrl = true;
+  commands.shift = true;
+  commands.code = 'p';
+  workspace.key(commands);
+  workspace.text("添加文件夹到工作区");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  workspace.save_settings();
+  check(folder_called, "添加文件夹到工作区调用原生路径选择器");
+  check(read_file(root / ".quanta" / "settings.json").find("added") != std::string::npos,
+        "原生选择的工作区路径已加入并保存");
+
+  const std::string before_cancel = workspace.title();
+  std::string cancel_start;
+  workspace.pick_file = [&](const std::string& start) {
+    cancel_start = start;
+    return std::string();
+  };
+  workspace.key(open);
+  check(workspace.title() == before_cancel, "取消原生打开文件不改变当前标签");
+  check(core::to_path(cancel_start).lexically_normal() == file.lexically_normal(),
+        "原生打开文件再次打开时以活动文件为起点");
+  folder_called = false;
+  workspace.pick_folder = [&](const std::string&) {
+    folder_called = true;
+    return std::string();
+  };
+  workspace.key(commands);
+  workspace.text("打开文件夹");
+  workspace.key(enter);
+  check(folder_called && workspace.title() == before_cancel,
+        "打开文件夹调用原生选择器且取消不改变工作区");
+}
+
+void test_control_rendering(const fs::path& root) {
+  const auto render = [&root](const fs::path& output, const ui::KeyEvent& event) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(surface);
+    bool ok = true;
+    {
+      ui::CairoPainter painter(cr, 1280, 860, 15);
+      ui::Workspace workspace(ui::resolve_theme("Quanta Light"));
+      workspace.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                            painter.ascent());
+      workspace.resize(1280, 860);
+      workspace.open_folder(root.string());
+      workspace.key(event);
+      workspace.draw(painter);
+    }
+    ok = cairo_surface_write_to_png(surface, output.string().c_str()) == CAIRO_STATUS_SUCCESS;
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    return ok && fs::file_size(output) > 1000;
+  };
+  ui::KeyEvent problems;
+  problems.ctrl = true;
+  problems.shift = true;
+  problems.code = 'm';
+  check(render("build/agent/control-problems.png", problems), "问题面板真实 Cairo 渲染");
+  ui::KeyEvent open;
+  open.ctrl = true;
+  open.code = 'o';
+  check(render("build/agent/control-dialog.png", open), "文件对话框真实 Cairo 渲染");
+  ui::KeyEvent terminal;
+  terminal.ctrl = true;
+  terminal.code = '`';
+  check(render("build/agent/control-terminal.png", terminal), "终端真实 Cairo 渲染");
+  ui::KeyEvent settings;
+  settings.ctrl = true;
+  settings.code = ',';
+  check(render("build/agent/control-settings.png", settings), "设置页真实 Cairo 渲染");
+}
+
+}  // namespace
+
+int main() {
+  core::Document::set_replacer(platform::replace_file);
+  TempDir temp;
+  const std::string config = (temp.path / "config").string();
+  _putenv_s("XDG_CONFIG_HOME", config.c_str());
+  _putenv_s("APPDATA", config.c_str());
+  test_named_recovery(temp.path);
+  test_deleted_source_recovery(temp.path);
+  test_untitled_recovery(temp.path);
+  test_view_recovery(temp.path);
+  test_goto_line_and_column(temp.path);
+  test_selection_recovery(temp.path);
+  test_split_recovery(temp.path);
+  test_scroll_recovery(temp.path);
+  test_global_empty_replace(temp.path);
+  test_global_replace_cancellation(temp.path);
+  test_global_replace_partial_failure(temp.path);
+  test_local_regex_replace(temp.path);
+  test_cpp_compile_uses_workspace_temp(temp.path);
+  test_workspace_f5_gdb(temp.path);
+  test_launch_json_comments(temp.path);
+  test_launch_language_selection(temp.path);
+  test_launch_unicode_workspace_path(temp.path);
+  test_prelaunch_task(temp.path);
+  test_task_dependencies(temp.path);
+  test_invalid_launch_json(temp.path);
+  test_task_working_directory(temp.path);
+  test_process_lifecycle(temp.path);
+  test_python_run_and_repl(temp.path);
+  test_python_debugpy_integration(temp.path);
+  test_python_lsp_uses_project_environment(temp.path);
+  test_workspace_conditional_logpoint(temp.path);
+  test_workspace_step_in_out(temp.path);
+  test_workspace_watch_and_frames(temp.path);
+  test_lsp_request_timeout(temp.path);
+  test_lsp_completion_request_identity(temp.path);
+  test_lsp_navigation_request_identity(temp.path);
+  test_lsp_disconnect_discards_pending(temp.path);
+  test_lsp_restart_resync();
+  test_lsp_start_failure_backoff(temp.path);
+  test_lsp_manual_restart(temp.path);
+  test_formatter_failure_guidance(temp.path);
+  test_format_shorter_document_cursor(temp.path);
+  test_workspace_edit_syncs_cursor(temp.path);
+  test_document_changes_and_apply_edit(temp.path);
+  test_apply_edit_failure_and_partial(temp.path);
+  test_malformed_workspace_edit(temp.path);
+  test_long_line_cairo_render(temp.path);
+  test_hundredk_scroll_performance(temp.path);
+  test_terminal_output_performance();
+  test_disk_reload_safety(temp.path);
+  test_scm_workspace_generation(temp.path);
+  test_scm_multi_root_refresh(temp.path);
+  test_git_diff_does_not_block_open(temp.path);
+  test_git_diff_latest_request_wins(temp.path);
+  test_git_diff_same_file_generation(temp.path);
+  test_save_then_close_untitled(temp.path);
+  test_quit_never_discards_failed_saves(temp.path);
+  test_unicode_workspace(temp.path, config);
+  test_tree_external_sync(temp.path);
+  test_tree_file_operations(temp.path);
+  test_tree_copy_paste(temp.path);
+  test_tree_drag_move(temp.path);
+  test_tree_directory_recursion_guard(temp.path);
+  test_dropped_folder_rules(temp.path);
+  test_welcome_button_clicks(temp.path);
+  test_activity_and_bottom_button_clicks(temp.path);
+  test_status_bar_menus(temp.path);
+  test_top_menu_commands(temp.path);
+  test_debug_stop_menu(temp.path);
+  test_debug_evaluation_reset(temp.path);
+  test_terminal_tab_clicks();
+  test_modal_scroll_isolation(temp.path);
+  test_modal_drag_isolation(temp.path);
+  test_modal_right_click_isolation(temp.path);
+  test_settings_single_click(temp.path);
+  test_settings_apply_and_persist(temp.path);
+  test_tab_button_clicks(temp.path);
+  test_tab_drag_and_overflow(temp.path);
+  test_custom_keymap();
+  test_command_arguments(temp.path);
+  test_similar_workspace_roots(temp.path);
+  test_reopen_same_file(temp.path);
+  test_native_path_pickers(temp.path);
+  test_control_rendering(temp.path);
+  test_debug_panel_rendering();
+  test_font_face_lifecycle_stress();
+  std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
+  return g_failed == 0 ? 0 : 1;
+}

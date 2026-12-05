@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -29,25 +30,32 @@ class ContextMenu {
   /// 命中条目则执行并关闭，返回 true；点外部只关闭。
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
+  void scroll(double rows);
+  bool hit(double x, double y) const;
   bool key(const KeyEvent& ev);
 
  private:
   Rect box() const;
   int row_at(double x, double y) const;
+  int visible_rows() const;
+  int max_first() const;
+  void ensure_hot_visible();
   double row_h() const { return lh_ + 9; }
 
   std::vector<Item> items_;
   double x_ = 0;
   double y_ = 0;
-  int hot_ = 0;
+  int hot_ = -1;
+  int first_ = 0;
   bool active_ = false;
-  bool fresh_ = false;  // 刚打开：内容处于全选状态，第一次键入整体替换
   Rect area_;
   double adv_ = 8;
   double adv_wide_ = 16;
   double lh_ = 20;
   double asc_ = 14;
 };
+
+class Clipboard;
 
 /// 单行输入浮层：新建文件/文件夹、重命名共用。
 class Prompt {
@@ -56,19 +64,37 @@ class Prompt {
   void close();
   bool active() const { return active_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
+  void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
   void place(Rect area) { area_ = area; }
   void draw(Painter& p, const Theme& t);
   bool key(const KeyEvent& ev);
   void text(std::string_view s);
+  bool hit(double x, double y) const;
+  void mouse_down(double x, double y, bool shift);
+  void mouse_move(double x, double y);
+  void mouse_up();
+  /// 返回光标顶部坐标和高度；调用方把候选框放在 y + h。
+  bool caret_view_rect(double& x, double& y, double& h) const;
 
  private:
   Rect box() const;
+  Rect input_box() const;
+  size_t offset_at(double x) const;
+  bool has_selection() const { return anchor_ != cursor_; }
+  void selection_range(size_t& begin, size_t& end) const;
+  std::string selected_text() const;
+  void replace_selection(std::string_view text);
+  void move_cursor(size_t pos, bool selecting);
 
   std::string title_;
   std::string value_;
   std::function<void(const std::string&)> submit_;
+  Clipboard* clipboard_ = nullptr;
   bool active_ = false;
-  bool fresh_ = false;  // 刚打开：内容处于全选状态，第一次键入整体替换
+  bool dragging_ = false;
+  size_t cursor_ = 0;
+  size_t anchor_ = 0;
+  double scroll_x_ = 0;
   Rect area_;
   double adv_ = 8;
   double adv_wide_ = 16;

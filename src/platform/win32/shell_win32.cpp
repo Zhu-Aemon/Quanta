@@ -51,12 +51,15 @@ std::string default_shell() {
   if (comspec != nullptr && *comspec != L'\0') {
     const int n = ::WideCharToMultiByte(CP_UTF8, 0, comspec, -1, nullptr, 0, nullptr, nullptr);
     if (n > 1) {
-      std::string out(static_cast<size_t>(n - 1), '\0');
-      ::WideCharToMultiByte(CP_UTF8, 0, comspec, -1, out.data(), n, nullptr, nullptr);
-      return out;
+      // 输入长度 -1 时输出也包含终止符；缓冲区必须能装下完整的 n 字节。
+      std::string out(static_cast<size_t>(n), '\0');
+      if (::WideCharToMultiByte(CP_UTF8, 0, comspec, -1, out.data(), n, nullptr, nullptr) == n) {
+        out.resize(static_cast<size_t>(n - 1));
+        return out;
+      }
     }
   }
-  return "C:/Windows/System32/cmd.exe";
+  return "C:\\Windows\\System32\\cmd.exe";
 }
 
 }  // namespace
@@ -131,18 +134,17 @@ bool Shell::start(const std::string& dir) {
   ::UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(hpc),
                               nullptr, nullptr);
 
-  const std::string shell_path = default_shell();
+  const std::wstring shell_path = widen(default_shell());
   const std::wstring wcwd = widen(dir);
-  std::wstring cmdline = widen(shell_path);
-  // 标准句柄不交给子进程：ConPTY 通过伪控制台属性接管输入输出。
-  // 传 bInheritHandles=TRUE 而不设 STARTF_USESTDHANDLES 时，子进程会继承父进程的
-  // 控制台句柄，输出就绕过 ConPTY 直接漏到父进程控制台（本机实测到的现象）。
+  std::wstring cmdline = L"\"" + shell_path + L"\"";
+  // 空的标准句柄阻止子进程继承父进程控制台；输入输出只能走 ConPTY。
   si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
   si.StartupInfo.hStdInput = nullptr;
   si.StartupInfo.hStdOutput = nullptr;
   si.StartupInfo.hStdError = nullptr;
   PROCESS_INFORMATION pi{};
-  const BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT,
+  const BOOL ok = ::CreateProcessW(shell_path.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
+                                   EXTENDED_STARTUPINFO_PRESENT,
                                    nullptr, wcwd.empty() ? nullptr : wcwd.c_str(), &si.StartupInfo, &pi);
   ::DeleteProcThreadAttributeList(si.lpAttributeList);
   std::free(si.lpAttributeList);

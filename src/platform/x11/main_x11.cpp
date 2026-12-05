@@ -21,7 +21,9 @@
 #include <vector>
 #include <string>
 
+#include "core/document.h"
 #include "core/lsp_client.h"
+#include "platform/file_ops.h"
 #include "platform/linux/fcitx5_im.h"
 #include "platform/ports.h"
 #include "platform/process.h"
@@ -168,8 +170,8 @@ void render(App& app) {
 }
 
 /// 用同一套绘制代码离屏渲一张 PNG，用于在没有窗口的场合验证外观。
-int render_png(const ui::Theme& theme, const std::string& file, const std::string& out, int width,
-               int height) {
+int render_png(const ui::Theme& theme, const std::vector<std::string>& files,
+               const std::string& out, int width, int height) {
   cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   cairo_t* cr = cairo_create(img);
   {
@@ -177,10 +179,10 @@ int render_png(const ui::Theme& theme, const std::string& file, const std::strin
     ui::Workspace ws(theme);
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(), painter.ascent());
     ws.resize(width, height);
-    if (file.empty())
+    if (files.empty())
       ws.new_blank();
     else
-      ws.open_path(file);
+      ws.open_arguments(files);
     ws.draw(painter);
   }
   const cairo_status_t st = cairo_surface_write_to_png(img, out.c_str());
@@ -352,7 +354,7 @@ int main(int argc, char** argv) {
   // 首帧按 --theme（缺省亮色）画；打开工作区后 apply_settings 会切到配置文件里的主题
   const ui::Theme& theme = ui::resolve_theme(theme_name);
 
-  if (!png.empty()) return render_png(theme, files.empty() ? std::string() : files.front(), png, kDefaultW, kDefaultH);
+  if (!png.empty()) return render_png(theme, files, png, kDefaultW, kDefaultH);
 
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
@@ -362,6 +364,7 @@ int main(int argc, char** argv) {
   core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
     return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
   });
+  core::Document::set_replacer(platform::replace_file);
   app.ws = std::make_unique<ui::Workspace>(theme);
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
   app.ws->on_fullscreen = [&app] {
@@ -433,7 +436,7 @@ int main(int argc, char** argv) {
     }
     app.ws->restore_session();
   } else {
-    for (const std::string& f : files) app.ws->open_path(f);
+    app.ws->open_arguments(files);
   }
 
   app.dpy = XOpenDisplay(nullptr);
@@ -596,12 +599,14 @@ int main(int argc, char** argv) {
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3,
+                                  (ev.xbutton.state & ShiftMask) != 0);
             } else if (ev.xbutton.button == Button5) {
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(-1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3,
+                                  (ev.xbutton.state & ShiftMask) != 0);
             }
             break;
           case ButtonRelease:
@@ -687,6 +692,7 @@ int main(int argc, char** argv) {
     if (!running) break;
 
     if (app.ws->poll_process()) dirty = true;
+    if (app.ws->poll_git_marks()) dirty = true;
     // 终端：每个标签一个 shell，按需拉起，输出喂回 UI，输入写给对应 shell
     {
       const int tabs = app.ws->term_tab_count();
@@ -743,6 +749,7 @@ int main(int argc, char** argv) {
     if (app.ws->hover_tick()) dirty = true;
     if (app.ws->toast_tick()) dirty = true;
     if (app.ws->disk_tick()) dirty = true;
+    if (app.ws->poll_search()) dirty = true;
 
     if (dirty) {
       set_title(app, app.ws->title());

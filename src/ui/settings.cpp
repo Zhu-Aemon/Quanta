@@ -8,7 +8,7 @@ namespace ui {
 
 namespace {
 constexpr double kPanelW = 460;
-constexpr double kPanelH = 336;
+constexpr double kPanelH = 376;
 constexpr double kPadX = 20;
 constexpr double kTitleH = 44;
 constexpr double kRowH = 40;
@@ -26,6 +26,7 @@ std::string Settings::value_text(int index) const {
     case 3: return std::to_string(font_px_) + " px";
     case 4: return wrap_ ? "开" : "关";
     case 5: return auto_save_ ? "开" : "关";
+    case 6: return use_tabs_ ? "开" : "关";
     default: return {};
   }
 }
@@ -54,6 +55,7 @@ void Settings::cycle(int index, int dir) {
       break;
     case 4: wrap_ = !wrap_; break;
     case 5: auto_save_ = !auto_save_; break;
+    case 6: use_tabs_ = !use_tabs_; break;
     default: return;
   }
   changed_ = true;
@@ -99,11 +101,9 @@ void Settings::mouse_down(double x, double y, double w, double h) {
   }
   const int row = static_cast<int>((y - box.y - kTitleH) / kRowH);
   if (row < 0 || row >= kItems) return;
-  if (row == index_) {
-    cycle(row, 1);
-  } else {
-    index_ = row;
-  }
+  // 鼠标没有先选一次的必要；单击与键盘 Right 共用同一套修改和保存逻辑。
+  index_ = row;
+  cycle(row, 1);
 }
 
 void Settings::draw(Painter& p, const Theme& t, double w, double h) {
@@ -119,7 +119,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.fill(Rect{box.x, box.y + kTitleH - 1, box.w, 1}, t.hairline);
 
   static const char* kNames[kItems] = {"主题", "行号", "缩进宽度", "字号", "自动换行",
-                                      "自动保存"};
+                                      "自动保存", "使用 Tab 缩进"};
   for (int i = 0; i < kItems; ++i) {
     const double y = box.y + kTitleH + i * kRowH;
     if (i == index_) p.fill(Rect{box.x + 1, y, box.w - 2, kRowH}, t.hover);
@@ -156,6 +156,9 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("auto_save")) {
     if (v->is_bool()) auto_save_ = v->boolean();
   }
+  if (const core::Json* v = j.find("use_tabs")) {
+    if (v->is_bool()) use_tabs_ = v->boolean();
+  }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -175,6 +178,7 @@ core::Json Settings::save() const {
   j.set("font_size", core::Json(font_px_));
   j.set("word_wrap", core::Json(wrap_));
   j.set("auto_save", core::Json(auto_save_));
+  j.set("use_tabs", core::Json(use_tabs_));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));

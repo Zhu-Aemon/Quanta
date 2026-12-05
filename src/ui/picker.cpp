@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cctype>
 
+#include "core/text.h"
+#include "ui/clipboard.h"
+
 namespace ui {
 
 namespace {
@@ -50,12 +53,17 @@ bool fuzzy(const std::string& hay, const std::string& needle, long& score) {
 void Picker::open(std::string title, std::vector<Item> items) {
   active_ = true;
   submit_ = nullptr;  // 上一次的提交模式和提示都不带进来
+  allow_empty_submit_ = false;
   on_query_ = nullptr;
   prefix_chars_.clear();
   prompt_.clear();
   title_ = std::move(title);
   items_ = std::move(items);
   query_.clear();
+  cursor_ = 0;
+  anchor_ = 0;
+  dragging_ = false;
+  input_scroll_ = 0;
   selected_ = 0;
   first_ = 0;
   refilter();
@@ -63,7 +71,10 @@ void Picker::open(std::string title, std::vector<Item> items) {
 
 void Picker::close() {
   active_ = false;
+  dragging_ = false;
   query_.clear();
+  cursor_ = 0;
+  anchor_ = 0;
   hits_.clear();
   items_.clear();
 }
@@ -73,6 +84,61 @@ void Picker::set_metrics(double advance, double advance_wide, double line_height
   adv_wide_ = advance_wide;
   lh_ = line_height;
   asc_ = ascent;
+}
+
+double Picker::measure(std::string_view text) const {
+  double width = 0;
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char lead = static_cast<unsigned char>(text[i]);
+    width += core::utf8_wide(text, i) ? adv_wide_ : adv_;
+    i += std::max<size_t>(1, core::utf8_len(lead));
+  }
+  return width;
+}
+
+bool Picker::caret_view_rect(double& x, double& y, double& h) const {
+  if (!active_) return false;
+  const Rect b = box();
+  const double qx = b.x + 12 + measure(title_) + 10;
+  const std::string shown = needle();
+  const size_t prefix = query_.size() - shown.size();
+  const size_t pos = cursor_ <= prefix ? 0 : std::min(cursor_ - prefix, shown.size());
+  const double caret = measure(std::string_view(shown).substr(0, pos));
+  const double view_w = std::max(1.0, b.w - (qx - b.x) - 16);
+  double scroll = input_scroll_;
+  if (caret < scroll) scroll = caret;
+  if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
+  scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(shown) - view_w + 2));
+  x = qx - scroll + caret + 1;
+  y = b.y + 8;
+  h = kInputH - 16;
+  return true;
+}
+
+void Picker::selection_range(size_t& begin, size_t& end) const {
+  begin = std::min(cursor_, anchor_);
+  end = std::max(cursor_, anchor_);
+}
+
+std::string Picker::selected_text() const {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  return query_.substr(begin, end - begin);
+}
+
+void Picker::replace_selection(std::string_view text) {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  query_.replace(begin, end - begin, text);
+  cursor_ = begin + text.size();
+  anchor_ = cursor_;
+}
+
+void Picker::move_cursor(size_t pos, bool selecting) {
+  cursor_ = std::min(pos, query_.size());
+  if (!selecting) anchor_ = cursor_;
 }
 
 std::string Picker::needle() const {
@@ -85,6 +151,11 @@ std::string Picker::needle() const {
 void Picker::set_items(std::vector<Item> items) {
   items_ = std::move(items);
   refilter();
+}
+
+void Picker::query_changed() {
+  refilter();
+  if (on_query_) on_query_(query_);
 }
 
 void Picker::refilter() {
@@ -111,9 +182,10 @@ void Picker::refilter() {
 Rect Picker::box() const {
   const int rows = std::min<int>(kMaxRows, static_cast<int>(hits_.size()));
   const double height = kInputH + 6 + std::max(1, rows) * kRowH + 6;
-  double x = area_.x + (area_.w - kBoxW) / 2;
+  const double width = area_.w > 16 ? std::min(kBoxW, area_.w - 16) : kBoxW;
+  double x = area_.x + (area_.w - width) / 2;
   if (x < area_.x + 8) x = area_.x + 8;
-  return Rect{x, area_.y + 44, kBoxW, height};
+  return Rect{x, area_.y + 44, width, height};
 }
 
 int Picker::row_at(double y) const {
@@ -139,11 +211,33 @@ void Picker::draw(Painter& p, const Theme& t) {
   x += p.text_width(title_) + 10;
   const double qx = x;
   p.save();
-  p.clip(Rect{qx, b.y + 2, b.w - (qx - b.x) - 14, kInputH - 4});
+  const Rect clip{qx, b.y + 2, std::max(1.0, b.w - (qx - b.x) - 14), kInputH - 4};
+  p.clip(clip);
   const std::string shown = needle();
-  p.text(qx, in_y, shown, t.text_primary);
-  const double cx = qx + p.text_width(shown);
-  p.fill(Rect{cx + 1, b.y + 8, 1.5, kInputH - 16}, t.accent);
+  const size_t prefix = query_.size() - shown.size();
+  const auto shown_pos = [&](size_t pos) {
+    return pos <= prefix ? 0 : std::min(pos - prefix, shown.size());
+  };
+  const std::string_view text = shown;
+  const double caret = p.text_width(text.substr(0, shown_pos(cursor_)));
+  const double view_w = std::max(1.0, clip.w - 2);
+  if (caret < input_scroll_) input_scroll_ = caret;
+  if (caret > input_scroll_ + view_w - 2) input_scroll_ = caret - view_w + 2;
+  input_scroll_ =
+      std::clamp(input_scroll_, 0.0, std::max(0.0, p.text_width(shown) - view_w + 2));
+  const double text_x = qx - input_scroll_;
+  if (has_selection()) {
+    size_t begin = 0;
+    size_t end = 0;
+    selection_range(begin, end);
+    begin = shown_pos(begin);
+    end = shown_pos(end);
+    const double sx = text_x + p.text_width(text.substr(0, begin));
+    p.fill(Rect{sx, b.y + 5, p.text_width(text.substr(begin, end - begin)), kInputH - 10},
+           t.selection);
+  }
+  p.text(text_x, in_y, shown, t.text_primary);
+  p.fill(Rect{text_x + caret + 1, b.y + 8, 1.5, kInputH - 16}, t.accent);
   p.restore();
   p.fill(Rect{b.x + 1, b.y + kInputH, b.w - 2, 1}, t.hairline);
 
@@ -177,6 +271,44 @@ void Picker::draw(Painter& p, const Theme& t) {
 
 bool Picker::key(const KeyEvent& ev) {
   if (!active_) return false;
+  if (ev.ctrl && !ev.alt) {
+    const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
+    if (code == 'a') {
+      anchor_ = 0;
+      cursor_ = query_.size();
+      return true;
+    }
+    if (code == 'c' || code == 'x') {
+      if (clipboard_ && has_selection()) {
+        clipboard_->set(selected_text());
+        if (code == 'x') {
+          replace_selection("");
+          query_changed();
+        }
+      }
+      return true;
+    }
+    if (code == 'v') {
+      if (clipboard_) {
+        const std::string pasted = clipboard_->get();
+        std::string clean;
+        clean.reserve(pasted.size());
+        for (size_t i = 0; i < pasted.size(); ++i) {
+          if (pasted[i] == '\r' || pasted[i] == '\n') {
+            if (pasted[i] == '\r' && i + 1 < pasted.size() && pasted[i + 1] == '\n') ++i;
+            clean.push_back(' ');
+          } else {
+            clean.push_back(pasted[i]);
+          }
+        }
+        if (!clean.empty()) {
+          replace_selection(clean);
+          query_changed();
+        }
+      }
+      return true;
+    }
+  }
   switch (ev.key) {
     case Key::Escape:
       close();
@@ -186,7 +318,7 @@ bool Picker::key(const KeyEvent& ev) {
         auto submit = submit_;
         const std::string q = query_;
         close();  // 提交型面板先收起，回调里要重开也没问题
-        if (!q.empty() && submit) submit(q);
+        if ((!q.empty() || allow_empty_submit_) && submit) submit(q);
         return true;
       }
       std::function<void()> run;
@@ -214,46 +346,122 @@ bool Picker::key(const KeyEvent& ev) {
         first_ = std::max(0, selected_ - kMaxRows + 1);
       }
       return true;
-    case Key::Backspace:
-      if (!query_.empty()) {
-        query_.pop_back();
-        refilter();
-        if (on_query_) on_query_(query_);
+    case Key::Left:
+    case Key::Right:
+    case Key::Home:
+    case Key::End: {
+      if (has_selection() && !ev.shift) {
+        size_t begin = 0;
+        size_t end = 0;
+        selection_range(begin, end);
+        if (ev.key == Key::Home)
+          cursor_ = 0;
+        else if (ev.key == Key::End)
+          cursor_ = query_.size();
+        else
+          cursor_ = ev.key == Key::Left ? begin : end;
+        anchor_ = cursor_;
+        return true;
       }
+      size_t target = cursor_;
+      if (ev.key == Key::Home)
+        target = 0;
+      else if (ev.key == Key::End)
+        target = query_.size();
+      else if (ev.key == Key::Left)
+        target = core::prev_codepoint(query_, target);
+      else
+        target = core::next_codepoint(query_, target);
+      move_cursor(target, ev.shift);
+      return true;
+    }
+    case Key::Backspace:
+    case Key::Delete:
+      if (has_selection()) {
+        replace_selection("");
+      } else if (ev.key == Key::Backspace && cursor_ > 0) {
+        const size_t begin = core::prev_codepoint(query_, cursor_);
+        query_.erase(begin, cursor_ - begin);
+        cursor_ = begin;
+        anchor_ = begin;
+      } else if (ev.key == Key::Delete && cursor_ < query_.size()) {
+        query_.erase(cursor_, core::next_codepoint(query_, cursor_) - cursor_);
+      } else {
+        return true;
+      }
+      query_changed();
       return true;
     default:
       return false;
   }
 }
 
+void Picker::scroll(double rows) {
+  if (!active_ || hits_.empty() || rows == 0) return;
+  const int step = rows > 0 ? 3 : -3;
+  selected_ = std::clamp(selected_ + step, 0, static_cast<int>(hits_.size()) - 1);
+  if (selected_ < first_) first_ = selected_;
+  if (selected_ >= first_ + kMaxRows) first_ = selected_ - kMaxRows + 1;
+}
+
 void Picker::text(std::string_view s) {
   if (!active_ || s.empty()) return;
-  query_ += std::string(s);
-  refilter();
-  if (on_query_) on_query_(query_);
+  replace_selection(s);
+  query_changed();
+}
+
+size_t Picker::offset_at(double x) const {
+  const Rect b = box();
+  const double qx = b.x + 12 + measure(title_) + 10;
+  const std::string shown = needle();
+  const size_t prefix = query_.size() - shown.size();
+  const double target = x - (qx - input_scroll_);
+  double pen = 0;
+  size_t pos = 0;
+  while (pos < shown.size()) {
+    const size_t next = core::next_codepoint(shown, pos);
+    const double width = measure(std::string_view(shown).substr(pos, next - pos));
+    if (target < pen + width / 2) return prefix + pos;
+    pen += width;
+    pos = next;
+  }
+  return query_.size();
 }
 
 void Picker::mouse_move(double x, double y) {
   if (!active_) return;
+  if (dragging_) {
+    move_cursor(offset_at(x), true);
+    return;  // 输入框拖选不能同时改变下面的候选项。
+  }
   const int row = row_at(y);
   if (row < 0) return;
   selected_ = row;
   (void)x;
 }
 
-void Picker::mouse_down(double x, double y) {
+void Picker::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
   const Rect b = box();
   if (x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) {
     close();
     return;
   }
+  dragging_ = false;
+  const double qx = b.x + 12 + measure(title_) + 10;
+  if (x >= qx && x <= b.right() && y >= b.y && y <= b.y + kInputH) {
+    move_cursor(offset_at(x), shift);
+    dragging_ = true;
+    return;
+  }
   const int row = row_at(y);
-  if (row < 0) return;  // 点在输入行：不动
+  if (row < 0) return;
   selected_ = row;
   std::function<void()> run = items_[hits_[static_cast<size_t>(row)]].run;
   close();
   if (run) run();
 }
+
+void Picker::mouse_up() { dragging_ = false; }
 
 }  // namespace ui

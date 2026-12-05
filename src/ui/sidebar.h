@@ -34,7 +34,7 @@ class Sidebar {
   /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
   /// 打开文件时把路径写进 out 并返回 true；返回 false 表示这个键侧边栏不认。
   bool key(const KeyEvent& ev, std::string& out);
-  /// 键盘输入字母时跳到下一个以该字母开头的条目。
+  /// 键盘输入时跳到下一个匹配前缀的条目；ASCII 忽略大小写，UTF-8 完整比较。
   void jump_to_letter(std::string_view s);
   void set_focused(bool f) { focused_ = f; }
   /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
@@ -48,11 +48,13 @@ class Sidebar {
   /// 展开各级父目录并选中该路径（“在文件树中定位”）；路径不在树里返回 false。
   bool reveal(const std::string& path);
   /// 焦点行的路径与是否目录；没有焦点行返回 false。
-  bool focused_target(std::string& out, bool& is_dir) const;
+  bool focused_target(std::string& out, bool& is_dir);
   /// 右键命中：给出路径与是否目录；点空白处返回 false。
   bool hit(double x, double y, std::string& out, bool& is_dir);
   /// 新建/删除/重命名后重读目录，保留已展开状态。
   void reload();
+  /// 低频检查已加载目录；磁盘内容变化时刷新并返回 true。
+  bool sync_disk();
   /// 展开状态：导出当前所有展开的目录，或按路径列表恢复。
   std::vector<std::string> expanded_paths() const;
   void set_expanded(const std::vector<std::string>& paths);
@@ -105,6 +107,7 @@ class Sidebar {
   };
 
   void rebuild();
+  std::map<std::string, std::string> directory_snapshot() const;
   int row_at(double y) const;
   /// 时间线区块占的高度；没条目时为 0（不占地方）。
   double timeline_h() const;
@@ -124,6 +127,7 @@ class Sidebar {
 
   core::FsNode root_;
   std::vector<std::string> roots_;
+  std::map<std::string, std::string> disk_dirs_;
   std::vector<Row> rows_;
   bool dirty_ = true;
   std::string filter_;

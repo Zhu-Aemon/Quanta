@@ -2,7 +2,32 @@
 
 #include <algorithm>
 
+#include "core/text.h"
+
 namespace ui {
+namespace {
+
+void text_fit(Painter& p, double x, double right, double baseline, std::string_view text,
+              Color color) {
+  const double available = right - x;
+  if (available <= 0 || text.empty()) return;
+  if (p.text_width(text) <= available) {
+    p.text(x, baseline, text, color);
+    return;
+  }
+  constexpr std::string_view ellipsis = "…";
+  const double budget = available - p.text_width(ellipsis);
+  size_t cut = 0;
+  while (cut < text.size()) {
+    const size_t next =
+        std::min(text.size(), cut + std::max<size_t>(1, core::utf8_len(text[cut])));
+    if (p.text_width(text.substr(0, next)) > budget) break;
+    cut = next;
+  }
+  p.text(x, baseline, std::string(text.substr(0, cut)) + std::string(ellipsis), color);
+}
+
+}  // namespace
 
 void DebugPanel::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
   adv_ = advance;
@@ -108,12 +133,13 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
       const BreakpointRow& bp = breaks_[static_cast<size_t>(i - 1)];
       p.fill(Rect{area_.x + 6, baseline - 6, 6, 6},
              bp.log_message.empty() ? t.syntax_error : t.syntax_keyword);
-      p.text(area_.x + 20, baseline, bp.name + ":" + std::to_string(bp.line),
-             t.text_primary.with_alpha(0.9));
+      std::string label = bp.name + ":" + std::to_string(bp.line);
       if (!bp.log_message.empty())
-        p.text(area_.x + 20, baseline + lh_, bp.log_message, t.syntax_comment);
+        label += "  " + bp.log_message;
       else if (!bp.condition.empty())
-        p.text(area_.x + 20, baseline + lh_, bp.condition, t.syntax_comment);
+        label += "  " + bp.condition;
+      text_fit(p, area_.x + 20, area_.right() - 8, baseline, label,
+               t.text_primary.with_alpha(0.9));
       continue;
     }
     if (i == exc_uncaught_row() || i == exc_caught_row()) {
@@ -132,9 +158,11 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
     if (i >= vars_first_row() && i < watch_title_row()) {
       const core::DapVar& v = vars_[static_cast<size_t>(i - vars_first_row())];
       const double x = area_.x + 18;
-      p.text(x, baseline, v.name, t.text_primary.with_alpha(0.9));
-      p.text(x + adv_ * static_cast<double>(v.name.size()) + adv_, baseline, "= " + v.value,
-             t.syntax_string);
+      const double right = area_.right() - 8;
+      const double name_w = std::min(adv_ * static_cast<double>(v.name.size() + 1),
+                                     (right - x) * 0.45);
+      text_fit(p, x, x + name_w, baseline, v.name, t.text_primary.with_alpha(0.9));
+      text_fit(p, x + name_w, right, baseline, "= " + v.value, t.syntax_string);
       continue;
     }
     if (i == watch_title_row()) {
@@ -144,9 +172,12 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
     if (i >= watch_first_row() && i < frames_title_row()) {
       const WatchRow& w = watches_[static_cast<size_t>(i - watch_first_row())];
       const double wx = area_.x + 18;
-      p.text(wx, baseline, w.expr, t.text_primary.with_alpha(0.9));
-      p.text(wx + adv_ * static_cast<double>(w.expr.size()) + adv_, baseline,
-             "= " + (w.value.empty() ? "…" : w.value), t.syntax_string);
+      const double right = area_.right() - 8;
+      const double expr_w = std::min(adv_ * static_cast<double>(w.expr.size() + 1),
+                                     (right - wx) * 0.45);
+      text_fit(p, wx, wx + expr_w, baseline, w.expr, t.text_primary.with_alpha(0.9));
+      text_fit(p, wx + expr_w, right, baseline,
+               "= " + (w.value.empty() ? "…" : w.value), t.syntax_string);
       continue;
     }
     if (i == frames_title_row()) {
@@ -156,10 +187,11 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
     const int fi = i - frames_first_row();
     if (fi >= 0 && fi < static_cast<int>(frames_.size())) {
       const core::DapFrame& f = frames_[static_cast<size_t>(fi)];
-      p.text(area_.x + 18, baseline, f.name.empty() ? "?" : f.name,
-             fi == 0 ? t.text_primary : t.text_secondary);
-      p.text(area_.x + 18 + adv_ * static_cast<double>(f.name.size() + 1), baseline,
-             ":" + std::to_string(f.line), t.text_tertiary);
+      const std::string suffix = ":" + std::to_string(f.line);
+      const double right = area_.right() - 8 - p.text_width(suffix);
+      text_fit(p, area_.x + 18, right - 4, baseline, f.name.empty() ? "?" : f.name,
+               fi == 0 ? t.text_primary : t.text_secondary);
+      p.text(right, baseline, suffix, t.text_tertiary);
     }
   }
   p.restore();

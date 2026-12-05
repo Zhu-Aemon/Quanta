@@ -2,6 +2,9 @@
 
 #include <algorithm>
 
+#include "core/text.h"
+#include "ui/clipboard.h"
+
 namespace ui {
 
 namespace {
@@ -20,6 +23,7 @@ bool inside(const Rect& r, double x, double y) {
 
 void FindBar::open(bool replace, std::string_view seed) {
   active_ = true;
+  dragging_ = false;
   replace_mode_ = replace;
   focus_ = 0;
   index_ = 0;
@@ -27,18 +31,105 @@ void FindBar::open(bool replace, std::string_view seed) {
   in_selection_ = false;
   fresh_ = true;  // 和 VS Code 一致：打开后第一次输入覆盖上次的搜索词
   if (!seed.empty()) query_.assign(seed);
+  cursors_[0] = query_.size();
+  cursors_[1] = replacement_.size();
+  anchors_[0] = cursors_[0];
+  anchors_[1] = cursors_[1];
+  input_scroll_[0] = 0;
+  input_scroll_[1] = 0;
 }
 
 void FindBar::close() {
   active_ = false;
+  dragging_ = false;
   focus_ = 0;
   total_ = 0;
   index_ = 0;
 }
 
-void FindBar::set_status(int index, int total) {
+void FindBar::set_status(int index, int total, bool truncated) {
   index_ = index;
   total_ = total;
+  truncated_ = truncated;
+}
+
+bool FindBar::has_selection() const {
+  const size_t i = focus_ == 0 ? 0 : 1;
+  return fresh_ || cursors_[i] != anchors_[i];
+}
+
+void FindBar::selection_range(size_t& begin, size_t& end) const {
+  const size_t i = focus_ == 0 ? 0 : 1;
+  if (fresh_) {
+    begin = 0;
+    end = i == 0 ? query_.size() : replacement_.size();
+    return;
+  }
+  begin = std::min(cursors_[i], anchors_[i]);
+  end = std::max(cursors_[i], anchors_[i]);
+}
+
+std::string FindBar::selected_text() const {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  const std::string& f = focus_ == 0 ? query_ : replacement_;
+  return f.substr(begin, end - begin);
+}
+
+void FindBar::replace_selection(std::string_view text) {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  std::string& f = focused();
+  f.replace(begin, end - begin, text);
+  focused_cursor() = begin + text.size();
+  focused_anchor() = focused_cursor();
+  fresh_ = false;
+}
+
+void FindBar::move_cursor(size_t pos, bool selecting) {
+  size_t& cursor = focused_cursor();
+  size_t& anchor = focused_anchor();
+  if (fresh_) {
+    anchor = cursor;
+    fresh_ = false;
+  }
+  cursor = std::min(pos, focused().size());
+  if (!selecting) anchor = cursor;
+}
+
+void FindBar::set_metrics(double advance, double advance_wide) {
+  adv_ = advance;
+  adv_wide_ = advance_wide;
+}
+
+double FindBar::measure(std::string_view text) const {
+  double width = 0;
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char lead = static_cast<unsigned char>(text[i]);
+    width += core::utf8_wide(text, i) ? adv_wide_ : adv_;
+    i += std::max<size_t>(1, core::utf8_len(lead));
+  }
+  return width;
+}
+
+bool FindBar::caret_view_rect(double& x, double& y, double& h) const {
+  if (!active_) return false;
+  const size_t i = focus_ == 0 ? 0 : 1;
+  const Rect& r = i == 0 ? field_a_ : field_b_;
+  const std::string& f = i == 0 ? query_ : replacement_;
+  const size_t cursor = std::min(cursors_[i], f.size());
+  const double caret = measure(std::string_view(f).substr(0, cursor));
+  const double view_w = std::max(1.0, r.w - 16);
+  double scroll = input_scroll_[i];
+  if (caret < scroll) scroll = caret;
+  if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
+  scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(f) - view_w + 2));
+  x = r.x + 8 - scroll + caret + 1;
+  y = r.y + 5;
+  h = r.h - 10;
+  return true;
 }
 
 void FindBar::place(Rect area) {
@@ -82,25 +173,43 @@ void FindBar::draw(Painter& p, const Theme& t) {
   p.fill(box_, t.elevated);
   p.frame(box_, t.border, 1);
 
-  const auto field = [&](const Rect& r, const std::string& s, bool focused, std::string_view hint) {
+  const auto field = [&](const Rect& r, const std::string& s, bool focused,
+                         std::string_view hint, size_t index) {
     p.fill(r, t.panel);
     p.frame(r, focused ? t.accent : t.hairline, 1);
     const double base = r.y + (r.h - p.line_height()) / 2 + p.ascent();
-    if (s.empty()) {
-      p.text(r.x + 8, base, hint, t.text_tertiary);
-    } else {
-      if (focused && fresh_)
-        p.fill({r.x + 5, r.y + 3, p.text_width(s) + 6, r.h - 6}, t.selection);
-      p.text(r.x + 8, base, s, t.text_primary);
-    }
+    const std::string_view text = s;
+    const size_t cursor = std::min(cursors_[index], s.size());
+    const double caret = p.text_width(text.substr(0, cursor));
+    const double view_w = std::max(1.0, r.w - 16);
+    double& scroll = input_scroll_[index];
     if (focused) {
-      const double cx = r.x + 8 + p.text_width(s) + 1;
-      p.fill({cx, r.y + 5, 1.5, r.h - 10}, t.accent);
+      if (caret < scroll) scroll = caret;
+      if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
     }
+    scroll = std::clamp(scroll, 0.0, std::max(0.0, p.text_width(s) - view_w + 2));
+    const double text_x = r.x + 8 - scroll;
+    p.save();
+    p.clip({r.x + 1, r.y + 1, std::max(1.0, r.w - 2), r.h - 2});
+    if (s.empty()) {
+      p.text(text_x, base, hint, t.text_tertiary);
+    } else {
+      if (focused && has_selection()) {
+        size_t begin = 0;
+        size_t end = 0;
+        selection_range(begin, end);
+        const double x = text_x + p.text_width(text.substr(0, begin));
+        p.fill({x, r.y + 3, p.text_width(text.substr(begin, end - begin)), r.h - 6},
+               t.selection);
+      }
+      p.text(text_x, base, s, t.text_primary);
+    }
+    if (focused) p.fill({text_x + caret + 1, r.y + 5, 1.5, r.h - 10}, t.accent);
+    p.restore();
   };
 
-  field(field_a_, query_, focus_ == 0, "查找");
-  if (replace_mode_) field(field_b_, replacement_, focus_ == 1, "替换为");
+  field(field_a_, query_, focus_ == 0, "查找", 0);
+  if (replace_mode_) field(field_b_, replacement_, focus_ == 1, "替换为", 1);
 
   const auto button = [&](const Rect& r, std::string_view label, bool hot) {
     p.fill(r, hot ? t.hover : t.panel);
@@ -128,7 +237,8 @@ void FindBar::draw(Painter& p, const Theme& t) {
     if (total_ == 0)
       status = "无结果";
     else
-      status = std::to_string(index_) + "/" + std::to_string(total_);
+      status = std::to_string(index_) + "/" + std::to_string(total_) +
+               (truncated_ ? "+" : "");
   }
   if (!status.empty()) {
     const double w = p.text_width(status);
@@ -161,6 +271,41 @@ FindAction FindBar::key(const KeyEvent& ev) {
     in_selection_ = !in_selection_;
     return FindAction::ToggleInSelection;
   }
+  if (ev.ctrl && !ev.alt && editable()) {
+    const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
+    if (code == 'a') {
+      fresh_ = false;
+      focused_anchor() = 0;
+      focused_cursor() = focused().size();
+      return FindAction::Nothing;
+    }
+    if ((code == 'c' || code == 'x') && clipboard_ && has_selection()) {
+      clipboard_->set(selected_text());
+      if (code == 'x') {
+        replace_selection("");
+        return FindAction::Query;
+      }
+      return FindAction::Nothing;
+    }
+    if (code == 'v' && clipboard_) {
+      const std::string pasted = clipboard_->get();
+      std::string clean;
+      clean.reserve(pasted.size());
+      for (size_t i = 0; i < pasted.size(); ++i) {
+        if (pasted[i] == '\r' || pasted[i] == '\n') {
+          if (pasted[i] == '\r' && i + 1 < pasted.size() && pasted[i + 1] == '\n') ++i;
+          clean.push_back(' ');
+        } else {
+          clean.push_back(pasted[i]);
+        }
+      }
+      if (!clean.empty()) {
+        replace_selection(clean);
+        return FindAction::Query;
+      }
+      return FindAction::Nothing;
+    }
+  }
   switch (ev.key) {
     case Key::Escape:
       close();
@@ -178,6 +323,8 @@ FindAction FindBar::key(const KeyEvent& ev) {
         hist_ = hist_ < 0 ? 0 : std::min(last, hist_ + 1);
       }
       query_ = history_[static_cast<size_t>(hist_)];
+      cursors_[0] = query_.size();
+      anchors_[0] = cursors_[0];
       focus_ = 0;
       fresh_ = false;
       return FindAction::Query;
@@ -185,18 +332,60 @@ FindAction FindBar::key(const KeyEvent& ev) {
     case Key::Tab:
       focus_ = (focus_ + 1) % (replace_mode_ ? 2 : 1);
       return FindAction::Nothing;
-    case Key::Backspace:
+    case Key::Left:
+    case Key::Right:
+    case Key::Home:
+    case Key::End: {
       if (!editable()) return FindAction::Nothing;
-      if (fresh_) {
-        focused().clear();
+      const std::string& f = focused();
+      if (has_selection() && !ev.shift) {
+        size_t begin = 0;
+        size_t end = 0;
+        selection_range(begin, end);
+        size_t& cursor = focused_cursor();
+        if (ev.key == Key::Home)
+          cursor = 0;
+        else if (ev.key == Key::End)
+          cursor = f.size();
+        else
+          cursor = ev.key == Key::Left ? begin : end;
+        focused_anchor() = cursor;
         fresh_ = false;
-        return FindAction::Query;
+        return FindAction::Nothing;
       }
-      if (auto& f = focused(); !f.empty()) {
-        f.pop_back();
-        return FindAction::Query;
-      }
+      size_t target = focused_cursor();
+      if (ev.key == Key::Home)
+        target = 0;
+      else if (ev.key == Key::End)
+        target = f.size();
+      else if (ev.key == Key::Left)
+        target = core::prev_codepoint(f, target);
+      else
+        target = core::next_codepoint(f, target);
+      move_cursor(target, ev.shift);
       return FindAction::Nothing;
+    }
+    case Key::Backspace:
+    case Key::Delete: {
+      if (!editable()) return FindAction::Nothing;
+      if (has_selection()) {
+        replace_selection("");
+        return FindAction::Query;
+      }
+      std::string& f = focused();
+      size_t& cursor = focused_cursor();
+      if (ev.key == Key::Backspace && cursor > 0) {
+        const size_t begin = core::prev_codepoint(f, cursor);
+        f.erase(begin, cursor - begin);
+        cursor = begin;
+        focused_anchor() = begin;
+      } else if (ev.key == Key::Delete && cursor < f.size()) {
+        f.erase(cursor, core::next_codepoint(f, cursor) - cursor);
+      } else {
+        return FindAction::Nothing;
+      }
+      return FindAction::Query;
+    }
     default:
       break;
   }
@@ -204,30 +393,47 @@ FindAction FindBar::key(const KeyEvent& ev) {
 }
 
 FindAction FindBar::text(std::string_view s) {
-  if (!active_) return FindAction::Nothing;
+  if (!active_ || s.empty()) return FindAction::Nothing;
   if (!editable()) return FindAction::Nothing;
   if (focus_ == 1 && !replace_mode_) return FindAction::Nothing;
-  if (fresh_) {
-    focused().clear();
-    fresh_ = false;
-  }
-  focused().append(s);
+  replace_selection(s);
   return FindAction::Query;
 }
 
 bool FindBar::hit(double x, double y) const { return active_ && inside(box_, x, y); }
 
-FindAction FindBar::mouse_down(double x, double y) {
+size_t FindBar::offset_at(size_t field, double x) const {
+  const Rect& r = field == 0 ? field_a_ : field_b_;
+  const std::string& text = field == 0 ? query_ : replacement_;
+  const double target = x - (r.x + 8 - input_scroll_[field]);
+  double pen = 0;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    const size_t next = core::next_codepoint(text, pos);
+    const double width = measure(std::string_view(text).substr(pos, next - pos));
+    if (target < pen + width / 2) return pos;
+    pen += width;
+    pos = next;
+  }
+  return text.size();
+}
+
+FindAction FindBar::mouse_down(double x, double y, bool shift) {
   if (!active_) return FindAction::Nothing;
   if (!inside(box_, x, y)) return FindAction::Close;  // 点浮层外面 = 关掉
+  dragging_ = false;
   if (inside(field_a_, x, y)) {
     focus_ = 0;
     fresh_ = false;
+    move_cursor(offset_at(0, x), shift);
+    dragging_ = true;
     return FindAction::Nothing;
   }
   if (replace_mode_ && inside(field_b_, x, y)) {
     focus_ = 1;
     fresh_ = false;
+    move_cursor(offset_at(1, x), shift);
+    dragging_ = true;
     return FindAction::Nothing;
   }
   if (inside(close_, x, y)) {
@@ -256,5 +462,13 @@ FindAction FindBar::mouse_down(double x, double y) {
   if (replace_mode_ && inside(repl_all_, x, y)) return FindAction::ReplaceAll;
   return FindAction::Nothing;
 }
+
+void FindBar::mouse_move(double x, double) {
+  if (active_ && dragging_) {
+    move_cursor(offset_at(focus_ == 0 ? 0 : 1, x), true);
+  }
+}
+
+void FindBar::mouse_up() { dragging_ = false; }
 
 }  // namespace ui

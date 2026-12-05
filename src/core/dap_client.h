@@ -81,11 +81,14 @@ class DapClient {
   void handle_response(int request_seq, const Json& body, bool success, const std::string& message);
   void handle_event(const std::string& event, const Json& body);
   int send_request(const std::string& command, Json arguments);
+  int send_frame_request(const std::string& command, Json arguments);
   void error(const std::string& text);
 
   core::LspTransport* transport_ = nullptr;
   std::unique_ptr<core::LspTransport> owned_;
   std::map<int, std::string> requests_;  // seq -> command
+  std::map<int, unsigned> request_epochs_;  // 求值/栈/作用域/变量请求 -> 栈帧代次
+  unsigned evaluation_epoch_ = 0;
   std::string buffer_;
   std::string pending_program_;
   std::string pending_cwd_;
@@ -101,6 +104,7 @@ class DapClient {
   bool pending_launch_ = false;
   int next_seq_ = 1;
   int top_frame_ = 0;
+  bool has_top_frame_ = false;
   int thread_id_ = 1;
   bool terminated_ = false;
 };

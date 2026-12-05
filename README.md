@@ -42,7 +42,7 @@
 
 ### 语言智能（LSP）
 
-- 接入 `clangd`（C/C++）与 `pylsp`（Python）：补全、悬停文档、跳转定义、重命名符号、代码操作、诊断
+- 接入 `clangd`（C/C++）与 `pylsp`（Python）：补全、悬停文档、定义 / 声明 / 类型定义 / 实现跳转、重命名符号、代码操作、诊断
 - 诊断汇总进「问题」面板，`F8` / `Shift+F8` 在问题间跳转；大纲视图（`Ctrl+Shift+O`）按符号导航
 - 面包屑、语义高亮、内联错误波浪线
 
@@ -121,7 +121,7 @@ cmake --build build -j"$(nproc)"
 | 打开文件夹 | `Ctrl+K Ctrl+O` | 转到行 | `Ctrl+G` |
 | 保存 / 全部保存 | `Ctrl+S` / `Ctrl+K S` | 关闭标签 | `Ctrl+W` |
 | 查找 / 替换 | `Ctrl+F` / `Ctrl+H` | 项目内搜索 | `Ctrl+Shift+F` |
-| 转到定义 | `F12` | 重命名符号 | `F2` |
+| 转到定义 / 实现 | `F12` / `Ctrl+F12` | 重命名符号 | `F2` |
 | 切换行注释 | `Ctrl+/` | 格式化 | `Ctrl+Shift+I` |
 | 选择所有出现 | `Ctrl+D` | 添加下/上光标 | `Ctrl+Shift+↓` / `Ctrl+Shift+↑` |
 | 开始调试 / 继续 | `F5` | 切换断点 | `F9` |
@@ -252,7 +252,7 @@ Xvfb :3 -screen 0 1400x900x24 &
 DISPLAY=:3 ./build/quanta --png /tmp/frame.png path/to/file
 ```
 
-详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。
+详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。当前阶段的后续任务与验收标准见 [NEXT_STEPS.md](NEXT_STEPS.md)。
 
 ## 维护计划
 
@@ -261,7 +261,6 @@ DISPLAY=:3 ./build/quanta --png /tmp/frame.png path/to/file
 - [ ] Windows 平台层（Win32 + Direct2D），把 Linux 上已有的编辑 / 调试 / 终端体验搬过去
 - [ ] 编辑器分组的拖拽重排、并排比较
 - [ ] IPython 输出里的 `In [n]:` 着色
-- [ ] 转到声明 / 类型定义 / 实现
 - [ ] 插件机制（暂时刻意不做，先把内置体验做扎实）
 
 ## 贡献

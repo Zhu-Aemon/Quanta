@@ -55,6 +55,16 @@ inline std::string env_prefix(std::string_view name, std::string_view value) {
 #endif
 }
 
+/// 在指定目录运行命令；空目录不改变原命令。调用方仍用同一系统 shell 执行。
+inline std::string in_dir(std::string_view dir, std::string_view command) {
+  if (dir.empty()) return std::string(command);
+#ifdef _WIN32
+  return "cd /d " + quote(dir) + " && " + std::string(command);
+#else
+  return "cd " + quote(dir) + " && " + std::string(command);
+#endif
+}
+
 /// 把命令的输出（含 stderr）合并进 stdout；两边语法一致，单独列出来是为了可读性。
 inline constexpr std::string_view kMergeStderr = " 2>&1";
 

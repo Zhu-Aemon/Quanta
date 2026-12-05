@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/document.h"
 #include "core/json.h"
 #include "core/lsp_transport.h"
 
@@ -27,6 +28,24 @@ struct LspDiagnostic {
   int severity = 1;  // 1 错误 2 警告 3 提示 4 消息
   std::string message;
 };
+
+/// LSP 默认按 UTF-16 报列；编辑器内部统一使用 UTF-8 字节偏移。
+size_t lsp_utf16_to_byte(std::string_view line, int character);
+
+struct ResolvedLspDiagnostic {
+  int row = 0;
+  int character = 0;  // 保留原始 UTF-16 列，尚未打开的文件也能在打开后准确定位
+  size_t col = 0;     // 有文档时是 UTF-8 字节列，否则暂用 UTF-16 列展示
+  size_t begin = 0;
+  size_t end = 0;
+  int severity = 1;
+  std::string message;
+  bool resolved = false;
+};
+
+/// 诊断先按协议原样保存；有对应文档时再换算编辑器的字节范围。
+std::vector<ResolvedLspDiagnostic> resolve_lsp_diagnostics(
+    const Document* doc, const std::vector<LspDiagnostic>& diagnostics);
 
 struct LspCompletion {
   std::string label;
@@ -68,6 +87,9 @@ class LspClient {
   /// trigger 为 0 表示手动触发（Ctrl+Space），否则是自动触发字符（如 '.'）
   int completion(const std::string& path, LspPosition pos, char trigger = 0);
   int definition(const std::string& path, LspPosition pos);
+  int declaration(const std::string& path, LspPosition pos);
+  int type_definition(const std::string& path, LspPosition pos);
+  int implementation(const std::string& path, LspPosition pos);
   /// 查找符号被引用的所有位置。
   int references(const std::string& path, LspPosition pos);
   /// 全工作区按名字找符号（VS Code 的 Ctrl+T）。
@@ -96,7 +118,7 @@ class LspClient {
   std::function<void(int id, Json actions)> on_code_action;
   std::function<void(int id, Json edit)> on_command_done;
   /// 服务器反过来要求客户端应用编辑（clangd 的 applyTweak 走这条路）。
-  std::function<void(Json edit)> on_apply_edit;
+  std::function<bool(Json edit)> on_apply_edit;
   std::function<void(const std::string& message)> on_log;
 
  private:

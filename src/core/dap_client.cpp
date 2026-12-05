@@ -30,13 +30,22 @@ int DapClient::send_request(const std::string& command, Json arguments) {
   return seq;
 }
 
+int DapClient::send_frame_request(const std::string& command, Json arguments) {
+  const int seq = send_request(command, std::move(arguments));
+  request_epochs_[seq] = evaluation_epoch_;
+  return seq;
+}
+
 bool DapClient::start(const std::string& command, const std::string& cwd) {
   if (!transport_) throw std::runtime_error("DapClient 没有绑定传输层");
   stop();
   requests_.clear();
+  request_epochs_.clear();
+  ++evaluation_epoch_;
   buffer_.clear();
   next_seq_ = 1;
   top_frame_ = 0;
+  has_top_frame_ = false;
   if (!transport_->start(command, cwd)) return false;
 
   Json args = Json::object();
@@ -53,18 +62,21 @@ void DapClient::stop() {
   if (transport_ && transport_->alive()) {
     // 先要 adapter 主动杀掉被调试进程：debugpy 会把它放进独立会话，
     // 直接对 adapter 所在的进程组发信号打不到它，会留下孤儿。
+    const bool already_done = terminated_;
     terminated_ = false;
-    const int terminate_seq = send_request("terminate", Json::object());
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
-    while (std::chrono::steady_clock::now() < deadline && requests_.count(terminate_seq)) {
-      pump();
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    // 等被调试进程真的退出（terminated 事件），否则 launcher 一被杀它就成孤儿
-    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
-    while (std::chrono::steady_clock::now() < deadline && !terminated_) {
-      pump();
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (!already_done) {
+      const int terminate_seq = send_request("terminate", Json::object());
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+      while (std::chrono::steady_clock::now() < deadline && requests_.count(terminate_seq)) {
+        pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      // 等被调试进程真的退出（terminated 事件），否则 launcher 一被杀它就成孤儿
+      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+      while (std::chrono::steady_clock::now() < deadline && !terminated_) {
+        pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
     }
 
     Json args = Json::object();
@@ -74,6 +86,8 @@ void DapClient::stop() {
     transport_->stop();
   }
   requests_.clear();
+  request_epochs_.clear();
+  ++evaluation_epoch_;
   buffer_.clear();
   pending_launch_ = false;
   bp_pending_ = 0;
@@ -81,12 +95,14 @@ void DapClient::stop() {
   config_delayed_ = false;
   pending_ready_ = false;
   top_frame_ = 0;
+  has_top_frame_ = false;
 }
 
 void DapClient::launch(const std::string& program, const std::string& cwd,
                        const std::string& stop_on_entry,
                        const std::vector<std::string>& args,
                        const std::vector<std::pair<std::string, std::string>>& env) {
+  if (!running()) return;
   pending_program_ = program;
   pending_cwd_ = cwd;
   pending_stop_on_entry_ = stop_on_entry;
@@ -148,9 +164,9 @@ void DapClient::evaluate(const std::string& expression) {
   if (!running() || expression.empty()) return;
   Json args = Json::object();
   args.set("expression", Json(expression));
-  args.set("context", Json("repl"));
-  if (top_frame_ > 0) args.set("frameId", Json(top_frame_));
-  send_request("evaluate", std::move(args));
+  args.set("context", Json("watch"));
+  if (has_top_frame_) args.set("frameId", Json(top_frame_));
+  send_frame_request("evaluate", std::move(args));
 }
 
 void DapClient::configuration_done() {
@@ -164,6 +180,8 @@ void DapClient::configuration_done() {
 }
 
 void DapClient::continue_() {
+  ++evaluation_epoch_;
+  request_epochs_.clear();
   Json args = Json::object();
   args.set("threadId", Json(thread_id_));
   args.set("singleThread", Json(false));
@@ -171,18 +189,24 @@ void DapClient::continue_() {
 }
 
 void DapClient::next() {
+  ++evaluation_epoch_;
+  request_epochs_.clear();
   Json args = Json::object();
   args.set("threadId", Json(thread_id_));
   send_request("next", std::move(args));
 }
 
 void DapClient::step_in() {
+  ++evaluation_epoch_;
+  request_epochs_.clear();
   Json args = Json::object();
   args.set("threadId", Json(1));
   send_request("stepIn", std::move(args));
 }
 
 void DapClient::step_out() {
+  ++evaluation_epoch_;
+  request_epochs_.clear();
   Json args = Json::object();
   args.set("threadId", Json(1));
   send_request("stepOut", std::move(args));
@@ -263,6 +287,14 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   if (it == requests_.end()) return;
   const std::string command = it->second;
   requests_.erase(it);
+  if (command == "evaluate" || command == "stackTrace" || command == "scopes" ||
+      command == "variables") {
+    const auto request = request_epochs_.find(request_seq);
+    if (request == request_epochs_.end()) return;
+    const bool current = request->second == evaluation_epoch_;
+    request_epochs_.erase(request);
+    if (!current) return;
+  }
   if (command == "setBreakpoints") {
     if (bp_pending_ > 0) --bp_pending_;
     if (bp_pending_ == 0 && config_queued_) {
@@ -318,10 +350,11 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
     }
     if (!frames.empty()) {
       top_frame_ = frames.front().id;
+      has_top_frame_ = true;
       if (on_stack) on_stack(frames);
       Json args = Json::object();
       args.set("frameId", Json(top_frame_));
-      send_request("scopes", std::move(args));
+      send_frame_request("scopes", std::move(args));
     }
     return;
   }
@@ -345,7 +378,7 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
     if (variables_reference > 0) {
       Json args = Json::object();
       args.set("variablesReference", Json(variables_reference));
-      send_request("variables", std::move(args));
+      send_frame_request("variables", std::move(args));
     }
     return;
   }
@@ -389,7 +422,7 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     thread_id_ = thread ? static_cast<int>(thread->number()) : 1;
     Json args = Json::object();
     args.set("threadId", Json(thread_id_));
-    send_request("stackTrace", std::move(args));
+    send_frame_request("stackTrace", std::move(args));
     if (on_stopped) {
       // 具体位置等 stackTrace 回来再报，这里先给出原因
       on_stopped(std::string(), 0, reason && reason->is_string() ? reason->str() : std::string());
@@ -397,6 +430,8 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     return;
   }
   if (event == "continued") {
+    ++evaluation_epoch_;
+    request_epochs_.clear();
     if (on_continued) on_continued();
     return;
   }

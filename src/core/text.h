@@ -64,4 +64,65 @@ inline size_t codepoint_count(const std::string& t, size_t begin, size_t end) {
   return n;
 }
 
+/// 基础 emoji 字素簇：区域指示符成对，修饰符/键帽跟随前字符，ZWJ 连接后字符。
+/// 不试图实现完整 Unicode 分段，但覆盖常见 emoji 序列且始终向前推进。
+inline size_t emoji_grapheme_end(std::string_view text, size_t pos) {
+  if (pos >= text.size()) return text.size();
+  const auto advance = [&](size_t at) {
+    return std::min(text.size(), at + utf8_len(static_cast<unsigned char>(text[at])));
+  };
+  const auto regional = [](char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; };
+  char32_t first = codepoint_at(text, pos);
+  pos = advance(pos);
+  if (regional(first) && pos < text.size() && regional(codepoint_at(text, pos)))
+    pos = advance(pos);
+  while (pos < text.size()) {
+    const char32_t cp = codepoint_at(text, pos);
+    if (cp == 0xFE0F || cp == 0x20E3 || (cp >= 0x1F3FB && cp <= 0x1F3FF)) {
+      pos = advance(pos);
+      continue;
+    }
+    if (cp == 0x200D) {
+      pos = advance(pos);
+      if (pos < text.size()) pos = advance(pos);
+      continue;
+    }
+    break;
+  }
+  return pos;
+}
+
+/// 与 emoji_grapheme_end 对应的反向边界；只回退到当前字素簇的开头。
+inline size_t prev_grapheme(std::string_view text, size_t pos) {
+  pos = std::min(pos, text.size());
+  if (pos == 0) return 0;
+  const auto previous = [&](size_t at) {
+    if (at == 0) return size_t{0};
+    --at;
+    while (at > 0 && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80) --at;
+    return at;
+  };
+  size_t start = previous(pos);
+  const auto modifier = [](char32_t cp) {
+    return cp == 0xFE0F || cp == 0x20E3 || (cp >= 0x1F3FB && cp <= 0x1F3FF);
+  };
+  while (start > 0 && modifier(codepoint_at(text, start))) start = previous(start);
+  const auto regional = [](char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; };
+  if (regional(codepoint_at(text, start))) {
+    size_t count = 0;
+    for (size_t at = start; regional(codepoint_at(text, at)); at = previous(at)) {
+      ++count;
+      if (at == 0) break;
+    }
+    if (count % 2 == 0) start = previous(start);
+  }
+  while (start > 0) {
+    const size_t before = previous(start);
+    if (codepoint_at(text, before) != 0x200D) break;
+    start = previous(before);
+    while (start > 0 && modifier(codepoint_at(text, start))) start = previous(start);
+  }
+  return start;
+}
+
 }  // namespace core

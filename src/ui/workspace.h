@@ -2,13 +2,16 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <string_view>
@@ -78,22 +81,37 @@ class Workspace {
   bool ime_caret_rect(int& x, int& y, int& h) const;
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
-  void scroll(double rows);
+  void scroll(double rows, bool horizontal = false);
   /// 滚轮事件带屏幕坐标：先更新滚动位置再分发，避免用过期的鼠标位置滚错面板。
-  void scroll_at(double x, double y, double rows);
+  void scroll_at(double x, double y, double rows, bool horizontal = false);
 
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);
   void new_blank();
   /// 把目录设为工作区根：扫描文件树、加载该目录的 .quanta/settings.json
   void open_folder(const std::string& path);
+  /// 命令行可一次指定多个目录；后续目录追加为根，不清掉之前的标签。
+  void add_workspace_folder(const std::string& path);
+  /// 命令行参数共用入口：先打开全部目录，再恢复会话并打开文件。
+  void open_arguments(const std::vector<std::string>& files);
+  /// 单独拖目录才切工作区；混合拖放保留文件标签，并提示目录单独拖入。
+  void open_dropped_path(const std::string& path, bool allow_folder);
   /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
   void restore_session();
   /// 上次打开的工作区目录（全局记忆，存在 ~/.config/quanta/state.json）
   const std::string& last_workspace() const { return last_workspace_; }
 
   void set_theme(const Theme& theme);
-  void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
+  void set_clipboard(Clipboard* clipboard) {
+    clipboard_ = clipboard;
+    prompt_.set_clipboard(clipboard);
+    dialog_.set_clipboard(clipboard);
+    find_.set_clipboard(clipboard);
+    picker_.set_clipboard(clipboard);
+    problems_view_.set_clipboard(clipboard);
+    search_view_.set_clipboard(clipboard);
+    for (auto& terminal : terms_) terminal->set_clipboard(clipboard);
+  }
   void set_process_host(ProcessHost* host) { proc_ = host; }
   /// 交互式解释器（REPL）宿主，可空。
   void set_repl_host(ProcessHost* host) { repl_ = host; }
@@ -161,8 +179,8 @@ class Workspace {
   std::function<void(int)> on_cursor;
   /// 用系统文件夹选择器；参数是建议起点，返回空串表示用户取消。没有注入时退回自绘 FileDialog。
   std::function<std::string(const std::string&)> pick_folder;
-  /// 系统打开/另存文件选择器；同样返回空串表示取消。
-  std::function<std::string()> pick_file;
+  /// 系统打开/另存文件选择器；参数是建议起点，返回空串表示取消。
+  std::function<std::string(const std::string&)> pick_file;
   std::function<std::string(const std::string&)> pick_save_file;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
@@ -173,6 +191,7 @@ class Workspace {
   /// 端口面板：列出本机监听端口。
   void toggle_ports();
   void refresh_problems();
+  void open_problem(int index);
   /// 重扫本机监听端口（/proc/net/tcp）。
   void refresh_ports();
   /// 侧栏“时间线”：当前文件的本地快照 + git 提交。
@@ -184,13 +203,18 @@ class Workspace {
   /// 右下角通知气泡：一次性提示（保存、格式化完成之类）。
   void notify(std::string text);
   bool toast_tick();
-  /// 每两秒看一眼磁盘：文件被外部改过就自动重载（和 VS Code 一样）。
+  /// 每两秒看一眼磁盘：重载外部修改的文档，并同步可见文件树。
   bool disk_tick();
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
+  size_t scm_change_count() const { return scm_.change_count(); }
   /// 把后台读到的 git 状态搬进面板（UI 线程）。
   void poll_scm();
+  /// 接收当前文件的后台 git diff；结果只应用到仍打开该文件的标签。
+  bool poll_git_marks();
+  /// 接收当前查询的后台结果；过期或已关闭的目标直接丢弃。
+  bool poll_search();
   void refresh_git_marks();
   void scm_act(const std::string& path, bool unstage);
   void scm_commit(const std::string& message);
@@ -315,10 +339,12 @@ class Workspace {
   /// Ctrl+Shift+T：重新打开最近关掉的标签。
   void reopen_closed_tab();
   void save_active();
+  /// 保存失败时保留标签与脏标记，并把原因反馈到通知和输出面板。
+  bool save_document(Tab& t, const std::string& path = {});
   /// 全部保存：把每个有路径的脏标签都写盘（Ctrl+K S）。
   void save_all();
   void show_open_dialog();
-  void show_save_dialog();
+  void show_save_dialog(std::function<void(bool)> done = {});
   void consume_dialog_result();
   void build_menus();
   void copy_selection(bool cut);
@@ -337,6 +363,7 @@ class Workspace {
   void toggle_comment();
   void toggle_block_comment();
   void show_goto_line();
+  void goto_line_text(const std::string& text);
   /// 没有任何标签页时占满编辑区的欢迎屏（开始 / 最近 / 快捷键提示）
   void draw_welcome(Painter& p);
   void welcome_activate(int id);
@@ -372,8 +399,6 @@ class Workspace {
   void show_open_folder();
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
-  /// 多根工作区：再挂一个文件夹（不改 root_dir_，git/搜索仍用第一个根）。
-  void add_workspace_folder(const std::string& path);
   /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
   void sync_sidebar_roots();
   /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
@@ -383,6 +408,9 @@ class Workspace {
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
+  bool start_prelaunch_task(const std::string& name);
+  bool start_task_chain(const std::string& name);
+  bool start_next_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();
   /// 点源代码管理标题栏的分支名：列出本地分支并切换。
@@ -394,19 +422,27 @@ class Workspace {
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
   void run_replace_in_files(const std::string& repl);
+  void apply_global_replace(const std::vector<core::SearchHit>& hits, const std::string& repl);
+  void undo_global_replace();
   /// Ctrl+T：跨文件找符号（workspace/symbol）
   void show_workspace_symbols();
   void run_workspace_symbols(const std::string& query);
   void on_lsp_symbols(int id, std::vector<core::LspSymbol> syms);
   void prompt_new(const std::string& dir, bool folder);
+  /// 文件或目录已在磁盘上改名后，同步编辑器内的路径引用。
+  void path_renamed(const std::string& old_path, const std::filesystem::path& new_path);
   void prompt_rename(const std::string& path);
   void confirm_delete(const std::string& path, double x, double y);
   void confirm_delete_many(const std::vector<std::string>& paths, double x, double y);
   /// 树内复制/剪切/粘贴：粘贴到焦点目录（或焦点文件的父目录）。
   void tree_copy(bool cut);
   void tree_paste();
+  enum class SearchTarget { Sidebar, Picker, Replace };
+  void start_search(SearchTarget target, const std::string& query);
+  void search_worker();
   void run_project_search(const std::string& query);
   void run_sidebar_search();
+  void open_search_hit(int index);
   std::vector<std::string> list_project_files() const;
   /// 工作区所有根（第一个根 + 追加的文件夹）。
   std::vector<std::string> workspace_roots() const;
@@ -467,11 +503,17 @@ class Workspace {
   };
   void collect_problems(const std::string& output);
   void apply_problem_marks();
+  std::vector<Problems::Row> problem_rows();
+  void open_problem_row(const Problems::Row& row);
   void goto_problem(int dir);
 
   // 补全弹窗与转到定义
   void request_completion(bool manual, char trigger = 0);
   bool completion_prefix_ok(char ch) const;
+  void close_lsp_document();
+  void restart_language_server();
+  void reset_lsp_pending();
+  void expire_lsp_pending();
   void lsp_sync_now();
   void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
   void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
@@ -481,6 +523,13 @@ class Workspace {
   void close_completion();
   void draw_completion(Painter& p);
   void goto_definition();
+  void goto_declaration();
+  void goto_type_definition();
+  void goto_implementation();
+  /// kind：0 定义、1 声明、2 类型定义、3 实现；peek 只预览不跳转。
+  void request_navigation(int kind, bool peek);
+  void goto_location(const core::LspLocation& loc);
+  void show_locations(const std::string& title, const std::vector<core::LspLocation>& locations);
   /// Alt+F12：浮窗预览定义，不跳走。
   void peek_definition();
   /// Ctrl+K Ctrl+I：在光标处主动要一次悬停提示。
@@ -496,12 +545,14 @@ class Workspace {
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
   void show_code_actions();
   void on_lsp_code_actions(int id, core::Json actions);
-  void on_lsp_command_done(int id, core::Json edit);
+  int on_lsp_command_done(int id, core::Json edit);
   /// 执行选中的代码操作：自带 edit 就直接应用，只有命令就交给服务器。
   void run_code_action(const core::Json& action);
   /// 把一份 WorkspaceEdit 应用到已打开的标签，返回真正改了几个文件。
   int apply_workspace_edit(const core::Json& edit);
   bool code_action_pending_ = false;
+  int code_action_request_ = -1;
+  double code_action_sent_ms_ = 0;
   void on_lsp_rename(int id, core::Json edit);
   core::LspPosition document_position() const;
 
@@ -589,7 +640,8 @@ class Workspace {
   bool exc_uncaught_ = false;  // 未捕获异常处停下
   bool exc_caught_ = false;    // 已捕获异常处停下
   int debug_row_ = -1;
-  std::string debug_path_;
+  std::string debug_path_;         // 当前堆栈帧路径，仅用于停住位置与内联值
+  std::string debug_source_path_;  // 本次启动的源文件，重启始终回到这里
   std::string debug_build_dir_;
 
   ProcessHost* repl_ = nullptr;
@@ -598,18 +650,28 @@ class Workspace {
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
   int last_exit_ = -2;
-  /// F5 时还没编译过：先跑一次 g++，成功后再接着起调试会话。
+  /// F5 的前置任务或编译成功后，再继续启动调试会话。
   bool debug_after_build_ = false;
+  /// 续跑调试时跳过已经完成的 preLaunchTask，后续自动编译也不能把它重新触发。
+  bool debug_skip_prelaunch_ = false;
+  /// 单进程宿主按顺序推进任务依赖；队列非空表示正在执行一条任务链。
+  std::vector<std::pair<std::string, std::string>> task_chain_;
+  size_t task_chain_index_ = 0;
   std::vector<Problem> problems_;
   std::string problem_carry_;
-  std::map<std::string, std::vector<EditorView::Mark>> lsp_marks_;
+  // 原始诊断独立于标签生命周期；关闭文件后问题面板仍能展示并在重开时换算列号。
+  std::map<std::string, std::vector<core::LspDiagnostic>> lsp_diagnostics_;
   core::LspClient* lsp_cpp_ = nullptr;
   core::LspClient* lsp_py_ = nullptr;
   std::string lsp_synced_path_;      // 已同步到服务器的文档
   unsigned lsp_synced_version_ = 0;
   double lsp_change_ms_ = 0;         // 最近一次编辑时刻，用于防抖
   unsigned lsp_observed_version_ = 0;  // 上次 tick 看到的版本，用来判定"停止输入"
-  double lsp_retry_ms_ = 0;            // 启动失败后的下次重试时刻（没有 clangd 时别每帧 fork）
+  struct LspStartState {
+    double retry_ms = 0;
+    bool notified = false;
+  };
+  std::map<core::LspClient*, LspStartState> lsp_start_state_;
   bool lsp_dirty_ = false;
 
   // 悬停提示（LSP hover）：鼠标在正文里静置一小会儿再问服务器
@@ -618,6 +680,26 @@ class Workspace {
   /// 欢迎屏可点行的命中矩形（first = 屏幕坐标，second = 动作 id）
   /// 上次会话打开的文件（存在 .quanta/settings.json 里）
   std::vector<std::string> session_files_;
+  struct RecoveryEntry {
+    std::string path;
+    std::string text;
+  };
+  std::vector<RecoveryEntry> session_recovery_;
+  struct SessionCursor {
+    std::string path;
+    int row = 0;
+    size_t col = 0;
+    size_t anchor = 0;
+    bool selected = false;
+    int scroll = 0;
+  };
+  std::vector<SessionCursor> session_cursors_;
+  int session_active_ = -1;
+  int session_split_ = -1;
+  bool session_split_h_ = false;
+  bool session_focus_right_ = false;
+  size_t recovery_sig_ = static_cast<size_t>(-1);
+  double recovery_ms_ = 0;
   /// 全局记忆（跨工作区，存在 ~/.config/quanta/state.json）
   std::string last_workspace_;
   std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个
@@ -628,6 +710,7 @@ class Workspace {
   bool sig_box_ = false;     // 当前浮窗显示的是参数提示（跟着光标走）
   int sig_pending_ = -1;     // 正在等待的参数提示请求 id
   double sig_request_ms_ = 0;  // >0 表示到点就发一次参数提示请求
+  double sig_sent_ms_ = 0;
   double last_click_ms_ = 0;   // 双击判定
   int last_click_count_ = 0;   // 连击次数（3 次选整行）
   double last_click_x_ = 0;
@@ -639,37 +722,98 @@ class Workspace {
   struct CompletionPopup {
     bool active = false;
     bool pending = false;  // 已发请求，等结果
+    int request = -1;      // 旧请求不得覆盖下一次补全。
     int selected = 0;
     double x = 0;
     double y = 0;
     std::vector<core::LspCompletion> items;
   } comp_;
+  double comp_sent_ms_ = 0;
   bool def_pending_ = false;
+  int def_request_ = -1;
+  int def_kind_ = 0;
+  double def_sent_ms_ = 0;
   bool peek_pending_ = false;
   bool peek_show_ = false;
   bool refs_pending_ = false;
+  int refs_request_ = -1;
+  double refs_sent_ms_ = 0;
   bool syms_pending_ = false;
+  int syms_request_ = -1;
+  double syms_sent_ms_ = 0;
   int term_select_ = -1;  // 正在终端里拖选的终端下标
   std::string replace_query_;
+  std::string replace_text_;
+  struct ReplaceBackup {
+    std::string path;
+    std::string before;
+    std::string after;
+    bool was_open = false;
+    bool was_dirty = false;
+  };
+  std::vector<ReplaceBackup> replace_backups_;
   bool rename_pending_ = false;
+  int rename_request_ = -1;
+  double rename_sent_ms_ = 0;
   int font_px_ = 15;
   bool metrics_ready_ = false;
   bool root_set_ = false;
   Picker picker_;
   ContextMenu ctx_;
   Prompt prompt_;
+  /// 自绘保存窗口异步完成，原生窗口同步完成；两边都必须通知等待中的“保存并关闭”。
+  std::function<void(bool)> save_dialog_done_;
   std::string root_dir_;
   std::string pending_open_folder_;  // 等用户在“保存/不保存”菜单里做决定
   std::vector<std::string> extra_roots_;  // 多根工作区里追加的文件夹
   bool add_root_dialog_ = false;          // 文件对话框这次是"添加文件夹到工作区"
   std::string clip_path_;
   std::vector<std::string> clip_paths_;
+  struct SearchRequest {
+    uint64_t generation = 0;
+    SearchTarget target = SearchTarget::Sidebar;
+    std::string query;
+    std::vector<std::string> roots;
+    std::vector<core::SearchDocument> documents;
+    core::SearchOptions options;
+    size_t preview_bytes = 120;
+  };
+  struct SearchCompletion {
+    uint64_t generation = 0;
+    SearchTarget target = SearchTarget::Sidebar;
+    std::string query;
+    core::SearchResult result;
+  };
+  // 新查询先递增序号取消旧任务；后台线程只写 completion，不接触任何控件。
+  std::thread search_thread_;
+  std::atomic<uint64_t> search_generation_{0};
+  std::atomic<bool> search_ready_{false};
+  std::mutex search_mu_;
+  std::condition_variable search_cv_;
+  std::optional<SearchRequest> search_request_;
+  SearchCompletion search_completion_;
+  bool search_stop_ = false;
   // git status 在慢目录上能跑好几秒，放后台线程里跑，别把界面锁住
   std::thread scm_thread_;
   std::atomic<bool> scm_running_{false};
   std::atomic<bool> scm_ready_{false};
   std::mutex scm_mu_;
   std::string scm_out_;
+  uint64_t scm_generation_ = 0;
+  uint64_t scm_result_generation_ = 0;
+  bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
+  // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
+  std::thread git_diff_thread_;
+  std::atomic<bool> git_diff_running_{false};
+  std::atomic<bool> git_diff_ready_{false};
+  std::mutex git_diff_mu_;
+  std::string git_diff_pending_path_;
+  std::string git_diff_pending_root_;
+  uint64_t git_diff_generation_ = 0;
+  uint64_t git_diff_pending_generation_ = 0;
+  std::string git_diff_result_path_;
+  uint64_t git_diff_result_generation_ = 0;
+  std::map<int, char> git_diff_result_marks_;
   std::string tree_drag_path_;
   bool tree_drag_ = false;
   double tree_drag_x0_ = 0;
@@ -681,6 +825,8 @@ class Workspace {
   double last_y_ = -1;
   std::vector<size_t> find_hits_;
   std::vector<size_t> find_lens_;
+  std::vector<std::vector<std::string>> find_groups_;
+  bool find_truncated_ = false;
   size_t find_cur_ = static_cast<size_t>(-1);
   // “查找选区内”的范围：打开查找时抓一次，避免搜索跳到命中后选区被改掉。
   size_t find_scope_begin_ = 0;
@@ -691,6 +837,11 @@ class Workspace {
   std::vector<Tab> tabs_;
   int active_ = -1;
   int hot_tab_ = -1;
+  double tab_scroll_ = 0;
+  Rect tab_viewport_;
+  const core::Document* tab_active_doc_ = nullptr;
+  size_t tab_layout_count_ = 0;
+  double tab_layout_avail_ = -1;
   Rect plus_;
   Rect split_btn_;        // 标签栏右侧：拆分编辑器
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
@@ -698,6 +849,7 @@ class Workspace {
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
+  std::string keymap_chord_;  // 用户自定义两键绑定的第一键规范串
   bool sidebar_focus_ = false;
   double sb_click_ms_ = 0;  // 侧栏双击判定：单击只选中，400ms 内同位置再点才打开
   double sb_click_x_ = 0;

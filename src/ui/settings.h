@@ -39,6 +39,7 @@ class Settings {
   void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
   bool wrap() const { return wrap_; }
   bool auto_save() const { return auto_save_; }
+  bool use_tabs() const { return use_tabs_; }
   double sidebar_width() const { return sidebar_w_; }
   void set_sidebar_width(double w) { sidebar_w_ = w; }
   /// 资源管理器里展开过的目录（跨会话记住）。
@@ -52,7 +53,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 6;
+  static constexpr int kItems = 7;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect panel(double w, double h) const;
@@ -65,6 +66,7 @@ class Settings {
   int font_px_ = 15;
   bool wrap_ = false;
   bool auto_save_ = false;
+  bool use_tabs_ = false;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

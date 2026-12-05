@@ -24,11 +24,14 @@
 #include "core/shell.h"
 #include "platform/encoding.h"
 #include "platform/exec.h"
+#include "platform/file_ops.h"
 #include "platform/ports.h"
 #include "platform/process.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
 #include "platform/win32/clipboard_win32.h"
+#include "platform/win32/dialogs.h"
+#include "platform/win32/drop_files.h"
 #include "ui/cairo_painter.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
@@ -56,106 +59,6 @@ std::wstring to_wide(const std::string& utf8) {
   std::wstring out(static_cast<size_t>(n), L'\0');
   ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
   return out;
-}
-
-std::string shell_item_path(IShellItem* item) {
-  if (!item) return {};
-  PWSTR raw = nullptr;
-  std::string out;
-  if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw))) {
-    out = to_utf8(raw);
-    ::CoTaskMemFree(raw);
-  }
-  return out;
-}
-
-/// 和 VS Code 一样用系统文件夹选择器，而不是自绘的路径浏览器。
-std::string pick_folder_dialog(HWND owner, const std::string& start) {
-  const HRESULT init = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-  const bool uninit = SUCCEEDED(init);
-  std::string result;
-  IFileOpenDialog* dialog = nullptr;
-  if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_PPV_ARGS(&dialog)))) {
-    DWORD options = 0;
-    dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    dialog->SetTitle(L"打开文件夹");
-    if (!start.empty()) {
-      IShellItem* folder = nullptr;
-      const std::wstring dir = to_wide(start);
-      if (SUCCEEDED(::SHCreateItemFromParsingName(dir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
-        dialog->SetFolder(folder);
-        folder->Release();
-      }
-    }
-    if (SUCCEEDED(dialog->Show(owner))) {
-      IShellItem* item = nullptr;
-      if (SUCCEEDED(dialog->GetResult(&item))) {
-        result = shell_item_path(item);
-        item->Release();
-      }
-    }
-    dialog->Release();
-  }
-  if (uninit) ::CoUninitialize();
-  return result;
-}
-
-std::string pick_file_dialog(HWND owner, bool save, const std::string& suggested) {
-  const HRESULT init = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-  const bool uninit = SUCCEEDED(init);
-  std::string result;
-  const std::filesystem::path suggested_path(suggested);
-
-  if (save) {
-    IFileSaveDialog* dialog = nullptr;
-    if (SUCCEEDED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                     IID_PPV_ARGS(&dialog)))) {
-      DWORD options = 0;
-      dialog->GetOptions(&options);
-      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
-      dialog->SetTitle(L"另存为");
-      if (!suggested_path.filename().empty())
-        dialog->SetFileName(to_wide(suggested_path.filename().string()).c_str());
-      if (!suggested_path.parent_path().empty()) {
-        IShellItem* folder = nullptr;
-        const std::wstring dir = suggested_path.parent_path().wstring();
-        if (SUCCEEDED(::SHCreateItemFromParsingName(dir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
-          dialog->SetFolder(folder);
-          folder->Release();
-        }
-      }
-      if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&item))) {
-          result = shell_item_path(item);
-          item->Release();
-        }
-      }
-      dialog->Release();
-    }
-  } else {
-    IFileOpenDialog* dialog = nullptr;
-    if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                     IID_PPV_ARGS(&dialog)))) {
-      DWORD options = 0;
-      dialog->GetOptions(&options);
-      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
-      dialog->SetTitle(L"打开文件");
-      if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&item))) {
-          result = shell_item_path(item);
-          item->Release();
-        }
-      }
-      dialog->Release();
-    }
-  }
-
-  if (uninit) ::CoUninitialize();
-  return result;
 }
 
 /// 与 X11 版一一对应的按键映射：虚拟键 → ui::Key。
@@ -334,19 +237,21 @@ LPCWSTR cursor_name(int kind) {
 }
 
 /// 无头渲染一帧 PNG，用于在没有窗口的场合验证外观（CI 冒烟测试用）。
-int render_png(const ui::Theme& theme, const std::string& file, const std::string& out, int width,
-               int height) {
+int render_png(const ui::Theme& theme, const std::vector<std::string>& files,
+               const std::string& out, int width, int height) {
   cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   cairo_t* cr = cairo_create(img);
   {
     ui::CairoPainter painter(cr, width, height, kFontPx);
-    ui::Workspace ws(theme);
+    App app;
+    app.ws = std::make_unique<ui::Workspace>(theme);
+    ui::Workspace& ws = *app.ws;
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(), painter.ascent());
     ws.resize(width, height);
-    if (file.empty())
+    if (files.empty())
       ws.new_blank();
     else
-      ws.open_path(file);
+      app.ws->open_arguments(files);
     ws.draw(painter);
   }
   const cairo_status_t st = cairo_surface_write_to_png(img, out.c_str());
@@ -477,7 +382,9 @@ void pump_services(App& app) {
   if (app.ws->toast_tick()) app.dirty = true;
   if (app.ws->disk_tick()) app.dirty = true;
   if (app.ws->poll_process()) app.dirty = true;
+  if (app.ws->poll_search()) app.dirty = true;
   app.ws->poll_scm();
+  if (app.ws->poll_git_marks()) app.dirty = true;
 }
 
 /// 子进程/终端/语言服务器里有没有新数据：有就立刻重绘，没有就等消息或超时。
@@ -514,11 +421,28 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   if (app == nullptr) return ::DefWindowProcW(hwnd, msg, wparam, lparam);
 
   switch (msg) {
+    case WM_DROPFILES: {
+      HDROP drop = reinterpret_cast<HDROP>(wparam);
+      const std::vector<std::wstring> dropped = platform::query_dropped_files(drop);
+      for (const std::wstring& wide : dropped) {
+        const std::string path = to_utf8(wide);
+        try {
+          app->ws->open_dropped_path(path, dropped.size() == 1);
+        } catch (const std::exception& e) {
+          app->ws->notify("拖放打开失败：" + path + "；" + e.what());
+        }
+      }
+      ::DragFinish(drop);
+      app->dirty = true;
+      return 0;
+    }
     case WM_CLOSE:
-      if (app->ws->dirty())
+      if (app->ws->dirty()) {
         app->ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
-      else
+        app->dirty = true;        // 非输入消息也必须立即显示确认菜单
+      } else {
         ::PostQuitMessage(0);
+      }
       return 0;
     case WM_SIZE:
       if (LOWORD(lparam) > 0 && HIWORD(lparam) > 0) {
@@ -577,6 +501,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       ::ScreenToClient(hwnd, &pt);
       if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0)
         app->ws->zoom(delta > 0 ? 1 : -1);
+      else if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0)
+        app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3, true);
       else
         app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3);
       app->dirty = true;
@@ -597,8 +523,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
       if (wparam == VK_SHIFT) app->shift_latched = true;
       if (!shift && alt && app->shift_latched) shift = true;
-      // Alt 组合（Alt+方向、Alt+Z）在系统看来是菜单键，必须吃掉否则会响一声
-      if (msg == WM_SYSKEYDOWN && !alt) break;
+      // Alt 组合要拦住系统菜单；F10 虽然不带 Alt，也会走 WM_SYSKEYDOWN，不能漏掉单步。
+      if (msg == WM_SYSKEYDOWN && !alt && wparam != VK_F10) break;
       handle_key(*app, wparam, ctrl, shift, alt);
       return 0;
     }
@@ -633,7 +559,19 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
+  const auto profile_start = std::chrono::steady_clock::now();
+  auto profile_previous = profile_start;
+  const bool profile_enabled = std::getenv("QUANTA_PROFILE_STARTUP") != nullptr;
+  auto profile = [&](const char* phase) {
+    if (!profile_enabled) return;
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed = std::chrono::duration<double, std::milli>(now - profile_previous).count();
+    const double total = std::chrono::duration<double, std::milli>(now - profile_start).count();
+    std::fprintf(stderr, "[启动] %s %.2f ms，累计 %.2f ms\n", phase, elapsed, total);
+    profile_previous = now;
+  };
   locate_assets();
+  profile("资源定位");
 
   int argc = 0;
   wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
@@ -660,8 +598,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   if (argv) ::LocalFree(argv);
 
   const ui::Theme& theme = ui::resolve_theme(theme_name);
+  profile("参数与主题");
   if (!png.empty())
-    return render_png(theme, files.empty() ? std::string() : files.front(), png, kDefaultW, kDefaultH);
+    return render_png(theme, files, png, kDefaultW, kDefaultH);
 
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "");
@@ -670,7 +609,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
     return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
   });
+  core::Document::set_replacer(platform::replace_file);
   app.ws = std::make_unique<ui::Workspace>(theme);
+  profile("工作区对象初始化");
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
   app.ws->on_fullscreen = [&app] {
     if (!app.hwnd) return;
@@ -686,11 +627,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     ::SetCursor(::LoadCursorW(nullptr, cursor_name(kind)));
   };
   app.ws->pick_folder = [&app](const std::string& start) {
-    return pick_folder_dialog(app.hwnd, start);
+    return platform::pick_folder_dialog(app.hwnd, start);
   };
-  app.ws->pick_file = [&app] { return pick_file_dialog(app.hwnd, false, {}); };
+  app.ws->pick_file = [&app](const std::string& start) {
+    return platform::pick_file_dialog(app.hwnd, false, start);
+  };
   app.ws->pick_save_file = [&app](const std::string& suggested) {
-    return pick_file_dialog(app.hwnd, true, suggested);
+    return platform::pick_file_dialog(app.hwnd, true, suggested);
   };
   app.ws->open_externally = [](const std::string& dir) {
     // 独立进程 + 不阻塞编辑器
@@ -702,7 +645,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     return r.out;
   });
   app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
-    const std::string ext = std::filesystem::path(path).extension().string();
+    const std::string ext = core::from_path(core::to_path(path).extension());
     std::string tool;
     if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" || ext == ".hh" ||
         ext == ".hpp" || ext == ".hxx") {
@@ -714,31 +657,33 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     } else {
       return {};
     }
-    char tmp_dir[MAX_PATH] = {};
-    ::GetTempPathA(MAX_PATH, tmp_dir);
-    const std::string tmp = std::string(tmp_dir) + "quanta-fmt-" + std::to_string(::GetCurrentProcessId()) + ext;
+    wchar_t tmp_dir[MAX_PATH] = {};
+    ::GetTempPathW(MAX_PATH, tmp_dir);
+    const std::string tmp = to_utf8(tmp_dir) + "quanta-fmt-" +
+                            std::to_string(::GetCurrentProcessId()) + ext;
     if (!core::write_all(tmp, text)) return {};
     const platform::ExecResult r = platform::exec(tool + std::string(core::shell::quote(tmp)));
     std::string result;
     if (r.code == 0) result = core::read_all(tmp);
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::path(tmp), ec);
+    std::filesystem::remove(core::to_path(tmp), ec);
     return result;
   });
 
   if (files.empty()) {
     std::error_code ec;
     const std::string last = app.ws->last_workspace();
-    if (!last.empty() && std::filesystem::is_directory(last, ec)) {
+    if (!last.empty() && std::filesystem::is_directory(core::to_path(last), ec)) {
       app.ws->open_folder(last);
     } else {
-      const std::string cwd = std::filesystem::current_path(ec).string();
+      const std::string cwd = core::from_path(std::filesystem::current_path(ec));
       if (!ec) app.ws->open_folder(cwd);
     }
     app.ws->restore_session();
   } else {
-    for (const std::string& f : files) app.ws->open_path(f);
+    app.ws->open_arguments(files);
   }
+  profile("初始工作区与文档");
 
   // 注册窗口类并建窗口
   const HINSTANCE inst = ::GetModuleHandleW(nullptr);
@@ -761,7 +706,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     std::fprintf(stderr, "建窗口失败: %lu\n", ::GetLastError());
     return 1;
   }
+  profile("原生窗口创建");
   ::SetWindowLongPtrW(app.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&app));
+  ::DragAcceptFiles(app.hwnd, TRUE);
 
   app.clipboard = platform::ClipboardWin32();
   app.ws->set_clipboard(&app.clipboard);
@@ -788,7 +735,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   RECT rc{};
   ::GetClientRect(app.hwnd, &rc);
   make_device(app, rc.right, rc.bottom);
+  profile("绘图设备初始化");
   render(app);
+  profile("首帧绘制");
   app.dirty = false;
 
   // 30Hz 上限的定时器：终端滚动、光标闪烁这类定时状态靠它推进

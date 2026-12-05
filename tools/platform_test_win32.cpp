@@ -1,17 +1,27 @@
 // 平台层自测：进程管道 / ConPTY / 端口 / 编码转换 / 同步 exec。
 // 这些是不依赖窗口的部分，可以在没有交互桌面的会话里跑。
+#include <atomic>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 #include <chrono>
 
+#include "core/dap_client.h"
+#include "core/file.h"
 #include "core/shell.h"
 #include "platform/encoding.h"
+#include "platform/file_ops.h"
 #include "platform/exec.h"
 #include "platform/ports.h"
 #include "platform/process.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
+#include "platform/win32/dialogs.h"
+#include "platform/win32/drop_files.h"
 
 namespace {
 
@@ -96,7 +106,13 @@ void test_conpty() {
       break;
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  // 终端至少要把我们敲的命令回显出来，并且有 ANSI/CRLF 处理的空间
+  // 失败时保留可读的原始输出，区分「没启动」「没输入」和「读不到输出」。
+  std::printf("     ConPTY output (%zu bytes)=", out.size());
+  for (const unsigned char c : out) {
+    if (c >= 32 && c < 127) std::putchar(c);
+    else std::printf("\\x%02X", c);
+  }
+  std::printf("\n");
   check(out.find("quanta-pty-marker") != std::string::npos, "ConPTY 收到输出");
   sh.stop();
   check(!sh.running(), "ConPTY 已停止");
@@ -123,6 +139,320 @@ void test_ports() {
   p.kill();
 }
 
+void test_gdb_dap() {
+  namespace fs = std::filesystem;
+  if (platform::exec("gdb --version").code != 0) {
+    std::printf("SKIP GDB 不可用\n");
+    return;
+  }
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-dap-" + std::to_string(stamp));
+  fs::create_directories(root);
+  const fs::path source = root / "dap-smoke.cpp";
+  const fs::path program = root / "dap-smoke.exe";
+  {
+    std::ofstream out(source, std::ios::binary | std::ios::trunc);
+    out << "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n";
+  }
+  const auto quote = [](const fs::path& path) { return "\"" + path.string() + "\""; };
+  const auto build = platform::exec("set \"TMPDIR=" + root.string() + "\"&&set \"TEMP=" + root.string() +
+                                    "\"&&set \"TMP=" + root.string() +
+                                    "\"&&g++ -std=c++17 -O0 -g -o " + quote(program) + " " + quote(source));
+  check(build.code == 0, "真实 DAP 测试程序编译");
+  if (build.code != 0) {
+    std::printf("%s\n", build.out.c_str());
+    return;
+  }
+
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  bool stopped = false;
+  bool variables_ok = false;
+  bool evaluate_ok = false;
+  bool terminated = false;
+  dap.on_ready = [&] {
+    dap.set_breakpoints(source.string(), {{3, "", ""}});
+    dap.configuration_done();
+  };
+  dap.on_stopped = [&](const std::string&, int, const std::string&) { stopped = true; };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    stopped = stopped && !frames.empty() && frames.front().line == 3 &&
+              fs::path(frames.front().path).filename() == "dap-smoke.cpp";
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    for (const auto& var : vars)
+      if (var.name == "value" && var.value.find("42") != std::string::npos) variables_ok = true;
+    if (variables_ok) dap.evaluate("value");
+  };
+  dap.on_evaluate = [&](const std::string& value) {
+    evaluate_ok = value.find("42") != std::string::npos;
+    if (evaluate_ok) dap.continue_();
+  };
+  dap.on_terminated = [&] { terminated = true; };
+  const bool started = dap.start("gdb -q --interpreter=dap", root.string());
+  check(started, "真实 GDB DAP 启动");
+  if (started) {
+    dap.launch(program.string(), root.string());
+    for (int i = 0; i < 1500 && !terminated; ++i) {
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  check(stopped, "GDB DAP 命中断点并返回调用栈");
+  check(variables_ok, "GDB DAP 局部变量值正确");
+  check(evaluate_ok, "GDB DAP 表达式求值正确");
+  check(terminated, "GDB DAP 继续后正常退出");
+  dap.stop();
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+void test_file_replacement() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-文件替换-" + std::to_string(stamp));
+  fs::create_directories(root);
+  const auto write = [](const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+  };
+  const auto read = [](const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+
+  const fs::path temp = root / "临时文件.txt";
+  const fs::path target = root / "正式 文件.txt";
+  write(target, "old");
+  write(temp, "new");
+  platform::replace_file(temp.string(), target.string());
+  check(read(target) == "new", "系统替换覆盖中文路径已有文件");
+  check(!fs::exists(temp), "系统替换成功后临时文件已移动");
+
+  const fs::path fresh = root / "首次保存.txt";
+  write(temp, "fresh");
+  platform::replace_file(temp.string(), fresh.string());
+  check(read(fresh) == "fresh", "系统替换支持首次保存新文件");
+
+  bool rejected = false;
+  try {
+    platform::replace_file(temp.string(), target.string());
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  check(rejected && read(target) == "new", "系统替换失败保留正式文件");
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+void test_drop_files() {
+  const std::vector<std::wstring> expected{L"D:\\开发\\第一个.cpp", L"C:\\tmp\\second.py"};
+  size_t bytes = sizeof(DROPFILES) + sizeof(wchar_t);
+  for (const std::wstring& path : expected) bytes += (path.size() + 1) * sizeof(wchar_t);
+  HDROP storage = static_cast<HDROP>(::GlobalAlloc(GHND, bytes));
+  if (!storage) {
+    check(false, "HDROP 拖放枚举保留多个中文 UTF-16 路径");
+    return;
+  }
+  DROPFILES* layout = static_cast<DROPFILES*>(::GlobalLock(storage));
+  layout->pFiles = sizeof(DROPFILES);
+  layout->fWide = TRUE;
+  wchar_t* at = reinterpret_cast<wchar_t*>(layout + 1);
+  for (const std::wstring& path : expected) {
+    path.copy(at, path.size());
+    at += path.size() + 1;
+  }
+  ::GlobalUnlock(storage);
+  const std::vector<std::wstring> actual = platform::query_dropped_files(storage);
+  ::GlobalFree(storage);
+  check(actual == expected, "HDROP 拖放枚举保留多个中文 UTF-16 路径");
+}
+
+struct NativeDialogWatch {
+  std::wstring wanted;
+  std::wstring title;
+  std::atomic<bool> observed{false};
+  std::wstring select_path;
+  std::wstring controls;
+  HWND action_button = nullptr;
+  bool folder = false;
+  bool save = false;
+  bool give_up = false;
+};
+
+std::string drive_native_dialog(bool folder, bool save, bool& observed,
+                                std::wstring& observed_title, std::wstring select_path = {},
+                                std::wstring* controls_out = nullptr) {
+  NativeDialogWatch state{save ? L"另存为" : folder ? L"打开文件夹" : L"打开文件",
+                          {},
+                          false,
+                          std::move(select_path),
+                          {},
+                          nullptr,
+                          folder,
+                          save,
+                          false};
+  std::thread watcher([&] {
+    for (int attempt = 0; attempt < 100 && !state.observed.load(); ++attempt) {
+      state.give_up = attempt == 99;
+      ::EnumWindows(
+          [](HWND hwnd, LPARAM userdata) -> BOOL {
+            auto& state = *reinterpret_cast<NativeDialogWatch*>(userdata);
+            DWORD process = 0;
+            ::GetWindowThreadProcessId(hwnd, &process);
+            if (process != ::GetCurrentProcessId()) return TRUE;
+            wchar_t title[256]{};
+            ::GetWindowTextW(hwnd, title, 256);
+            if (state.wanted != title) return TRUE;
+            state.title = title;
+            WPARAM command = IDCANCEL;
+            if (!state.select_path.empty()) {
+              state.controls.clear();
+              state.action_button = nullptr;
+              ::EnumChildWindows(
+                  hwnd,
+                  [](HWND child, LPARAM data) -> BOOL {
+                    auto& state = *reinterpret_cast<NativeDialogWatch*>(data);
+                    wchar_t name[128]{};
+                    wchar_t text[256]{};
+                    ::GetClassNameW(child, name, 128);
+                    ::GetWindowTextW(child, text, 256);
+                    state.controls += name;
+                    state.controls += L"[";
+                    state.controls += text;
+                    state.controls += L"];";
+                    const std::wstring_view label(text);
+                    const bool action =
+                        state.save ? label.find(L"保存") != std::wstring_view::npos ||
+                                         label.find(L"Save") != std::wstring_view::npos
+                                   : state.folder
+                                       ? label.find(L"选择") != std::wstring_view::npos ||
+                                             label.find(L"Select") != std::wstring_view::npos
+                                       : label.find(L"打开") != std::wstring_view::npos ||
+                                             label.find(L"Open") != std::wstring_view::npos;
+                    if (std::wstring_view(name) == L"Button" && action)
+                      state.action_button = child;
+                    return TRUE;
+                  },
+                  reinterpret_cast<LPARAM>(&state));
+              HWND combo = ::FindWindowExW(hwnd, nullptr, L"ComboBoxEx32", nullptr);
+              HWND inner = combo ? ::FindWindowExW(combo, nullptr, L"ComboBox", nullptr) : nullptr;
+              HWND edit = inner ? ::FindWindowExW(inner, nullptr, L"Edit", nullptr) : nullptr;
+              if (!edit) edit = ::FindWindowExW(hwnd, nullptr, L"Edit", nullptr);
+              if (!edit) {
+                ::EnumChildWindows(
+                    hwnd,
+                    [](HWND child, LPARAM data) -> BOOL {
+                      wchar_t name[128]{};
+                      ::GetClassNameW(child, name, 128);
+                      if (std::wstring_view(name) != L"Edit") return TRUE;
+                      *reinterpret_cast<HWND*>(data) = child;
+                      return FALSE;
+                    },
+                    reinterpret_cast<LPARAM>(&edit));
+              }
+              if (!edit && !state.give_up) return TRUE;
+              if (edit) {
+                ::SetWindowTextW(edit, state.select_path.c_str());
+                command = IDOK;
+              }
+            }
+            state.observed.store(true);
+            if (command == IDOK) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(100));
+              if (state.action_button)
+                ::SendMessageW(state.action_button, BM_CLICK, 0, 0);
+              else
+                ::SendMessageW(hwnd, WM_COMMAND, IDOK, 0);
+              std::this_thread::sleep_for(std::chrono::milliseconds(300));
+              if (::IsWindow(hwnd)) ::PostMessageW(hwnd, WM_COMMAND, IDCANCEL, 0);
+            } else {
+              ::PostMessageW(hwnd, WM_COMMAND, command, 0);
+            }
+            return FALSE;
+          },
+          reinterpret_cast<LPARAM>(&state));
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  });
+  std::string result =
+      folder ? platform::pick_folder_dialog(nullptr, {})
+             : platform::pick_file_dialog(
+                   nullptr, save, core::from_path(std::filesystem::path(select_path)));
+  watcher.join();
+  observed = state.observed.load();
+  observed_title = state.title;
+  if (controls_out) *controls_out = state.controls;
+  return result;
+}
+
+void test_native_dialogs() {
+  namespace fs = std::filesystem;
+  bool observed = false;
+  std::wstring title;
+  const std::string file = drive_native_dialog(false, false, observed, title);
+  check(observed && title == L"打开文件" && file.empty(),
+        "真实原生打开文件窗口出现且取消返回空结果");
+  observed = false;
+  title.clear();
+  const std::string folder = drive_native_dialog(true, false, observed, title);
+  check(observed && title == L"打开文件夹" && folder.empty(),
+        "真实原生打开文件夹窗口出现且取消返回空结果");
+
+  const fs::path target = fs::current_path() / "build" / "agent" /
+                          core::to_path("原生 测试.txt");
+  {
+    std::ofstream out(target, std::ios::binary | std::ios::trunc);
+    out << "native selection\n";
+  }
+  observed = false;
+  title.clear();
+  std::wstring controls;
+  const std::string selected =
+      drive_native_dialog(false, false, observed, title, target.wstring(), &controls);
+  std::error_code ec;
+  const bool opened = observed && !selected.empty() &&
+                      fs::equivalent(core::to_path(selected), target, ec) && !ec;
+  if (!opened)
+    std::fprintf(stderr, "     原生控件=[%ls]，返回=[%s]\n", controls.c_str(), selected.c_str());
+  check(opened, "原生打开窗口写入中文路径并返回选中的真实文件");
+  fs::remove(target, ec);
+
+  const fs::path directory = fs::current_path() / "build" / "agent" /
+                             core::to_path("原生 文件夹");
+  fs::create_directories(directory);
+  observed = false;
+  title.clear();
+  controls.clear();
+  const std::string selected_folder =
+      drive_native_dialog(true, false, observed, title, directory.wstring(), &controls);
+  ec.clear();
+  const bool folder_opened = observed && !selected_folder.empty() &&
+                             fs::equivalent(core::to_path(selected_folder), directory, ec) && !ec;
+  if (!folder_opened)
+    std::fprintf(stderr, "     原生文件夹控件=[%ls]，返回=[%s]\n", controls.c_str(),
+                 selected_folder.c_str());
+  check(folder_opened, "原生文件夹窗口返回选中的真实中文目录");
+  fs::remove(directory, ec);
+
+  const fs::path save_target = fs::current_path() / "build" / "agent" /
+                               core::to_path("原生 保存.txt");
+  fs::remove(save_target, ec);
+  observed = false;
+  title.clear();
+  controls.clear();
+  const std::string saved_path =
+      drive_native_dialog(false, true, observed, title, save_target.wstring(), &controls);
+  const bool save_selected = observed && !saved_path.empty() &&
+                             core::to_path(saved_path).lexically_normal() ==
+                                 save_target.lexically_normal();
+  if (!save_selected)
+    std::fprintf(stderr, "     原生保存控件=[%ls]，返回=[%s]\n", controls.c_str(),
+                 saved_path.c_str());
+  check(save_selected, "原生另存为窗口返回带中文和空格的目标路径");
+  check(!fs::exists(save_target), "原生另存为仅返回路径而不擅自创建文件");
+}
+
 void test_encoding() {
   // GBK 的「中文」= D6 D0 CE C4
   const std::string gbk("\xD6\xD0\xCE\xC4", 4);
@@ -144,6 +474,10 @@ int main() {
   test_subprocess_lsp();
   test_conpty();
   test_ports();
+  test_gdb_dap();
+  test_file_replacement();
+  test_drop_files();
+  test_native_dialogs();
   test_encoding();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

@@ -1,5 +1,6 @@
 #include "core/lsp_client.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cctype>
 #include <filesystem>
@@ -63,6 +64,59 @@ LspRange read_range(const Json& j) {
   return r;
 }
 
+}  // namespace
+
+size_t lsp_utf16_to_byte(std::string_view line, int character) {
+  size_t bytes = 0;
+  int units = 0;
+  while (bytes < line.size() && units < character) {
+    const unsigned char c = static_cast<unsigned char>(line[bytes]);
+    size_t len = 1;
+    int width = 1;
+    if ((c & 0xE0) == 0xC0) {
+      len = 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      len = 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      len = 4;
+      width = 2;  // 辅助平面在 UTF-16 里占两个码元
+    }
+    bytes = std::min(line.size(), bytes + len);
+    units += width;
+  }
+  return bytes;
+}
+
+std::vector<ResolvedLspDiagnostic> resolve_lsp_diagnostics(
+    const Document* doc, const std::vector<LspDiagnostic>& diagnostics) {
+  std::vector<ResolvedLspDiagnostic> resolved;
+  resolved.reserve(diagnostics.size());
+  for (const LspDiagnostic& diagnostic : diagnostics) {
+    ResolvedLspDiagnostic out;
+    out.row = diagnostic.range.start.line;
+    out.character = std::max(0, diagnostic.range.start.character);
+    out.col = static_cast<size_t>(out.character);
+    out.severity = diagnostic.severity;
+    out.message = diagnostic.message;
+    if (doc && out.row >= 0 && out.row < doc->line_count()) {
+      const size_t line_begin = doc->line_begin(out.row);
+      const std::string_view line(doc->text().data() + line_begin,
+                                  doc->line_end(out.row) - line_begin);
+      const size_t begin = lsp_utf16_to_byte(line, diagnostic.range.start.character);
+      const size_t end = diagnostic.range.end.line == out.row
+                             ? lsp_utf16_to_byte(line, diagnostic.range.end.character)
+                             : line.size();
+      out.col = begin;
+      out.begin = line_begin + begin;
+      out.end = line_begin + std::max(begin, end);
+      out.resolved = true;
+    }
+    resolved.push_back(std::move(out));
+  }
+  return resolved;
+}
+
+namespace {
 
 /// definition / references 的返回体都是 Location 数组（或单个 Location）。
 std::vector<LspLocation> parse_locations(const Json& result) {
@@ -76,8 +130,11 @@ std::vector<LspLocation> parse_locations(const Json& result) {
     if (target && target->is_string()) out.path = uri_to_path(target->str());
     if (range) {
       out.range = read_range(*range);
-    } else if (const Json* tr = loc.find("targetRange")) {
-      out.range = read_range(*tr);
+    } else if (const Json* selection = loc.find("targetSelectionRange")) {
+      // LocationLink 的精确符号范围比覆盖整个定义的 targetRange 更适合落光标。
+      out.range = read_range(*selection);
+    } else if (const Json* target_range = loc.find("targetRange")) {
+      out.range = read_range(*target_range);
     }
     if (!out.path.empty()) locs.push_back(std::move(out));
   };
@@ -165,6 +222,9 @@ bool LspClient::start(const std::string& command, const std::string& root_dir) {
   completion.set("completionItem", std::move(item));
   td.set("completion", std::move(completion));
   td.set("definition", Json::object());
+  td.set("declaration", Json::object());
+  td.set("typeDefinition", Json::object());
+  td.set("implementation", Json::object());
   caps.set("textDocument", std::move(td));
 
   Json params = Json::object();
@@ -257,6 +317,7 @@ void LspClient::did_save(const std::string& path) {
 
 void LspClient::did_close(const std::string& path) {
   if (docs_.erase(path) == 0) return;
+  versions_.erase(path);
   Json params = Json::object();
   params.set("textDocument", text_document(path));
   send_notification("textDocument/didClose", std::move(params));
@@ -282,6 +343,27 @@ int LspClient::definition(const std::string& path, LspPosition pos) {
   params.set("textDocument", text_document(path));
   params.set("position", make_position(pos));
   return send_request("textDocument/definition", std::move(params));
+}
+
+int LspClient::declaration(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/declaration", std::move(params));
+}
+
+int LspClient::type_definition(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/typeDefinition", std::move(params));
+}
+
+int LspClient::implementation(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/implementation", std::move(params));
 }
 
 int LspClient::references(const std::string& path, LspPosition pos) {
@@ -392,9 +474,10 @@ void LspClient::handle(const Json& msg) {
       if (method->str() == "workspace/applyEdit") {
         const Json* params = msg.find("params");
         const Json* edit = params ? params->find("edit") : nullptr;
-        if (edit && on_apply_edit) on_apply_edit(*edit);
+        const bool applied = edit && on_apply_edit && on_apply_edit(*edit);
         Json ok = Json::object();
-        ok.set("applied", Json(true));
+        ok.set("applied", Json(applied));
+        if (!applied) ok.set("failureReason", Json("没有可应用到当前工作区的编辑"));
         Json reply = Json::object();
         reply.set("jsonrpc", Json("2.0"));
         reply.set("id", Json(id->number()));
@@ -605,9 +688,11 @@ void LspClient::handle_response(int id, const Json& result) {
     return;
   }
 
-  if (kind == "textDocument/definition" || kind == "textDocument/references") {
+  const bool navigation = kind == "textDocument/definition" || kind == "textDocument/declaration" ||
+                          kind == "textDocument/typeDefinition" || kind == "textDocument/implementation";
+  if (navigation || kind == "textDocument/references") {
     std::vector<LspLocation> locs = parse_locations(result);
-    if (kind == "textDocument/definition") {
+    if (navigation) {
       if (on_definition) on_definition(id, std::move(locs));
     } else if (on_references) {
       on_references(id, std::move(locs));

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -21,7 +22,10 @@ class Document {
   const std::string& text() const { return text_; }
   const std::string& path() const { return path_; }
   /// 图片预览这类「有路径但没有文本」的标签用它挂名字。
-  void set_path(std::string path) { path_ = std::move(path); }
+  void set_path(std::string path) {
+    path_ = std::move(path);
+    utf8_bom_ = false;
+  }
   /// 本地历史目录：每次保存前把磁盘上的旧版本复制进去（由 Workspace 按文件分配）。
   void set_history_dir(std::string dir) { history_dir_ = std::move(dir); }
   /// 只读文档（图片预览）：save 直接跳过，免得把二进制文件清空。
@@ -31,16 +35,31 @@ class Document {
   bool dirty() const { return dirty_; }
   /// 文本编码名（"UTF-8" / "GBK"），由 set_encoding 切换；切换会按新编码重读磁盘。
   const std::string& encoding() const { return encoding_; }
+  bool has_utf8_bom() const { return utf8_bom_; }
+  void set_utf8_bom(bool value) {
+    if (utf8_bom_ == value) return;
+    utf8_bom_ = value;
+    dirty_ = true;
+    ++version_;
+  }
   void set_encoding(std::string enc);
   /// 由 platform 注入的转换器：enc + 数据 + 方向（true=转成 UTF-8），失败返回空串。
   /// core 里不直接调 iconv，Windows 上换成 MultiByteToWideChar 即可。
   using Codec =
       std::function<std::string(const std::string& enc, const std::string& data, bool to_utf8)>;
   static void set_codec(Codec c) { codec_ = std::move(c); }
+  /// 故障测试只替换临时文件的底层写入，正式文件替换事务仍走生产逻辑。
+  using Writer = std::function<void(const std::string& path, const std::string& bytes)>;
+  static void set_writer(Writer writer);
+  /// 平台可注入同卷系统替换；未注入时使用标准 rename 与备份回滚。
+  using Replacer = std::function<void(const std::string& temp, const std::string& target)>;
+  static void set_replacer(Replacer replacer);
   /// 行尾风格："\n"（LF）或 "\r\n"（CRLF）。内部一律按 "\n" 存，落盘时再还原。
   const std::string& eol() const { return eol_; }
   void set_eol(std::string eol);
   unsigned version() const { return version_; }
+  /// 撤销历史中的稳定状态编号；视图可据此保存和恢复光标。
+  uint64_t state_id() const { return current_state_; }
   int line_count() const { return static_cast<int>(lines_.size()); }
 
   size_t line_begin(int row) const;
@@ -56,6 +75,8 @@ class Document {
   void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
   /// 磁盘上的文件被别人改过了吗（用来在编辑器里自动重载）。
   bool disk_changed() const;
+  /// 已打开的文件是否被外部删除；删除时保留内存内容，由用户决定是否重建。
+  bool disk_missing() const;
   /// 丢掉内存里的内容，按磁盘当前文本重来；撤销栈和脏标记一并清掉。
   void reload();
 
@@ -70,12 +91,16 @@ class Document {
 
  private:
   void rebuild_lines();
+  /// 在文本替换前按旧行索引更新受影响区间，避免每个字符都全文扫描。
+  void update_lines(size_t begin, size_t end, std::string_view with);
   /// 落盘用的文本：把 "\n" 按当前 eol() 展开。
   std::string disk_text() const;
   /// 保存前落一份旧内容到历史目录。
   void snapshot();
   std::string encode_bytes(std::string bytes) const;
   void checkpoint();
+  void mark_changed();
+  void reset_history();
 
   std::string text_;
   std::string path_;
@@ -83,8 +108,14 @@ class Document {
   std::vector<size_t> lines_{0};
   std::vector<std::string> undo_;
   std::vector<std::string> redo_;
+  std::vector<uint64_t> undo_states_;
+  std::vector<uint64_t> redo_states_;
+  uint64_t current_state_ = 0;
+  uint64_t saved_state_ = 0;
+  uint64_t next_state_ = 1;
   bool dirty_ = false;
   bool read_only_ = false;
+  bool utf8_bom_ = false;
   std::string encoding_ = "UTF-8";
   static Codec codec_;
   std::string history_dir_;

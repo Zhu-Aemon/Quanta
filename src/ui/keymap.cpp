@@ -88,12 +88,19 @@ bool Keymap::load_text(const std::string& text, std::string* error) {
   return true;
 }
 
-const std::string* Keymap::lookup(const KeyEvent& ev) const {
-  if (entries_.empty()) return nullptr;
-  const std::string spec = key_spec(ev);
+const std::string* Keymap::lookup(const KeyEvent& ev) const { return lookup_spec(key_spec(ev)); }
+
+const std::string* Keymap::lookup_spec(const std::string& spec) const {
   for (const auto& [command, keys] : entries_)
     if (keys == spec) return &command;
   return nullptr;
+}
+
+bool Keymap::has_prefix(const std::string& spec) const {
+  const std::string prefix = spec + " ";
+  for (const auto& [command, keys] : entries_)
+    if (keys.starts_with(prefix)) return true;
+  return false;
 }
 
 std::string keybindings_path() { return core::config_dir() + "/keybindings.json"; }

@@ -1,6 +1,7 @@
 #include "core/document.h"
 
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -25,15 +26,84 @@ std::string read_file(const std::string& path) {
 
 std::filesystem::file_time_type mtime_of(const std::string& path) {
   std::error_code ec;
-  return std::filesystem::last_write_time(path, ec);
+  return std::filesystem::last_write_time(to_path(path), ec);
 }
 
-void write_file(const std::string& path, const std::string& text) {
+Document::Writer g_writer;
+Document::Replacer g_replacer;
+
+void write_direct(const std::string& path, const std::string& text) {
   std::ofstream out(to_path(path), std::ios::binary | std::ios::trunc);
   if (!out) throw std::runtime_error("写不了文件: " + path);
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
   out.flush();
   if (!out) throw std::runtime_error("写入失败: " + path);
+}
+
+std::string sidecar_path(const std::string& path, const char* kind) {
+  static std::atomic<uint64_t> sequence{0};
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  return path + ".quanta-" + kind + "-" + std::to_string(stamp) + "-" +
+         std::to_string(++sequence) + ".tmp";
+}
+
+void commit_file(const std::string& temp, const std::string& path) {
+  namespace fs = std::filesystem;
+  if (g_replacer) {
+    g_replacer(temp, path);
+    return;
+  }
+  std::error_code ec;
+  fs::rename(to_path(temp), to_path(path), ec);
+  if (!ec) return;
+  if (!fs::exists(to_path(path))) throw std::runtime_error("替换文件失败: " + path);
+
+  // Windows 的标准 rename 不覆盖已有文件；备份回滚也比截断正式文件安全。
+  const std::string backup = sidecar_path(path, "backup");
+  fs::rename(to_path(path), to_path(backup), ec);
+  if (ec) throw std::runtime_error("备份原文件失败: " + path);
+  fs::rename(to_path(temp), to_path(path), ec);
+  if (!ec) {
+    fs::remove(to_path(backup), ec);
+    return;
+  }
+  std::error_code restore_ec;
+  fs::rename(to_path(backup), to_path(path), restore_ec);
+  if (restore_ec)
+    throw std::runtime_error("替换失败，原文件备份保留在: " + backup);
+  throw std::runtime_error("替换文件失败，已恢复原文件: " + path);
+}
+
+void write_file(const std::string& path, const std::string& text) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const bool exists = fs::exists(to_path(path), ec);
+  if (ec) throw std::runtime_error("检查文件失败: " + path);
+  fs::perms permissions = fs::perms::unknown;
+  if (exists) {
+    permissions = fs::status(to_path(path), ec).permissions();
+    if (ec) throw std::runtime_error("读取文件权限失败: " + path);
+    const fs::perms writable = fs::perms::owner_write | fs::perms::group_write |
+                               fs::perms::others_write;
+    if ((permissions & writable) == fs::perms::none)
+      throw std::runtime_error("文件只读: " + path);
+  }
+
+  const std::string temp = sidecar_path(path, "write");
+  try {
+    if (g_writer)
+      g_writer(temp, text);
+    else
+      write_direct(temp, text);
+    if (exists) {
+      fs::permissions(to_path(temp), permissions, fs::perm_options::replace, ec);
+      if (ec) throw std::runtime_error("保留文件权限失败: " + path);
+    }
+    commit_file(temp, path);
+  } catch (...) {
+    fs::remove(to_path(temp), ec);
+    throw;
+  }
 }
 /// 是不是合法的 UTF-8（只看结构，不解码码点）。
 bool utf8_valid(const std::string& bytes) {
@@ -83,34 +153,54 @@ std::string sanitize_utf8(const std::string& in) {
   return out;
 }
 
+std::string normalize_eol(std::string text, std::string& eol) {
+  eol = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+  if (eol != "\r\n") return text;
+  std::string norm;
+  norm.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') continue;
+    norm.push_back(text[i]);
+  }
+  return norm;
+}
+
+std::string strip_utf8_bom(std::string text, bool& has_bom) {
+  constexpr std::string_view bom = "\xEF\xBB\xBF";
+  has_bom = text.starts_with(bom);
+  if (has_bom) text.erase(0, bom.size());
+  return text;
+}
+
 }  // namespace
 
 Document::Codec Document::codec_;
+
+void Document::set_writer(Writer writer) { g_writer = std::move(writer); }
+
+void Document::set_replacer(Replacer replacer) { g_replacer = std::move(replacer); }
 
 Document Document::open(const std::string& path) {
   Document d;
   d.path_ = path;
   d.mtime_ = mtime_of(path);
-  d.text_ = read_file(path);
-  // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）
-  if (!utf8_valid(d.text_) && codec_) {
-    std::string conv = codec_("GB18030", d.text_, true);
-    if (!conv.empty()) {
-      d.text_ = std::move(conv);
-      d.encoding_ = "GBK";
+  d.text_ = strip_utf8_bom(read_file(path), d.utf8_bom_);
+  // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）。
+  if (!utf8_valid(d.text_)) {
+    bool decoded = false;
+    if (codec_) {
+      std::string conv = codec_("GB18030", d.text_, true);
+      if (!conv.empty()) {
+        d.text_ = std::move(conv);
+        d.encoding_ = "GBK";
+        decoded = true;
+      }
     }
+    // 没有转换器或转换失败也不能把非法字节交给字体和 LSP。
+    if (!decoded) d.text_ = sanitize_utf8(d.text_);
   }
-  // 记住原来的行尾风格，落盘时照原样写回；内存里统一用 "\n"
-  if (d.text_.find("\r\n") != std::string::npos) {
-    d.eol_ = "\r\n";
-    std::string norm;
-    norm.reserve(d.text_.size());
-    for (size_t i = 0; i < d.text_.size(); ++i) {
-      if (d.text_[i] == '\r' && i + 1 < d.text_.size() && d.text_[i + 1] == '\n') continue;
-      norm.push_back(d.text_[i]);
-    }
-    d.text_ = std::move(norm);
-  }
+  // 记住原来的行尾风格，落盘时照原样写回；内存里统一用 "\n"。
+  d.text_ = normalize_eol(std::move(d.text_), d.eol_);
   d.rebuild_lines();
   return d;
 }
@@ -121,28 +211,18 @@ void Document::set_encoding(std::string enc) {
     encoding_ = std::move(enc);
     return;
   }
-  const std::string raw = read_file(path_);
-  std::string text = raw;
+  const std::string raw = strip_utf8_bom(read_file(path_), utf8_bom_);
+  std::string text;
   if (enc != "UTF-8") {
     std::string conv = codec_(enc == "GBK" ? "GB18030" : enc, raw, true);
-    if (conv.empty()) return;  // 转不回来就维持原编码，别把内容弄坏
+    if (conv.empty() && !raw.empty()) return;  // 转不回来就维持原编码，别把内容弄坏
     text = std::move(conv);
   } else {
     text = sanitize_utf8(raw);  // 按 UTF-8 打开别的编码：坏字节显示成 U+FFFD
   }
-  text_ = std::move(text);
-  eol_ = text_.find("\r\n") != std::string::npos ? "\r\n" : "\n";
-  if (eol_ == "\r\n") {
-    std::string norm;
-    norm.reserve(text_.size());
-    for (size_t i = 0; i < text_.size(); ++i) {
-      if (text_[i] == '\r' && i + 1 < text_.size() && text_[i + 1] == '\n') continue;
-      norm.push_back(text_[i]);
-    }
-    text_ = std::move(norm);
-  }
+  text_ = normalize_eol(std::move(text), eol_);
   encoding_ = std::move(enc);
-  dirty_ = false;
+  reset_history();
   rebuild_lines();
   ++version_;
 }
@@ -150,14 +230,19 @@ void Document::set_encoding(std::string enc) {
 void Document::set_eol(std::string eol) {
   if (eol == eol_) return;
   eol_ = std::move(eol);
-  dirty_ = true;
-  ++version_;
+  mark_changed();
 }
 
 std::string Document::encode_bytes(std::string bytes) const {
-  if (encoding_ == "UTF-8" || !codec_) return bytes;
+  if (encoding_ == "UTF-8") {
+    if (utf8_bom_) bytes.insert(0, "\xEF\xBB\xBF");
+    return bytes;
+  }
+  if (bytes.empty()) return bytes;
+  if (!codec_) throw std::runtime_error("没有可用的编码转换器，文件未写入: " + path_);
   std::string out = codec_(encoding_ == "GBK" ? "GB18030" : encoding_, bytes, false);
-  return out.empty() ? bytes : out;
+  if (out.empty()) throw std::runtime_error("无法按 " + encoding_ + " 编码，文件未写入: " + path_);
+  return out;
 }
 
 std::string Document::disk_text() const {
@@ -186,6 +271,25 @@ void Document::rebuild_lines() {
   // 文件以换行结尾时，末尾多出一个空行，与多数编辑器一致，保留。
 }
 
+void Document::update_lines(size_t begin, size_t end, std::string_view with) {
+  const int row = std::max(0, row_of(begin));
+  const auto first = lines_.begin() + row + 1;
+  // 当前行首始终保留；若替换不以换行结尾且终点在旧行首，下一段要并入当前行。
+  auto first_after = std::max(first, std::lower_bound(lines_.begin(), lines_.end(), end));
+  if ((with.empty() || with.back() != '\n') && first_after != lines_.end() && *first_after == end)
+    ++first_after;
+  const std::ptrdiff_t delta = static_cast<std::ptrdiff_t>(with.size()) -
+                               static_cast<std::ptrdiff_t>(end - begin);
+  for (auto it = first_after; it != lines_.end(); ++it)
+    *it = static_cast<size_t>(static_cast<std::ptrdiff_t>(*it) + delta);
+  std::vector<size_t> added;
+  for (size_t i = 0; i < with.size(); ++i)
+    if (with[i] == '\n') added.push_back(begin + i + 1);
+  const auto last = lines_.erase(first, first_after);
+  lines_.insert(last, added.begin(), added.end());
+  lines_.erase(std::unique(lines_.begin(), lines_.end()), lines_.end());
+}
+
 size_t Document::line_begin(int row) const {
   if (row < 0) return 0;
   if (row >= line_count()) return text_.size();
@@ -212,8 +316,30 @@ size_t Document::offset(int row, size_t col) const {
 
 void Document::checkpoint() {
   undo_.push_back(text_);
-  if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
+  undo_states_.push_back(current_state_);
+  if (undo_.size() > kUndoLimit) {
+    undo_.erase(undo_.begin());
+    undo_states_.erase(undo_states_.begin());
+  }
   redo_.clear();
+  redo_states_.clear();
+}
+
+void Document::mark_changed() {
+  current_state_ = next_state_++;
+  dirty_ = current_state_ != saved_state_;
+  ++version_;
+}
+
+void Document::reset_history() {
+  end_undo_group();
+  undo_.clear();
+  redo_.clear();
+  undo_states_.clear();
+  redo_states_.clear();
+  current_state_ = next_state_++;
+  saved_state_ = current_state_;
+  dirty_ = false;
 }
 
 void Document::end_undo_group() {
@@ -255,10 +381,9 @@ void Document::insert(size_t offset, std::string_view s) {
   typing_end_ = at + s.size();
   typing_at_ = now;
   erase_group_ = false;
+  update_lines(at, at, s);
   text_.insert(at, s);
-  rebuild_lines();
-  dirty_ = true;
-  ++version_;
+  mark_changed();
 }
 
 void Document::erase(size_t offset, size_t len) {
@@ -273,10 +398,10 @@ void Document::erase(size_t offset, size_t len) {
   erase_group_ = len == 1;
   erase_next_ = offset;
   erase_at_ = now;
-  text_.erase(offset, std::min(len, text_.size() - offset));
-  rebuild_lines();
-  dirty_ = true;
-  ++version_;
+  const size_t erased = std::min(len, text_.size() - offset);
+  update_lines(offset, offset + erased, "");
+  text_.erase(offset, erased);
+  mark_changed();
 }
 
 void Document::splice(size_t begin, size_t end, std::string_view with) {
@@ -284,20 +409,22 @@ void Document::splice(size_t begin, size_t end, std::string_view with) {
   end = std::min(std::max(end, begin), text_.size());
   end_undo_group();
   if (edit_group_depth_ == 0) checkpoint();
+  update_lines(begin, end, with);
   text_.replace(begin, end - begin, with);
-  rebuild_lines();
-  dirty_ = true;
-  ++version_;
+  mark_changed();
 }
 
 bool Document::undo() {
   if (undo_.empty()) return false;
   end_undo_group();
   redo_.push_back(text_);
+  redo_states_.push_back(current_state_);
   text_ = std::move(undo_.back());
+  current_state_ = undo_states_.back();
   undo_.pop_back();
+  undo_states_.pop_back();
   rebuild_lines();
-  dirty_ = true;
+  dirty_ = current_state_ != saved_state_;
   ++version_;
   return true;
 }
@@ -306,10 +433,13 @@ bool Document::redo() {
   if (redo_.empty()) return false;
   end_undo_group();
   undo_.push_back(text_);
+  undo_states_.push_back(current_state_);
   text_ = std::move(redo_.back());
+  current_state_ = redo_states_.back();
   redo_.pop_back();
+  redo_states_.pop_back();
   rebuild_lines();
-  dirty_ = true;
+  dirty_ = current_state_ != saved_state_;
   ++version_;
   return true;
 }
@@ -321,8 +451,14 @@ void Document::snapshot() {
   if (ec) return;
   const std::string old = read_all(path_);
   if (old.empty()) return;  // 新文件第一次保存，没有旧版本可存
-  const std::string name = std::to_string(static_cast<long long>(std::time(nullptr))) + ".txt";
-  write_all((std::filesystem::path(history_dir_) / name).string(), old);
+  const std::string stamp = std::to_string(static_cast<long long>(std::time(nullptr)));
+  // 自动保存可能在一秒内触发多次；只追加序号，时间线仍能按秒解析文件名。
+  for (int suffix = 0; suffix < 10000; ++suffix) {
+    const std::string name = stamp + (suffix == 0 ? "" : "-" + std::to_string(suffix)) + ".txt";
+    const std::filesystem::path target = to_path(history_dir_) / name;
+    if (std::filesystem::exists(target, ec)) continue;
+    if (write_all(from_path(target), old)) break;
+  }
   std::vector<std::filesystem::path> files;
   for (const auto& entry : std::filesystem::directory_iterator(history_dir_, ec)) {
     if (entry.is_regular_file(ec)) files.push_back(entry.path());
@@ -339,6 +475,7 @@ void Document::save() {
   end_undo_group();
   if (dirty_) snapshot();
   write_file(path_, encode_bytes(disk_text()));
+  saved_state_ = current_state_;
   dirty_ = false;
   mtime_ = mtime_of(path_);
 }
@@ -349,6 +486,7 @@ void Document::save_as(const std::string& path) {
   if (dirty_) snapshot();
   write_file(path, encode_bytes(disk_text()));
   path_ = path;
+  saved_state_ = current_state_;
   dirty_ = false;
   mtime_ = mtime_of(path_);
 }
@@ -356,28 +494,31 @@ void Document::save_as(const std::string& path) {
 bool Document::disk_changed() const {
   if (path_.empty() || read_only_) return false;
   std::error_code ec;
-  if (!std::filesystem::exists(path_, ec)) return false;
+  if (!std::filesystem::exists(to_path(path_), ec)) return false;
   return mtime_of(path_) != mtime_;
+}
+
+bool Document::disk_missing() const {
+  if (path_.empty() || read_only_) return false;
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(to_path(path_), ec);
+  return !ec && !exists;
 }
 
 void Document::reload() {
   if (path_.empty() || read_only_) return;
-  std::string text = sanitize_utf8(read_file(path_));
-  eol_ = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
-  if (eol_ == "\r\n") {
-    std::string norm;
-    norm.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-      if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') continue;
-      norm.push_back(text[i]);
-    }
-    text = std::move(norm);
+  const std::string raw = strip_utf8_bom(read_file(path_), utf8_bom_);
+  std::string text;
+  if (encoding_ == "UTF-8") {
+    text = sanitize_utf8(raw);
+  } else {
+    if (!codec_) throw std::runtime_error("没有可用的编码转换器，无法重新加载: " + path_);
+    text = codec_(encoding_ == "GBK" ? "GB18030" : encoding_, raw, true);
+    if (text.empty() && !raw.empty())
+      throw std::runtime_error("无法按 " + encoding_ + " 解码，保留当前内容: " + path_);
   }
-  text_ = std::move(text);
-  end_undo_group();
-  undo_.clear();
-  redo_.clear();
-  dirty_ = false;
+  text_ = normalize_eol(std::move(text), eol_);
+  reset_history();
   rebuild_lines();
   ++version_;
   mtime_ = mtime_of(path_);

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/text.h"
+#include "ui/clipboard.h"
 
 namespace ui {
 namespace {
@@ -25,18 +26,51 @@ double run_width(std::string_view s, double adv, double adv_wide) {
 void ContextMenu::open(double x, double y, std::vector<Item> items) {
   if (items.empty()) return;
   items_ = std::move(items);
-  hot_ = 0;
+  hot_ = -1;
+  for (size_t i = 0; i < items_.size(); ++i) {
+    if (!items_[i].separator && items_[i].run) {
+      hot_ = static_cast<int>(i);
+      break;
+    }
+  }
+  first_ = 0;
   active_ = true;
   const Rect b = box();
-  // 贴边时往回收，别让菜单跑出窗口
+  // 贴边时往回收；内容超过可用高度时由滚动视口承接。
   x_ = std::clamp(x, area_.x, std::max(area_.x, area_.right() - b.w));
   y_ = std::clamp(y, area_.y, std::max(area_.y, area_.bottom() - b.h));
+  ensure_hot_visible();
 }
 
 void ContextMenu::close() {
   active_ = false;
   items_.clear();
   hot_ = -1;
+  first_ = 0;
+}
+
+void ContextMenu::scroll(double rows) {
+  if (!active_ || max_first() <= 0) return;
+  const int step = rows > 0 ? 3 : (rows < 0 ? -3 : 0);
+  first_ = std::clamp(first_ + step, 0, max_first());
+}
+
+bool ContextMenu::hit(double x, double y) const {
+  if (!active_) return false;
+  const Rect b = box();
+  return x >= b.x && x <= b.right() && y >= b.y && y <= b.bottom();
+}
+
+void ContextMenu::ensure_hot_visible() {
+  if (hot_ < 0) return;
+  const int rows = visible_rows();
+  if (rows <= 0) {
+    first_ = std::clamp(hot_, 0, max_first());
+    return;
+  }
+  if (hot_ < first_) first_ = hot_;
+  else if (hot_ >= first_ + rows) first_ = hot_ - rows + 1;
+  first_ = std::clamp(first_, 0, max_first());
 }
 
 void ContextMenu::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -46,36 +80,69 @@ void ContextMenu::set_metrics(double advance, double advance_wide, double line_h
   asc_ = ascent;
 }
 
+int ContextMenu::visible_rows() const {
+  const int count = static_cast<int>(items_.size());
+  if (area_.h <= 0) return count;  // 未注入窗口区域时保留原来的无界行为。
+  return std::clamp(static_cast<int>((area_.h - kPadY * 2) / row_h()), 0, count);
+}
+
+int ContextMenu::max_first() const {
+  return std::max(0, static_cast<int>(items_.size()) - visible_rows());
+}
+
 Rect ContextMenu::box() const {
   double w = 0;
   for (const Item& it : items_) w = std::max(w, run_width(it.label, adv_, adv_wide_));
   w = std::max(140.0, w + kPadX * 2 + 40);
-  return {x_, y_, w, static_cast<double>(items_.size()) * row_h() + kPadY * 2};
+  if (area_.w > 0) w = std::min(w, area_.w);
+  const double full_h = static_cast<double>(items_.size()) * row_h() + kPadY * 2;
+  double h = full_h;
+  if (area_.h > 0 && visible_rows() < static_cast<int>(items_.size())) {
+    const int rows = visible_rows();
+    h = rows > 0 ? rows * row_h() + kPadY * 2 : area_.h;
+  }
+  return {x_, y_, w, h};
 }
 
 int ContextMenu::row_at(double x, double y) const {
   const Rect b = box();
-  if (x < b.x || x > b.right() || y < b.y || y > b.bottom()) return -1;
-  const int i = static_cast<int>((y - b.y - kPadY) / row_h());
-  return (i >= 0 && i < static_cast<int>(items_.size())) ? i : -1;
+  if (x < b.x || x > b.right() || y < b.y + kPadY || y > b.bottom()) return -1;
+  const int local = static_cast<int>((y - b.y - kPadY) / row_h());
+  if (local < 0 || local >= visible_rows()) return -1;
+  const int first = std::clamp(first_, 0, max_first());
+  const int i = first + local;
+  return i < static_cast<int>(items_.size()) ? i : -1;
 }
 
 void ContextMenu::draw(Painter& p, const Theme& t) {
   if (!active_) return;
   const Rect b = box();
+  first_ = std::clamp(first_, 0, max_first());
   p.save();
   p.fill({b.x + 2, b.y + 3, b.w, b.h}, t.window.with_alpha(0.35));
   p.fill(b, t.elevated);
   p.frame(b, t.hairline, 1);
-  for (size_t i = 0; i < items_.size(); ++i) {
-    const double y = b.y + kPadY + static_cast<double>(i) * row_h();
-    if (items_[i].separator) {
+  p.clip(b);
+  const int end = std::min(static_cast<int>(items_.size()), first_ + visible_rows());
+  for (int i = first_; i < end; ++i) {
+    const Item& item = items_[static_cast<size_t>(i)];
+    const double y = b.y + kPadY + static_cast<double>(i - first_) * row_h();
+    if (item.separator) {
       p.fill({b.x + kPadX, y + row_h() / 2, b.w - kPadX * 2, 1}, t.hairline);
       continue;
     }
-    if (static_cast<int>(i) == hot_) p.fill({b.x + 1, y, b.w - 2, row_h()}, t.selection);
-    p.text(b.x + kPadX, y + (row_h() - lh_) / 2 + asc_, items_[i].label,
-           static_cast<int>(i) == hot_ ? t.text_primary : t.text_secondary);
+    if (i == hot_) p.fill({b.x + 1, y, b.w - 2, row_h()}, t.selection);
+    p.text(b.x + kPadX, y + (row_h() - lh_) / 2 + asc_, item.label,
+           i == hot_ ? t.text_primary : t.text_secondary);
+  }
+  if (max_first() > 0) {
+    const double track_h = std::max(1.0, b.h - 8);
+    const double thumb_h =
+        std::min(track_h, std::max(18.0, track_h * visible_rows() / items_.size()));
+    const double fraction = static_cast<double>(first_) / max_first();
+    p.fill({b.right() - 4, b.y + 4, 2, track_h}, t.text_tertiary.with_alpha(0.12));
+    p.fill({b.right() - 4, b.y + 4 + (track_h - thumb_h) * fraction, 2, thumb_h},
+           t.text_tertiary.with_alpha(0.55));
   }
   p.restore();
 }
@@ -83,8 +150,10 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
 bool ContextMenu::mouse_down(double x, double y) {
   if (!active_) return false;
   const int i = row_at(x, y);
+  if (i >= 0 && (items_[static_cast<size_t>(i)].separator || !items_[static_cast<size_t>(i)].run))
+    return true;  // 分隔线不是命令，误点不应把菜单关掉。
   // 回调里可能再开一个菜单（删除确认），所以先把状态收干净再回调
-  std::function<void()> run = (i >= 0 && i < static_cast<int>(items_.size())) ? items_[i].run : nullptr;
+  std::function<void()> run = i >= 0 ? items_[static_cast<size_t>(i)].run : nullptr;
   close();
   if (run) run();
   return true;
@@ -93,7 +162,9 @@ bool ContextMenu::mouse_down(double x, double y) {
 void ContextMenu::mouse_move(double x, double y) {
   if (!active_) return;
   const int i = row_at(x, y);
-  if (i >= 0) hot_ = i;
+  hot_ = i >= 0 && !items_[static_cast<size_t>(i)].separator && items_[static_cast<size_t>(i)].run
+             ? i
+             : -1;
 }
 
 bool ContextMenu::key(const KeyEvent& ev) {
@@ -105,17 +176,25 @@ bool ContextMenu::key(const KeyEvent& ev) {
   if (ev.key == Key::Up || ev.key == Key::Down) {
     const int step = ev.key == Key::Down ? 1 : -1;
     const int n = static_cast<int>(items_.size());
-    int i = hot_ + step;
-    // 分隔线不可选，跳过去
-    while (i >= 0 && i < n && items_[static_cast<size_t>(i)].separator) i += step;
-    if (i >= 0 && i < n) hot_ = i;
+    int i = hot_;
+    // 与主菜单一致：循环导航，并跳过分隔线和不可执行条目。
+    for (int count = 0; count < n; ++count) {
+      i = (i + step + n) % n;
+      if (!items_[static_cast<size_t>(i)].separator && items_[static_cast<size_t>(i)].run) {
+        hot_ = i;
+        break;
+      }
+    }
+    ensure_hot_visible();
     return true;
   }
   if (ev.key == Key::Enter) {
     const int i = hot_;
-    std::function<void()> run = (i >= 0 && i < static_cast<int>(items_.size())) ? items_[i].run : nullptr;
+    if (i < 0 || items_[static_cast<size_t>(i)].separator || !items_[static_cast<size_t>(i)].run)
+      return true;
+    std::function<void()> run = items_[static_cast<size_t>(i)].run;
     close();
-    if (run) run();
+    run();
     return true;
   }
   return true;
@@ -126,7 +205,10 @@ void Prompt::open(std::string title, std::string value, std::function<void(const
   value_ = std::move(value);
   submit_ = std::move(submit);
   active_ = true;
-  fresh_ = !value_.empty();
+  dragging_ = false;
+  cursor_ = value_.size();
+  anchor_ = value_.empty() ? cursor_ : 0;  // 重命名时保留原文本，但首次输入可整体替换。
+  scroll_x_ = 0;
 }
 
 void Prompt::close() {
@@ -134,6 +216,10 @@ void Prompt::close() {
   title_.clear();
   value_.clear();
   submit_ = nullptr;
+  dragging_ = false;
+  cursor_ = 0;
+  anchor_ = 0;
+  scroll_x_ = 0;
 }
 
 void Prompt::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -146,6 +232,95 @@ void Prompt::set_metrics(double advance, double advance_wide, double line_height
 Rect Prompt::box() const {
   const double w = std::min(520.0, std::max(240.0, area_.w - 120));
   return {area_.x + (area_.w - w) / 2, area_.y + 110, w, 78};
+}
+
+Rect Prompt::input_box() const {
+  const Rect b = box();
+  return {b.x + 16, b.y + 38, b.w - 32, 30};
+}
+
+bool Prompt::hit(double x, double y) const {
+  if (!active_) return false;
+  const Rect b = box();
+  return x >= b.x && x <= b.right() && y >= b.y && y <= b.bottom();
+}
+
+size_t Prompt::offset_at(double x) const {
+  const Rect input = input_box();
+  const double target = x - (input.x + 10 - scroll_x_);
+  double pen = 0;
+  size_t pos = 0;
+  while (pos < value_.size()) {
+    const size_t next = core::next_codepoint(value_, pos);
+    const double width = run_width(std::string_view(value_).substr(pos, next - pos),
+                                   adv_, adv_wide_);
+    if (target < pen + width / 2) return pos;
+    pen += width;
+    pos = next;
+  }
+  return value_.size();
+}
+
+void Prompt::mouse_down(double x, double y, bool shift) {
+  if (!active_) return;
+  if (!hit(x, y)) {
+    close();
+    return;
+  }
+  const Rect input = input_box();
+  if (x < input.x || x > input.right() || y < input.y || y > input.bottom()) return;
+  move_cursor(offset_at(x), shift);
+  dragging_ = true;
+}
+
+void Prompt::mouse_move(double x, double) {
+  if (active_ && dragging_) move_cursor(offset_at(x), true);
+}
+
+void Prompt::mouse_up() { dragging_ = false; }
+
+bool Prompt::caret_view_rect(double& x, double& y, double& h) const {
+  if (!active_) return false;
+  const Rect input = input_box();
+  const double caret = run_width(std::string_view(value_).substr(0, cursor_), adv_, adv_wide_);
+  const double view_w = std::max(1.0, input.w - 20);
+  // IME 可能先于下一帧查询位置，因此用局部滚动值计算，不等 draw() 更新状态。
+  double scroll_x = scroll_x_;
+  if (caret < scroll_x) scroll_x = caret;
+  if (caret > scroll_x + view_w - 2) scroll_x = caret - view_w + 2;
+  const double max_scroll =
+      std::max(0.0, run_width(value_, adv_, adv_wide_) - view_w + 2);
+  scroll_x = std::clamp(scroll_x, 0.0, max_scroll);
+  x = input.x + 10 - scroll_x + caret + 1;
+  y = input.y + 4;
+  h = input.h - 8;
+  return true;
+}
+
+void Prompt::selection_range(size_t& begin, size_t& end) const {
+  begin = std::min(anchor_, cursor_);
+  end = std::max(anchor_, cursor_);
+}
+
+std::string Prompt::selected_text() const {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  return value_.substr(begin, end - begin);
+}
+
+void Prompt::replace_selection(std::string_view text) {
+  size_t begin = 0;
+  size_t end = 0;
+  selection_range(begin, end);
+  value_.replace(begin, end - begin, text);
+  cursor_ = begin + text.size();
+  anchor_ = cursor_;
+}
+
+void Prompt::move_cursor(size_t pos, bool selecting) {
+  cursor_ = std::min(pos, value_.size());
+  if (!selecting) anchor_ = cursor_;
 }
 
 void Prompt::draw(Painter& p, const Theme& t) {
@@ -161,24 +336,35 @@ void Prompt::draw(Painter& p, const Theme& t) {
   p.frame(input, t.accent, 1);
   p.save();
   p.clip({input.x + 6, input.y, input.w - 12, input.h});
-  if (fresh_ && !value_.empty()) {
-    const double sw = run_width(value_, adv_, adv_wide_);
-    p.fill({input.x + 8, input.y + 4, sw + 4, input.h - 8}, t.accent.with_alpha(0.35));
+
+  const std::string_view text = value_;
+  const auto width_to = [&](size_t pos) {
+    return run_width(text.substr(0, pos), adv_, adv_wide_);
+  };
+  const double view_w = std::max(1.0, input.w - 20);
+  const double caret_offset = width_to(cursor_);
+  if (caret_offset < scroll_x_) scroll_x_ = caret_offset;
+  if (caret_offset > scroll_x_ + view_w - 2) scroll_x_ = caret_offset - view_w + 2;
+  const double max_scroll = std::max(0.0, run_width(text, adv_, adv_wide_) - view_w + 2);
+  scroll_x_ = std::clamp(scroll_x_, 0.0, max_scroll);
+  const double text_x = input.x + 10 - scroll_x_;
+
+  if (has_selection()) {
+    size_t begin = 0;
+    size_t end = 0;
+    selection_range(begin, end);
+    const double selection_x = text_x + width_to(begin);
+    p.fill({selection_x, input.y + 4, width_to(end) - width_to(begin), input.h - 8},
+           t.accent.with_alpha(0.35));
   }
-  p.text(input.x + 10, input.y + (input.h - lh_) / 2 + asc_, value_, t.text_primary);
-  const double w = run_width(value_, adv_, adv_wide_);
-  p.fill({input.x + 10 + w + 1, input.y + 6, 1.5, input.h - 12}, t.accent);
+  p.text(text_x, input.y + (input.h - lh_) / 2 + asc_, value_, t.text_primary);
+  p.fill({text_x + caret_offset + 1, input.y + 6, 1.5, input.h - 12}, t.accent);
   p.restore();
   p.restore();
 }
 
 void Prompt::text(std::string_view s) {
-  if (!active_) return;
-  if (fresh_) {
-    value_.clear();
-    fresh_ = false;
-  }
-  value_.append(s);
+  if (active_) replace_selection(s);
 }
 
 bool Prompt::key(const KeyEvent& ev) {
@@ -187,11 +373,62 @@ bool Prompt::key(const KeyEvent& ev) {
     close();
     return true;
   }
-  if (ev.key == Key::Backspace) {
-    fresh_ = false;
-    // 按 UTF-8 删一整个字符
-    while (!value_.empty() && (static_cast<unsigned char>(value_.back()) & 0xC0) == 0x80) value_.pop_back();
-    if (!value_.empty()) value_.pop_back();
+  if (ev.ctrl && !ev.alt) {
+    const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
+    if (code == 'a') {
+      anchor_ = 0;
+      cursor_ = value_.size();
+      return true;
+    }
+    if ((code == 'c' || code == 'x') && clipboard_ && has_selection()) {
+      clipboard_->set(selected_text());
+      if (code == 'x') replace_selection("");
+      return true;
+    }
+    if (code == 'v' && clipboard_) {
+      const std::string pasted = clipboard_->get();
+      std::string clean;
+      clean.reserve(pasted.size());
+      for (size_t i = 0; i < pasted.size(); ++i) {
+        if (pasted[i] == '\r' || pasted[i] == '\n') {
+          if (pasted[i] == '\r' && i + 1 < pasted.size() && pasted[i + 1] == '\n') ++i;
+          clean.push_back(' ');  // 单行输入框不能把多行剪贴板内容原样带进文件名。
+        } else {
+          clean.push_back(pasted[i]);
+        }
+      }
+      if (!clean.empty()) replace_selection(clean);
+      return true;
+    }
+  }
+  if (ev.key == Key::Left || ev.key == Key::Right) {
+    size_t begin = 0;
+    size_t end = 0;
+    selection_range(begin, end);
+    if (has_selection() && !ev.shift) {
+      move_cursor(ev.key == Key::Left ? begin : end, false);
+    } else {
+      const size_t pos = ev.key == Key::Left ? core::prev_codepoint(value_, cursor_)
+                                             : core::next_codepoint(value_, cursor_);
+      move_cursor(pos, ev.shift);
+    }
+    return true;
+  }
+  if (ev.key == Key::Home || ev.key == Key::End) {
+    move_cursor(ev.key == Key::Home ? 0 : value_.size(), ev.shift);
+    return true;
+  }
+  if (ev.key == Key::Backspace || ev.key == Key::Delete) {
+    if (has_selection()) {
+      replace_selection("");
+    } else if (ev.key == Key::Backspace && cursor_ > 0) {
+      const size_t begin = core::prev_codepoint(value_, cursor_);
+      value_.erase(begin, cursor_ - begin);
+      cursor_ = begin;
+      anchor_ = begin;
+    } else if (ev.key == Key::Delete && cursor_ < value_.size()) {
+      value_.erase(cursor_, core::next_codepoint(value_, cursor_) - cursor_);
+    }
     return true;
   }
   if (ev.key == Key::Enter) {

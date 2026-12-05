@@ -1,0 +1,2581 @@
+// 轻量 UI 状态自测：右键菜单键盘/鼠标行为和输入框 UTF-8 编辑。
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "core/file.h"
+#include "ui/clipboard.h"
+#include "ui/editor_view.h"
+#include "ui/file_dialog.h"
+#include "ui/find_bar.h"
+#include "ui/menu_bar.h"
+#include "ui/picker.h"
+#include "ui/popup.h"
+#include "ui/problems.h"
+#include "ui/search_view.h"
+#include "ui/sidebar.h"
+#include "ui/terminal.h"
+
+namespace {
+
+int g_failed = 0;
+
+void check(bool ok, const char* what) {
+  std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+  if (!ok) ++g_failed;
+}
+
+ui::KeyEvent key(ui::Key value, bool ctrl = false, bool shift = false) {
+  ui::KeyEvent ev;
+  ev.key = value;
+  ev.ctrl = ctrl;
+  ev.shift = shift;
+  return ev;
+}
+
+class RecordingPainter : public ui::Painter {
+ public:
+  int width() const override { return 800; }
+  int height() const override { return 600; }
+  void save() override {}
+  void restore() override {}
+  void clip(ui::Rect r) override { clips.push_back(r); }
+  void fill(ui::Rect r, ui::Color) override { fills.push_back(r); }
+  void frame(ui::Rect r, ui::Color, double) override { frames.push_back(r); }
+  void image(ui::Rect, const unsigned char*, int, int) override {}
+  void text(double, double, std::string_view text, ui::Color color) override {
+    texts.emplace_back(text);
+    text_colors.push_back(color);
+  }
+  double text_width(std::string_view text) const override {
+    return static_cast<double>(text.size()) * 8;
+  }
+  void icon(double, double, std::string_view, double, ui::Color) override {}
+  double icon_width(std::string_view, double size) const override { return size; }
+  double advance() const override { return 8; }
+  double line_height() const override { return 20; }
+  double ascent() const override { return 14; }
+
+  std::vector<ui::Rect> fills;
+  std::vector<ui::Rect> frames;
+  std::vector<ui::Rect> clips;
+  std::vector<std::string> texts;
+  std::vector<ui::Color> text_colors;
+};
+
+class MemoryClipboard : public ui::Clipboard {
+ public:
+  std::string get() override { return value; }
+  void set(std::string_view text) override { value = text; }
+
+  std::string value;
+};
+
+struct MenuFixture {
+  ui::ContextMenu menu;
+  int first = 0;
+  int second = 0;
+
+  MenuFixture() { menu.place({0, 0, 400, 400}); }
+
+  std::vector<ui::ContextMenu::Item> items() {
+    return {{"", nullptr, true},
+            {"First", [this] { ++first; }},
+            {"Separator", nullptr, true},
+            {"Second", [this] { ++second; }}};
+  }
+
+  void open() { menu.open(10, 10, items()); }
+};
+
+void test_initial_selection_skips_separator() {
+  MenuFixture f;
+  f.open();
+  f.menu.key(key(ui::Key::Enter));
+  check(f.first == 1 && f.second == 0, "右键菜单初始选中首个可执行项");
+  check(!f.menu.active(), "执行命令后关闭右键菜单");
+}
+
+void test_keyboard_navigation_wraps_and_skips() {
+  MenuFixture down;
+  down.open();
+  down.menu.key(key(ui::Key::Down));
+  down.menu.key(key(ui::Key::Enter));
+  check(down.first == 0 && down.second == 1, "向下键跳过分隔线");
+
+  MenuFixture up;
+  up.open();
+  up.menu.key(key(ui::Key::Up));
+  up.menu.key(key(ui::Key::Enter));
+  check(up.first == 0 && up.second == 1, "向上键从首项循环到末项");
+}
+
+void test_separator_mouse_click_is_inert() {
+  MenuFixture f;
+  f.open();
+  f.menu.mouse_down(20, 20);  // 第一条分隔线
+  check(f.menu.active() && f.first == 0 && f.second == 0, "点击分隔线不执行也不关闭菜单");
+  f.menu.mouse_down(20, 57);  // First 所在行
+  check(!f.menu.active() && f.first == 1, "点击实际命令仍正常执行");
+}
+
+void test_hover_separator_cannot_submit() {
+  MenuFixture f;
+  f.open();
+  f.menu.mouse_move(20, 86);  // 第二条分隔线
+  f.menu.key(key(ui::Key::Enter));
+  check(f.menu.active() && f.first == 0 && f.second == 0, "悬停分隔线时回车不会误执行");
+  f.menu.key(key(ui::Key::Escape));
+  check(!f.menu.active(), "Esc 关闭右键菜单");
+}
+
+void test_small_menu_scroll_and_selection() {
+  ui::ContextMenu menu;
+  menu.place({0, 0, 400, 100});
+  std::vector<int> calls(6, 0);
+  auto items = [&calls] {
+    std::vector<ui::ContextMenu::Item> result;
+    for (int i = 0; i < 6; ++i) {
+      result.push_back({"Item " + std::to_string(i), [&calls, i] {
+                          ++calls[static_cast<size_t>(i)];
+                        }});
+    }
+    return result;
+  };
+
+  menu.open(10, 90, items());
+  check(menu.hit(20, 23) && !menu.hit(20, 105), "小窗口右键菜单命中范围限制在可视区域");
+  menu.scroll(1);
+  menu.mouse_down(20, 23);
+  check(calls[3] == 1, "滚轮滚动后点击命中正确的菜单项");
+
+  menu.open(10, 90, items());
+  for (int i = 0; i < 4; ++i) menu.key(key(ui::Key::Down));
+  menu.mouse_down(20, 81);
+  check(calls[4] == 1, "向下导航自动滚动并执行选中项");
+
+  menu.open(10, 90, items());
+  menu.key(key(ui::Key::Up));
+  menu.mouse_down(20, 81);
+  check(calls[5] == 1, "向上循环到末项后自动滚动到底部");
+}
+
+void test_menu_bar_navigation_and_scrolling() {
+  ui::MenuBar menu;
+  int first = 0;
+  int last = 0;
+  int other = 0;
+  ui::Menu file{"File", {}};
+  file.entries.push_back({"Disabled", "", {}, false, false});
+  file.entries.push_back({"", "", {}, true});
+  for (int i = 0; i < 5; ++i) {
+    file.entries.push_back({"Item " + std::to_string(i), "", [&, i] {
+                              if (i == 0) ++first;
+                              if (i == 4) ++last;
+                            }});
+  }
+  menu.add(std::move(file));
+  menu.add({"Other", {{"Run other", "", [&] { ++other; }}}});
+  RecordingPainter painter;
+  menu.open_index(0);
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.mouse_down(20, 48);
+  check(menu.open() && first == 0 && last == 0, "点击顶部菜单禁用项不执行也不关闭");
+  menu.key(key(ui::Key::Escape));
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.mouse_down(20, 15);
+  menu.key(key(ui::Key::Down));
+  menu.key(key(ui::Key::Enter));
+  check(first == 1 && !menu.open(), "顶部菜单跳过禁用项和分隔线执行首项");
+
+  menu.open_index(0);
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.key(key(ui::Key::Up));
+  menu.key(key(ui::Key::Enter));
+  check(last == 1 && !menu.open(), "顶部菜单向上循环并自动滚到末项");
+
+  menu.open_index(0);
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.scroll(1);
+  menu.scroll(1);
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.mouse_down(20, 48);
+  check(last == 2, "顶部菜单滚动后点击命中实际末项");
+
+  menu.open_index(0);
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.mouse_move(90, 15);
+  menu.draw(painter, ui::Theme{}, 800, 100);
+  menu.mouse_down(80, 48);
+  check(other == 1 && !menu.open(), "顶部菜单悬停切换后执行新菜单命令");
+}
+
+void test_prompt_utf8_backspace() {
+  ui::Prompt prompt;
+  std::string submitted;
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中B");
+  prompt.key(key(ui::Key::Backspace));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "A中", "输入框退格只删除一个完整 UTF-8 字符");
+
+  prompt.open("测试", "old", [&](const std::string& value) { submitted = value; });
+  prompt.text("新");
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "新", "带初始值打开时首次输入整体替换");
+}
+
+void test_prompt_cursor_and_delete() {
+  ui::Prompt prompt;
+  std::string submitted;
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中B");
+  prompt.key(key(ui::Key::Left));
+  prompt.text("X");
+  prompt.key(key(ui::Key::Backspace));
+  prompt.key(key(ui::Key::Delete));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "A中", "光标可在 UTF-8 字符之间插入并向前删除");
+
+  prompt.open("测试", "abc", [&](const std::string& value) { submitted = value; });
+  prompt.key(key(ui::Key::Left));
+  prompt.key(key(ui::Key::Delete));
+  prompt.key(key(ui::Key::End));
+  prompt.text("中");
+  prompt.key(key(ui::Key::Home));
+  prompt.text("A");
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "Abc中", "左键折叠全选且 Home/End 移动到首尾");
+
+  prompt.open("测试", "abc", [&](const std::string& value) { submitted = value; });
+  prompt.key(key(ui::Key::Right));
+  prompt.key(key(ui::Key::Backspace));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "ab", "右键把全选折叠到末尾而不删文本");
+}
+
+void test_prompt_selection_and_hit_testing() {
+  ui::Prompt prompt;
+  std::string submitted;
+  prompt.place({0, 0, 800, 600});
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中BC");
+  prompt.key(key(ui::Key::Home));
+  prompt.key(key(ui::Key::Right, false, true));
+  prompt.key(key(ui::Key::Right, false, true));
+  prompt.text("X");
+  prompt.key(key(ui::Key::Left, false, true));
+  prompt.key(key(ui::Key::Backspace));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "BC", "Shift 方向键选择完整 UTF-8 字符并替换");
+
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("abc中");
+  prompt.key(key(ui::Key::Home, false, true));
+  prompt.key(key(ui::Key::Delete));
+  prompt.text("ok");
+  check(prompt.hit(200, 150) && !prompt.hit(100, 150), "输入框浮层命中范围正确");
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "ok", "Shift+Home 选择到开头且 Delete 删除选区");
+
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("abc");
+  prompt.key(key(ui::Key::Home));
+  prompt.key(key(ui::Key::Right));
+  ui::KeyEvent select_all = key(ui::Key::Unknown, true);
+  select_all.code = 'a';
+  prompt.key(select_all);
+  prompt.key(key(ui::Key::Backspace));
+  prompt.text("新");
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "新", "Ctrl+A 可从任意光标位置选择全部文本");
+}
+
+void test_prompt_draw_keeps_caret_visible() {
+  ui::Prompt prompt;
+  prompt.place({0, 0, 400, 300});
+  prompt.open("测试", "", [](const std::string&) {});
+  prompt.text(std::string(80, 'x'));
+  double ime_x = 0;
+  double ime_y = 0;
+  double ime_h = 0;
+  const bool has_ime_caret = prompt.caret_view_rect(ime_x, ime_y, ime_h);
+  RecordingPainter painter;
+  ui::Theme theme{};
+  prompt.draw(painter, theme);
+  check(has_ime_caret && ime_x == painter.fills.back().x && ime_h > 0,
+        "IME 在重绘前也能取得一致的长文本光标位置");
+  auto caret_visible = [&painter] {
+    const ui::Rect caret = painter.fills.back();
+    const ui::Rect clip = painter.clips.back();
+    return caret.x >= clip.x && caret.right() <= clip.right();
+  };
+  check(caret_visible(), "长文本末尾光标自动滚动到可视区域");
+
+  prompt.key(key(ui::Key::Home));
+  prompt.draw(painter, theme);
+  check(caret_visible(), "Home 后长文本光标回到可视区域开头");
+
+  prompt.key(key(ui::Key::Right, false, true));
+  prompt.draw(painter, theme);
+  const ui::Rect selection = painter.fills[painter.fills.size() - 2];
+  check(selection.w == 8 && selection.x >= painter.clips.back().x,
+        "绘制选择区使用实际光标范围");
+}
+
+void test_prompt_mouse_position_and_drag() {
+  ui::Prompt prompt;
+  std::string submitted;
+  prompt.place({0, 0, 800, 600});
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中BC");
+  prompt.mouse_down(191, 160, false);
+  prompt.text("X");
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "A中XBC", "鼠标按字形中点定位到 UTF-8 字符边界");
+
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中BC");
+  prompt.mouse_down(166, 160, false);
+  prompt.mouse_move(191, 160);
+  prompt.mouse_up();
+  prompt.text("X");
+  prompt.mouse_move(206, 160);
+  prompt.key(key(ui::Key::Backspace));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "BC", "鼠标拖选可替换且释放后停止框选");
+
+  prompt.open("测试", "abc", [&](const std::string& value) { submitted = value; });
+  prompt.mouse_down(200, 120, false);
+  check(prompt.active(), "点击输入框标题区域不会关闭浮层");
+  prompt.mouse_down(10, 10, false);
+  check(!prompt.active(), "点击输入框外部关闭浮层");
+}
+
+void test_prompt_clipboard_shortcuts() {
+  ui::Prompt prompt;
+  MemoryClipboard clipboard;
+  prompt.set_clipboard(&clipboard);
+  std::string submitted;
+  auto chord = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown, true);
+    ev.code = code;
+    return ev;
+  };
+  auto select_prefix = [&] {
+    prompt.key(key(ui::Key::Home));
+    prompt.key(key(ui::Key::Right, false, true));
+    prompt.key(key(ui::Key::Right, false, true));
+  };
+
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中BC");
+  select_prefix();
+  prompt.key(chord('c'));
+  prompt.key(key(ui::Key::Enter));
+  check(clipboard.value == "A中" && submitted == "A中BC", "Ctrl+C 复制选区且不修改原文");
+
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.text("A中BC");
+  select_prefix();
+  prompt.key(chord('x'));
+  prompt.key(key(ui::Key::Enter));
+  check(clipboard.value == "A中" && submitted == "BC", "Ctrl+X 复制并删除选区");
+
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.key(chord('v'));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "A中", "Ctrl+V 粘贴完整 UTF-8 文本");
+
+  clipboard.value = "a\r\nb\nc";
+  prompt.open("测试", "", [&](const std::string& value) { submitted = value; });
+  prompt.key(chord('v'));
+  prompt.key(key(ui::Key::Enter));
+  check(submitted == "a b c", "单行输入框粘贴时归一化 CRLF 和换行");
+}
+
+void test_file_dialog_navigation_and_cancel() {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() /
+                        ("quanta-dialog-" + std::to_string(
+                            std::chrono::steady_clock::now().time_since_epoch().count()));
+  const fs::path folder = root / core::to_path("中文目录");
+  const fs::path file = folder / core::to_path("中文文件.cpp");
+  fs::create_directories(folder);
+  std::ofstream(file) << "int main() {}\n";
+  ui::FileDialog dialog;
+  dialog.open(ui::FileMode::Open, root, "");
+  RecordingPainter painter;
+  dialog.draw(painter, ui::Theme{}, 800, 600);
+  dialog.key(key(ui::Key::Down));
+  dialog.key(key(ui::Key::Enter));
+  dialog.key(key(ui::Key::Down));
+  dialog.key(key(ui::Key::Enter));
+  check(dialog.has_result() && fs::equivalent(dialog.take_result(), file),
+        "回退文件选择器可进入中文目录并打开文件");
+
+  dialog.open(ui::FileMode::Folder, root, "");
+  dialog.draw(painter, ui::Theme{}, 800, 600);
+  dialog.key(key(ui::Key::Down));
+  dialog.key(key(ui::Key::Enter));
+  check(dialog.has_result() && fs::equivalent(dialog.take_result(), folder),
+        "回退文件夹选择器返回选中的中文目录");
+
+  dialog.open(ui::FileMode::Open, root, "");
+  dialog.key(key(ui::Key::Escape));
+  check(!dialog.active() && !dialog.has_result(), "回退文件选择器取消不产生结果");
+
+  dialog.open(ui::FileMode::Open, folder, "");
+  ui::KeyEvent text;
+  text.text = "missing.cpp";
+  dialog.key(text);
+  dialog.key(key(ui::Key::Enter));
+  dialog.draw(painter, ui::Theme{}, 800, 600);
+  check(std::any_of(painter.texts.begin(), painter.texts.end(), [](const std::string& value) {
+          return value.find("不是文件") != std::string::npos;
+        }),
+        "不存在的文件会显示错误提示");
+  ui::KeyEvent select_all;
+  select_all.ctrl = true;
+  select_all.code = 'a';
+  dialog.key(select_all);
+  text.text = "中文文件.cpp";
+  dialog.key(text);
+  painter.texts.clear();
+  dialog.draw(painter, ui::Theme{}, 800, 600);
+  check(std::none_of(painter.texts.begin(), painter.texts.end(), [](const std::string& value) {
+          return value.find("不是文件") != std::string::npos;
+        }),
+        "修正文件名后清除过期错误提示");
+  dialog.key(key(ui::Key::Enter));
+  check(dialog.has_result() && fs::equivalent(dialog.take_result(), file),
+        "清除错误后可正常打开修正后的文件");
+
+  dialog.open(ui::FileMode::Open, folder, "中文文件.cpp");
+  RecordingPainter small;
+  dialog.draw(small, ui::Theme{}, 500, 300);
+  const ui::Rect open_button = small.fills[small.fills.size() - 2];
+  check(open_button.x >= 0 && open_button.right() <= 500 && open_button.bottom() <= 300,
+        "小窗口文件选择器的打开按钮保持可见");
+  if (open_button.x >= 0 && open_button.right() <= 500 && open_button.bottom() <= 300) {
+    dialog.mouse_down(open_button.x + open_button.w / 2, open_button.y + open_button.h / 2);
+    check(dialog.has_result() && fs::equivalent(dialog.take_result(), file),
+          "小窗口中可点击打开按钮完成操作");
+  }
+  fs::remove_all(root);
+}
+
+void test_file_dialog_utf8_editing() {
+  ui::FileDialog dialog;
+  const std::filesystem::path cwd = std::filesystem::current_path();
+  auto text = [&dialog](std::string_view value) {
+    ui::KeyEvent ev;
+    ev.text = value;
+    dialog.key(ev);
+  };
+  auto finish = [&dialog] {
+    dialog.key(key(ui::Key::Enter));
+    return dialog.take_result().filename().string();
+  };
+
+  dialog.open(ui::FileMode::Save, cwd, "");
+  text("A中B");
+  dialog.key(key(ui::Key::Backspace));
+  check(finish() == "A中", "另存对话框退格删除完整 UTF-8 字符");
+
+  dialog.open(ui::FileMode::Save, cwd, "A中B");
+  dialog.key(key(ui::Key::Left));
+  text("X");
+  dialog.key(key(ui::Key::Backspace));
+  dialog.key(key(ui::Key::Delete));
+  check(finish() == "A中", "另存对话框支持中间插入和向前删除");
+
+  dialog.open(ui::FileMode::Save, cwd, "bc");
+  dialog.key(key(ui::Key::Home));
+  text("A");
+  dialog.key(key(ui::Key::End));
+  text("中");
+  check(finish() == "Abc中", "另存对话框 Home/End 移动到文本首尾");
+}
+
+void test_file_dialog_caret_visible() {
+  ui::FileDialog dialog;
+  dialog.open(ui::FileMode::Save, std::filesystem::current_path(), std::string(160, 'x'));
+  RecordingPainter painter;
+  ui::Theme theme{};
+  auto caret_visible = [&painter] {
+    for (auto it = painter.fills.rbegin(); it != painter.fills.rend(); ++it) {
+      if (it->w != 1.5) continue;
+      const ui::Rect clip = painter.clips.back();
+      return it->x >= clip.x && it->right() <= clip.right();
+    }
+    return false;
+  };
+  dialog.draw(painter, theme, 800, 600);
+  check(caret_visible(), "超长文件名末尾光标保持在可视区域");
+  double ime_x = 0;
+  double ime_y = 0;
+  double ime_h = 0;
+  const ui::Rect input_clip = painter.clips.back();
+  check(dialog.caret_view_rect(ime_x, ime_y, ime_h) && ime_x >= input_clip.x &&
+            ime_x <= input_clip.right() && ime_h > 0,
+        "文件对话框 IME 候选框跟随可视光标");
+  dialog.key(key(ui::Key::Home));
+  dialog.draw(painter, theme, 800, 600);
+  check(caret_visible(), "超长文件名 Home 后光标回到可视区域");
+}
+
+void test_file_dialog_mouse_selection() {
+  ui::FileDialog dialog;
+  const std::filesystem::path cwd = std::filesystem::current_path();
+  RecordingPainter painter;
+  ui::Theme theme{};
+  auto text = [&dialog](std::string_view value) {
+    ui::KeyEvent ev;
+    ev.text = value;
+    dialog.key(ev);
+  };
+  auto finish = [&dialog] {
+    dialog.key(key(ui::Key::Enter));
+    return dialog.take_result().filename().string();
+  };
+
+  dialog.open(ui::FileMode::Save, cwd, "");
+  dialog.draw(painter, theme, 800, 600);
+  text("A中BC");
+  dialog.mouse_down(75, 530);
+  text("X");
+  check(finish() == "A中XBC", "文件对话框鼠标按字形中点定位 UTF-8 光标");
+
+  dialog.open(ui::FileMode::Save, cwd, "");
+  dialog.draw(painter, theme, 800, 600);
+  text("A中BC");
+  dialog.mouse_down(42, 530);
+  dialog.mouse_move(75, 530);
+  dialog.mouse_up();
+  text("X");
+  dialog.mouse_move(90, 530);
+  dialog.key(key(ui::Key::Backspace));
+  check(finish() == "BC", "文件对话框拖选替换且释放后停止框选");
+
+  dialog.open(ui::FileMode::Save, cwd, "abc");
+  dialog.draw(painter, theme, 800, 600);
+  dialog.key(key(ui::Key::Home));
+  dialog.mouse_down(50, 530, true);
+  text("X");
+  check(finish() == "Xbc", "文件对话框 Shift 点击扩展文本选区");
+}
+
+void test_file_dialog_clipboard() {
+  ui::FileDialog dialog;
+  MemoryClipboard clipboard;
+  dialog.set_clipboard(&clipboard);
+  const std::filesystem::path cwd = std::filesystem::current_path();
+  auto text = [&dialog](std::string_view value) {
+    ui::KeyEvent ev;
+    ev.text = value;
+    dialog.key(ev);
+  };
+  auto chord = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown, true);
+    ev.code = code;
+    return ev;
+  };
+  auto finish = [&dialog] {
+    dialog.key(key(ui::Key::Enter));
+    return dialog.take_result().filename().string();
+  };
+  auto select_prefix = [&dialog] {
+    dialog.key(key(ui::Key::Home));
+    dialog.key(key(ui::Key::Right, false, true));
+    dialog.key(key(ui::Key::Right, false, true));
+  };
+
+  dialog.open(ui::FileMode::Save, cwd, "A中BC");
+  select_prefix();
+  dialog.key(chord('c'));
+  check(clipboard.value == "A中" && finish() == "A中BC", "文件对话框复制选区不修改文件名");
+
+  dialog.open(ui::FileMode::Save, cwd, "A中BC");
+  select_prefix();
+  dialog.key(chord('x'));
+  check(clipboard.value == "A中" && finish() == "BC", "文件对话框剪切删除选区");
+
+  dialog.open(ui::FileMode::Save, cwd, "");
+  dialog.key(chord('v'));
+  check(finish() == "A中", "文件对话框粘贴 UTF-8 剪贴板内容");
+
+  dialog.open(ui::FileMode::Save, cwd, "abc");
+  dialog.key(key(ui::Key::Home));
+  dialog.key(chord('a'));
+  text("新");
+  check(finish() == "新", "文件对话框 Ctrl+A 选择全部文件名");
+
+  clipboard.value = "a\r\nb\nc";
+  dialog.open(ui::FileMode::Save, cwd, "");
+  dialog.key(chord('v'));
+  check(finish() == "a b c", "文件对话框粘贴时清理多行文本");
+}
+
+void test_picker_wheel_selection() {
+  ui::Picker picker;
+  std::vector<int> calls(30, 0);
+  std::vector<ui::Picker::Item> items;
+  for (int i = 0; i < 30; ++i)
+    items.push_back({"Item " + std::to_string(i), "", [&, i] { ++calls[static_cast<size_t>(i)]; }});
+  picker.place({0, 0, 800, 600});
+  picker.open("测试", std::move(items));
+  RecordingPainter painter;
+  picker.draw(painter, ui::Theme{});
+  const double initial_y = painter.fills.back().y;
+  picker.scroll(1);
+  picker.draw(painter, ui::Theme{});
+  const double selected_y = painter.fills.back().y;
+  check(selected_y == initial_y + 60 &&
+            std::all_of(calls.begin(), calls.end(), [](int count) { return count == 0; }),
+        "候选滚轮移动选择且不执行命令");
+  picker.mouse_down(100, selected_y + 10);
+  check(calls[3] == 1 && !picker.active(), "滚轮选择后点击仍执行对应候选");
+  picker.open("测试", {});
+  picker.scroll(-1);
+  check(picker.active(), "空候选滚轮不会改变面板状态");
+  picker.place({0, 0, 500, 300});
+  painter.fills.clear();
+  picker.draw(painter, ui::Theme{});
+  check(!painter.fills.empty() && painter.fills.front().x >= 0 &&
+            painter.fills.front().right() <= 500,
+        "窄窗口命令面板不会超出可视区域");
+}
+
+void test_picker_utf8_editing() {
+  ui::Picker picker;
+  std::string submitted;
+  auto open = [&picker, &submitted] {
+    picker.open("搜索", {});
+    picker.set_submit([&submitted](const std::string& value) { submitted = value; });
+  };
+
+  open();
+  picker.text("A中B");
+  picker.key(key(ui::Key::Backspace));
+  picker.key(key(ui::Key::Enter));
+  check(submitted == "A中", "命令选择器退格删除完整 UTF-8 字符");
+
+  open();
+  picker.text("A中B");
+  picker.key(key(ui::Key::Left));
+  picker.text("X");
+  picker.key(key(ui::Key::Backspace));
+  picker.key(key(ui::Key::Delete));
+  picker.key(key(ui::Key::Enter));
+  check(submitted == "A中", "命令选择器支持中间插入和向前删除");
+
+  open();
+  picker.text("bc");
+  picker.key(key(ui::Key::Home));
+  picker.text("A");
+  picker.key(key(ui::Key::End));
+  picker.text("中");
+  picker.key(key(ui::Key::Enter));
+  check(submitted == "Abc中", "命令选择器 Home/End 移动到查询首尾");
+
+  int empty_calls = 0;
+  picker.open("普通查询", {});
+  picker.set_submit([&empty_calls](const std::string&) { ++empty_calls; });
+  picker.key(key(ui::Key::Enter));
+  check(empty_calls == 0, "命令选择器默认忽略空查询提交");
+
+  std::string empty_value = "not-empty";
+  picker.open("替换内容", {});
+  picker.set_submit([&empty_value](const std::string& value) { empty_value = value; }, true);
+  picker.key(key(ui::Key::Enter));
+  check(empty_value.empty(), "替换内容允许提交空字符串");
+}
+
+void test_picker_clipboard_shortcuts() {
+  ui::Picker picker;
+  MemoryClipboard clipboard;
+  picker.set_clipboard(&clipboard);
+  std::string submitted;
+  auto open = [&picker, &submitted] {
+    picker.open("搜索", {});
+    picker.set_submit([&submitted](const std::string& value) { submitted = value; });
+    picker.set_prefix_chars(">");
+  };
+  auto chord = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown, true);
+    ev.code = code;
+    return ev;
+  };
+  auto select_prefix = [&picker] {
+    picker.key(key(ui::Key::Home));
+    picker.key(key(ui::Key::Right));  // 跳过不参与显示的模式前缀
+    picker.key(key(ui::Key::Right, false, true));
+    picker.key(key(ui::Key::Right, false, true));
+  };
+  auto finish = [&picker] { picker.key(key(ui::Key::Enter)); };
+
+  open();
+  picker.text(">A中BC");
+  select_prefix();
+  picker.key(chord('c'));
+  finish();
+  check(clipboard.value == "A中" && submitted == ">A中BC", "选择器复制选区不改查询或前缀");
+  picker.place({0, 0, 800, 600});
+  open();
+  picker.text(">A中BC");
+  select_prefix();
+  RecordingPainter painter;
+  ui::Theme theme{};
+  picker.draw(painter, theme);
+  const auto selected = std::find_if(painter.fills.begin(), painter.fills.end(), [](const ui::Rect& r) {
+    return r.w == 32 && r.h == 20;
+  });
+  check(selected != painter.fills.end(), "选择器高亮不包含隐藏模式前缀");
+
+  open();
+  picker.text(">A中BC");
+  select_prefix();
+  picker.key(chord('x'));
+  finish();
+  check(clipboard.value == "A中" && submitted == ">BC", "选择器剪切选区仍保留模式前缀");
+
+  open();
+  picker.text(">");
+  picker.key(chord('v'));
+  finish();
+  check(submitted == ">A中", "选择器在模式前缀后粘贴 UTF-8 文本");
+
+  open();
+  picker.text(">abc");
+  picker.key(key(ui::Key::Home));
+  picker.key(chord('a'));
+  picker.text("新");
+  finish();
+  check(submitted == "新", "选择器 Ctrl+A 可替换查询和模式前缀");
+
+  clipboard.value = "a\r\nb\nc";
+  open();
+  picker.text(">");
+  picker.key(chord('v'));
+  finish();
+  check(submitted == ">a b c", "选择器粘贴时归一化 CRLF 和换行");
+}
+
+void test_find_bar_utf8_editing() {
+  ui::FindBar find;
+  find.open(false, "");
+  find.text("A中B");
+  find.key(key(ui::Key::Backspace));
+  check(find.query() == "A中", "查找框退格删除完整 UTF-8 字符");
+
+  find.open(false, "");
+  find.text("A中B");
+  find.key(key(ui::Key::Left));
+  find.text("X");
+  find.key(key(ui::Key::Backspace));
+  find.key(key(ui::Key::Delete));
+  check(find.query() == "A中", "查找框支持中间插入和向前删除");
+
+  find.open(false, "bc");
+  find.key(key(ui::Key::Left));
+  find.text("A");
+  find.key(key(ui::Key::End));
+  find.text("中");
+  check(find.query() == "Abc中", "查找框全选可由方向键折叠并定位首尾");
+
+  find.open(false, "abc");
+  find.key(key(ui::Key::Right));
+  find.key(key(ui::Key::Backspace));
+  check(find.query() == "ab", "查找框右键折叠全选到末尾");
+
+  find.open(true, "查找");
+  find.key(key(ui::Key::Tab));
+  find.text("A中B");
+  find.key(key(ui::Key::Left));
+  find.text("X");
+  find.key(key(ui::Key::Backspace));
+  find.key(key(ui::Key::Delete));
+  check(find.replacement() == "A中" && find.query() == "查找",
+        "替换框独立维护 UTF-8 光标且不修改查询");
+}
+
+void test_find_bar_clipboard_shortcuts() {
+  ui::FindBar find;
+  MemoryClipboard clipboard;
+  find.set_clipboard(&clipboard);
+  auto chord = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown, true);
+    ev.code = code;
+    return ev;
+  };
+  auto select_prefix = [&find] {
+    find.key(key(ui::Key::Home));
+    find.key(key(ui::Key::Right, false, true));
+    find.key(key(ui::Key::Right, false, true));
+  };
+
+  find.open(false, "");
+  find.text("A中BC");
+  select_prefix();
+  find.key(chord('c'));
+  check(clipboard.value == "A中" && find.query() == "A中BC", "查找框复制选区不修改查询");
+  find.place({0, 0, 800, 600});
+  RecordingPainter painter;
+  ui::Theme theme{};
+  find.draw(painter, theme);
+  const auto selected = std::find_if(painter.fills.begin(), painter.fills.end(), [](const ui::Rect& r) {
+    return r.w == 32 && r.h == 20;
+  });
+  check(selected != painter.fills.end(), "查找框按实际 UTF-8 选区绘制高亮");
+
+  find.open(false, "");
+  find.text("A中BC");
+  select_prefix();
+  find.key(chord('x'));
+  check(clipboard.value == "A中" && find.query() == "BC", "查找框剪切删除 UTF-8 选区");
+
+  find.open(false, "");
+  find.key(chord('v'));
+  check(find.query() == "A中", "查找框粘贴完整 UTF-8 文本");
+
+  find.open(false, "abc");
+  find.key(key(ui::Key::Home));
+  find.key(chord('a'));
+  find.text("新");
+  check(find.query() == "新", "查找框 Ctrl+A 可从任意光标位置全选");
+
+  clipboard.value = "a\r\nb\nc";
+  find.open(false, "");
+  find.key(chord('v'));
+  check(find.query() == "a b c", "查找框粘贴时归一化 CRLF 和换行");
+}
+
+void test_picker_find_caret_draw() {
+  RecordingPainter painter;
+  ui::Theme theme{};
+  auto caret_x = [&painter] {
+    for (auto it = painter.fills.rbegin(); it != painter.fills.rend(); ++it) {
+      if (it->w == 1.5) return it->x;
+    }
+    return -1.0;
+  };
+
+  ui::Picker picker;
+  picker.place({0, 0, 800, 600});
+  picker.open("搜索", {});
+  picker.text("A中B");
+  picker.draw(painter, theme);
+  const double picker_end = caret_x();
+  picker.key(key(ui::Key::Left));
+  picker.draw(painter, theme);
+  check(picker_end - caret_x() == 8, "命令选择器绘制光标跟随实际编辑位置");
+
+  ui::FindBar find;
+  find.place({0, 0, 800, 600});
+  find.open(false, "");
+  find.text("A中B");
+  find.draw(painter, theme);
+  const double find_end = caret_x();
+  find.key(key(ui::Key::Left));
+  find.draw(painter, theme);
+  check(find_end - caret_x() == 8, "查找框绘制光标跟随实际编辑位置");
+}
+
+void test_picker_find_long_query() {
+  RecordingPainter painter;
+  ui::Theme theme{};
+  auto caret_visible = [&painter] {
+    for (auto it = painter.fills.rbegin(); it != painter.fills.rend(); ++it) {
+      if (it->w != 1.5) continue;
+      const ui::Rect clip = painter.clips.back();
+      return it->x >= clip.x && it->right() <= clip.right();
+    }
+    return false;
+  };
+  auto drawn_caret_x = [&painter] {
+    for (auto it = painter.fills.rbegin(); it != painter.fills.rend(); ++it) {
+      if (it->w == 1.5) return it->x;
+    }
+    return -1.0;
+  };
+
+  ui::Picker picker;
+  picker.set_metrics(8, 16, 20, 14);
+  picker.place({0, 0, 400, 300});
+  picker.open("Search", {});
+  picker.text(std::string(160, 'x'));
+  double ime_x = 0;
+  double ime_y = 0;
+  double ime_h = 0;
+  bool has_ime = picker.caret_view_rect(ime_x, ime_y, ime_h);
+  picker.draw(painter, theme);
+  check(has_ime && ime_h > 0 && caret_visible() && ime_x == drawn_caret_x(),
+        "选择器长查询光标可见且重绘前 IME 坐标一致");
+  picker.key(key(ui::Key::Home));
+  picker.draw(painter, theme);
+  check(caret_visible(), "选择器长查询 Home 后光标回到可视开头");
+
+  ui::FindBar find;
+  find.set_metrics(8, 16);
+  find.place({0, 0, 800, 600});
+  find.open(false, "");
+  find.text(std::string(160, 'x'));
+  has_ime = find.caret_view_rect(ime_x, ime_y, ime_h);
+  find.draw(painter, theme);
+  check(has_ime && ime_h > 0 && caret_visible() && ime_x == drawn_caret_x(),
+        "查找框长查询光标可见且重绘前 IME 坐标一致");
+  find.key(key(ui::Key::Home));
+  find.draw(painter, theme);
+  check(caret_visible(), "查找框长查询 Home 后光标回到可视开头");
+}
+
+void test_picker_find_mouse_selection() {
+  RecordingPainter painter;
+  ui::Theme theme{};
+
+  ui::Picker picker;
+  picker.set_metrics(8, 16, 20, 14);
+  picker.place({0, 0, 800, 600});
+  std::string submitted;
+  auto open_picker = [&] {
+    picker.open("搜索", {});
+    picker.set_prefix_chars(">");
+    picker.set_submit([&](const std::string& value) { submitted = value; });
+  };
+
+  open_picker();
+  picker.text(">A中BC");
+  picker.draw(painter, theme);
+  picker.mouse_down(150, 59);  // 可见文本原点 124，点击「中」之后的边界。
+  picker.text("X");
+  picker.key(key(ui::Key::Enter));
+  check(submitted == ">A中XBC", "选择器鼠标定位扣除隐藏前缀并按 UTF-8 中点命中");
+
+  open_picker();
+  picker.text(">A中BC");
+  picker.draw(painter, theme);
+  picker.mouse_down(126, 59);
+  picker.mouse_move(150, 59);
+  picker.mouse_up();
+  picker.text("X");
+  picker.mouse_move(180, 59);
+  picker.key(key(ui::Key::Backspace));
+  picker.key(key(ui::Key::Enter));
+  check(submitted == ">BC", "选择器拖选可替换且释放后停止框选");
+
+  open_picker();
+  picker.text("abc");
+  picker.draw(painter, theme);
+  picker.key(key(ui::Key::Home));
+  picker.mouse_down(134, 59, true);
+  picker.text("X");
+  picker.key(key(ui::Key::Enter));
+  check(submitted == "Xbc", "选择器 Shift 点击扩展文本选区");
+
+  ui::FindBar find;
+  find.set_metrics(8, 16);
+  find.place({0, 0, 800, 600});
+  find.open(false, "");
+  find.text("A中BC");
+  find.draw(painter, theme);
+  find.mouse_down(358, 30);  // 输入文本原点 332，点击「中」之后。
+  find.text("X");
+  check(find.query() == "A中XBC", "查找框鼠标按 UTF-8 字形中点定位");
+
+  find.open(false, "");
+  find.text("A中BC");
+  find.draw(painter, theme);
+  find.mouse_down(334, 30);
+  find.mouse_move(358, 30);
+  find.mouse_up();
+  find.text("X");
+  find.mouse_move(380, 30);
+  find.key(key(ui::Key::Backspace));
+  check(find.query() == "BC", "查找框拖选可替换且释放后停止框选");
+
+  find.open(false, "abc");
+  find.draw(painter, theme);
+  find.key(key(ui::Key::Home));
+  find.mouse_down(342, 30, true);
+  find.text("X");
+  check(find.query() == "Xbc", "查找框 Shift 点击扩展文本选区");
+
+  find.open(true, "查找");
+  find.place({0, 0, 800, 600});
+  find.key(key(ui::Key::Tab));
+  find.text("A中BC");
+  find.draw(painter, theme);
+  find.mouse_down(358, 62);
+  find.text("X");
+  check(find.replacement() == "A中XBC" && find.query() == "查找",
+        "替换框独立支持鼠标定位且不修改查询");
+
+  find.open(false, "");
+  find.text(std::string(160, 'x'));
+  find.draw(painter, theme);
+  find.mouse_down(342, 30);
+  double ime_x = 0;
+  double ime_y = 0;
+  double ime_h = 0;
+  const bool has_caret = find.caret_view_rect(ime_x, ime_y, ime_h);
+  check(has_caret && ime_x >= 334 && ime_x <= 350,
+        "长查找串鼠标定位计入当前横向滚动");
+}
+
+void test_problems_filter_and_scroll_stability() {
+  ui::Problems panel;
+  panel.set_metrics(8, 16, 20, 14);
+  panel.set_visible(true);
+  panel.resize({0, 100, 600, 100});
+  check(panel.row_for(0).message.empty(), "空问题列表读取行时返回安全空行");
+
+  std::vector<ui::Problems::Row> rows;
+  for (int i = 0; i < 10; ++i) {
+    rows.push_back({"file.cpp", "file.cpp", i, 0, 1, "problem " + std::to_string(i)});
+  }
+  panel.set_rows(rows);
+  panel.scroll(3);
+  panel.mouse_move(30, 136);
+  panel.set_rows(rows);
+  check(panel.mouse_down(30, 136) == 3, "相同诊断重复刷新不会重置列表滚动");
+  rows[0].message = "changed";
+  panel.set_rows(rows);
+  check(panel.mouse_down(30, 136) == 0, "诊断实际变化后列表从最新开头重建");
+
+  ui::Problems filter;
+  filter.set_metrics(8, 16, 20, 14);
+  filter.set_visible(true);
+  filter.resize({0, 0, 600, 200});
+  filter.set_rows({{"a.cpp", "a.cpp", 0, 0, 1, "Bad Value"},
+                   {"b.py", "b.py", 1, 0, 1, "中文 错误"}});
+  filter.set_filter_focus(true);
+  filter.filter_text("bad");
+  check(filter.shown_count() == 1 && filter.row_for(0).path == "a.cpp",
+        "问题筛选忽略 ASCII 大小写");
+  filter.filter_clear();
+  filter.filter_text("中文");
+  check(filter.shown_count() == 1 && filter.row_for(0).path == "b.py",
+        "问题筛选支持 UTF-8 文本");
+
+  filter.filter_clear();
+  filter.filter_text("A中BC");
+  filter.filter_key(key(ui::Key::Left));
+  filter.filter_text("X");
+  filter.filter_backspace();
+  filter.filter_key(key(ui::Key::Delete));
+  check(filter.filter() == "A中B", "问题筛选支持 UTF-8 中间插入、退格和 Delete");
+  filter.filter_key(key(ui::Key::Home));
+  filter.filter_key(key(ui::Key::Delete));
+  check(filter.filter() == "中B", "问题筛选 Home 后从开头删除完整字符");
+
+  RecordingPainter painter;
+  ui::Theme theme{};
+  filter.filter_clear();
+  filter.filter_text("A中BC");
+  filter.draw_filter(painter, theme);
+  const double text_x = filter.filter_rect().x + 8;
+  filter.filter_mouse_down(text_x + 26);
+  filter.filter_text("X");
+  check(filter.filter() == "A中XBC", "问题筛选鼠标按 UTF-8 字形中点定位");
+
+  filter.filter_clear();
+  filter.filter_text(std::string(160, 'x'));
+  double ime_x = 0;
+  double ime_y = 0;
+  double ime_h = 0;
+  const bool has_ime = filter.caret_view_rect(ime_x, ime_y, ime_h);
+  filter.draw_filter(painter, theme);
+  const ui::Rect caret = painter.fills.back();
+  const ui::Rect clip = painter.clips.back();
+  check(has_ime && ime_x == caret.x && caret.x >= clip.x && caret.right() <= clip.right(),
+        "问题筛选长文本光标可见且 IME 坐标一致");
+}
+
+void test_problems_selection_and_list_key() {
+  ui::Problems filter;
+  MemoryClipboard clipboard;
+  filter.set_clipboard(&clipboard);
+  filter.set_metrics(8, 16, 20, 14);
+  filter.set_visible(true);
+  filter.resize({0, 0, 600, 200});
+  filter.set_filter_focus(true);
+  auto chord = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown, true);
+    ev.code = code;
+    return ev;
+  };
+
+  filter.filter_text("A中BC");
+  filter.filter_key(key(ui::Key::Home));
+  filter.filter_key(key(ui::Key::Right, false, true));
+  filter.filter_key(key(ui::Key::Right, false, true));
+  filter.filter_key(chord('c'));
+  check(clipboard.value == "A中" && filter.filter() == "A中BC",
+        "问题筛选 Shift 选区可复制且不修改文本");
+  filter.filter_key(chord('x'));
+  check(filter.filter() == "BC", "问题筛选剪切删除完整 UTF-8 选区");
+
+  clipboard.value = "a\r\nb\nc";
+  filter.filter_key(chord('a'));
+  filter.filter_key(chord('v'));
+  check(filter.filter() == "a b c", "问题筛选全选粘贴并清理多行文本");
+
+  RecordingPainter painter;
+  ui::Theme theme{};
+  filter.filter_clear();
+  filter.filter_text("A中BC");
+  filter.draw_filter(painter, theme);
+  const double text_x = filter.filter_rect().x + 8;
+  filter.filter_mouse_down(text_x + 2);
+  filter.filter_mouse_move(text_x + 26);
+  filter.filter_mouse_up();
+  filter.filter_text("X");
+  filter.filter_mouse_move(text_x + 40);
+  filter.filter_backspace();
+  check(filter.filter() == "BC", "问题筛选拖选替换且释放后停止框选");
+
+  filter.filter_clear();
+  filter.filter_text("abc");
+  filter.filter_key(key(ui::Key::Home));
+  filter.filter_mouse_down(text_x + 10, true);
+  filter.filter_text("X");
+  check(filter.filter() == "Xbc", "问题筛选 Shift 点击扩展选区");
+
+  ui::Problems list;
+  list.set_metrics(8, 16, 20, 14);
+  list.set_visible(true);
+  list.resize({0, 100, 600, 100});
+  std::vector<ui::Problems::Row> rows;
+  for (int i = 0; i < 10; ++i)
+    rows.push_back({"file.cpp", "file.cpp", i, 0, 1, std::to_string(i)});
+  list.set_rows(rows);
+  list.scroll(3);
+  list.set_filter_focus(false);
+  check(list.mouse_down(30, 136) == 3 && list.selected_row() == 3 && list.list_focus(),
+        "滚动后点击问题行不会先重置列表位置");
+
+  int open_row = -1;
+  list.list_key(key(ui::Key::Down), open_row);
+  list.list_key(key(ui::Key::Enter), open_row);
+  check(open_row == 4, "问题列表方向键移动后回车返回当前行");
+  list.list_key(key(ui::Key::End), open_row);
+  check(list.mouse_down(30, 136) == 7, "End 选中末行并自动滚动到可视区域");
+  list.list_key(key(ui::Key::PageUp), open_row);
+  list.list_key(key(ui::Key::Enter), open_row);
+  check(open_row == 4, "问题列表 PageUp 按可视行数翻页");
+  list.list_key(key(ui::Key::Home), open_row);
+  list.list_key(key(ui::Key::Enter), open_row);
+  check(open_row == 0, "问题列表 Home 后回车打开首行");
+  list.list_key(key(ui::Key::Escape), open_row);
+  check(!list.list_focus(), "Esc 释放问题列表键盘焦点");
+  filter.set_visible(false);
+  check(!filter.filter_focus(), "隐藏问题面板时清理筛选焦点");
+
+  ui::Problems narrow;
+  narrow.set_visible(true);
+  narrow.resize({0, 0, 220, 100});
+  narrow.set_rows({{"very-long-file-name.cpp", "very-long-file-name.cpp", 11, 33, 1,
+                    "甲甲甲甲甲甲"}});
+  RecordingPainter text_painter;
+  ui::Theme text_theme{};
+  narrow.draw(text_painter, text_theme);
+  check(text_painter.texts.size() == 4 && text_painter.texts[2] == "very-lo..." &&
+            text_painter.texts[3] == "甲甲...",
+        "问题列表按像素省略长文件名且不切断 UTF-8 消息");
+  if (text_painter.texts.size() == 4) {
+    const double message_right = 26 + text_painter.text_width(text_painter.texts[2]) + 14 +
+                                 text_painter.text_width(text_painter.texts[3]);
+    check(message_right <= 208, "省略后的问题位置与消息都留在面板内");
+  }
+  check(!text_painter.clips.empty() && text_painter.clips.back().x == 0 &&
+            text_painter.clips.back().y == ui::Problems::kHeaderH &&
+            text_painter.clips.back().right() == 220 &&
+            text_painter.clips.back().bottom() == 100,
+        "问题列表正文限制在面板裁剪区域");
+
+  const std::vector<ui::Problems::Row> navigation{
+      {"a.cpp", "a.cpp", 2, 4, 1, "a1"},
+      {"a.cpp", "a.cpp", 2, 7, 2, "a2"},
+      {"a.cpp", "a.cpp", 8, 0, 2, "a3"},
+      {"b.py", "b.py", 1, 2, 1, "b1"},
+      {"b.py", "b.py", 4, 0, 3, "hint"},
+      {"c.cpp", "c.cpp", 0, 0, 1, "c1"}};
+  check(ui::Problems::next_problem(navigation, "a.cpp", 2, 4, 1) == 1 &&
+            ui::Problems::next_problem(navigation, "a.cpp", 2, 7, 1) == 2,
+        "F8 在同一行内也按列前进");
+  check(ui::Problems::next_problem(navigation, "a.cpp", 8, 0, 1) == 3 &&
+            ui::Problems::next_problem(navigation, "b.py", 1, 2, 1) == 5,
+        "F8 跨文件导航并跳过提示级诊断");
+  check(ui::Problems::next_problem(navigation, "c.cpp", 0, 0, 1) == 0 &&
+            ui::Problems::next_problem(navigation, "a.cpp", 0, 0, -1) == 5,
+        "问题导航在首尾循环");
+  check(ui::Problems::next_problem(navigation, "", 0, 0, 1) == 0 &&
+            ui::Problems::next_problem(navigation, "", 0, 0, -1) == 5 &&
+            ui::Problems::next_problem({}, "", 0, 0, 1) == -1,
+        "无活动编辑器时仍可进入全局问题导航");
+}
+
+void test_search_view_editing() {
+  ui::SearchView search;
+  MemoryClipboard clipboard;
+  search.set_clipboard(&clipboard);
+  search.set_metrics(8, 16, 20, 14);
+  search.resize({0, 0, 240, 500});
+  search.set_visible(true);
+  search.set_focus(true);
+  auto chord = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown, true);
+    ev.code = code;
+    return ev;
+  };
+
+  search.text("A中BC");
+  search.key(key(ui::Key::Left));
+  search.text("X");
+  search.backspace();
+  search.key(key(ui::Key::Delete));
+  check(search.query() == "A中B", "全局搜索支持 UTF-8 中间插入、退格和 Delete");
+  search.key(key(ui::Key::Home));
+  search.key(key(ui::Key::Delete));
+  check(search.query() == "中B", "全局搜索 Home 后删除完整首字符");
+
+  search.key(chord('a'));
+  search.text("A中BC");
+  search.key(key(ui::Key::Home));
+  search.key(key(ui::Key::Right, false, true));
+  search.key(key(ui::Key::Right, false, true));
+  search.key(chord('c'));
+  check(clipboard.value == "A中" && search.query() == "A中BC",
+        "全局搜索 Shift 选区可复制且不修改查询");
+  search.key(chord('x'));
+  check(search.query() == "BC", "全局搜索剪切删除完整 UTF-8 选区");
+  clipboard.value = "a\r\nb\nc";
+  search.key(chord('a'));
+  search.key(chord('v'));
+  check(search.query() == "a b c", "全局搜索全选粘贴并清理多行文本");
+
+  RecordingPainter painter;
+  ui::Theme theme{};
+  search.key(chord('a'));
+  search.text("A中BC");
+  search.draw(painter, theme);
+  constexpr double text_x = 18;
+  search.mouse_down(text_x + 2, 50);
+  search.mouse_move(text_x + 26, 50);
+  search.mouse_up();
+  search.text("X");
+  search.mouse_move(text_x + 40, 50);
+  search.backspace();
+  check(search.query() == "BC", "全局搜索拖选替换且释放后停止框选");
+
+  search.key(chord('a'));
+  search.text("abc");
+  search.key(key(ui::Key::Home));
+  search.mouse_down(text_x + 10, 50, true);
+  search.text("X");
+  check(search.query() == "Xbc", "全局搜索 Shift 点击扩展选区");
+
+  search.key(chord('a'));
+  search.text(std::string(160, 'x'));
+  double ime_x = 0;
+  double ime_y = 0;
+  double ime_h = 0;
+  const bool has_ime = search.caret_view_rect(ime_x, ime_y, ime_h);
+  search.draw(painter, theme);
+  const auto caret_it = std::find_if(painter.fills.rbegin(), painter.fills.rend(),
+                                     [](const ui::Rect& rect) { return rect.w == 1; });
+  const ui::Rect caret = caret_it == painter.fills.rend() ? ui::Rect{} : *caret_it;
+  const ui::Rect clip = painter.clips.back();
+  check(has_ime && caret_it != painter.fills.rend() && ime_x == caret.x && caret.x >= clip.x &&
+            caret.right() <= clip.right(),
+        "全局搜索长查询光标可见且 IME 坐标一致");
+  search.mouse_down(20, 200);
+  check(!search.focus() && !search.caret_view_rect(ime_x, ime_y, ime_h),
+        "点击搜索框外清理焦点与 IME 定位");
+  search.set_visible(false);
+  check(!search.focus(), "隐藏全局搜索时清理输入焦点");
+
+  ui::SearchView results;
+  results.set_metrics(8, 16, 20, 14);
+  results.resize({0, 0, 240, 160});  // 结果区只放得下一行，便于验证自动滚动。
+  results.set_visible(true);
+  results.set_focus(true);
+  results.text("q");
+  std::vector<ui::SearchView::Hit> hits;
+  for (int i = 0; i < 4; ++i)
+    hits.push_back({std::to_string(i) + ".cpp", std::to_string(i) + ".cpp", i + 1, 0, "q", 0,
+                    std::string::npos, "q", {}});
+  results.set_results(hits, "q");
+  results.key(key(ui::Key::Down));
+  results.key(key(ui::Key::Down));
+  results.key(key(ui::Key::Down));
+  check(results.selected_hit() == 2, "搜索结果上下键移动选中项");
+  results.key(key(ui::Key::Up));
+  results.key(key(ui::Key::Down));
+  check(results.mouse_down(20, 110) == 2 && results.selected_hit() == 2,
+        "键盘选中项自动滚动且鼠标命中保持一致");
+  results.set_focus(true);
+  results.text("x");
+  check(results.selected_hit() == -1, "修改查询后清理旧结果选中状态");
+  results.clear_results();
+  check(results.key(key(ui::Key::Up)) && results.selected_hit() == -1,
+        "无搜索结果时方向键不会漏到后台编辑器");
+  results.set_results(hits, "q");
+  results.key(key(ui::Key::PageDown));
+  results.key(key(ui::Key::PageDown));
+  check(results.selected_hit() == 1, "搜索结果 PageDown 按可视行数移动");
+  results.set_results(hits, "q", true);
+  results.resize({0, 0, 400, 160});
+  painter.texts.clear();
+  results.draw(painter, theme);
+  const auto has_text = [&painter](std::string_view needle) {
+    return std::any_of(painter.texts.begin(), painter.texts.end(), [&](const std::string& text) {
+      return text.find(needle) != std::string::npos;
+    });
+  };
+  check(results.truncated() && has_text("已达显示上限"),
+        "搜索截断结果明确显示上限而不是普通总数");
+  results.clear_results();
+  check(!results.truncated(), "清空搜索结果时重置截断状态");
+  results.set_searching("q");
+  painter.texts.clear();
+  results.draw(painter, theme);
+  check(has_text("正在搜索"), "后台搜索期间显示进行状态而不是误报无匹配");
+  auto alt = [](char code) {
+    ui::KeyEvent ev = key(ui::Key::Unknown);
+    ev.alt = true;
+    ev.code = code;
+    return ev;
+  };
+  results.key(alt('c'));
+  check(!results.options().case_sensitive && results.take_options_changed() &&
+            !results.take_options_changed(),
+        "Alt+C 切换大小写并只发出一次重搜通知");
+  results.key(alt('w'));
+  check(results.options().whole_word, "Alt+W 启用全词匹配");
+  results.resize({0, 0, 240, 160});
+  check(results.mouse_down(163, 50) == -3 && results.options().case_sensitive,
+        "搜索选项按钮与快捷键共用切换状态");
+  results.key(alt('r'));
+  check(results.options().regex && results.take_options_changed(), "Alt+R 启用正则并触发重搜");
+  results.set_results({}, "q", false, "bad regex");
+  painter.texts.clear();
+  results.draw(painter, theme);
+  check(has_text("正则错误"), "无效正则在侧栏显示错误而不是无匹配");
+
+  ui::SearchView highlight;
+  highlight.set_metrics(8, 16, 20, 14);
+  highlight.resize({0, 0, 400, 200});
+  highlight.set_visible(true);
+  highlight.set_focus(true);
+  highlight.text("target");
+  highlight.set_focus(false);
+  ui::SearchView::Hit hit{"multi.cpp", "multi.cpp", 1, 7, "target target", 6, 7, "target", {}};
+  highlight.set_results({hit}, "target");
+  theme.accent = ui::Color::hex(0x123456);
+  painter.texts.clear();
+  painter.text_colors.clear();
+  highlight.draw(painter, theme);
+  bool accent_match = false;
+  for (size_t i = 0; i < painter.texts.size(); ++i) {
+    if (painter.texts[i] == "target" && painter.text_colors[i].r == theme.accent.r &&
+        painter.text_colors[i].g == theme.accent.g && painter.text_colors[i].b == theme.accent.b)
+      accent_match = true;
+  }
+  check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
+}
+
+void test_editor_unicode_word_selection() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "，👨‍👩‍👧‍👦 word");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.goto_position(0, 0);
+  view.select_word_at_cursor();
+  check(view.selection_text() == "，", "选择单词不会切断中文标点 UTF-8 字符");
+  view.goto_position(0, 3);
+  view.select_word_at_cursor();
+  check(view.selection_text() == "👨‍👩‍👧‍👦", "选择单词保留完整 Emoji 家庭字素簇");
+  view.goto_position(0, std::string("，👨‍👩‍👧‍👦 ").size());
+  view.select_word_at_cursor();
+  check(view.selection_text() == "word", "普通英文单词选择行为保持不变");
+}
+
+void test_editor_bom_status() {
+  namespace fs = std::filesystem;
+  const fs::path file = fs::current_path() / "build" / "agent" /
+      ("quanta-bom-status-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt");
+  std::error_code create_ec;
+  fs::create_directories(file.parent_path(), create_ec);
+  const std::string bytes = "\xEF\xBB\xBF" "text\n";
+  if (!core::write_all(core::from_path(file), bytes)) {
+    check(false, "BOM 状态测试创建临时文件");
+    return;
+  }
+  core::Document doc = core::Document::open(core::from_path(file));
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  RecordingPainter painter;
+  view.draw(painter);
+  const bool shown = std::any_of(painter.texts.begin(), painter.texts.end(), [](const auto& text) {
+    return text.find("UTF-8 BOM") != std::string::npos;
+  });
+  check(shown, "状态栏明确显示 UTF-8 BOM");
+  std::error_code ec;
+  fs::remove(file, ec);
+}
+
+void test_editor_emoji_cursor_graphemes() {
+  const std::string family = "👨‍👩‍👧‍👦";
+  core::Document doc = core::Document::blank();
+  doc.insert(0, family + "x");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  view.move(1, 0, false);
+  check(view.cursor_offset() == family.size(), "右键一次越过整个家庭 Emoji");
+  view.move(1, 0, false);
+  view.backspace();
+  check(doc.text() == family, "字素簇导航后 Backspace 先删除普通后缀");
+  view.backspace();
+  check(doc.text().empty(), "Backspace 一次删除完整家庭 Emoji");
+  doc.insert(0, family + "x");
+  view.goto_position(0, 0);
+  view.delete_forward();
+  check(doc.text() == "x", "Delete 一次删除完整家庭 Emoji 并保留后缀");
+
+  doc.insert(1, family);
+  view.goto_position(0, 1);
+  double x0 = 0;
+  double y0 = 0;
+  double height = 0;
+  view.caret_view_rect(x0, y0, height);
+  size_t hit = 0;
+  view.offset_at_point(x0 + 20, y0, hit);
+  check(hit == 1, "点击家庭 Emoji 前半段吸附到字素簇开头");
+  view.offset_at_point(x0 + 50, y0, hit);
+  check(hit == 1 + family.size(), "点击家庭 Emoji 后半段吸附到字素簇末尾");
+}
+
+void test_editor_vertical_utf8_boundary() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "ab\n中文\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.goto_position(0, 2);
+  view.move(0, 1, false);
+  check(view.cursor_offset() == doc.line_begin(1) + 3,
+        "英文行垂直移动到中文行时保持视觉列并落在完整字符后");
+  view.delete_forward();
+  check(doc.text() == "ab\n中\n", "视觉列导航后 Delete 删除完整中文而不是残留字节");
+  core::Document ascii = core::Document::blank();
+  ascii.insert(0, "ab\nxy\n");
+  ui::EditorView ascii_view(ascii, theme);
+  ascii_view.set_metrics(8, 16, 20, 14);
+  ascii_view.goto_position(0, 1);
+  ascii_view.move(0, 1, false);
+  check(ascii_view.cursor_offset() == ascii.line_begin(1) + 1,
+        "等宽 ASCII 行之间的垂直列位置保持不变");
+  core::Document scrolled = core::Document::blank();
+  scrolled.insert(0, std::string(200, 'a') + "\n" + std::string(200, 'b'));
+  ui::EditorView scrolled_view(scrolled, theme);
+  scrolled_view.set_metrics(8, 16, 20, 14);
+  scrolled_view.resize(800, 600);
+  scrolled_view.goto_position(0, 100);
+  const bool was_scrolled = scrolled_view.horizontal_scroll() > 0;
+  scrolled_view.move(0, 1, false);
+  check(was_scrolled && scrolled_view.cursor_offset() == scrolled.line_begin(1) + 100,
+        "水平滚动时垂直导航不会重复计算滚动偏移");
+}
+
+void test_editor_tab_width() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "\tX\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  view.goto_position(0, 0);
+  double x0 = 0;
+  double y0 = 0;
+  double height = 0;
+  view.caret_view_rect(x0, y0, height);
+  view.goto_position(0, 2);
+  double x1 = 0;
+  double y1 = 0;
+  view.caret_view_rect(x1, y1, height);
+  check(x1 - x0 == 40, "Tab 与后续字符按四个缩进空格计算光标位置");
+  RecordingPainter painter;
+  view.draw(painter);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "    X") != painter.texts.end() &&
+            std::none_of(painter.texts.begin(), painter.texts.end(), [](const std::string& text) {
+              return text.find('\t') != std::string::npos;
+            }),
+        "编辑器绘制展开 Tab 而不是把控制字符交给 Cairo");
+  core::Document vertical = core::Document::blank();
+  vertical.insert(0, "ab\n\tb");
+  ui::EditorView vertical_view(vertical, theme);
+  vertical_view.set_metrics(8, 16, 20, 14);
+  vertical_view.resize(800, 600);
+  vertical_view.goto_position(0, 2);
+  vertical_view.move(0, 1, false);
+  check(vertical_view.cursor_offset() == vertical.line_begin(1) + 1,
+        "垂直导航在 Tab 中点映射到合法边界");
+}
+
+void test_editor_newline_indent_width() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "if (ready) {");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_indent_width(2);
+  view.goto_position(0, doc.line_end(0));
+  view.newline();
+  check(doc.text() == "if (ready) {\n  ", "自动换行按当前设置增加两个空格缩进");
+  core::Document braces = core::Document::blank();
+  braces.insert(0, "{}");
+  ui::EditorView braces_view(braces, theme);
+  braces_view.set_indent_width(2);
+  braces_view.goto_position(0, 1);
+  braces_view.newline();
+  check(braces.text() == "{\n  \n}" && braces_view.cursor_offset() == 4,
+        "花括号之间换行按当前缩进宽度放置光标");
+  core::Document plain = core::Document::blank();
+  plain.insert(0, "  value");
+  ui::EditorView plain_view(plain, theme);
+  plain_view.set_indent_width(2);
+  plain_view.goto_position(0, plain.line_end(0));
+  plain_view.newline();
+  check(plain.text() == "  value\n  ", "普通换行只继承原缩进而不额外增加一级");
+  core::Document tabbed = core::Document::blank();
+  ui::EditorView tabbed_view(tabbed, theme);
+  tabbed_view.set_use_tabs(true);
+  tabbed_view.tab();
+  check(tabbed.text() == "\t", "启用使用 Tab 缩进后 Tab 键插入制表符");
+  tabbed_view.insert_text("{");
+  tabbed_view.newline();
+  check(tabbed.text() == "\t{\n\t\t", "Tab 模式下自动换行沿用并增加一级 Tab 缩进");
+  core::Document indented = core::Document::blank();
+  indented.insert(0, "x");
+  ui::EditorView indent_view(indented, theme);
+  indent_view.set_use_tabs(true);
+  indent_view.indent_lines(1);
+  check(indented.text() == "\tx", "Tab 模式下批量增加缩进插入 Tab");
+}
+
+void test_editor_line_end_cursors() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "a\nb\nc\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  view.select_range(doc.line_begin(0), doc.line_begin(2));
+  view.add_cursor_to_line_ends();
+  view.insert_text(";");
+  check(doc.text() == "a;\nb;\nc\n",
+        "多行选区结束于行首时不会给未选中的下一行添加光标");
+}
+
+void test_editor_overlapping_selections() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "ab--abTAIL");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.select_range(0, 2);
+  view.select_next_occurrence();
+  view.select_range(1, 6);  // 等价于 Shift 扩展主选区后与首个匹配项重叠。
+  check(view.all_selection_text() == "ab--ab", "重叠多选区复制不会重复包含相同文本");
+  view.insert_text("Q");
+  check(doc.text() == "QTAIL", "重叠多选区批量替换只插入一次且保留后缀");
+  view.undo();
+  check(doc.text() == "ab--abTAIL" && view.all_selection_text() == "ab--ab",
+        "重叠选区批量替换一次撤销并恢复多选");
+}
+
+void test_editor_single_selection_undo() {
+  const std::string original = "value = \"旧文本\"\nprint(value)\n";
+  const std::string replaced = "替换后的完整内容\n";
+  core::Document doc = core::Document::blank();
+  doc.insert(0, original);
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.select_all();
+  view.insert_text(replaced);
+  check(doc.text() == replaced, "单选区粘贴替换完整原文");
+  check(view.undo() && doc.text() == original && view.selection_text() == original &&
+            view.cursor_offset() == original.size(),
+        "单选区替换一次撤销恢复原文和原始全选");
+  check(view.redo() && doc.text() == replaced && !view.has_selection() &&
+            view.cursor_offset() == replaced.size(),
+        "单选区替换重做恢复插入后的光标");
+  view.to_file_start(false);
+  view.type_char('Z');
+  check(view.cursor_offset() == 1, "普通输入后光标位于新字符之后");
+  check(view.undo() && view.cursor_offset() == 0, "普通插入撤销恢复输入前光标");
+  check(view.redo() && view.cursor_offset() == 1, "普通插入重做恢复输入后光标");
+}
+
+void test_editor_unicode_next_occurrence() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "中 x 中");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.select_next_occurrence();
+  check(view.selection_text() == "中", "Ctrl+D 首次选择完整中文 UTF-8 字符");
+  view.select_next_occurrence();
+  check(view.has_multi(), "Ctrl+D 再次执行加入下一个中文匹配项");
+  view.insert_text("文");
+  check(doc.text() == "文 x 文", "中文匹配项可通过多光标同时替换");
+  view.undo();
+  check(doc.text() == "中 x 中" && view.has_multi() && view.all_selection_text() == "中\n中",
+        "中文多处匹配替换一次撤销并恢复多光标选区");
+}
+
+void test_editor_external_history_isolation() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-reload-view-" + std::to_string(stamp));
+  fs::create_directories(root);
+  const fs::path path = root / "reload.txt";
+  core::write_all(core::from_path(path), "old\n");
+  core::Document doc = core::Document::open(core::from_path(path));
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.select_all();
+  view.insert_text("before reload\n");
+  core::write_all(core::from_path(path), "external\n");
+  doc.reload();
+  view.sync_to_document();
+  check(doc.text() == "external\n" && !view.has_selection() && !view.has_multi(),
+        "外部重载同步清理旧主选区和多光标");
+  check(!view.undo() && doc.text() == "external\n", "外部重载后不能撤销回旧文档");
+  view.insert_text("N");
+  check(view.undo() && doc.text() == "external\n" && !doc.dirty(),
+        "重载后的编辑只撤销到本次外部基线");
+  view.redo();
+
+  core::write_all(core::from_path(path), "encoded\n");
+  core::Document::set_codec([](const std::string&, const std::string& data, bool) { return data; });
+  doc.set_encoding("GBK");
+  view.sync_to_document();
+  core::Document::set_codec(nullptr);
+  check(doc.text() == "encoded\n" && !view.undo() && doc.text() == "encoded\n",
+        "编码切换后旧撤销历史同样隔离");
+  view.insert_text("E");
+  check(view.undo() && doc.text() == "encoded\n" && !doc.dirty(),
+        "编码切换后的编辑只回到新编码基线");
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+void test_editor_view_history_scroll_and_limit() {
+  ui::Theme theme{};
+  std::string lines;
+  for (int i = 0; i < 220; ++i) lines += "line " + std::to_string(i) + "\n";
+  core::Document doc = core::Document::blank();
+  doc.insert(0, lines);
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 220);
+  view.goto_position(180, 0);
+  const int old_scroll = view.scroll_row();
+  const size_t old_cursor = view.cursor_offset();
+  check(old_scroll > 0, "长文档撤销测试建立非零滚动位置");
+  view.type_char('X');
+  view.scroll_rows(-100);
+  check(view.undo() && view.scroll_row() == old_scroll && view.cursor_offset() == old_cursor,
+        "长文档撤销恢复编辑前滚动位置和光标");
+  check(view.redo() && view.cursor_offset() == old_cursor + 1 &&
+            doc.text().substr(old_cursor, 1) == "X",
+        "长文档重做恢复编辑后的光标和内容");
+
+  core::Document capped_doc = core::Document::blank();
+  ui::EditorView capped(capped_doc, theme);
+  for (int i = 0; i < 260; ++i) {
+    capped.type_char('x');
+    capped_doc.end_undo_group();
+  }
+  int undone = 0;
+  while (capped.undo()) ++undone;
+  check(undone == 200 && capped_doc.text() == std::string(60, 'x') &&
+            capped.cursor_offset() == 60,
+        "超过历史上限后文本和光标保留一致的两百步撤销");
+  for (int i = 0; i < undone; ++i) capped.redo();
+  check(capped_doc.text() == std::string(260, 'x') && capped.cursor_offset() == 260,
+        "达到历史上限后仍能完整重做所有保留步骤");
+}
+
+void test_editor_horizontal_scroll() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, std::string(1000, 'a'));
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  view.goto_position(0, 999);
+  check(view.horizontal_scroll() > 0, "长行末尾光标触发水平滚动");
+  double x = 0;
+  double y = 0;
+  double h = 0;
+  check(view.caret_view_rect(x, y, h) && x > 400 && x < 720,
+        "水平滚动后光标保持在可视编辑区");
+  size_t hit = 0;
+  check(view.offset_at_point(x, y, hit) && hit == 999,
+        "水平滚动后的鼠标命中映射到原文字节偏移");
+  double screen_x = 0;
+  double screen_y = 0;
+  view.cursor_screen(screen_x, screen_y);
+  check(screen_x == x && screen_y == y, "IME 与光标共用水平滚动坐标");
+  view.goto_position(0, 0);
+  check(view.horizontal_scroll() == 0, "回到行首后水平滚动归零");
+  view.scroll_horizontal(400);
+  check(view.horizontal_scroll() == 400 && view.cursor_offset() == 0,
+        "手动水平滚动不移动文本光标");
+  view.scroll_horizontal(-100);
+  check(view.horizontal_scroll() == 300, "手动水平滚动支持向左回退");
+  view.scroll_horizontal(1000000);
+  check(view.horizontal_scroll() <= 8000, "手动水平滚动不会进入无限空白");
+  view.scroll_horizontal(-1000000);
+  check(view.horizontal_scroll() == 0, "手动水平滚动最小值限制为零");
+  view.goto_position(0, 999);
+  view.set_word_wrap(true);
+  check(view.horizontal_scroll() == 0, "开启折行后清除水平滚动");
+}
+
+void test_editor_long_line_draw_limit() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, std::string(1024 * 1024, 'a'));
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  RecordingPainter painter;
+  view.draw(painter);
+  size_t draw_bytes = 0;
+  for (const std::string& text : painter.texts) draw_bytes += text.size();
+  check(draw_bytes < 4096, "编辑器超长行只提交可见前缀绘制");
+  const bool bounded_frames = std::all_of(
+      painter.frames.begin(), painter.frames.end(), [](const ui::Rect& rect) { return rect.w < 2000; });
+  check(bounded_frames, "超长标识符不会产生整行高亮框");
+
+  const auto begin = std::chrono::steady_clock::now();
+  for (int i = 0; i < 20; ++i) view.draw(painter);
+  const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - begin).count();
+  std::printf("     1 MiB 长行连续绘制 20 帧耗时=%.2f ms\n", ms);
+}
+
+void test_match_result_limit() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "aaaa");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  std::vector<size_t> hits;
+  std::vector<size_t> lens;
+  std::vector<std::vector<std::string>> groups;
+  bool truncated = false;
+  view.collect_matches("x*", true, false, true, hits, lens, &groups, 3, &truncated);
+  check(hits.size() == 3 && lens.size() == 3 && groups.size() == 3 && truncated &&
+            hits[0] == 0 && hits[1] == 1 && hits[2] == 2,
+        "正则命中超限时停止且捕获组保持对齐");
+
+  view.collect_matches("a", true, false, false, hits, lens, nullptr, 4, &truncated);
+  check(hits.size() == 4 && !truncated, "恰好达到命中上限不会误报截断");
+  view.collect_matches("a", true, false, false, hits, lens, nullptr, 3, &truncated);
+  check(hits.size() == 3 && truncated, "普通查找超过上限也会截断");
+
+  ui::FindBar find;
+  find.set_metrics(8, 16);
+  find.place({0, 0, 800, 600});
+  find.open(false, "x");
+  find.set_status(1, 100000, true);
+  RecordingPainter painter;
+  find.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "1/100000+") !=
+            painter.texts.end(),
+        "查找计数明确显示结果已截断");
+}
+
+void test_editor_highlight_version_cache() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "int main() { return 0; }\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  RecordingPainter painter;
+  view.draw(painter);
+  check(!view.needs_highlight(), "初始高亮后文档版本缓存已对齐");
+
+  doc.insert(0, "// changed\n");
+  std::this_thread::sleep_for(std::chrono::milliseconds(320));
+  check(view.needs_highlight(), "超过防抖期限后标记高亮待更新");
+  view.draw(painter);
+  check(!view.needs_highlight(), "重绘后高亮缓存重新对齐新版本");
+}
+
+void test_terminal_trim_preserves_view_state() {
+  const auto output = [](int begin, int end) {
+    std::string text;
+    for (int i = begin; i < end; ++i) text += "line" + std::to_string(i) + "\n";
+    return text;
+  };
+  ui::Theme theme{};
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(9, 18, 20, 15);
+  terminal.resize({0, 0, 500, 100});
+  terminal.feed(output(0, 6000));
+  terminal.open_search();
+  terminal.search_text("line5990");
+  terminal.search_key(key(ui::Key::Enter));
+  terminal.feed("line6000\n");
+  RecordingPainter painter;
+  terminal.draw(painter, theme);
+  const int visible_match = static_cast<int>(
+      std::count(painter.texts.begin(), painter.texts.end(), "line5990"));
+  check(visible_match == 2 &&
+            std::find(painter.texts.begin(), painter.texts.end(), "line5991") ==
+                painter.texts.end(),
+        "终端裁剪旧输出后保持回看到的同一行");
+
+  ui::Terminal selection;
+  selection.set_visible(true);
+  selection.set_metrics(9, 18, 20, 15);
+  selection.resize({0, 0, 500, 100});
+  selection.feed(output(0, 100));
+  selection.mouse_down(16, 56);
+  selection.mouse_move(52, 56);
+  selection.mouse_up();
+  check(selection.selection_text() == "line", "终端裁剪测试建立初始选区");
+  selection.feed(output(100, 6100));
+  check(!selection.has_selection(), "终端裁剪后清理指向旧内容的选区");
+  selection.mouse_down(16, 56);
+  selection.mouse_move(52, 56);
+  selection.mouse_up();
+  selection.clear();
+  check(!selection.has_selection(), "终端清屏同步清理文本选区");
+}
+
+void test_terminal_utf8_selection() {
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(10, 20, 20, 15);
+  terminal.resize({0, 0, 500, 100});
+  terminal.feed("A中B\n");
+  terminal.mouse_down(16, 40);
+  terminal.mouse_move(46, 40);  // A + 一个双宽中文字符的右边界。
+  terminal.mouse_up();
+  check(terminal.selection_text() == "A中", "终端按实际字形宽度选择完整 UTF-8 中文字符");
+  terminal.clear_selection();
+  terminal.mouse_down(26, 40);
+  terminal.mouse_move(46, 40);
+  terminal.mouse_up();
+  check(terminal.selection_text() == "中", "终端可从 ASCII 与中文之间精确拖选");
+  terminal.clear_selection();
+  terminal.mouse_down(16, 40);
+  terminal.mouse_move(16, 40);
+  terminal.mouse_up();
+  check(terminal.selection_text().empty(), "终端零宽选区仍安全返回空文本");
+}
+
+void test_terminal_wide_cursor_controls() {
+  auto output_text = [](std::string_view input) {
+    ui::Terminal terminal;
+    terminal.set_visible(true);
+    terminal.set_metrics(10, 20, 20, 15);
+    terminal.resize({0, 0, 500, 100});
+    terminal.feed(input);
+    RecordingPainter painter;
+    terminal.draw(painter, ui::Theme{});
+    return painter.texts;
+  };
+  const auto cha = output_text("中A\033[4G!");
+  check(std::find(cha.begin(), cha.end(), "中A!") != cha.end(),
+        "CHA 在中文提示符后按显示列而不是 UTF-8 字节定位");
+  const auto cup = output_text("中A\033[1;4H!");
+  check(std::find(cup.begin(), cup.end(), "中A!") != cup.end(),
+        "CUP 在中文提示符后按显示列定位");
+  const auto backspace = output_text("中\b!");
+  check(std::find(backspace.begin(), backspace.end(), "!") != backspace.end(),
+        "中文后的 Backspace 不会切断 UTF-8 字符");
+  const auto clear_all = output_text("abc\033[2Kx");
+  check(std::find(clear_all.begin(), clear_all.end(), "x") != clear_all.end(),
+        "CSI 2K 在光标位于行尾时也清除整行");
+  const auto clear_start = output_text("abc\033[2G\033[1K");
+  check(std::find(clear_start.begin(), clear_start.end(), "  c") != clear_start.end(),
+        "CSI 1K 清除行首到光标并保留后缀位置");
+  const auto clear_end = output_text("abc\033[2G\033[K");
+  check(std::find(clear_end.begin(), clear_end.end(), "a") != clear_end.end(),
+        "CSI 0K 清除光标到行尾");
+}
+
+void test_terminal_search_cache_updates() {
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(9, 18, 20, 15);
+  terminal.resize({0, 0, 500, 100});
+  terminal.feed("needle-zero\n");
+  terminal.open_search();
+  terminal.search_text("needle");
+  terminal.search_key(key(ui::Key::Enter));
+  RecordingPainter painter;
+  ui::Theme theme{};
+  terminal.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "1/1") != painter.texts.end(),
+        "终端搜索缓存显示初始命中");
+
+  terminal.feed("needle-one\n");
+  painter.texts.clear();
+  terminal.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "1/2") != painter.texts.end(),
+        "新输出后终端搜索缓存按新命中更新");
+  terminal.clear();
+  painter.texts.clear();
+  terminal.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "无匹配") != painter.texts.end(),
+        "清屏后终端搜索缓存同步清空");
+}
+
+void test_terminal_total_buffer_limit() {
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(9, 18, 20, 15);
+  terminal.resize({0, 0, 500, 100});
+  for (int i = 0; i < 70; ++i) {
+    terminal.feed("line" + std::to_string(i) + ":" +
+                  std::string(ui::Terminal::kMaxLineBytes, 'a') + "\n");
+  }
+  check(terminal.buffered_bytes() <= ui::Terminal::kMaxBufferBytes,
+        "终端大量长行受总字节预算约束");
+
+  ui::Theme theme{};
+  RecordingPainter painter;
+  terminal.open_search();
+  terminal.search_text("line0:");
+  terminal.search_key(key(ui::Key::Enter));
+  terminal.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "无匹配") != painter.texts.end(),
+        "总字节超限后最旧终端行已裁剪");
+
+  terminal.close_search();
+  terminal.open_search();
+  terminal.search_text("line69:");
+  terminal.search_key(key(ui::Key::Enter));
+  painter.texts.clear();
+  terminal.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "1/1") != painter.texts.end(),
+        "总字节裁剪保留最新终端行可搜索");
+  terminal.clear();
+  check(terminal.buffered_bytes() == 0, "终端清屏同步清空字节计数");
+}
+
+void test_terminal_long_line_limit() {
+  const auto make_terminal = [] {
+    ui::Terminal terminal;
+    terminal.set_visible(true);
+    terminal.set_metrics(9, 18, 20, 15);
+    terminal.resize({0, 0, 500, 100});
+    return terminal;
+  };
+  const auto buffered_text = [](ui::Terminal& terminal) {
+    terminal.mouse_down(16, 32);
+    terminal.mouse_move(10000000, 32);
+    terminal.mouse_up();
+    std::string text = terminal.selection_text();
+    terminal.clear_selection();
+    return text;
+  };
+  ui::Theme theme{};
+  const std::string excessive(ui::Terminal::kMaxLineBytes + 100, 'a');
+  ui::Terminal terminal = make_terminal();
+  terminal.feed(excessive + "TAIL\n");
+  const std::string buffered = buffered_text(terminal);
+  check(buffered.size() <= ui::Terminal::kMaxLineBytes + 64,
+        "终端超长行缓冲受上限约束");
+  check(buffered.find("bytes omitted") != std::string::npos &&
+            buffered.find("TAIL") == std::string::npos,
+        "终端超长行显示省略标记且不保留无限后缀");
+  RecordingPainter painter;
+  terminal.draw(painter, theme);
+  size_t draw_bytes = 0;
+  for (const std::string& text : painter.texts) draw_bytes += text.size();
+  check(draw_bytes < 1024, "终端长行只提交可见前缀进行绘制");
+
+  ui::Terminal rewrite = make_terminal();
+  rewrite.feed(excessive + "\rX\n");
+  painter.texts.clear();
+  rewrite.draw(painter, theme);
+  check(std::find(painter.texts.begin(), painter.texts.end(), "X") != painter.texts.end() &&
+            std::none_of(painter.texts.begin(), painter.texts.end(), [](const std::string& text) {
+              return text.find("bytes omitted") != std::string::npos;
+            }),
+        "回车重写超长按新内容显示且清除旧省略状态");
+
+  ui::Terminal unicode = make_terminal();
+  unicode.feed(std::string(ui::Terminal::kMaxLineBytes - 1, 'a') + "中\n");
+  const std::string unicode_buffered = buffered_text(unicode);
+  check(unicode_buffered.find("3 bytes omitted") != std::string::npos &&
+            unicode_buffered.find("\xEF\xBF\xBD") == std::string::npos,
+        "超长行上限不会切断 UTF-8 多字节字符");
+}
+
+void test_terminal_split_ansi_sequences() {
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(9, 18, 20, 15);
+  terminal.resize({0, 0, 500, 160});
+  const auto feed_bytes = [&terminal](std::string_view bytes) {
+    for (const char c : bytes) terminal.feed(std::string_view(&c, 1));
+  };
+  feed_bytes("\x1b[31mred\x1b[0m\n");
+  feed_bytes("abc\x1b]0;title\007def\n");
+  feed_bytes("st\x1b]0;other\x1b\\-ok\n");
+  RecordingPainter painter;
+  ui::Theme theme{};
+  terminal.draw(painter, theme);
+  bool red = false;
+  for (size_t i = 0; i < painter.texts.size(); ++i) {
+    const ui::Color& color = painter.text_colors[i];
+    if (painter.texts[i] == "red" && color.r == ui::Color::hex(0xcd3131).r &&
+        color.g == ui::Color::hex(0xcd3131).g && color.b == ui::Color::hex(0xcd3131).b)
+      red = true;
+  }
+  check(red, "逐字节分片的 ANSI 颜色序列保持完整");
+  check(std::find(painter.texts.begin(), painter.texts.end(), "abcdef") != painter.texts.end(),
+        "跨数据包 OSC BEL 标题不会漏到正文");
+  check(std::find(painter.texts.begin(), painter.texts.end(), "st-ok") != painter.texts.end(),
+        "跨数据包 OSC ST 标题不会漏到正文");
+}
+
+void test_terminal_search_utf8_and_empty_query() {
+  ui::Terminal terminal;
+  terminal.open_search();
+  terminal.search_text("A中");
+  terminal.search_key(key(ui::Key::Backspace));
+  check(terminal.search_query() == "A", "终端搜索退格删除完整 UTF-8 字符");
+  terminal.search_key(key(ui::Key::Backspace));
+  check(terminal.search_query().empty(), "终端搜索可清空整个查询串");
+
+  ui::Terminal view;
+  view.set_visible(true);
+  view.resize({0, 0, 300, 100});
+  for (int i = 0; i < 40; ++i) view.feed("line" + std::to_string(i) + "\n");
+  view.open_search();
+  view.search_key(key(ui::Key::Enter));
+  view.mouse_down(16, 33);
+  view.mouse_move(1000, 33);
+  view.mouse_up();
+  check(view.selection_text() == "line38", "空搜索不会把终端视口跳到首行");
+}
+
+void test_terminal_search_reverse() {
+  ui::Terminal terminal;
+  terminal.set_visible(true);
+  terminal.set_metrics(10, 20, 20, 15);
+  terminal.resize({0, 0, 500, 120});
+  terminal.feed("needle-zero\nother\nneedle-one\nneedle-two\n");
+  terminal.open_search();
+  terminal.search_text("needle");
+  ui::KeyEvent reverse = key(ui::Key::Enter);
+  reverse.shift = true;
+  auto shows = [&](const std::string& count) {
+    RecordingPainter painter;
+    terminal.draw(painter, ui::Theme{});
+    return std::find(painter.texts.begin(), painter.texts.end(), count) != painter.texts.end();
+  };
+  terminal.search_key(reverse);
+  check(shows("3/3"), "终端搜索首次 Shift+Enter 从最后一个命中开始");
+  terminal.search_key(key(ui::Key::Enter));
+  terminal.search_key(key(ui::Key::Enter));
+  check(shows("2/3"), "终端搜索 Enter 正向循环到第二个命中");
+  terminal.search_key(reverse);
+  check(shows("1/3"), "终端搜索 Shift+Enter 返回上一个命中");
+}
+
+void test_terminal_search_editing() {
+  ui::Terminal terminal;
+  MemoryClipboard clipboard;
+  terminal.set_clipboard(&clipboard);
+  terminal.open_search();
+  const auto ctrl = [](char c) {
+    ui::KeyEvent event;
+    event.ctrl = true;
+    event.code = c;
+    return event;
+  };
+  terminal.search_text("A中");
+  terminal.search_key(key(ui::Key::Left));
+  terminal.search_text("B");
+  check(terminal.search_query() == "AB中", "终端搜索可在 UTF-8 字符中间插入");
+  terminal.search_key(key(ui::Key::Delete));
+  check(terminal.search_query() == "AB", "终端搜索 Delete 删除光标后的完整中文");
+  terminal.search_key(key(ui::Key::Home));
+  ui::KeyEvent right = key(ui::Key::Right);
+  right.shift = true;
+  terminal.search_key(right);
+  terminal.search_text("中");
+  terminal.search_key(key(ui::Key::End));
+  terminal.search_key(key(ui::Key::Backspace));
+  check(terminal.search_query() == "中", "终端搜索支持 Home/End 和 Shift 选区替换");
+  terminal.search_key(ctrl('a'));
+  terminal.search_key(ctrl('c'));
+  check(clipboard.value == "中" && terminal.search_query() == "中",
+        "终端搜索复制完整中文选区且不修改查询");
+  terminal.search_key(ctrl('x'));
+  check(clipboard.value == "中" && terminal.search_query().empty(),
+        "终端搜索剪切删除完整选区");
+  terminal.search_key(ctrl('v'));
+  check(terminal.search_query() == "中", "终端搜索粘贴中文内容");
+  clipboard.value = "a\r\nb\nc";
+  terminal.search_key(ctrl('a'));
+  terminal.search_key(ctrl('v'));
+  check(terminal.search_query() == "a b c", "终端搜索粘贴时清理 CRLF 和换行");
+}
+
+void test_terminal_search_mouse_and_scroll() {
+  ui::Terminal terminal;
+  MemoryClipboard clipboard;
+  terminal.set_clipboard(&clipboard);
+  terminal.set_visible(true);
+  terminal.set_metrics(10, 20, 20, 15);
+  terminal.resize({0, 0, 500, 120});
+  terminal.feed("A中B\n");
+  terminal.open_search();
+  terminal.search_text("A中B");
+  terminal.mouse_down(258, 20);
+  terminal.mouse_move(288, 20);
+  terminal.mouse_up();
+  ui::KeyEvent copy;
+  copy.ctrl = true;
+  copy.code = 'c';
+  terminal.search_key(copy);
+  check(clipboard.value == "A中" && !terminal.has_selection(),
+        "终端搜索鼠标按中英文字形拖选且不误选正文");
+  terminal.mouse_down(298, 20);
+  terminal.mouse_up();
+  terminal.search_key(key(ui::Key::Backspace));
+  check(terminal.search_query() == "A中", "终端搜索点击字符边界后向后删除正确");
+  terminal.mouse_down(258, 20);
+  terminal.mouse_up();
+  terminal.mouse_down(288, 20, true);
+  terminal.mouse_up();
+  terminal.search_key(copy);
+  check(clipboard.value == "A中", "终端搜索 Shift 点击扩展已有选区");
+
+  ui::Terminal long_query;
+  long_query.set_visible(true);
+  long_query.set_metrics(10, 20, 20, 15);
+  long_query.resize({0, 0, 300, 100});
+  long_query.open_search();
+  long_query.search_text(std::string(40, 'x'));
+  RecordingPainter painter;
+  long_query.draw(painter, ui::Theme{});
+  const double caret_at_end = painter.fills.back().x;
+  long_query.search_key(key(ui::Key::Home));
+  painter.fills.clear();
+  long_query.draw(painter, ui::Theme{});
+  check(caret_at_end > 58 && painter.fills.back().x == 58,
+        "终端长查询跟随末尾光标滚动并在 Home 后回到开头");
+}
+
+void test_sidebar_reload_selection() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-sidebar-" + std::to_string(stamp));
+  fs::create_directories(root);
+  core::write_all(core::from_path(root / "a.txt"), "a");
+  core::write_all(core::from_path(root / "b.txt"), "b");
+  core::write_all(core::from_path(root / "c.txt"), "c");
+
+  ui::Sidebar sidebar;
+  sidebar.set_metrics(8, 16, 20, 14);
+  sidebar.resize({0, 30, 240, 800});
+  sidebar.set_root(core::from_path(root));
+  const auto click = [&](int row, bool ctrl = false, bool shift = false) {
+    std::string opened;
+    return sidebar.mouse_down(40, 30 + ui::Sidebar::kHeaderH + 27 * row + 5, opened,
+                              ctrl, shift);
+  };
+  check(click(0) &&
+            sidebar.selection() == std::vector<std::string>{core::from_path(root / "a.txt")},
+        "文件树刷新测试建立初始选择和锚点");
+
+  core::write_all(core::from_path(root / "0-new.txt"), "new");
+  check(sidebar.sync_disk(), "文件树检测到前方插入的新文件");
+  click(3, false, true);
+  const std::vector<std::string> range{core::from_path(root / "a.txt"),
+                                       core::from_path(root / "b.txt"),
+                                       core::from_path(root / "c.txt")};
+  check(sidebar.selection() == range, "刷新插入新行后 Shift 仍从原路径锚点连选");
+
+  std::error_code ec;
+  fs::remove(root / "b.txt", ec);
+  check(!ec && sidebar.sync_disk(), "文件树检测到选中文件被外部删除");
+  const std::vector<std::string> remaining{core::from_path(root / "a.txt"),
+                                           core::from_path(root / "c.txt")};
+  check(sidebar.selection() == remaining, "刷新后多选列表不再保留已删除路径");
+
+  click(1);  // a.txt 成为锚点，然后删除锚点本身。
+  fs::remove(root / "a.txt", ec);
+  check(!ec && sidebar.sync_disk(), "文件树检测到连选锚点被删除");
+  click(0, false, true);
+  check(sidebar.selection() ==
+            std::vector<std::string>{core::from_path(root / "0-new.txt")},
+        "锚点删除后 Shift 连选不会扩展到无关文件");
+  fs::remove_all(root, ec);
+}
+
+void test_sidebar_filter_selection() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-filter-" + std::to_string(stamp));
+  const fs::path nested = root / "nested";
+  fs::create_directories(nested);
+  core::write_all(core::from_path(root / "a.cpp"), "a");
+  core::write_all(core::from_path(root / "b.cpp"), "b");
+  core::write_all(core::from_path(root / "c.txt"), "c");
+  core::write_all(core::from_path(nested / "match.py"), "old");
+
+  ui::Sidebar sidebar;
+  sidebar.set_metrics(8, 16, 20, 14);
+  sidebar.resize({0, 30, 240, 800});
+  sidebar.set_root(core::from_path(root));
+  const auto click = [&](int row, bool ctrl = false) {
+    std::string opened;
+    return sidebar.mouse_down(40, 30 + ui::Sidebar::kHeaderH + 27 * row + 5, opened, ctrl);
+  };
+  click(0);
+  click(1, true);
+  check(sidebar.selection().size() == 2, "文件树筛选测试建立多选");
+  sidebar.set_filter("txt");
+  check(sidebar.selection().empty(), "修改文件树筛选后清空不可见的旧多选");
+  sidebar.set_focused(true);
+  sidebar.focus_row();
+  check(sidebar.selection() == std::vector<std::string>{core::from_path(root / "c.txt")},
+        "筛选后的键盘焦点只选择可见文件");
+
+  core::write_all(core::from_path(root / "c-new.txt"), "new");
+  check(sidebar.sync_disk() &&
+            sidebar.selection() == std::vector<std::string>{core::from_path(root / "c.txt")},
+        "筛选状态自动刷新保留仍存在的可见选择");
+  std::error_code ec;
+  fs::remove(root / "c.txt", ec);
+  check(!ec && sidebar.sync_disk() && sidebar.selection().empty(),
+        "筛选状态外部删除同步清理选择");
+
+  sidebar.set_filter("match");
+  sidebar.focus_row();
+  const fs::path added = nested / "match-new.py";
+  core::write_all(core::from_path(added), "new");
+  check(sidebar.sync_disk(), "筛选状态检测到嵌套目录新增匹配文件");
+  click(1);
+  std::string focused;
+  bool is_dir = true;
+  check(sidebar.focused_target(focused, is_dir) && !is_dir &&
+            fs::equivalent(core::to_path(focused), added, ec) && !ec,
+        "筛选结果操作返回真实嵌套文件路径");
+  fs::remove_all(root, ec);
+}
+
+void test_sidebar_collapse_and_root_selection() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-collapse-" + std::to_string(stamp));
+  const fs::path folder = root / "folder";
+  const fs::path other = root.parent_path() /
+                         ("quanta-collapse-other-" + std::to_string(stamp));
+  fs::create_directories(folder);
+  fs::create_directories(other);
+  core::write_all(core::from_path(folder / "a.txt"), "a");
+  core::write_all(core::from_path(folder / "b.txt"), "b");
+  core::write_all(core::from_path(other / "unique.txt"), "unique");
+
+  ui::Sidebar sidebar;
+  sidebar.set_metrics(8, 16, 20, 14);
+  sidebar.resize({0, 30, 240, 800});
+  sidebar.set_root(core::from_path(root));
+  const auto click = [&](int row, bool ctrl = false) {
+    std::string opened;
+    return sidebar.mouse_down(40, 30 + ui::Sidebar::kHeaderH + 27 * row + 5, opened, ctrl);
+  };
+  click(0);
+  click(1, true);
+  check(sidebar.selection().size() == 2, "折叠测试建立目录和子文件多选");
+  sidebar.collapse_all();
+  std::string focused;
+  bool is_dir = false;
+  check(sidebar.selection().empty() && !sidebar.focused_target(focused, is_dir),
+        "全部折叠清理不可见多选和旧焦点");
+  sidebar.set_focused(true);
+  sidebar.focus_row();
+  check(sidebar.selection() == std::vector<std::string>{core::from_path(folder)},
+        "折叠后键盘只重新选择可见顶层目录");
+
+  sidebar.set_root(core::from_path(other));
+  check(sidebar.selection().empty() && !sidebar.focused_target(focused, is_dir),
+        "切换根目录清理旧工作区选择和焦点");
+  sidebar.focus_row();
+  check(sidebar.selection() == std::vector<std::string>{core::from_path(other / "unique.txt")},
+        "切换根目录后焦点属于新目录");
+
+  sidebar.set_roots({core::from_path(root), core::from_path(other)});
+  check(sidebar.selection().empty() && !sidebar.focused_target(focused, is_dir),
+        "切换多根布局清理单根旧选择");
+  sidebar.focus_row();
+  check(sidebar.selection() == std::vector<std::string>{core::from_path(root)},
+        "多根布局重新从当前真实根节点建立选择");
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  fs::remove_all(other, ec);
+}
+
+void test_sidebar_keyboard_paging() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-tree-key-" + std::to_string(stamp));
+  fs::create_directories(root);
+  for (int i = 0; i < 40; ++i) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "f%02d.txt", i);
+    core::write_all(core::from_path(root / name), "x");
+  }
+
+  ui::Sidebar sidebar;
+  sidebar.set_metrics(8, 16, 20, 14);
+  sidebar.resize({0, 30, 240, 300});  // 文件树每页 9 行。
+  sidebar.set_root(core::from_path(root));
+  sidebar.set_focused(true);
+  const auto press = [&](ui::Key value) {
+    std::string opened;
+    return sidebar.key(key(value), opened);
+  };
+  const auto focused_name = [&] {
+    std::string path;
+    bool is_dir = false;
+    return sidebar.focused_target(path, is_dir)
+               ? core::from_path(fs::path(core::to_path(path)).filename())
+               : std::string();
+  };
+  const auto first_visible_name = [&] {
+    std::string path;
+    bool is_dir = false;
+    return sidebar.hit(40, 30 + ui::Sidebar::kHeaderH + 5, path, is_dir)
+               ? core::from_path(fs::path(core::to_path(path)).filename())
+               : std::string();
+  };
+
+  check(press(ui::Key::Home) && focused_name() == "f00.txt",
+        "文件树 Home 选择首行");
+  check(press(ui::Key::End) && focused_name() == "f39.txt" && first_visible_name() == "f31.txt",
+        "文件树 End 选择末行并自动滚动到底部");
+  check(press(ui::Key::PageUp) && focused_name() == "f30.txt",
+        "文件树 PageUp 按九个可视行向上移动");
+  check(press(ui::Key::Home) && first_visible_name() == "f00.txt",
+        "文件树 Home 同时回到顶部滚动位置");
+  check(press(ui::Key::PageDown) && focused_name() == "f09.txt" &&
+            first_visible_name() == "f01.txt",
+        "文件树 PageDown 移动焦点并保持鼠标命中一致");
+  press(ui::Key::Home);
+  check(press(ui::Key::PageUp) && focused_name() == "f00.txt",
+        "文件树首页继续 PageUp 不越界");
+  press(ui::Key::End);
+  check(press(ui::Key::PageDown) && focused_name() == "f39.txt",
+        "文件树末页继续 PageDown 不越界");
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+void test_sidebar_hierarchy_keys() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-tree-level-" + std::to_string(stamp));
+  const fs::path folder = root / "folder";
+  const fs::path empty_root = root / "empty-root";
+  fs::create_directories(folder);
+  fs::create_directories(empty_root / "empty");
+  core::write_all(core::from_path(folder / "a.txt"), "a");
+  core::write_all(core::from_path(folder / "b.txt"), "b");
+  core::write_all(core::from_path(root / "z.txt"), "z");
+
+  ui::Sidebar sidebar;
+  sidebar.set_metrics(8, 16, 20, 14);
+  sidebar.resize({0, 30, 240, 500});
+  sidebar.set_root(core::from_path(root));
+  sidebar.set_focused(true);
+  const auto press = [&](ui::Key value) {
+    std::string opened;
+    return sidebar.key(key(value), opened);
+  };
+  const auto focused_name = [&] {
+    std::string path;
+    bool is_dir = false;
+    return sidebar.focused_target(path, is_dir) ? core::from_path(core::to_path(path).filename())
+                                                : std::string();
+  };
+
+  press(ui::Key::Home);
+  press(ui::Key::Down);  // empty-root 排在前面，folder 是第二个顶层节点。
+  check(press(ui::Key::Right) && focused_name() == "folder",
+        "文件树右键先展开折叠目录且不移走焦点");
+  check(press(ui::Key::Right) && focused_name() == "a.txt",
+        "文件树右键再次进入已展开目录的首个子项");
+  check(press(ui::Key::Right) && focused_name() == "a.txt",
+        "文件树在文件上按右键不会进入无关项");
+  check(press(ui::Key::Left) && focused_name() == "folder",
+        "文件树在子文件上按左键返回父目录");
+  check(press(ui::Key::Left) && focused_name() == "folder",
+        "文件树左键折叠当前目录且保留其焦点");
+  check(press(ui::Key::Left) && focused_name() == "folder",
+        "文件树顶层折叠目录按左键不越界");
+  press(ui::Key::Right);
+  press(ui::Key::Right);
+  press(ui::Key::Down);
+  check(focused_name() == "b.txt" && press(ui::Key::Left) && focused_name() == "folder",
+        "文件树从后续子项也能返回同一父目录");
+
+  sidebar.set_root(core::from_path(empty_root));
+  press(ui::Key::Home);
+  check(press(ui::Key::Right) && focused_name() == "empty" && press(ui::Key::Right) &&
+            focused_name() == "empty",
+        "文件树空目录展开后右键不会进入兄弟节点");
+  check(press(ui::Key::Left) && press(ui::Key::Left) && focused_name() == "empty",
+        "文件树空目录折叠后左键保持在顶层边界");
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+void test_sidebar_unicode_typeahead() {
+  namespace fs = std::filesystem;
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root = fs::temp_directory_path() / ("quanta-typeahead-" + std::to_string(stamp));
+  fs::create_directories(root);
+  const char* names[] = {"Alpha.txt", "alpha2.txt", "中一.txt", "中二.txt",
+                         "不一.txt", "个一.txt", "其他.txt", "z.txt"};
+  for (const char* name : names) core::write_all(core::from_path(root / core::to_path(name)), "x");
+  for (int i = 0; i < 20; ++i) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "f%02d.txt", i);
+    core::write_all(core::from_path(root / name), "x");
+  }
+
+  ui::Sidebar sidebar;
+  sidebar.set_metrics(8, 16, 20, 14);
+  sidebar.resize({0, 30, 240, 300});
+  sidebar.set_root(core::from_path(root));
+  sidebar.set_focused(true);
+  const auto focused_name = [&] {
+    std::string path;
+    bool is_dir = false;
+    return sidebar.focused_target(path, is_dir) ? core::from_path(core::to_path(path).filename())
+                                                : std::string();
+  };
+  sidebar.jump_to_letter("a");
+  check(focused_name() == "Alpha.txt", "文件树键入 ASCII 保留大小写不敏感匹配");
+  sidebar.jump_to_letter("a");
+  check(focused_name() == "alpha2.txt", "文件树相同前缀循环到下一项");
+  sidebar.jump_to_letter("a");
+  check(focused_name() == "Alpha.txt", "文件树前缀匹配在末尾循环回首项");
+
+  sidebar.jump_to_letter("中");
+  check(focused_name() == "中一.txt", "文件树中文前缀跳过共享 UTF-8 首字节的其他字");
+  sidebar.jump_to_letter("中");
+  check(focused_name() == "中二.txt", "文件树中文相同前缀循环选择完整匹配项");
+  sidebar.jump_to_letter("中");
+  check(focused_name() == "中一.txt", "文件树中文循环不会误入‘不’或‘个’文件");
+  sidebar.jump_to_letter("中二");
+  check(focused_name() == "中二.txt", "文件树支持多个中文字符的完整前缀");
+  sidebar.jump_to_letter("不存在");
+  check(focused_name() == "中二.txt", "文件树未命中前缀时保留原选择");
+
+  sidebar.jump_to_letter("其");
+  std::string visible_path;
+  bool is_dir = false;
+  const bool visible = sidebar.hit(40, 30 + ui::Sidebar::kHeaderH + 27 * 8 + 5,
+                                   visible_path, is_dir);
+  check(focused_name() == "其他.txt" && visible &&
+            core::to_path(visible_path).filename() == core::to_path("其他.txt"),
+        "文件树键入跳转把屏幕外目标滚动到可见区域");
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+}  // namespace
+
+int main() {
+  test_initial_selection_skips_separator();
+  test_keyboard_navigation_wraps_and_skips();
+  test_separator_mouse_click_is_inert();
+  test_hover_separator_cannot_submit();
+  test_small_menu_scroll_and_selection();
+  test_menu_bar_navigation_and_scrolling();
+  test_prompt_utf8_backspace();
+  test_prompt_cursor_and_delete();
+  test_prompt_selection_and_hit_testing();
+  test_prompt_draw_keeps_caret_visible();
+  test_prompt_mouse_position_and_drag();
+  test_prompt_clipboard_shortcuts();
+  test_file_dialog_navigation_and_cancel();
+  test_file_dialog_utf8_editing();
+  test_file_dialog_caret_visible();
+  test_file_dialog_mouse_selection();
+  test_file_dialog_clipboard();
+  test_picker_wheel_selection();
+  test_picker_utf8_editing();
+  test_picker_clipboard_shortcuts();
+  test_find_bar_utf8_editing();
+  test_find_bar_clipboard_shortcuts();
+  test_picker_find_caret_draw();
+  test_picker_find_long_query();
+  test_picker_find_mouse_selection();
+  test_problems_filter_and_scroll_stability();
+  test_problems_selection_and_list_key();
+  test_search_view_editing();
+  test_editor_unicode_word_selection();
+  test_editor_bom_status();
+  test_editor_emoji_cursor_graphemes();
+  test_editor_vertical_utf8_boundary();
+  test_editor_tab_width();
+  test_editor_newline_indent_width();
+  test_editor_line_end_cursors();
+  test_editor_overlapping_selections();
+  test_editor_single_selection_undo();
+  test_editor_unicode_next_occurrence();
+  test_editor_external_history_isolation();
+  test_editor_view_history_scroll_and_limit();
+  test_editor_horizontal_scroll();
+  test_editor_long_line_draw_limit();
+  test_match_result_limit();
+  test_editor_highlight_version_cache();
+  test_terminal_trim_preserves_view_state();
+  test_terminal_utf8_selection();
+  test_terminal_wide_cursor_controls();
+  test_terminal_search_cache_updates();
+  test_terminal_total_buffer_limit();
+  test_terminal_long_line_limit();
+  test_terminal_split_ansi_sequences();
+  test_terminal_search_utf8_and_empty_query();
+  test_terminal_search_reverse();
+  test_terminal_search_editing();
+  test_terminal_search_mouse_and_scroll();
+  test_sidebar_reload_selection();
+  test_sidebar_filter_selection();
+  test_sidebar_collapse_and_root_selection();
+  test_sidebar_keyboard_paging();
+  test_sidebar_hierarchy_keys();
+  test_sidebar_unicode_typeahead();
+  std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
+  return g_failed == 0 ? 0 : 1;
+}
