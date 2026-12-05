@@ -156,11 +156,15 @@ void FindBar::layout() {
   field_b_ = Rect{0, 0, 0, 0};
   repl_one_ = Rect{0, 0, 0, 0};
   repl_all_ = Rect{0, 0, 0, 0};
+  preserve_ = Rect{0, 0, 0, 0};
   if (replace_mode_) {
     const double y2 = y + kRowH + kGap;
     repl_all_ = Rect{box_.right() - kPad - 96, y2, 96, kRowH};
     repl_one_ = Rect{repl_all_.x - kGap - 64, y2, 64, kRowH};
-    field_b_ = Rect{x, y2, repl_one_.x - kGap - x, kRowH};
+    // 保留大小写只在替换时有意义，放第二行最左边，和 VS Code 的 AB 开关一致。
+    preserve_ = Rect{x, y2, kBtn + 12, kRowH};
+    field_b_ = Rect{preserve_.right() + kGap, y2, repl_one_.x - kGap - (preserve_.right() + kGap),
+                    kRowH};
   }
   (void)side;
 }
@@ -227,6 +231,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
   button(sel_btn_, "选", in_selection_);
   button(close_, "×", false);
   if (replace_mode_) {
+    button(preserve_, "AB", preserve_case_);
     button(repl_one_, "替换", false);
     button(repl_all_, "全部替换", false);
   }
@@ -270,6 +275,10 @@ FindAction FindBar::key(const KeyEvent& ev) {
   if (ev.alt && (ev.code == 'l' || ev.code == 'L')) {
     in_selection_ = !in_selection_;
     return FindAction::ToggleInSelection;
+  }
+  if (replace_mode_ && ev.alt && (ev.code == 'p' || ev.code == 'P')) {
+    preserve_case_ = !preserve_case_;
+    return FindAction::Nothing;
   }
   if (ev.ctrl && !ev.alt && editable()) {
     const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
@@ -457,6 +466,10 @@ FindAction FindBar::mouse_down(double x, double y, bool shift) {
   if (inside(word_, x, y)) {
     whole_word_ = !whole_word_;
     return FindAction::Query;
+  }
+  if (replace_mode_ && inside(preserve_, x, y)) {
+    preserve_case_ = !preserve_case_;
+    return FindAction::Nothing;
   }
   if (replace_mode_ && inside(repl_one_, x, y)) return FindAction::ReplaceOne;
   if (replace_mode_ && inside(repl_all_, x, y)) return FindAction::ReplaceAll;

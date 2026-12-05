@@ -49,6 +49,8 @@ class SearchView {
   int selected_hit() const { return selected_; }
   bool truncated() const { return truncated_; }
   const core::SearchOptions& options() const { return options_; }
+  /// 侧栏搜索与「在文件中替换」共用同一份替换选项；菜单命令直接切这个开关。
+  void toggle_preserve_case();
   bool take_options_changed() {
     const bool changed = options_changed_;
     options_changed_ = false;

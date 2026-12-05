@@ -326,6 +326,64 @@ void test_search_files(const fs::path& dir) {
   const core::SearchResult cancelled =
       core::search_files(paths, "target", root_for, 200, 120, [] { return true; });
   check(cancelled.cancelled && cancelled.hits.empty(), "取消回调立即终止后台搜索");
+
+  // 保留大小写：命中文本的形态决定替换串的大小写。
+  check(core::apply_match_case("value", "Target") == "Value", "首字母大写命中把替换串首字母大写");
+  check(core::apply_match_case("VALUE", "target") == "value", "全小写命中把替换串转小写");
+  check(core::apply_match_case("value", "TARGET") == "VALUE", "全大写命中把替换串转大写");
+  check(core::apply_match_case("value", "TARGet") == "value", "混合大小写命中保持替换串原样");
+  check(core::apply_match_case("值X值", "target") == "值x值",
+        "保留大小写只处理 ASCII 字母，不碰中文");
+  const fs::path casing = root / "casing.txt";
+  write_bytes(casing, "Target target TARGET\n");
+  const core::SearchOptions insensitive_any{false, false, false, true};
+  const core::SearchResult casing_hits = core::search_files(
+      {casing.string()}, "target", root_for, 200, 120, {}, {}, insensitive_any);
+  const core::ReplaceResult cased =
+      core::replace_search_hits("Target target TARGET\n", casing_hits.hits, "value", true);
+  check(casing_hits.hits.size() == 3 && cased.text == "Value value VALUE\n",
+        "全局替换启用保留大小写时按每个命中分别适配");
+  const core::ReplaceResult uncased =
+      core::replace_search_hits("Target target TARGET\n", casing_hits.hits, "value", false);
+  check(uncased.text == "value value value\n", "关闭保留大小时替换串保持原样");
+}
+
+void test_search_excludes(const fs::path& dir) {
+  check(core::glob_match("**/build", "build") && core::glob_match("**/build", "a/build"),
+        "**/ 开头的排除规则也能命中根目录下的同名目录");
+  check(core::glob_match("build", "x/build") && core::glob_match("*.log", "a/b.log") &&
+            !core::glob_match("*.log", "a/b.log.txt"),
+        "不含斜杠的模式按文件名匹配");
+  check(core::glob_match("src/*.cpp", "src/a.cpp") && !core::glob_match("src/*.cpp", "src/inc/a.cpp"),
+        "单个星号不跨目录");
+  check(core::glob_match("src/**/a.cpp", "src/x/y/a.cpp") &&
+            core::glob_match("src/**/a.cpp", "src/a.cpp"),
+        "** 跨目录且允许零级目录");
+  check(!core::glob_match("a?b", "a/b") && core::glob_match("a?b", "axb"),
+        "问号只匹配同一个目录段内的单个字符");
+
+  const std::vector<std::string> globs{"**/build", "*.log", "cache/", "!cache/keep"};
+  check(core::path_excluded("build", true, globs) && core::path_excluded("x/build", true, globs),
+        "排除规则命中目录本身");
+  check(core::path_excluded("other.log", false, globs), "排除规则命中文件名后缀");
+  check(!core::path_excluded("cache", false, globs), "末尾斜杠只排除目录，不排除同名文件");
+  check(!core::path_excluded("cache/keep", false, globs), "! 前缀把更窄的路径重新包含");
+
+  const fs::path root = dir / "exclude-search";
+  fs::create_directories(root / "build");
+  fs::create_directories(root / "logs");
+  write_bytes(root / "keep.cpp", "target\n");
+  write_bytes(root / "build" / "skip.cpp", "target\n");
+  write_bytes(root / "logs" / "old.log", "target\n");
+  write_bytes(root / "logs" / "keep.txt", "target\n");
+  const std::vector<std::string> all = core::list_search_files({root.string()});
+  const std::vector<std::string> filtered =
+      core::list_search_files({root.string()}, 5000, {}, {"**/build", "*.log"});
+  check(all.size() == 4, "未配置排除规则时遍历全部文件");
+  check(filtered.size() == 2 &&
+            filtered[0].find("keep.cpp") != std::string::npos &&
+            filtered[1].find("keep.txt") != std::string::npos,
+        "排除规则同时过滤目录与文件名后缀");
 }
 
 void test_incremental_line_index() {
@@ -845,6 +903,7 @@ int main() {
   test_history_snapshots_do_not_collide(temp.path);
   test_saved_state_undo(temp.path);
   test_search_files(temp.path);
+  test_search_excludes(temp.path);
   test_incremental_line_index();
   test_incremental_line_index_stress();
   test_emoji_graphemes();

@@ -16,9 +16,118 @@
 
 namespace core {
 
+namespace {
+
+std::string_view trim_ascii(std::string_view text) {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r'))
+    text.remove_suffix(1);
+  return text;
+}
+
+std::string_view basename_of(std::string_view path) {
+  const size_t slash = path.find_last_of('/');
+  return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
+
+/// 递归回溯匹配；`**` 可以吞掉 `/`，`*` 和 `?` 只在同一段内匹配。
+/// 多个 `**` 会带来指数回溯，用 (模式位置, 文本位置) 的记忆表压到多项式。
+bool glob_match_impl(std::string_view pattern, std::string_view text, size_t pi, size_t ti,
+                     std::vector<unsigned char>& memo) {
+  const size_t stride = text.size() + 1;
+  const auto remember = [&memo, pi, ti, stride](bool value) {
+    memo[pi * stride + ti] = value ? 2 : 1;
+    return value;
+  };
+  if (memo[pi * stride + ti] != 0) return memo[pi * stride + ti] == 2;
+  while (pi < pattern.size()) {
+    const char c = pattern[pi];
+    if (c == '*') {
+      const bool crossing = pi + 1 < pattern.size() && pattern[pi + 1] == '*';
+      const size_t next = pi + (crossing ? 2 : 1);
+      if (crossing) {
+        // "**/" 允许一个目录段都不吃，`**/build` 才能命中根目录的 build。
+        if (next < pattern.size() && pattern[next] == '/' &&
+            glob_match_impl(pattern, text, next + 1, ti, memo))
+          return remember(true);
+        for (size_t k = ti;; ++k) {
+          if (glob_match_impl(pattern, text, next, k, memo)) return remember(true);
+          if (k >= text.size()) break;
+        }
+        return remember(false);
+      }
+      for (size_t k = ti;; ++k) {
+        if (glob_match_impl(pattern, text, next, k, memo)) return remember(true);
+        if (k >= text.size() || text[k] == '/') break;
+      }
+      return remember(false);
+    }
+    if (ti >= text.size()) return remember(false);
+    if (c == '?') {
+      if (text[ti] == '/') return remember(false);
+    } else if (c != text[ti]) {
+      return remember(false);
+    }
+    ++pi;
+    ++ti;
+  }
+  return remember(ti == text.size());
+}
+
+std::string relative_name(const std::filesystem::path& full, const std::filesystem::path& base) {
+  std::error_code ec;
+  std::filesystem::path rel = full.lexically_relative(base);
+  if (rel.empty()) return from_path(full.filename());
+  std::string text = from_path(rel);
+  if (text.rfind("..", 0) == 0) return from_path(full.filename());
+  return text;
+}
+
+}  // namespace
+
+bool glob_match(std::string_view pattern, std::string_view rel_path) {
+  if (pattern.empty()) return false;
+  if (pattern.rfind("./", 0) == 0) pattern.remove_prefix(2);
+  if (!pattern.empty() && pattern.front() == '/') pattern.remove_prefix(1);
+  if (pattern.empty()) return false;
+  std::string normalized(rel_path);
+  std::replace(normalized.begin(), normalized.end(), '\\', '/');
+  while (!normalized.empty() && normalized.front() == '/') normalized.erase(0, 1);
+  const std::string_view path = normalized;
+  const std::string_view text =
+      pattern.find('/') == std::string_view::npos ? basename_of(path) : path;
+  // 只写名字（build、*.log）时对任意层的同名文件/目录生效，和 VS Code 的直觉一致。
+  if (pattern.size() > 1024 || text.size() > 8192) return false;  // 异常模式不排除任何文件
+  std::vector<unsigned char> memo((pattern.size() + 1) * (text.size() + 1), 0);
+  return glob_match_impl(pattern, text, 0, 0, memo);
+}
+
+bool path_excluded(std::string_view rel_path, bool is_dir,
+                   const std::vector<std::string>& globs) {
+  bool excluded = false;
+  for (const std::string& raw : globs) {
+    std::string_view pattern = trim_ascii(raw);
+    if (pattern.empty()) continue;
+    bool negate = false;
+    if (pattern.front() == '!') {
+      negate = true;
+      pattern.remove_prefix(1);
+    }
+    bool dir_only = false;
+    if (!pattern.empty() && pattern.back() == '/') {
+      dir_only = true;
+      pattern.remove_suffix(1);
+    }
+    if (pattern.empty() || (dir_only && !is_dir)) continue;
+    if (glob_match(pattern, rel_path)) excluded = !negate;
+  }
+  return excluded;
+}
+
 std::vector<std::string> list_search_files(const std::vector<std::string>& roots,
                                            size_t file_budget,
-                                           const SearchCancel& cancelled) {
+                                           const SearchCancel& cancelled,
+                                           const std::vector<std::string>& excludes) {
   namespace fs = std::filesystem;
   static const std::unordered_set<std::string> kSkip{
       "node_modules", "__pycache__", ".git", ".svn", ".hg", ".cache", "venv", ".venv"};
@@ -30,6 +139,10 @@ std::vector<std::string> list_search_files(const std::vector<std::string>& roots
   const size_t budget = file_budget / actual_roots.size();
   for (const std::string& root : actual_roots) {
     if (cancelled && cancelled()) break;
+    // 用绝对根算相对路径：目录遍历返回的 entry 路径形态随调用方传参变化。
+    std::error_code root_ec;
+    const std::filesystem::path root_abs = std::filesystem::absolute(to_path(root), root_ec);
+    const std::filesystem::path base = root_ec ? to_path(root) : root_abs;
     fs::recursive_directory_iterator it(to_path(root), fs::directory_options::skip_permission_denied,
                                         ec),
         end;
@@ -42,11 +155,14 @@ std::vector<std::string> list_search_files(const std::vector<std::string>& roots
       }
       const fs::directory_entry& entry = *it;
       if (entry.is_directory(ec)) {
-        if (kSkip.count(from_path(entry.path().filename())) != 0)
+        const std::string rel = relative_name(entry.path(), base);
+        if (kSkip.count(from_path(entry.path().filename())) != 0 ||
+            path_excluded(rel, true, excludes))
           it.disable_recursion_pending();
         continue;
       }
       if (!entry.is_regular_file(ec)) continue;
+      if (path_excluded(relative_name(entry.path(), base), false, excludes)) continue;
       out.push_back(from_path(entry.path()));
       --left;
     }
@@ -379,8 +495,46 @@ std::string expand_search_replacement(std::string_view replacement, const Search
   return out;
 }
 
+std::string apply_match_case(std::string_view replacement, std::string_view matched) {
+  bool has_alpha = false;
+  bool all_upper = true;
+  bool all_lower = true;
+  bool first_upper = true;
+  bool rest_lower = true;
+  bool seen_alpha = false;
+  for (const char raw : matched) {
+    const unsigned char c = static_cast<unsigned char>(raw);
+    if (!std::isalpha(c)) continue;
+    has_alpha = true;
+    const bool upper = std::isupper(c) != 0;
+    if (!upper) all_upper = false;
+    if (upper) all_lower = false;
+    if (!seen_alpha) {
+      seen_alpha = true;
+      first_upper = upper;
+    } else if (upper) {
+      rest_lower = false;
+    }
+  }
+  if (!has_alpha) return std::string(replacement);
+  std::string out(replacement);
+  if (all_upper) {
+    for (char& ch : out) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  } else if (all_lower) {
+    for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  } else if (first_upper && rest_lower) {
+    for (char& ch : out) {
+      if (std::isalpha(static_cast<unsigned char>(ch))) {
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 ReplaceResult replace_search_hits(std::string text, const std::vector<SearchHit>& hits,
-                                  std::string_view replacement) {
+                                  std::string_view replacement, bool preserve_case) {
   std::vector<size_t> line_begin{0};
   for (size_t i = 0; i < text.size(); ++i)
     if (text[i] == '\n') line_begin.push_back(i + 1);
@@ -411,7 +565,9 @@ ReplaceResult replace_search_hits(std::string text, const std::vector<SearchHit>
     if (edit.begin == previous_begin && edit.end == previous_end) continue;
     if (previous_begin != std::string::npos && edit.end > previous_begin) continue;
     const std::string expanded = expand_search_replacement(replacement, *edit.hit);
-    result.text.replace(edit.begin, edit.end - edit.begin, expanded);
+    const std::string with =
+        preserve_case ? apply_match_case(expanded, edit.hit->matched) : expanded;
+    result.text.replace(edit.begin, edit.end - edit.begin, with);
     ++result.replacements;
     previous_begin = edit.begin;
     previous_end = edit.end;

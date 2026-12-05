@@ -424,7 +424,10 @@ class Workspace {
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
   void run_replace_in_files(const std::string& repl);
-  void apply_global_replace(const std::vector<core::SearchHit>& hits, const std::string& repl);
+  void apply_global_replace(const std::vector<core::SearchHit>& hits, const std::string& repl,
+                            bool preserve_case);
+  /// 全局替换的大小写模式：侧栏搜索选项和「在文件中替换」共用。
+  void toggle_preserve_case();
   void undo_global_replace();
   /// Ctrl+T：跨文件找符号（workspace/symbol）
   void show_workspace_symbols();
@@ -448,6 +451,8 @@ class Workspace {
   std::vector<std::string> list_project_files() const;
   /// 工作区所有根（第一个根 + 追加的文件夹）。
   std::vector<std::string> workspace_roots() const;
+  /// 各根 .vscode/settings.json 里启用的 search.exclude / files.exclude 规则。
+  std::vector<std::string> search_excludes() const;
   /// 某文件属于哪个根（多根时取最长的匹配前缀）。
   std::string root_for(const std::string& path) const;
   void find_action(FindAction a);
@@ -778,6 +783,7 @@ class Workspace {
     SearchTarget target = SearchTarget::Sidebar;
     std::string query;
     std::vector<std::string> roots;
+    std::vector<std::string> excludes;  // .vscode/settings.json 的 search.exclude / files.exclude
     std::vector<core::SearchDocument> documents;
     core::SearchOptions options;
     size_t preview_bytes = 120;

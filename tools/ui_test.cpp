@@ -887,6 +887,37 @@ void test_picker_find_caret_draw() {
   check(find_end - caret_x() == 8, "查找框绘制光标跟随实际编辑位置");
 }
 
+void test_find_bar_preserve_case_toggle() {
+  RecordingPainter painter;
+  ui::Theme theme{};
+  ui::FindBar find;
+  find.set_metrics(8, 16);
+  find.open(true, "target");
+  find.place({0, 0, 800, 600});
+  check(!find.preserve_case(), "查找替换默认不保留大小写");
+  ui::KeyEvent alt_p = key(ui::Key::Unknown);
+  alt_p.alt = true;
+  alt_p.code = 'p';
+  check(find.key(alt_p) == ui::FindAction::Nothing && find.preserve_case(),
+        "Alt+P 切换保留大小写且不需要重搜");
+  find.draw(painter, theme);
+  bool drawn = false;
+  for (const std::string& text : painter.texts)
+    if (text == "AB") drawn = true;
+  check(drawn, "替换行显示保留大小写按钮");
+
+  // 点击第二行最左边的 AB 按钮；坐标来自 place() 的固定布局。
+  const double box_x = 800 - 468 - 18;
+  check(find.mouse_down(box_x + 10 + 10, 8 + 10 + 26 + 6 + 10) == ui::FindAction::Nothing &&
+            !find.preserve_case(),
+        "点击保留大小写按钮可以关闭");
+  ui::FindBar plain;
+  plain.place({0, 0, 800, 600});
+  plain.open(false, "target");
+  plain.draw(painter, theme);
+  check(!plain.preserve_case(), "纯查找模式不启用保留大小写");
+}
+
 void test_picker_find_long_query() {
   RecordingPainter painter;
   ui::Theme theme{};
@@ -1011,7 +1042,8 @@ void test_picker_find_mouse_selection() {
   find.key(key(ui::Key::Tab));
   find.text("A中BC");
   find.draw(painter, theme);
-  find.mouse_down(358, 62);
+  // 替换框原点右移到 AB 开关之后：366 + 8，点击「中」之后（8+8 像素中点）。
+  find.mouse_down(391, 62);
   find.text("X");
   check(find.replacement() == "A中XBC" && find.query() == "查找",
         "替换框独立支持鼠标定位且不修改查询");
@@ -1360,8 +1392,17 @@ void test_search_view_editing() {
   results.key(alt('w'));
   check(results.options().whole_word, "Alt+W 启用全词匹配");
   results.resize({0, 0, 240, 160});
-  check(results.mouse_down(163, 50) == -3 && results.options().case_sensitive,
+  check(results.mouse_down(137, 50) == -3 && results.options().case_sensitive,
         "搜索选项按钮与快捷键共用切换状态");
+  check(!results.options().preserve_case && results.mouse_down(215, 50) == -3 &&
+            results.options().preserve_case,
+        "替换时的保留大小写有独立开关");
+  check(results.mouse_down(215, 50) == -3 && !results.options().preserve_case,
+        "保留大小写开关可以再次关闭");
+  results.key(alt('p'));
+  check(results.options().preserve_case && results.take_options_changed(),
+        "Alt+P 打开保留大小写并触发重搜");
+  results.key(alt('p'));
   results.key(alt('r'));
   check(results.options().regex && results.take_options_changed(), "Alt+R 启用正则并触发重搜");
   results.set_results({}, "q", false, "bad regex");
@@ -2538,6 +2579,7 @@ int main() {
   test_find_bar_utf8_editing();
   test_find_bar_clipboard_shortcuts();
   test_picker_find_caret_draw();
+  test_find_bar_preserve_case_toggle();
   test_picker_find_long_query();
   test_picker_find_mouse_selection();
   test_problems_filter_and_scroll_stability();

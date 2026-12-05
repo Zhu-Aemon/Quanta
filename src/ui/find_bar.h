@@ -37,6 +37,8 @@ class FindBar {
   bool case_sensitive() const { return case_sensitive_; }
   bool whole_word() const { return whole_word_; }
   bool regex() const { return regex_; }
+  /// 替换时保留命中文本的大小写形态（全大写/全小写/首字母大写）。
+  bool preserve_case() const { return preserve_case_; }
   bool in_selection() const { return in_selection_; }
   void set_in_selection(bool on) { in_selection_ = on; }
   bool has_focus_query() const { return focus_ == 0; }
@@ -86,6 +88,7 @@ class FindBar {
   bool case_sensitive_ = false;
   bool whole_word_ = false;
   bool regex_ = false;
+  bool preserve_case_ = false;
   bool in_selection_ = false;
   bool fresh_ = false;  // 刚打开：输入框内容处于「全选」状态，第一次键入整体替换
   int focus_ = 0;
@@ -113,6 +116,7 @@ class FindBar {
   Rect word_;
   Rect regex_btn_;
   Rect sel_btn_;
+  Rect preserve_;
   Rect repl_one_;
   Rect repl_all_;
   Rect close_;

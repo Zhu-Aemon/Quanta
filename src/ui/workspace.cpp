@@ -336,6 +336,7 @@ void Workspace::init_commands() {
       {"file.close", [this] { close_active(); }},
       {"edit.find", [this] { show_find(false); }},
       {"edit.replace", [this] { show_find(true); }},
+      {"edit.preserveCase", [this] { toggle_preserve_case(); }},
       {"edit.format", [this] { format_document(); }},
       {"edit.toggleComment", [this] { toggle_comment(); }},
       {"go.definition", [this] { goto_definition(); }},
@@ -423,6 +424,7 @@ void Workspace::build_menus() {
   edit.entries.push_back({"查找…", "Ctrl+F", [this] { show_find(false); }});
   edit.entries.push_back({"替换…", "Ctrl+H", [this] { show_find(true); }});
   edit.entries.push_back({"在文件中替换…", "Ctrl+Shift+H", [this] { show_replace_in_files(); }});
+  edit.entries.push_back({"全局替换保留大小写（开关）", "", [this] { toggle_preserve_case(); }});
   edit.entries.push_back({"撤销全局替换", "", [this] { undo_global_replace(); }});
   edit.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
   edit.entries.push_back({"", "", {}, true});
@@ -4232,6 +4234,25 @@ std::string Workspace::root_for(const std::string& path) const {
   return best;
 }
 
+std::vector<std::string> Workspace::search_excludes() const {
+  std::vector<std::string> globs;
+  for (const std::string& root : workspace_roots()) {
+    std::ifstream in(to_path(root + "/.vscode/settings.json"));
+    if (!in) continue;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string err;
+    const core::Json json = core::Json::parse(text, &err);
+    if (!err.empty()) continue;  // 用户正在编辑这个文件：下次搜索再读，不打断工作。
+    for (const char* key : {"search.exclude", "files.exclude"}) {
+      const core::Json* table = json.find(key);
+      if (!table || !table->object_items()) continue;
+      for (const auto& [glob, value] : *table->object_items())
+        if (value.is_bool() && value.boolean()) globs.push_back(glob);
+    }
+  }
+  return globs;
+}
+
 std::vector<Picker::Item> Workspace::file_items() {
   static const std::unordered_set<std::string> kBinaryExt{
       ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".png", ".jpg", ".jpeg", ".gif", ".ico",
@@ -4311,7 +4332,8 @@ void Workspace::start_search(SearchTarget target, const std::string& query) {
     std::lock_guard<std::mutex> lock(search_mu_);
     // 队列只保留最新请求；连续输入时绝不在 UI 线程 join 旧 IO。
     search_request_ = SearchRequest{generation, target, query, std::move(roots),
-                                    std::move(documents), search_view_.options(), preview_bytes};
+                                    search_excludes(), std::move(documents),
+                                    search_view_.options(), preview_bytes};
     search_ready_ = false;
   }
   search_cv_.notify_one();
@@ -4328,7 +4350,8 @@ void Workspace::search_worker() {
 
     const uint64_t generation = request.generation;
     const auto cancelled = [this, generation] { return search_generation_ != generation; };
-    std::vector<std::string> paths = core::list_search_files(request.roots, 5000, cancelled);
+    std::vector<std::string> paths =
+        core::list_search_files(request.roots, 5000, cancelled, request.excludes);
     if (!cancelled()) {
       for (const core::SearchDocument& document : request.documents) {
         if (std::find(paths.begin(), paths.end(), document.path) == paths.end())
@@ -4390,10 +4413,14 @@ bool Workspace::poll_search() {
     }
     const std::vector<core::SearchHit> hits = completion.result.hits;
     const std::string repl = replace_text_;
+    // 确认框可能停留一会儿，替换语义按发起搜索时的选项定格。
+    const bool preserve_case = search_view_.options().preserve_case;
     std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
     if (completion.result.truncated) label += "（已达搜索上限）";
     ctx_.open(editor_x_ + 40, kMenuH + 30,
-              {{label, [this, hits, repl] { apply_global_replace(hits, repl); }},
+              {{label, [this, hits, repl, preserve_case] {
+                  apply_global_replace(hits, repl, preserve_case);
+                }},
                {"取消", [] {}}});
     return true;
   }
@@ -4557,8 +4584,14 @@ void Workspace::run_replace_in_files(const std::string& repl) {
   start_search(SearchTarget::Replace, replace_query_);
 }
 
+void Workspace::toggle_preserve_case() {
+  search_view_.toggle_preserve_case();
+  notify(search_view_.options().preserve_case ? "全局替换将保留每个命中的大小写"
+                                              : "全局替换不保留大小写");
+}
+
 void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
-                                     const std::string& repl) {
+                                     const std::string& repl, bool preserve_case) {
   std::map<std::string, std::vector<core::SearchHit>> by_path;
   for (const core::SearchHit& hit : hits) by_path[hit.path].push_back(hit);
   replace_backups_.clear();
@@ -4593,7 +4626,8 @@ void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
     }
     const bool was_dirty = doc->dirty();
     const std::string before = doc->text();
-    core::ReplaceResult result = core::replace_search_hits(before, file_hits, repl);
+    core::ReplaceResult result =
+        core::replace_search_hits(before, file_hits, repl, preserve_case);
     if (result.replacements == 0) continue;
     if (open) open->view->prepare_edit();
     doc->begin_edit_group();
@@ -5486,6 +5520,12 @@ void Workspace::replace_current() {
   std::string with = find_.replacement();
   if (find_.regex() && find_cur_ < find_groups_.size())
     with = expand_cached_groups(with, find_groups_[find_cur_]);
+  if (find_.preserve_case()) {
+    const std::string& text = t->doc->text();
+    if (find_hits_[find_cur_] + len <= text.size())
+      with = core::apply_match_case(
+          with, std::string_view(text).substr(find_hits_[find_cur_], len));
+  }
   t->view->replace_range(find_hits_[find_cur_], find_hits_[find_cur_] + len, with);
   refresh_find(true);
 }
@@ -5508,6 +5548,11 @@ void Workspace::replace_all_find() {
     std::string repl = with;
     if (find_.regex() && i < find_groups_.size())
       repl = expand_cached_groups(with, find_groups_[i]);
+    if (find_.preserve_case()) {
+      const std::string& text = t->doc->text();
+      if (find_hits_[i] + len <= text.size())
+        repl = core::apply_match_case(repl, std::string_view(text).substr(find_hits_[i], len));
+    }
     t->view->replace_range(find_hits_[i], find_hits_[i] + len, repl);
   }
   t->doc->end_edit_group();

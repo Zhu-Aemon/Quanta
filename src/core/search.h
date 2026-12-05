@@ -36,15 +36,27 @@ struct SearchOptions {
   bool case_sensitive = true;
   bool whole_word = false;
   bool regex = false;
+  /// 替换时按命中文本的大小写形态改写替换串（全大写/全小写/首字母大写）。
+  bool preserve_case = false;
 };
 
 using SearchCancel = std::function<bool()>;
 using SearchRoot = std::function<std::string(const std::string& path)>;
 
+/// VS Code 风格 glob：`**` 跨目录、`*` 段内任意字符、`?` 段内单字符；
+/// 模式里没有 `/` 时按文件名匹配（build 能命中 a/build）；
+/// 末尾 `/` 表示只排除目录，`!` 前缀表示重新包含。路径分隔符统一按 `/` 处理。
+bool glob_match(std::string_view pattern, std::string_view rel_path);
+
+/// 按 settings.json 里的 search.exclude / files.exclude 规则判断路径是否排除。
+bool path_excluded(std::string_view rel_path, bool is_dir,
+                   const std::vector<std::string>& globs);
+
 /// 目录遍历也放在调用方指定的线程里；取消回调用于新查询作废旧任务。
 std::vector<std::string> list_search_files(const std::vector<std::string>& roots,
                                            size_t file_budget = 5000,
-                                           const SearchCancel& cancelled = {});
+                                           const SearchCancel& cancelled = {},
+                                           const std::vector<std::string>& excludes = {});
 
 /// 纯文件搜索：不读编辑器状态、不碰 UI，可在后台线程运行。
 SearchResult search_files(const std::vector<std::string>& paths, const std::string& query,
@@ -64,8 +76,12 @@ struct ReplaceResult {
 /// 正则替换展开：$0/$& 为完整匹配，$1/${1} 为捕获组，$$ 为字面美元符。
 std::string expand_search_replacement(std::string_view replacement, const SearchHit& hit);
 
+/// 按命中文本的大小写形态改写替换串：全大写 → 全大写，全小写 → 全小写，
+/// 首字母大写 → 只把替换串的第一个字母大写。命中里没有 ASCII 字母时原样返回。
+std::string apply_match_case(std::string_view replacement, std::string_view matched);
+
 /// 单文档替换：重新校验每个命中，倒序修改并跳过过期或重叠范围。
 ReplaceResult replace_search_hits(std::string text, const std::vector<SearchHit>& hits,
-                                  std::string_view replacement);
+                                  std::string_view replacement, bool preserve_case = false);
 
 }  // namespace core

@@ -516,6 +516,117 @@ void test_global_empty_replace(const fs::path& root) {
         "全局替换撤销后重做保持结果和保存状态");
 }
 
+void test_search_excludes_settings(const fs::path& root) {
+  const fs::path project = root / "search-exclude";
+  write_file(project / ".vscode" / "settings.json",
+             R"({"search.exclude":{"**/build":true,"*.log":true}})");
+  write_file(project / "keep.cpp", "EXCLUDE_NEEDLE keep\n");
+  write_file(project / "build" / "skip.cpp", "EXCLUDE_NEEDLE build\n");
+  write_file(project / "notes.log", "EXCLUDE_NEEDLE log\n");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  ui::KeyEvent replace;
+  replace.ctrl = true;
+  replace.shift = true;
+  replace.code = 'h';
+  workspace.key(replace);
+  workspace.text("EXCLUDE_NEEDLE");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);   // 第一段：查找串
+  workspace.text("DONE");  // 第二段：替换串
+  workspace.key(enter);   // 开始搜索
+  bool ready = false;
+  for (int i = 0; i < 2000 && !ready; ++i) {
+    ready = workspace.poll_search();
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(ready, "带排除规则的全局替换收到确认");
+  if (!ready) return;
+  workspace.key(enter);  // 执行确认菜单第一项
+  check(read_file(project / "keep.cpp") == "DONE keep\n", "排除规则之外的文件被替换");
+  check(read_file(project / "build" / "skip.cpp") == "EXCLUDE_NEEDLE build\n" &&
+            read_file(project / "notes.log") == "EXCLUDE_NEEDLE log\n",
+        "search.exclude 里的目录与文件名后缀不参与替换");
+}
+
+void test_global_replace_preserve_case(const fs::path& root) {
+  const fs::path project = root / "replace-case";
+  const fs::path target = project / "casing.cpp";
+  write_file(target, "Target target TARGET\n");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  ui::KeyEvent commands;
+  commands.ctrl = true;
+  commands.shift = true;
+  commands.code = 'p';
+  workspace.key(commands);
+  workspace.text("保留大小写");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+
+  // 全局替换沿用侧栏搜索的选项：先打开搜索视图把大小写敏感关掉。
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  workspace.key(search);
+  ui::KeyEvent alt_c;
+  alt_c.alt = true;
+  alt_c.code = 'c';
+  workspace.key(alt_c);
+
+  ui::KeyEvent replace;
+  replace.ctrl = true;
+  replace.shift = true;
+  replace.code = 'h';
+  workspace.key(replace);
+  workspace.text("target");
+  workspace.key(enter);
+  workspace.text("value");
+  workspace.key(enter);
+  bool ready = false;
+  for (int i = 0; i < 2000 && !ready; ++i) {
+    ready = workspace.poll_search();
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(ready, "保留大小写的全局替换收到确认");
+  if (!ready) return;
+  workspace.key(enter);
+  check(read_file(target) == "Value value VALUE\n", "全局替换按每个命中的大小写形态改写");
+
+  // 本地查找替换：AB 开关在替换行，Alt+P / 点击都能切换。
+  write_file(target, "Target target TARGET\n");
+  ui::Workspace local(ui::Theme{});
+  local.resize(1280, 860);
+  local.open_or_focus(target.string());
+  ui::KeyEvent open_replace;
+  open_replace.ctrl = true;
+  open_replace.code = 'h';
+  local.key(open_replace);
+  local.text("target");
+  ui::KeyEvent tab;
+  tab.key = ui::Key::Tab;
+  local.key(tab);
+  local.text("value");
+  ui::KeyEvent alt_p;
+  alt_p.alt = true;
+  alt_p.code = 'p';
+  local.key(alt_p);
+  ui::KeyEvent replace_all;
+  replace_all.ctrl = true;
+  replace_all.alt = true;
+  replace_all.key = ui::Key::Enter;
+  local.key(replace_all);
+  save(local);
+  check(read_file(target) == "Value value VALUE\n", "本地替换全部也遵守保留大小写开关");
+}
+
 void test_global_replace_cancellation(const fs::path& root) {
   const fs::path project = root / "replace-cancel";
   const fs::path latest = project / "latest.cpp";
@@ -4436,6 +4547,8 @@ int main() {
   test_split_recovery(temp.path);
   test_scroll_recovery(temp.path);
   test_global_empty_replace(temp.path);
+  test_search_excludes_settings(temp.path);
+  test_global_replace_preserve_case(temp.path);
   test_global_replace_cancellation(temp.path);
   test_global_replace_partial_failure(temp.path);
   test_local_regex_replace(temp.path);

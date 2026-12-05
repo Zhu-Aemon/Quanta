@@ -65,11 +65,13 @@ bool SearchView::key(const KeyEvent& ev) {
   if (ev.alt) {
     if (ev.ctrl) return false;
     const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
-    if (code == 'c' || code == 'w' || code == 'r') {
+    if (code == 'c' || code == 'w' || code == 'r' || code == 'p') {
       if (code == 'c')
         options_.case_sensitive = !options_.case_sensitive;
       else if (code == 'w')
         options_.whole_word = !options_.whole_word;
+      else if (code == 'p')
+        options_.preserve_case = !options_.preserve_case;
       else
         options_.regex = !options_.regex;
       options_changed_ = true;
@@ -234,11 +236,16 @@ void SearchView::clear_results() {
 }
 
 Rect SearchView::input_rect() const {
-  return Rect{area_.x + 10, area_.y + kHeaderH + 7, std::max(0.0, area_.w - 102), kInputH};
+  return Rect{area_.x + 10, area_.y + kHeaderH + 7, std::max(0.0, area_.w - 128), kInputH};
 }
 
 Rect SearchView::option_rect(int index) const {
-  return Rect{area_.right() - 10 - (3 - index) * 26, area_.y + kHeaderH + 7, 22, kInputH};
+  return Rect{area_.right() - 10 - (4 - index) * 26, area_.y + kHeaderH + 7, 22, kInputH};
+}
+
+void SearchView::toggle_preserve_case() {
+  options_.preserve_case = !options_.preserve_case;
+  options_changed_ = true;
 }
 
 int SearchView::visible_results() const {
@@ -305,10 +312,13 @@ void SearchView::draw(Painter& p, const Theme& t) {
   option_button(0, "Aa", !options_.case_sensitive);
   option_button(1, "ab", options_.whole_word);
   option_button(2, ".*", options_.regex);
+  option_button(3, "AB", options_.preserve_case);
 
   const double list_top = box.bottom() + 10;
   if (query_.empty()) {
     p.text(area_.x + 12, list_top + lh, "支持子串匹配，最多 200 条", t.text_tertiary);
+    p.text(area_.x + 12, list_top + lh * 2,
+           "排除规则读 .vscode/settings.json 的 search.exclude", t.text_tertiary);
     return;
   }
   if (hits_.empty()) {
@@ -384,15 +394,17 @@ size_t SearchView::offset_at(double x) const {
 int SearchView::mouse_down(double x, double y, bool shift) {
   if (!visible_) return -1;
   dragging_ = false;
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     const Rect option = option_rect(i);
     if (x < option.x || x >= option.right() || y < option.y || y >= option.bottom()) continue;
     if (i == 0)
       options_.case_sensitive = !options_.case_sensitive;
     else if (i == 1)
       options_.whole_word = !options_.whole_word;
-    else
+    else if (i == 2)
       options_.regex = !options_.regex;
+    else
+      options_.preserve_case = !options_.preserve_case;
     options_changed_ = true;
     set_focus(true);
     return -3;
