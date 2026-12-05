@@ -78,6 +78,8 @@ struct App {
   XIM im = nullptr;
   std::unique_ptr<platform::Fcitx5IM> fim;
   XIC ic = nullptr;
+  // XOpenIM 找不到 XIM 服务器会阻塞到超时，只允许在焦点变化时重试一次。
+  bool xim_retried = false;
   int width = 0;
   int height = 0;
   bool fullscreen = false;
@@ -565,10 +567,16 @@ int main(int argc, char** argv) {
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动。
   // IC 必须在窗口映射之后创建：映射前建的 IC 拿不到焦点，fcitx5 会把键全吃掉又不转发。
   XSetLocaleModifiers("");
-  app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
-  if (app.im) {
-    app.ic = XCreateIC(app.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, app.win,
-                       XNFocusWindow, app.win, nullptr);
+  if (std::getenv("WAYLAND_DISPLAY")) {
+    // Wayland 会话里 fcitx5 没有 XIM 前端，XOpenIM 只会阻塞到超时再失败；
+    // 输入走下面的 fcitx5 DBus 客户端协议即可。
+    app.xim_retried = true;
+  } else {
+    app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
+    if (app.im) {
+      app.ic = XCreateIC(app.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, app.win,
+                         XNFocusWindow, app.win, nullptr);
+    }
   }
   std::fprintf(stderr, "XIM: %s\n", app.ic ? "已启用（支持中文输入）" : "不可用，仅 ASCII 输入");
   render(app);
@@ -615,9 +623,10 @@ int main(int argc, char** argv) {
             if (app.fim && app.fim->available()) app.fim->focus_in();
             if (app.ic) {
               XSetICFocus(app.ic);
-            } else {
-              // fcitx5 可能比编辑器后启动：拿到焦点时再开一次 XIM
-              XSetLocaleModifiers("");
+            } else if (!app.xim_retried) {
+              // fcitx5 可能比编辑器后启动：拿到焦点时再开一次 XIM。
+              // 只试这一次 —— 反复 XOpenIM 会在点来点去时把窗口卡死。
+              app.xim_retried = true;
               app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
               if (app.im) {
                 app.ic = XCreateIC(app.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,

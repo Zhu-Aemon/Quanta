@@ -37,6 +37,13 @@ GVariant* call(GDBusConnection* conn, const std::string& path, const char* metho
   return r;
 }
 
+/// 焦点变化不需要结果：同步调用在 fcitx5 忙时会把 UI 线程卡住（点来点去最明显）。
+/// 同一连接上的消息按序送达，所以先发的 FocusIn 一定先于后续 ProcessKeyEvent。
+void call_async(GDBusConnection* conn, const std::string& path, const char* method) {
+  g_dbus_connection_call(conn, kService, path.c_str(), kIface, method, nullptr, nullptr,
+                         G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr, nullptr);
+}
+
 }  // namespace
 
 Fcitx5IM::Fcitx5IM() {
@@ -81,13 +88,14 @@ Fcitx5IM::~Fcitx5IM() {
 
 void Fcitx5IM::focus_in() {
   if (!conn_) return;
-  auto* conn = static_cast<GDBusConnection*>(conn_);
-  if (GVariant* r = call(conn, path_, "FocusIn", nullptr)) g_variant_unref(r);
+  call_async(static_cast<GDBusConnection*>(conn_), path_, "FocusIn");
   focused_ = true;
 }
 
 void Fcitx5IM::focus_out() {
-  if (GVariant* r = call(static_cast<GDBusConnection*>(conn_), path_, "FocusOut", nullptr)) g_variant_unref(r);
+  if (!conn_) return;
+  call_async(static_cast<GDBusConnection*>(conn_), path_, "FocusOut");
+  focused_ = false;
 }
 
 bool Fcitx5IM::process_key(unsigned keyval, unsigned keycode, unsigned state, bool is_release, unsigned time) {
