@@ -417,9 +417,18 @@ int main(int argc, char** argv) {
         if (platform::exec(chooser.first).code != 0) continue;
         const platform::ExecResult r = platform::exec(chooser.second);
         if (r.code != 0) return std::string();  // 用户点了取消
-        std::string picked = r.out;
-        while (!picked.empty() && (picked.back() == '\n' || picked.back() == '\r')) picked.pop_back();
-        if (!picked.empty()) return picked;
+        // exec 把 stderr 并进了 stdout：kdialog 退出时会打 QThreadStorage 之类的 Qt 警告，
+        // 整段当路径用会 is_directory 失败，所以逐行找真正存在的目录。
+        std::size_t pos = 0;
+        while (pos < r.out.size()) {
+          const std::size_t nl = r.out.find('\n', pos);
+          std::string line = r.out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+          if (!line.empty() && line.back() == '\r') line.pop_back();
+          if (!line.empty() && std::filesystem::is_directory(line)) return line;
+          if (nl == std::string::npos) break;
+          pos = nl + 1;
+        }
+        std::fprintf(stderr, "选择文件夹失败，选择器输出：%s\n", r.out.c_str());
       }
       return std::string();
     };
