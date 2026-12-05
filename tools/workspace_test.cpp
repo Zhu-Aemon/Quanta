@@ -30,6 +30,18 @@ void check(bool ok, const char* what) {
   if (!ok) ++g_failed;
 }
 
+// Windows 的 _putenv_s 传空串等于删除，POSIX 上必须显式 unsetenv，否则空值会照样生效
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+  _putenv_s(name, value);
+#else
+  if (value && *value)
+    ::setenv(name, value, 1);
+  else
+    ::unsetenv(name);
+#endif
+}
+
 struct TempDir {
   fs::path path;
   TempDir() {
@@ -686,9 +698,11 @@ void test_global_replace_cancellation(const fs::path& root) {
 
 void test_global_replace_partial_failure(const fs::path& root) {
   const fs::path project = root / "replace-partial-failure";
-  const fs::path good = project / "good.cpp";
+  // 只读文件挡不住 POSIX 的 rename（只影响写入内容，不影响替换），得让所在目录不可写；
+  // good 放另一个目录，才不会连带失败。
+  const fs::path good = project / "good" / "good.cpp";
   const fs::path missing = project / "missing.cpp";
-  const fs::path locked = project / "locked.cpp";
+  const fs::path locked = project / "locked" / "locked.cpp";
   write_file(good, "PARTIAL_NEEDLE good\n");
   write_file(missing, "PARTIAL_NEEDLE missing\n");
   write_file(locked, "PARTIAL_NEEDLE locked\n");
@@ -717,7 +731,11 @@ void test_global_replace_partial_failure(const fs::path& root) {
   std::error_code ec;
   fs::remove(missing, ec);
   check(ec == std::error_code{}, "部分失败测试成功移除待替换文件");
+#ifdef _WIN32
   fs::permissions(locked, fs::perms::owner_write, fs::perm_options::remove, ec);
+#else
+  fs::permissions(locked.parent_path(), fs::perms::owner_write, fs::perm_options::remove, ec);
+#endif
   check(ec == std::error_code{}, "部分失败测试成功设置只读文件");
   workspace.key(enter);
   check(read_file(good) == "-saved good\n", "单文件读取或保存失败不阻断其他文件替换");
@@ -734,7 +752,11 @@ void test_global_replace_partial_failure(const fs::path& root) {
   check(read_file(good) == "PARTIAL_NEEDLE good\n", "部分失败后仍能撤销成功文件");
   check(!fs::exists(missing), "撤销部分替换不会恢复未执行的文件");
   check(read_file(locked) == "PARTIAL_NEEDLE locked\n", "撤销不会改动保存失败的文件");
+#ifdef _WIN32
   fs::permissions(locked, fs::perms::owner_write, fs::perm_options::add, ec);
+#else
+  fs::permissions(locked.parent_path(), fs::perms::owner_write, fs::perm_options::add, ec);
+#endif
 }
 
 void test_local_regex_replace(const fs::path& root) {
@@ -851,9 +873,15 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
              "consteval int answer() { return 42; }\n"
              "int main() { int values[] = {1, 2}; std::span<int> view(values); "
              "return answer() == 42 && view.size() == 2 ? 0 : 1; }\n");
-  _putenv_s("TMPDIR", "Z:\\quanta-no-write");
-  _putenv_s("TEMP", "Z:\\quanta-no-write");
-  _putenv_s("TMP", "Z:\\quanta-no-write");
+  // 不可写目录按平台给：Windows 是不存在的盘符，POSIX 用 /proc 下不存在的路径
+#ifdef _WIN32
+  constexpr const char* kNoWrite = "Z:\\quanta-no-write";
+#else
+  constexpr const char* kNoWrite = "/proc/quanta-no-write";
+#endif
+  set_env("TMPDIR", kNoWrite);
+  set_env("TEMP", kNoWrite);
+  set_env("TMP", kNoWrite);
   platform::ProcessHost process;
   ui::Workspace workspace(ui::Theme{});
   workspace.set_process_host(&process);
@@ -874,11 +902,11 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
   output += process.take_output();
   if (code != 0) std::printf("%s\n", output.c_str());
   check(code == 0, "Workspace 编译不依赖系统临时目录");
-  check(fs::exists(root / ".quanta" / "compile-temp.exe"),
+  check(fs::exists(root / ".quanta" / core::shell::exe_name("compile-temp")),
         "Workspace 在项目目录生成真实可执行文件");
-  _putenv_s("TMPDIR", "");
-  _putenv_s("TEMP", "");
-  _putenv_s("TMP", "");
+  set_env("TMPDIR", "");
+  set_env("TEMP", "");
+  set_env("TMP", "");
 }
 
 void test_workspace_f5_gdb(const fs::path& root) {
@@ -3037,12 +3065,21 @@ void test_git_diff_latest_request_wins(const fs::path& root) {
     workspace.open_path(source.string());
   }
   bool applied = false;
+  // 临界区只包住读 commands：sleep 时持锁会让后台线程 push 不进来，Linux 上偶发饿死。
   for (int i = 0; i < 5000 && !applied; ++i) {
     const bool changed = workspace.poll_git_marks();
-    std::lock_guard<std::mutex> lock(mutex);
-    applied = changed && !commands.empty() &&
-              commands.back().find("async-23.cpp") != std::string::npos;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      applied = changed && !commands.empty() &&
+                commands.back().find("async-23.cpp") != std::string::npos;
+    }
     if (!applied) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (!applied) {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::printf("  [诊断] title=%s count=%zu back=%s\n", workspace.title().c_str(),
+                commands.size(),
+                commands.empty() ? "(none)" : commands.back().c_str());
   }
   check(applied && workspace.title().find("async-23.cpp") != std::string::npos,
         "快速打开文件后只应用最后一个后台 git diff 请求");
@@ -3153,22 +3190,30 @@ void test_save_then_close_untitled(const fs::path& root) {
 
 void test_quit_never_discards_failed_saves(const fs::path& root) {
   const fs::path project = root / "quit-save-guard";
-  const fs::path source = project / "readonly.txt";
+  const fs::path source = project / "readonly" / "readonly.txt";
   write_file(source, "original\n");
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_path(source.string());
     workspace.text("unsaved\n");
     std::error_code ec;
+#ifdef _WIN32
     fs::permissions(source, fs::perms::owner_write, fs::perm_options::remove, ec);
-    check(ec == std::error_code{}, "退出保存测试成功设置只读文件");
+#else
+    fs::permissions(source.parent_path(), fs::perms::owner_write, fs::perm_options::remove, ec);
+#endif
+    check(ec == std::error_code{}, "退出保存测试成功设置只读");
     workspace.request_quit();
     ui::KeyEvent enter;
     enter.key = ui::Key::Enter;
     workspace.key(enter);
     check(!workspace.quit(), "保存失败时全部保存并退出不会关闭程序");
     check(read_file(source) == "original\n", "退出保存失败不会覆盖原文件");
+#ifdef _WIN32
     fs::permissions(source, fs::perms::owner_write, fs::perm_options::add, ec);
+#else
+    fs::permissions(source.parent_path(), fs::perms::owner_write, fs::perm_options::add, ec);
+#endif
   }
   {
     ui::Workspace workspace(ui::Theme{});
@@ -3190,8 +3235,8 @@ void test_unicode_workspace(const fs::path& root, const std::string& original_co
   fs::create_directories(project);
   write_file(source, "中文路径\n");
   const std::string utf8_config = core::from_path(config);
-  _putenv_s("XDG_CONFIG_HOME", utf8_config.c_str());
-  _putenv_s("APPDATA", utf8_config.c_str());
+  set_env("XDG_CONFIG_HOME", utf8_config.c_str());
+  set_env("APPDATA", utf8_config.c_str());
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(core::from_path(project));
@@ -3210,8 +3255,8 @@ void test_unicode_workspace(const fs::path& root, const std::string& original_co
     save(workspace);
   }
   check(read_file(source) == "// restored\n中文路径\n", "中文工作区恢复并保存文档");
-  _putenv_s("XDG_CONFIG_HOME", original_config.c_str());
-  _putenv_s("APPDATA", original_config.c_str());
+  set_env("XDG_CONFIG_HOME", original_config.c_str());
+  set_env("APPDATA", original_config.c_str());
 }
 
 void test_tree_external_sync(const fs::path& root) {
@@ -4392,6 +4437,11 @@ void test_similar_workspace_roots(const fs::path& root) {
 }
 
 void test_reopen_same_file(const fs::path& root) {
+#ifndef _WIN32
+  // 只有 Windows 的文件系统不区分大小写，"大小写变体归一"在 POSIX 上是两个独立文件。
+  (void)root;
+  std::printf("SKIP 大小写变体重开（大小写敏感平台不适用）\n");
+#else
   const fs::path source = root / "case-open.txt";
   write_file(source, "original\n");
   ui::Workspace workspace(ui::Theme{});
@@ -4426,6 +4476,7 @@ void test_reopen_same_file(const fs::path& root) {
               saved.find("CASE-OPEN.TXT") != std::string::npos,
           "大小写变体重开后最近记录不保留重复旧路径");
   }
+#endif
 }
 
 void test_native_path_pickers(const fs::path& root) {
@@ -4536,8 +4587,8 @@ int main() {
   core::Document::set_replacer(platform::replace_file);
   TempDir temp;
   const std::string config = (temp.path / "config").string();
-  _putenv_s("XDG_CONFIG_HOME", config.c_str());
-  _putenv_s("APPDATA", config.c_str());
+  set_env("XDG_CONFIG_HOME", config.c_str());
+  set_env("APPDATA", config.c_str());
   test_named_recovery(temp.path);
   test_deleted_source_recovery(temp.path);
   test_untitled_recovery(temp.path);

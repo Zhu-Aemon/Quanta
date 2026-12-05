@@ -270,6 +270,19 @@ Xvfb :3 -screen 0 1400x900x24 &
 DISPLAY=:3 ./build/quanta --png /tmp/frame.png path/to/file
 ```
 
+回归测试（可选目标，不打包进发布件）：
+
+```bash
+cmake -B build -S . -DQUANTA_BUILD_TESTS=ON
+cmake --build build -j"$(nproc)"
+./build/quanta_core_test        # 文档模型、JSON、LSP/DAP 协议
+./build/quanta_ui_test          # 控件、菜单、主题
+./build/quanta_workspace_test   # 窗口骨架回归：替换、撤销、保存失败、终端、调试
+```
+
+`quanta_workspace_test` 走各平台自己的 `platform/` 实现（Linux 用 posix/x11，Windows 用 win32），
+所以两个平台都要各跑一遍。Windows 上另有 `quanta_platform_test.exe` 覆盖进程、端口、编码、对话框。
+
 详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。当前阶段的后续任务与验收标准见 [NEXT_STEPS.md](NEXT_STEPS.md)。
 
 ## 维护计划

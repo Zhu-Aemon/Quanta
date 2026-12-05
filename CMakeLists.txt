@@ -121,9 +121,8 @@ else()
     list(APPEND QUANTA_LIBS jpeg)
   endif()
 
-  add_executable(quanta
-    ${QUANTA_CORE_SOURCES}
-    ${QUANTA_UI_SOURCES}
+  # 除了 main_x11.cpp，其余平台源文件回归测试也要用，单独列成变量
+  set(QUANTA_POSIX_SOURCES
     src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
     src/platform/posix/shell.cpp
@@ -132,7 +131,12 @@ else()
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
     src/platform/linux/fcitx5_im.cpp
-    src/platform/x11/clipboard_x11.cpp
+    src/platform/x11/clipboard_x11.cpp)
+
+  add_executable(quanta
+    ${QUANTA_CORE_SOURCES}
+    ${QUANTA_UI_SOURCES}
+    ${QUANTA_POSIX_SOURCES}
     src/platform/x11/main_x11.cpp)
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
@@ -207,17 +211,28 @@ if(QUANTA_BUILD_TESTS AND WIN32)
   target_include_directories(quanta_platform_test PRIVATE src)
   target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid)
   target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+# 工作区回归和平台无关：Windows 用 Win32 平台层，Linux 用 posix/x11 平台层。
+# 之前整段包在 AND WIN32 里，导致 Linux 上两套回归根本不构建，X11 行为只能靠手测。
+if(QUANTA_BUILD_TESTS)
+  if(WIN32)
+    set(QUANTA_TEST_PLATFORM_SOURCES
+      src/platform/win32/process_win32.cpp
+      src/platform/win32/subprocess.cpp
+      src/platform/win32/shell_win32.cpp
+      src/platform/win32/exec.cpp
+      src/platform/win32/ports.cpp
+      src/platform/win32/encoding.cpp
+      src/platform/win32/file_ops.cpp)
+  else()
+    set(QUANTA_TEST_PLATFORM_SOURCES ${QUANTA_POSIX_SOURCES})
+  endif()
   add_executable(quanta_workspace_test
     tools/workspace_test.cpp
     ${QUANTA_CORE_SOURCES}
     ${QUANTA_UI_SOURCES}
-    src/platform/win32/process_win32.cpp
-    src/platform/win32/subprocess.cpp
-    src/platform/win32/shell_win32.cpp
-    src/platform/win32/exec.cpp
-    src/platform/win32/ports.cpp
-    src/platform/win32/encoding.cpp
-    src/platform/win32/file_ops.cpp)
+    ${QUANTA_TEST_PLATFORM_SOURCES})
   target_include_directories(quanta_workspace_test PRIVATE src)
   target_link_libraries(quanta_workspace_test PRIVATE ${QUANTA_LIBS})
   target_compile_options(quanta_workspace_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
