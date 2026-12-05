@@ -84,13 +84,13 @@
 | 类型 | 需要 |
 | --- | --- |
 | 编译 | `g++` 13+（C++20）、`cmake` 3.20+、`pkg-config` |
-| 运行 | `libcairo2`、`libX11`、`libjpeg`、`libwebp` |
+| 运行 | `libcairo2`、`libX11`、`libXext`（窗口缩放的同步协议）、`libjpeg`、`libwebp` |
 | 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`zenity` 或 `kdialog`（「打开文件夹」用系统选择器） |
 
 Debian / Ubuntu / LMDE：
 
 ```bash
-sudo apt install build-essential cmake pkg-config libcairo2-dev libx11-dev libjpeg-dev libwebp-dev
+sudo apt install build-essential cmake pkg-config libcairo2-dev libx11-dev libxext-dev libjpeg-dev libwebp-dev
 # 可选：语言服务器与调试适配器
 sudo apt install clangd python3-pylsp gdb && pip install debugpy ipython
 ```
