@@ -20,6 +20,7 @@
 #include <map>
 #include <vector>
 #include <string>
+#include <utility>
 
 #include "core/document.h"
 #include "core/lsp_client.h"
@@ -390,6 +391,39 @@ int main(int argc, char** argv) {
   };
   app.ws->set_port_lister([] { return platform::list_listen_ports(); });
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+  // Linux 没有统一的"选目录"系统接口：借桌面自带的 zenity / kdialog 开系统对话框。
+  // 两个都没有时不注入，工作区会退回自绘的 FileDialog。
+  if (platform::exec("command -v zenity || command -v kdialog").code == 0) {
+    app.ws->pick_folder = [](const std::string& start) -> std::string {
+      auto quote = [](const std::string& s) {
+        std::string q = "'";
+        for (char c : s) {
+          if (c == '\'') q += "'\\''";
+          else q += c;
+        }
+        return q + "'";
+      };
+      const std::string dir = start.empty() ? std::string(".") : start;
+      // KDE 上 kdialog 才是原生外观，其余桌面用 zenity（GTK）。
+      const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+      const bool kde = desktop && std::string(desktop).find("KDE") != std::string::npos;
+      const std::pair<const char*, std::string> zenity{
+          "command -v zenity",
+          "zenity --file-selection --directory --title=选择文件夹 --filename=" + quote(dir + "/")};
+      const std::pair<const char*, std::string> kdialog{"command -v kdialog",
+                                                        "kdialog --getexistingdirectory " + quote(dir)};
+      const std::pair<const char*, std::string> choosers[] = {kde ? kdialog : zenity, kde ? zenity : kdialog};
+      for (const auto& chooser : choosers) {
+        if (platform::exec(chooser.first).code != 0) continue;
+        const platform::ExecResult r = platform::exec(chooser.second);
+        if (r.code != 0) return std::string();  // 用户点了取消
+        std::string picked = r.out;
+        while (!picked.empty() && (picked.back() == '\n' || picked.back() == '\r')) picked.pop_back();
+        if (!picked.empty()) return picked;
+      }
+      return std::string();
+    };
+  }
   app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
     const std::string ext = std::filesystem::path(path).extension().string();
     std::string tool;
@@ -552,11 +586,14 @@ int main(int argc, char** argv) {
           case KeyPress: {
             // XIM 这条路在本机不工作（fcitx5 在 Wayland 会话里没起 XIM 前端，Tk 控件也只能打出英文），
             // 所以先问 fcitx5 的 DBus 客户端协议：它收下这个键（组字中）我们就不再处理。
-            // 带 Ctrl/Alt/Super 的按键不交给输入法：快捷键（Ctrl+`、Ctrl+S、Alt+方向）必须
+            // 带 Ctrl/Alt/Super 的按键默认不交给输入法：快捷键（Ctrl+`、Ctrl+S、Alt+方向）必须
             // 留给编辑器，否则 rime 会把 Ctrl+` 当成自己的方案选单吃掉。
-            if (app.fim && app.fim->available() &&
-                !(ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask))) {
-              const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+            // 例外是输入法切换键（Super+space / Ctrl+space）：不放行的话 fcitx5 收不到切换，
+            // 窗口里就永远是上一种输入法 —— Wayland 会话里 fcitx5 不会全局抓这两个组合。
+            const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+            const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
+            const bool im_toggle = keysym == XK_space && (ev.xkey.state & (ControlMask | Mod4Mask)) != 0;
+            if (app.fim && app.fim->available() && (plain || im_toggle)) {
               if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) break;
             }
             handle_key(app, ev.xkey);

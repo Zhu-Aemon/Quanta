@@ -93,22 +93,6 @@ void Fcitx5IM::focus_out() {
 bool Fcitx5IM::process_key(unsigned keyval, unsigned keycode, unsigned state, bool is_release, unsigned time) {
   if (!conn_) return false;
   if (!focused_) focus_in();  // 窗口有时拿不到 FocusIn 事件，第一次按键时补一次
-  if (!im_ready_) {
-    im_ready_ = true;
-    auto* conn = static_cast<GDBusConnection*>(conn_);
-    // 新建的 input context 默认落在键盘布局上（本机是"键盘 - 英语（美国）"），
-    // 中文输入法根本收不到键，而 Controller1.SetCurrentIM 只对 fcitx5 自己认定的
-    // 当前上下文生效、管不到我们的窗口。所以直接给本 context 发一次切换键
-    // （本机 fcitx5 配置为 Super+space），让它在自己身上切到用户的中文输入法。
-    if (GVariant* tk = call(conn, path_, "FocusIn", nullptr)) g_variant_unref(tk);
-    pump();
-    if (is_keyboard_layout(conn)) {
-      if (GVariant* tk = call(conn, path_, "ProcessKeyEvent", g_variant_new("(uuubu)", 0x20u, 65u, 64u, FALSE, 0u)))
-        g_variant_unref(tk);
-      pump();
-    }
-  }
-
 
   GVariant* r = call(static_cast<GDBusConnection*>(conn_), path_, "ProcessKeyEvent",
                      g_variant_new("(uuubu)", keyval, keycode, state, is_release ? TRUE : FALSE, time));
@@ -123,44 +107,6 @@ bool Fcitx5IM::process_key(unsigned keyval, unsigned keycode, unsigned state, bo
   return accepted;
 }
 
-
-bool Fcitx5IM::is_keyboard_layout(GDBusConnection* conn) const {
-  GError* err = nullptr;
-  GVariant* grp = g_dbus_connection_call_sync(conn, kService, "/controller", kControllerIface,
-                                              "CurrentInputMethodGroup", nullptr, G_VARIANT_TYPE("(s)"),
-                                              G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
-  if (!grp) {
-    if (err) g_error_free(err);
-    return true;
-  }
-  const char* gname = nullptr;
-  g_variant_get(grp, "(&s)", &gname);
-  GVariant* info = g_dbus_connection_call_sync(conn, kService, "/controller", kControllerIface,
-                                               "FullInputMethodGroupInfo", g_variant_new("(s)", gname),
-                                               nullptr, G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
-  g_variant_unref(grp);
-  if (!info) {
-    if (err) g_error_free(err);
-    return true;
-  }
-  bool is_layout = false;
-  GVariant* items = g_variant_get_child_value(info, 4);  // 每项：(名字, 显示名, 图标, addon, ...)
-  const gsize n = g_variant_n_children(items);
-  for (gsize i = 0; i < n && !is_layout; ++i) {
-    GVariant* item = g_variant_get_child_value(items, i);
-    GVariant* addon = g_variant_get_child_value(item, 3);
-    if (g_strcmp0(g_variant_get_string(addon, nullptr), "input-keyboard") == 0) {
-      GVariant* display = g_variant_get_child_value(item, 1);
-      is_layout = last_im_ == g_variant_get_string(display, nullptr);
-      g_variant_unref(display);
-    }
-    g_variant_unref(addon);
-    g_variant_unref(item);
-  }
-  g_variant_unref(items);
-  g_variant_unref(info);
-  return is_layout;
-}
 
 void Fcitx5IM::pump() {
   if (!conn_) return;

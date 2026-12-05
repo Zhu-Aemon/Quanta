@@ -85,7 +85,7 @@
 | --- | --- |
 | 编译 | `g++` 13+（C++20）、`cmake` 3.20+、`pkg-config` |
 | 运行 | `libcairo2`、`libX11`、`libjpeg`、`libwebp` |
-| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git` |
+| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`zenity` 或 `kdialog`（「打开文件夹」用系统选择器） |
 
 Debian / Ubuntu / LMDE：
 

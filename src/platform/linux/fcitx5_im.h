@@ -22,8 +22,6 @@ class Fcitx5IM {
 
   bool available() const { return conn_ != nullptr; }
   bool focused_ = false;
-  bool im_ready_ = false;
-  bool is_keyboard_layout(GDBusConnection* conn) const;
   std::string last_im_;
 
   void focus_in();
