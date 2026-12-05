@@ -65,8 +65,9 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 - Windows 长路径：本机实测（`LongPathsEnabled=0`）269 字符目录创建失败、238 字符文案可写；
   Quanta 未使用 `\\?\` 前缀，也没有 `longPathAware` manifest，长路径打开/保存会失败。
 - 中文目录下的 gdb 调试：gdb 18.1 的 DAP 把 JSON 里的路径当系统代码页解释，launch 报
-  `Illegal byte sequence`（同一路径从命令行传参正常）。Python / debugpy 走同一条路未复现。
-  需要找 workaround（相对路径、`--cd`）或等 gdb 修复，当前中文目录 F5 调试未通过。
+  `Illegal byte sequence`（同一路径从命令行传参正常）。现在启动 C++ 调试时会在输出面板先给提示，
+  但仍需 workaround（相对路径、`--cd`）或等 gdb 修复，中文目录 F5 调试未通过。
+  Python / debugpy 走同一条路未复现。
 - 继续覆盖文件被独占占用、磁盘不足、网络路径/符号链接，以及外部并发修改下保存冲突的交互。
 - 为关键崩溃路径增加最小复现，避免只修表面提示。
 

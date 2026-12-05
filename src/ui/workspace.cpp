@@ -225,6 +225,12 @@ std::string absolute_path(const std::string& p) {
   return ec ? p : full;
 }
 
+/// 路径里是否有非 ASCII 字节：gdb 的 DAP 只认系统代码页路径，需要单独提示。
+bool has_non_ascii(const std::string& text) {
+  return std::any_of(text.begin(), text.end(),
+                     [](unsigned char c) { return static_cast<unsigned char>(c) >= 0x80; });
+}
+
 bool same_path(const std::string& a, const std::string& b) {
   std::string full_a = absolute_path(a);
   std::string full_b = absolute_path(b);
@@ -2163,6 +2169,12 @@ void Workspace::debug_start_or_continue() {
   panel_.append("$ " + command + "\n");
   panel_.append("启动 " + program + "\n\n");
   const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
+  // gdb 18.1 的 DAP 用系统代码页解释 JSON 里的路径，中文/Emoji 路径会直接启动失败；
+  // 提前说清楚，比让用户对着 Illegal byte sequence 猜要好。
+  if (ext != ".py" && (has_non_ascii(path) || has_non_ascii(program) || has_non_ascii(cwd))) {
+    panel_.append("提示：gdb 的 DAP 不支持非 ASCII 路径；若调试无法启动，"
+                  "请把工程或可执行文件移到纯 ASCII 路径。\n");
+  }
   if (!dap_->start(command, cwd)) {
     panel_.append("启动调试适配器失败，请检查 gdb／debugpy 是否可用\n");
     debug_stop();
