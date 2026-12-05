@@ -149,6 +149,10 @@ std::string python_launcher(const std::string& root) {
   return std::string(core::shell::kPython);
 }
 
+/// Python 连管道时按系统代码页输出（中文 Windows 上是 GBK），而输出面板和 REPL
+/// 全程按 UTF-8 处理；显式要求解释器输出 UTF-8，否则 print 中文全是乱码。
+std::string python_utf8_env() { return core::shell::env_prefix("PYTHONIOENCODING", "utf-8"); }
+
 /// 外部格式化器失败通常是没有安装；指出具体工具比只报路径更可操作。
 std::string format_failure(const std::string& path) {
   const char* tool = "当前类型对应的格式化器";
@@ -1708,7 +1712,7 @@ void Workspace::toggle_repl() {
   if (!repl_->running()) {
     const std::string ipydir = core::cache_dir() + "/ipython";
     // --simple-prompt 才用纯文本提示符；不确认退出，关窗口时直接杀
-    const std::string cmd = core::shell::env_prefix("IPYTHONDIR", ipydir) +
+    const std::string cmd = python_utf8_env() + core::shell::env_prefix("IPYTHONDIR", ipydir) +
                             std::string(core::shell::kIpython) +
                             " --simple-prompt --no-banner --no-confirm-exit";
     panel_.set_title("Python 交互");
@@ -3159,7 +3163,8 @@ void Workspace::run_current(bool compile_only) {
     if (!compile_only) cmd += " && " + shell_quote(bin.string());
   } else if (ext == ".py") {
     const std::string python = python_launcher(root_dir_.empty() ? from_path(p.parent_path()) : root_dir_);
-    cmd = compile_only ? python + " -m py_compile " + q : python + " -u " + q;
+    cmd = python_utf8_env() +
+          (compile_only ? python + " -m py_compile " + q : python + " -u " + q);
   } else {
     panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
     return;

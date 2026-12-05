@@ -1418,6 +1418,9 @@ void test_python_run_and_repl(const fs::path& root) {
     send.key = ui::Key::Enter;
     workspace.key(send);
     check(repl.input == "value = 1\n", "REPL 无选区时发送当前行");
+    check(!repl.commands.empty() &&
+              repl.commands.front().find("PYTHONIOENCODING") != std::string::npos,
+          "REPL 解释器声明 UTF-8 输出，不依赖系统代码页");
     ui::KeyEvent all;
     all.ctrl = true;
     all.code = 'a';
