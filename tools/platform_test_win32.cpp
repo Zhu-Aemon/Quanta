@@ -90,6 +90,46 @@ void test_subprocess_lsp() {
   s.stop();
 }
 
+void test_subprocess_exit_state() {
+  platform::Subprocess live;
+  const bool live_started = live.start("python -u -c \"import time;time.sleep(30)\"", "");
+  check(live_started, "长生命周期子进程启动");
+  if (live_started) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    check(live.alive(), "子进程运行期间 alive() 为真");
+    live.stop();
+    check(!live.alive(), "stop() 之后 alive() 为假");
+  }
+
+  platform::Subprocess quick;
+  check(quick.start("cmd /d /c exit 7", ""), "短命子进程启动");
+  bool exited = false;
+  for (int i = 0; i < 300; ++i) {
+    if (!quick.alive()) {
+      exited = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(exited, "子进程自行退出后 alive() 变为假");
+  quick.stop();  // 已经退出再 stop 不能崩溃，也不能误杀复用的 pid。
+
+  // 端到端：适配器进程启动后立刻退出，DAP 客户端必须报断开而不是一直「运行中」。
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  int disconnects = 0;
+  dap.on_disconnect = [&] { ++disconnects; };
+  const bool started = dap.start("cmd /d /c exit 3", "");
+  check(started, "会立刻退出的适配器进程启动");
+  for (int i = 0; i < 300 && disconnects == 0; ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(disconnects == 1, "真实适配器退出触发 on_disconnect");
+  check(!dap.running(), "适配器退出后 DAP 不再报告运行中");
+  dap.stop();
+}
+
 void test_conpty() {
   platform::Shell sh;
   if (!sh.start("")) {
@@ -472,6 +512,7 @@ int main() {
   test_process_stream();
   test_process_stdin();
   test_subprocess_lsp();
+  test_subprocess_exit_state();
   test_conpty();
   test_ports();
   test_gdb_dap();

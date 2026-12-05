@@ -46,6 +46,8 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   next_seq_ = 1;
   top_frame_ = 0;
   has_top_frame_ = false;
+  terminated_ = false;
+  disconnect_reported_ = false;
   if (!transport_->start(command, cwd)) return false;
 
   Json args = Json::object();
@@ -59,6 +61,7 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
 }
 
 void DapClient::stop() {
+  stopping_ = true;
   if (transport_ && transport_->alive()) {
     // 先要 adapter 主动杀掉被调试进程：debugpy 会把它放进独立会话，
     // 直接对 adapter 所在的进程组发信号打不到它，会留下孤儿。
@@ -83,8 +86,9 @@ void DapClient::stop() {
     args.set("terminateDebuggee", Json(true));
     send_request("disconnect", std::move(args));
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    transport_->stop();
   }
+  // 进程已经退出时也要收掉管道和句柄，不然适配器崩溃后这些资源一直挂着。
+  if (transport_) transport_->stop();
   requests_.clear();
   request_epochs_.clear();
   ++evaluation_epoch_;
@@ -96,6 +100,7 @@ void DapClient::stop() {
   pending_ready_ = false;
   top_frame_ = 0;
   has_top_frame_ = false;
+  stopping_ = false;
 }
 
 void DapClient::launch(const std::string& program, const std::string& cwd,
@@ -258,6 +263,14 @@ void DapClient::pump() {
       continue;
     }
     handle(message);
+  }
+  // 适配器进程自己没了（崩溃或被外部杀掉）：正常退出会先发 terminated 事件，
+  // 这里兜住没有事件的那条路径，否则界面会一直以为调试还在进行。
+  if (!stopping_ && !transport_->alive() && !terminated_ && !disconnect_reported_) {
+    disconnect_reported_ = true;
+    error("调试适配器已退出");
+    if (on_disconnect) on_disconnect();
+    stop();
   }
 }
 

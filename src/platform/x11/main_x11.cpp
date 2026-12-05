@@ -503,6 +503,7 @@ int main(int argc, char** argv) {
   app.dap.on_evaluate = [&](const std::string& value) { app.ws->debug_show_value(value); };
   app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
   app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
+  app.dap.on_disconnect = [&] { app.ws->debug_on_adapter_exit(); };
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
   app.fim = std::make_unique<platform::Fcitx5IM>();
   if (app.fim->available()) {

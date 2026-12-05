@@ -833,6 +833,117 @@ void test_workspace_f5_gdb(const fs::path& root) {
   dap.stop();
 }
 
+void test_debug_adapter_crash_recovery(const fs::path& root) {
+  // 假适配器：走完 initialize/launch/configurationDone 后直接退出，模拟调试器崩溃。
+  // 它不发 terminated 事件，界面不应该永远停在「运行中」。
+  const fs::path project = root / "dap-crash";
+  write_file(project / "main.py", "print('never runs')\n");
+  write_file(project / "debugpy" / "__init__.py", "");
+  write_file(project / "debugpy" / "adapter" / "__init__.py", "");
+  write_file(project / "debugpy" / "adapter" / "__main__.py", R"PY(
+import json
+import sys
+
+
+def read_message():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        key, _, value = line.decode("ascii").partition(":")
+        headers[key.strip().lower()] = value.strip()
+    length = int(headers.get("content-length", "0"))
+    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+
+
+def send(message):
+    body = json.dumps(message).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+with open("adapter-run.txt", "a", encoding="utf-8") as log:
+    log.write("started\n")
+
+while True:
+    message = read_message()
+    if message is None:
+        break
+    if message.get("type") != "request":
+        continue
+    command = message.get("command")
+    if command == "initialize":
+        send({"seq": 1, "type": "response", "request_seq": message["seq"], "success": True,
+              "command": "initialize", "body": {"supportsConfigurationDoneRequest": True}})
+        send({"seq": 2, "type": "event", "event": "initialized", "body": {}})
+    elif command == "configurationDone":
+        send({"seq": 3, "type": "response", "request_seq": message["seq"], "success": True,
+              "command": "configurationDone", "body": {}})
+        break
+    else:
+        send({"seq": 4, "type": "response", "request_seq": message["seq"], "success": True,
+              "command": command, "body": {}})
+)PY");
+
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  int disconnects = 0;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_disconnect = [&] {
+    ++disconnects;
+    workspace.debug_on_adapter_exit();
+  };
+  dap.on_terminated = [&] { workspace.debug_on_terminated(); };
+  dap.on_log = [&](const std::string& text) { workspace.debug_log(text); };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+
+  workspace.open_folder(project.string());
+  workspace.open_path((project / "main.py").string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  check(workspace.debugging(), "假适配器调试会话已启动");
+  for (int i = 0; i < 600 && disconnects == 0; ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(fs::exists(project / "adapter-run.txt"), "假适配器真的执行了 DAP 握手");
+  check(disconnects == 1, "适配器崩溃被检测到且只上报一次");
+  check(!workspace.debugging(), "适配器崩溃后调试状态复位");
+
+  ToastPainter toast_view;
+  workspace.draw(toast_view);
+  bool toast_shown = false;
+  for (const std::string& text : toast_view.texts)
+    if (text.find("调试适配器") != std::string::npos) toast_shown = true;
+  check(toast_shown, "适配器崩溃给出可见提示");
+
+  // 复位后 F5 必须能重新拉起一个新适配器，而不是对着死进程发 continue。
+  ui::KeyEvent again;
+  again.key = ui::Key::F5;
+  workspace.key(again);
+  check(workspace.debugging(), "适配器崩溃后 F5 重新启动调试");
+  for (int i = 0; i < 600 && disconnects < 2; ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(disconnects == 2, "重启后的适配器崩溃同样被检测到");
+  check(!workspace.debugging(), "重启崩溃后调试状态仍然可复位");
+  size_t runs = 0;
+  for (const char c : read_file(project / "adapter-run.txt"))
+    if (c == '\n') ++runs;
+  check(runs == 2, "重启确实启动了新的适配器进程而不是复用旧的");
+  dap.stop();
+}
+
 void test_launch_json_comments(const fs::path& root) {
   const fs::path project = root / "launch-comments";
   const fs::path source = project / "main.cpp";
@@ -4327,6 +4438,7 @@ int main() {
   test_local_regex_replace(temp.path);
   test_cpp_compile_uses_workspace_temp(temp.path);
   test_workspace_f5_gdb(temp.path);
+  test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
   test_launch_language_selection(temp.path);
   test_launch_unicode_workspace_path(temp.path);

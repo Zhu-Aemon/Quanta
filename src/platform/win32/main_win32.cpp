@@ -727,6 +727,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.dap.on_evaluate = [&](const std::string& value) { app.ws->debug_show_value(value); };
   app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
   app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
+  app.dap.on_disconnect = [&] { app.ws->debug_on_adapter_exit(); };
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
   app.ws->set_dap_client(&app.dap);
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);

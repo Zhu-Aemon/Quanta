@@ -609,6 +609,48 @@ void test_dap_frame_request_epochs() {
   raw->alive_ = false;
 }
 
+void test_dap_adapter_exit() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::DapClient client;
+  client.attach(std::move(transport));
+  int disconnects = 0;
+  int terminated = 0;
+  int logs = 0;
+  client.on_disconnect = [&] { ++disconnects; };
+  client.on_terminated = [&] { ++terminated; };
+  client.on_log = [&](const std::string&) { ++logs; };
+  check(client.start("mock", "."), "DAP 适配器退出测试启动");
+  raw->alive_ = false;
+  client.pump();
+  check(disconnects == 1, "适配器进程自行退出会上报一次 on_disconnect");
+  check(!client.running(), "适配器退出后 running() 立即为假");
+  check(logs >= 1, "适配器退出写入调试日志");
+  check(terminated == 0, "异常退出不会被当成正常终止事件");
+  const size_t sent_before = raw->outgoing.size();
+  client.evaluate("value");
+  client.continue_();
+  check(raw->outgoing.size() == sent_before, "适配器退出后不再向死进程发请求");
+  client.pump();
+  check(disconnects == 1, "重复 pump 不会重复上报适配器退出");
+
+  check(client.start("mock", "."), "适配器退出后可以重新启动会话");
+  raw->alive_ = true;
+  check(client.running(), "重新启动后 DAP 恢复运行");
+  // 正常结束会先到 terminated 事件，那时候进程退出不算异常断开。
+  const std::string body = "{\"type\":\"event\",\"event\":\"terminated\",\"body\":{}}";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(terminated == 1, "正常 terminated 事件仍然上报");
+  raw->alive_ = false;
+  client.pump();
+  check(disconnects == 1, "已正常结束的会话退出不会重复报断开");
+
+  client.start("mock", ".");
+  client.stop();
+  check(disconnects == 1, "用户主动停止调试不会被误报为适配器崩溃");
+}
+
 void test_lsp_navigation_requests() {
   TempDir temp;
   FakeTransport transport;
@@ -811,6 +853,7 @@ int main() {
   test_dap_restart_discards_old_events();
   test_dap_evaluation_epoch();
   test_dap_frame_request_epochs();
+  test_dap_adapter_exit();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

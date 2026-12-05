@@ -150,6 +150,8 @@ class Workspace {
   void debug_goto_frame(int index);
   void debug_on_continued();
   void debug_on_terminated();
+  /// 适配器进程异常退出（崩溃或被杀）：复位调试界面并提示可以重启，不假装还在调试。
+  void debug_on_adapter_exit();
   void debug_output(const std::string& text);
   void debug_log(const std::string& text);
   bool debugging() const { return debug_active_; }
@@ -538,6 +540,8 @@ class Workspace {
   void evaluate_expression();
   /// Ctrl+Shift+Y：调试控制台（在调试面板里反复求值表达式）。
   void open_debug_console();
+  /// 结束调试会话并清空栈/变量/内联值；note 非空时写进调试输出。
+  void end_debug_session(const std::string& note);
   /// F6 / Shift+F6：在编辑器、侧栏、终端之间循环焦点。
   void focus_cycle(int dir);
   void find_references();

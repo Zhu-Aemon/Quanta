@@ -32,7 +32,13 @@ Subprocess::~Subprocess() { stop(); }
 
 int Subprocess::fd() const { return -1; }
 
-bool Subprocess::alive() const { return state_->process != nullptr; }
+bool Subprocess::alive() const {
+  const State& s = *state_;
+  if (s.process == nullptr) return false;
+  // 句柄还在不代表进程还活着：适配器崩溃后必须让上层看到 alive()==false，
+  // 否则调试会话永远停在「运行中」，请求全写进断掉的管道。
+  return ::WaitForSingleObject(s.process, 0) == WAIT_TIMEOUT;
+}
 
 bool Subprocess::has_output() const {
   if (state_->out_read == nullptr) return false;

@@ -2191,19 +2191,7 @@ void Workspace::debug_step_out() {
 
 void Workspace::debug_stop() {
   if (dap_ && debug_active_) dap_->stop();
-  debug_active_ = false;
-  debug_paused_ = false;
-  debug_row_ = -1;
-  frames_.clear();
-  vars_.clear();
-  eval_queue_.clear();
-  manual_evals_ = 0;
-  debug_panel_.clear();
-  for (Tab& t : tabs_) {
-    t.view->set_debug_row(-1);
-    t.view->clear_inline_value();
-  }
-  lsp_dirty_ = true;
+  end_debug_session("");
 }
 
 void Workspace::debug_restart() {
@@ -2364,7 +2352,7 @@ void Workspace::debug_on_continued() {
   lsp_dirty_ = true;
 }
 
-void Workspace::debug_on_terminated() {
+void Workspace::end_debug_session(const std::string& note) {
   debug_active_ = false;
   debug_paused_ = false;
   debug_row_ = -1;
@@ -2377,8 +2365,20 @@ void Workspace::debug_on_terminated() {
     t.view->set_debug_row(-1);
     t.view->clear_inline_value();
   }
-  panel_.append("\n[调试会话结束]\n");
+  if (!note.empty()) {
+    panel_.set_visible(true);
+    panel_.append("\n[" + note + "]\n");
+  }
   lsp_dirty_ = true;
+}
+
+void Workspace::debug_on_terminated() { end_debug_session("调试会话结束"); }
+
+void Workspace::debug_on_adapter_exit() {
+  // 不是正常结束，必须让用户知道刚才那次调试已经不在了，否则 F5/单步全都没有反应。
+  const bool was_active = debug_active_;
+  end_debug_session("调试适配器已退出，调试会话已结束");
+  if (was_active) notify("调试适配器意外退出；调试状态已复位，按 F5 可重新启动");
 }
 
 void Workspace::debug_output(const std::string& text) {

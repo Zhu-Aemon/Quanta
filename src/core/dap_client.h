@@ -70,6 +70,8 @@ class DapClient {
   std::function<void()> on_continued;
   std::function<void(const std::string& text)> on_output;
   std::function<void()> on_terminated;
+  /// 适配器进程自己没了（崩溃或被外部杀掉），且没有 terminated 事件；只报一次。
+  std::function<void()> on_disconnect;
   std::function<void(const std::vector<DapFrame>&)> on_stack;
   std::function<void(const std::vector<DapVar>&)> on_variables;
   std::function<void(const std::string& value)> on_evaluate;
@@ -107,6 +109,8 @@ class DapClient {
   bool has_top_frame_ = false;
   int thread_id_ = 1;
   bool terminated_ = false;
+  bool disconnect_reported_ = false;
+  bool stopping_ = false;
 };
 
 }  // namespace core

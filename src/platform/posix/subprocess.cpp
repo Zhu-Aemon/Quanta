@@ -16,6 +16,9 @@ struct Subprocess::State {
   int in_[2] = {-1, -1};   // 父写 in_[1]，子读 in_[0]
   int out_[2] = {-1, -1};  // 子写 out_[1]，父读 out_[0]
   int pid = -1;
+  // alive() 是 const，但检查退出必须先回收僵尸；回收过就不能再发信号，
+  // 否则 pid 可能已被系统复用。
+  mutable bool reaped = false;
 };
 
 Subprocess::Subprocess() : state_(std::make_unique<State>()) {}
@@ -24,7 +27,18 @@ Subprocess::~Subprocess() { stop(); }
 
 int Subprocess::fd() const { return state_->out_[0]; }
 
-bool Subprocess::alive() const { return state_->pid > 0; }
+bool Subprocess::alive() const {
+  State& s = *state_;
+  if (s.pid <= 0 || s.reaped) return false;
+  // 不回收僵尸就无法区分「还在跑」和「已经退出」；上层靠这里决定是否重启。
+  int status = 0;
+  const pid_t got = ::waitpid(s.pid, &status, WNOHANG);
+  if (got == s.pid) {
+    s.reaped = true;
+    return false;
+  }
+  return true;
+}
 
 bool Subprocess::has_output() const {
   if (state_->out_[0] < 0) return false;
@@ -131,11 +145,15 @@ void Subprocess::stop() {
     s.in_[1] = -1;
   }
   if (s.pid > 0) {
-    ::kill(-s.pid, SIGTERM);
-    ::kill(s.pid, SIGTERM);
-    int status = 0;
-    ::waitpid(s.pid, &status, 0);
+    // 已经回收的 pid 不再发信号：它可能已经分配给别的进程。
+    if (!s.reaped) {
+      ::kill(-s.pid, SIGTERM);
+      ::kill(s.pid, SIGTERM);
+      int status = 0;
+      ::waitpid(s.pid, &status, 0);
+    }
     s.pid = -1;
+    s.reaped = false;
   }
   close_pipes(s);
 }
