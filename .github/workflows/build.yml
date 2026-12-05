@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config \
-            libcairo2-dev libx11-dev libjpeg-dev libwebp-dev \
+            libcairo2-dev libx11-dev libxext-dev libjpeg-dev libwebp-dev \
             xvfb xdotool
 
       - name: 配置

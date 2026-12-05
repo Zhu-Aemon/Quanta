@@ -7008,6 +7008,21 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
   return true;
 }
 
+void Workspace::cancel_drags() {
+  // 在窗口外松手时 X 不会把 ButtonRelease 发给我们，这些标志就永远挂着：
+  // 之后每次点下去都被当成「继续拖」，界面看着完整却点哪都没反应。
+  tab_drag_ = -1;
+  tree_drag_ = false;
+  tree_drag_path_.clear();
+  side_drag_ = false;
+  split_drag_ = false;
+  panel_drag_ = false;
+  ed_scroll_drag_ = false;
+  dragging_ = false;
+  block_drag_ = false;
+  term_select_ = -1;
+}
+
 void Workspace::mouse_up(double x, double y) {
   if (prompt_.active()) {
     prompt_.mouse_up();

@@ -2,6 +2,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
+#include <X11/extensions/sync.h>
 #include <X11/keysym.h>
 #include <cairo-xlib.h>
 
@@ -49,6 +50,13 @@ struct App {
   Display* dpy = nullptr;
   Window win = 0;
   Atom wm_delete = 0;
+  // KWin 改窗口大小后要等客户端把这几帧画完才继续转发输入，不回它就等于一直等
+  Atom wm_protocols = 0;
+  Atom wm_sync_request = 0;
+  Atom wm_sync_counter = 0;
+  XSyncCounter sync_counter = 0;
+  XSyncValue sync_value = {};
+  bool sync_pending = false;
   cairo_surface_t* surface = nullptr;
   cairo_t* cr = nullptr;
   std::unique_ptr<ui::CairoPainter> painter;
@@ -506,8 +514,21 @@ int main(int argc, char** argv) {
       XFlush(app.dpy);
     };
   }
+  app.wm_protocols = XInternAtom(app.dpy, "WM_PROTOCOLS", False);
   app.wm_delete = XInternAtom(app.dpy, "WM_DELETE_WINDOW", False);
-  XSetWMProtocols(app.dpy, app.win, &app.wm_delete, 1);
+  // 声明 _NET_WM_SYNC_REQUEST：KWin 缩放/最大化窗口时会发这个消息并等计数器递增，
+  // 不回它就认为这一帧还没画完，把输入全扣住 —— 界面完整却点哪都没反应。
+  // 不认这个属性的窗口管理器不会有任何影响。
+  app.wm_sync_request = XInternAtom(app.dpy, "_NET_WM_SYNC_REQUEST", False);
+  app.wm_sync_counter = XInternAtom(app.dpy, "_NET_WM_SYNC_REQUEST_COUNTER", False);
+  XSyncValue zero{};  // 高位/低位都是 0，就是计数器初始值
+  app.sync_counter = XSyncCreateCounter(app.dpy, zero);
+  XChangeProperty(app.dpy, app.win, app.wm_sync_counter, XA_CARDINAL, 32, PropModeReplace,
+                  reinterpret_cast<const unsigned char*>(&app.sync_counter), 1);
+  {
+    Atom protocols[2] = {app.wm_delete, app.wm_sync_request};
+    XSetWMProtocols(app.dpy, app.win, protocols, 2);
+  }
   // 声明支持 XDND 第 5 版，文件管理器才肯把拖过来的文件交给我们
   app.xdnd_aware = XInternAtom(app.dpy, "XdndAware", False);
   {
@@ -650,6 +671,9 @@ int main(int argc, char** argv) {
             // 没有窗口管理器时点击不会自动给焦点，自己抢一次，否则键盘输入打不到这个窗口
             XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
             XFlush(app.dpy);
+            // 上次拖拽是在窗口外松的手，ButtonRelease 永远不会来，不在这里清掉，
+            // 之后每一次点击都会被当成「继续拖」，界面完整却点哪都没反应。
+            if ((ev.xbutton.state & Button1Mask) == 0) app.ws->cancel_drags();
             if (ev.xbutton.button == Button1)
               app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0,
                                  (ev.xbutton.state & Mod1Mask) != 0,
@@ -676,15 +700,27 @@ int main(int argc, char** argv) {
             if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
             break;
           case MotionNotify:
+            // 鼠标移动事件的 state 带着当前按住的键：左键没按住却还留着拖拽状态，
+            // 就是上次在窗口外松手丢了 ButtonRelease，先清掉再动，否则拖到窗口外
+            // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
+            if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
             break;
           case ClientMessage: {
             const Atom mt = ev.xclient.message_type;
-            if (static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
+            if (mt == app.wm_protocols &&
+                static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
               if (app.ws->dirty())
                 app.ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
               else
                 running = false;
+            } else if (mt == app.wm_protocols &&
+                       static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_sync_request) {
+              // 记下窗口管理器要的帧号，这一帧画完再回给它
+              XSyncIntsToValue(&app.sync_value, static_cast<unsigned>(ev.xclient.data.l[2]),
+                               static_cast<int>(ev.xclient.data.l[3]));
+              app.sync_pending = true;
+              dirty = true;
             } else if (mt == app.xdnd_enter) {
               app.drop_src = static_cast<Window>(ev.xclient.data.l[0]);
             } else if (mt == app.xdnd_position) {
@@ -818,6 +854,12 @@ int main(int argc, char** argv) {
       set_title(app, app.ws->title());
       render(app);
       dirty = false;
+    }
+    // 这一帧已经落到窗口上，回 sync 计数器告诉窗口管理器可以继续了
+    if (app.sync_pending) {
+      XSyncSetCounter(app.dpy, app.sync_counter, app.sync_value);
+      XSync(app.dpy, False);
+      app.sync_pending = false;
     }
 
     // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态

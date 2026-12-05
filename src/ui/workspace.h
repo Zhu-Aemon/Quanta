@@ -75,6 +75,9 @@ class Workspace {
   void right_click(double x, double y);
   void mouse_move(double x, double y);
   void mouse_up(double x, double y);
+  /// 丢掉所有「正在拖」的状态。窗口外松手时平台层收不到 ButtonRelease，
+  /// 这些状态会一直挂着，把之后的点击全当成继续拖。
+  void cancel_drags();
   /// 拖动选区到编辑区上下边缘时自动滚屏；返回是否滚了。
   bool auto_scroll(double x, double y);
   /// 当前插入光标在窗口客户区里的 caret 位置（IME 候选框定位用）。

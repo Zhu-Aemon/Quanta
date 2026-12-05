@@ -109,8 +109,9 @@ if(WIN32)
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
+  pkg_check_modules(Xext REQUIRED IMPORTED_TARGET xext)
   pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
-  list(APPEND QUANTA_LIBS PkgConfig::X11 PkgConfig::GIO util webp)
+  list(APPEND QUANTA_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO util webp)
 
   # libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
   # 发布包挑发行版；webp 的 soname 稳定，继续动态。
