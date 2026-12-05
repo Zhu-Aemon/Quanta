@@ -594,11 +594,18 @@ int main(int argc, char** argv) {
       try {
         switch (ev.type) {
           case Expose:
-            if (ev.xexpose.count == 0) make_device(app, app.width, app.height);
+            if (ev.xexpose.count == 0) {
+              make_device(app, app.width, app.height);
+              dirty = true;  // 换了 surface，旧内容全丢，不重画就是一片空白
+            }
             break;
           case ConfigureNotify:
-            if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height)
+            if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
+              // 窗口放大后只重建 surface 不重画，屏幕上就是「左上角一块界面 + 其余全白」，
+              // 点哪里都不变，看起来就是卡死。
+              dirty = true;
+            }
             break;
           case KeyPress: {
             // XIM 这条路在本机不工作（fcitx5 在 Wayland 会话里没起 XIM 前端，Tk 控件也只能打出英文），
