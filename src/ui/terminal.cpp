@@ -12,10 +12,17 @@ namespace ui {
 namespace {
 
 // xterm 256 色：0-15 是标准 ANSI 调色板，16-231 是 6×6×6 立方，232-255 是灰阶
-Color term_color(uint8_t idx) {
-  static const uint32_t kBase[16] = {
-      0x1e1e1e, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
-      0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff};
+// 深色主题这 16 色抄 termdock（Konsole Breeze Dark 取色），在深底上够亮；
+// 浅色主题上这套会糊成一片（白字压白底、亮绿亮黄几乎看不见），换成配套的浅底色板。
+Color term_color(uint8_t idx, const Theme& t) {
+  static const uint32_t kBaseDark[16] = {
+      0x232e39, 0xe06c75, 0x9ed072, 0xe5c07b, 0x7aa2f7, 0xc49cea, 0x62c5c0, 0xc8cfdb,
+      0x4a505c, 0xf08a92, 0xb2e38a, 0xf2d393, 0x9abaff, 0xd7b4f5, 0x84dcd6, 0xf4f7fb};
+  static const uint32_t kBaseLight[16] = {
+      0x000000, 0xcd3131, 0x00bc00, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555,
+      0x666666, 0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5};
+  const bool light_bg = 0.299 * t.panel.r + 0.587 * t.panel.g + 0.114 * t.panel.b > 0.5;
+  const uint32_t* kBase = light_bg ? kBaseLight : kBaseDark;
   if (idx < 16) return Color::hex(kBase[idx]);
   if (idx < 232) {
     const int v = idx - 16;
@@ -319,7 +326,7 @@ void Terminal::draw_row(Painter& p, const std::string& s, const std::vector<uint
       j += std::max<size_t>(1, core::utf8_len(lead));
       if (x + w >= right) break;  // 屏幕外后缀不再测量，也不创建绘制字符串。
     }
-    p.text(x, y + asc_, std::string_view(s).substr(i, j - i), c == 0 ? def : term_color(c));
+    p.text(x, y + asc_, std::string_view(s).substr(i, j - i), c == 0 ? def : term_color(c, t));
     x += w;
     i = j;
   }

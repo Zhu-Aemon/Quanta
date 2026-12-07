@@ -2086,6 +2086,7 @@ void test_terminal_split_ansi_sequences() {
   feed_bytes("st\x1b]0;other\x1b\\-ok\n");
   RecordingPainter painter;
   ui::Theme theme{};
+  theme.panel = ui::Color::hex(0xFAFBFC);  // 终端 16 色按面板明暗分两套，浅底才用 0xcd3131 当红
   terminal.draw(painter, theme);
   bool red = false;
   for (size_t i = 0; i < painter.texts.size(); ++i) {
