@@ -23,10 +23,24 @@ void on_signal(GDBusConnection*, const char*, const char*, const char*, const ch
     }
     return;
   }
+  if (g_strcmp0(signal, "UpdateFormattedPreedit") == 0) {
+    GVariantIter* iter = nullptr;
+    gint32 cursor_pos = 0;
+    g_variant_get(params, "(a(si)i)", &iter, &cursor_pos);
+    std::string text;
+    const char* seg = nullptr;
+    gint32 fmt = 0;
+    while (g_variant_iter_loop(iter, "(&si)", &seg, &fmt)) {
+      if (seg) text += seg;
+    }
+    g_variant_iter_free(iter);
+    self->dispatch_preedit(text, cursor_pos);
+    return;
+  }
   if (g_strcmp0(signal, "CommitString") != 0) return;
   const char* text = nullptr;
   g_variant_get(params, "(&s)", &text);
-  if (self->on_commit && text && *text) self->on_commit(text);
+  self->dispatch_commit(text ? text : "");
 }
 
 GVariant* call(GDBusConnection* conn, const std::string& path, const char* method, GVariant* args) {
@@ -55,7 +69,8 @@ Fcitx5IM::Fcitx5IM() {
   }
   GVariantBuilder builder;
   g_variant_builder_init(&builder, G_VARIANT_TYPE("a(ss)"));
-  g_variant_builder_add(&builder, "(ss)", "quanta", "quanta");
+  g_variant_builder_add(&builder, "(ss)", "program", "quanta");
+  g_variant_builder_add(&builder, "(ss)", "display", "x11");
   GVariant* r = g_dbus_connection_call_sync(conn, kService, kManagerPath, kManagerIface, "CreateInputContext",
                                             g_variant_new("(a(ss))", &builder), G_VARIANT_TYPE("(oay)"),
                                             G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
@@ -71,10 +86,10 @@ Fcitx5IM::Fcitx5IM() {
   conn_ = conn;
   sub_ = g_dbus_connection_signal_subscribe(conn, kService, kIface, nullptr, path_.c_str(), nullptr,
                                             G_DBUS_SIGNAL_FLAGS_NONE, on_signal, this, nullptr);
-  // 声明支持 preedit（1=PREEDIT，2=FORMATTED_PREEDIT）并启用 PREEDIT：
-  // 不声明能力时 fcitx5 不会把组字过程交给客户端，中文输入法收不到键。
-  if (GVariant* sup = call(conn, path_, "SetSupportedCapability", g_variant_new("(t)", static_cast<guint64>(3)))) g_variant_unref(sup);
-  if (GVariant* cap = call(conn, path_, "SetCapability", g_variant_new("(t)", static_cast<guint64>(1)))) g_variant_unref(cap);
+  // 声明 Preedit(1<<1) | FormattedPreedit(1<<4) = 18：让 fcitx5 把组字串交给编辑器行内绘制，
+  // 候选窗只保留候选词列表，不再把拼音顶在弹窗里遮挡代码。
+  if (GVariant* sup = call(conn, path_, "SetSupportedCapability", g_variant_new("(t)", static_cast<guint64>(18)))) g_variant_unref(sup);
+  if (GVariant* cap = call(conn, path_, "SetCapability", g_variant_new("(t)", static_cast<guint64>(18)))) g_variant_unref(cap);
   if (GVariant* rect = call(conn, path_, "SetCursorRect", g_variant_new("(iiii)", 0, 0, 1, 1))) g_variant_unref(rect);
 }
 
@@ -96,6 +111,23 @@ void Fcitx5IM::focus_out() {
   if (!conn_) return;
   call_async(static_cast<GDBusConnection*>(conn_), path_, "FocusOut");
   focused_ = false;
+  if (!last_preedit_.empty()) {
+    last_preedit_.clear();
+    last_preedit_cursor_ = 0;
+    if (on_preedit) on_preedit({}, 0);
+  }
+}
+
+void Fcitx5IM::set_cursor_rect(int x, int y, int w, int h) {
+  if (!conn_) return;
+  if (x == rect_x_ && y == rect_y_ && w == rect_w_ && h == rect_h_) return;
+  rect_x_ = x;
+  rect_y_ = y;
+  rect_w_ = w;
+  rect_h_ = h;
+  g_dbus_connection_call(static_cast<GDBusConnection*>(conn_), kService, path_.c_str(), kIface,
+                         "SetCursorRect", g_variant_new("(iiii)", x, y, w, h), nullptr,
+                         G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr, nullptr);
 }
 
 bool Fcitx5IM::process_key(unsigned keyval, unsigned keycode, unsigned state, bool is_release, unsigned time) {
@@ -115,6 +147,19 @@ bool Fcitx5IM::process_key(unsigned keyval, unsigned keycode, unsigned state, bo
   return accepted;
 }
 
+
+void Fcitx5IM::dispatch_preedit(const std::string& text, int cursor_bytes) {
+  if (text == last_preedit_ && cursor_bytes == last_preedit_cursor_) return;
+  last_preedit_ = text;
+  last_preedit_cursor_ = cursor_bytes;
+  if (on_preedit) on_preedit(text, cursor_bytes);
+}
+
+void Fcitx5IM::dispatch_commit(const std::string& text) {
+  last_preedit_.clear();
+  last_preedit_cursor_ = 0;
+  if (on_commit && !text.empty()) on_commit(text);
+}
 
 void Fcitx5IM::pump() {
   if (!conn_) return;

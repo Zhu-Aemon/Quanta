@@ -157,6 +157,8 @@ class EditorView {
   bool caret_view_rect(double& x, double& y, double& h) const;
   /// 光标在视图内的像素位置（相对编辑区左上角），补全弹窗要用。
   void cursor_screen(double& x, double& y) const;
+  /// 设置或清空当前输入法行内组字串（不修改文档内容，不进撤销栈）。
+  void set_ime_preedit(const std::string& text, int cursor_bytes);
   /// 行号槽里的断点（1 基行号）；调试停住的行高亮。
   void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
   /// 设置里的“显示行号”和“缩进宽度”。
@@ -359,6 +361,8 @@ class EditorView {
   size_t anchor_ = 0;
   int inline_row_ = -1;
   std::string inline_text_;
+  std::string preedit_text_;
+  int preedit_cursor_ = 0;
   bool selecting_ = false;
   int scroll_ = 0;  // 视口顶端的视觉行号（不折行时等于逻辑行号）
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。

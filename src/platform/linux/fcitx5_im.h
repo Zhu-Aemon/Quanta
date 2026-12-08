@@ -26,6 +26,7 @@ class Fcitx5IM {
 
   void focus_in();
   void focus_out();
+  void set_cursor_rect(int x, int y, int w, int h);
 
   /// 返回 true 表示按键被输入法吃了（正在组字），调用方不要再处理这个键。
   bool process_key(unsigned keyval, unsigned keycode, unsigned state, bool is_release, unsigned time);
@@ -35,11 +36,22 @@ class Fcitx5IM {
 
   /// 上屏的文字（UTF-8）。
   std::function<void(const std::string&)> on_commit;
+  /// 行内组字串（UTF-8）与光标字节偏移。
+  std::function<void(const std::string&, int)> on_preedit;
+
+  void dispatch_preedit(const std::string& text, int cursor_bytes);
+  void dispatch_commit(const std::string& text);
 
  private:
   void* conn_ = nullptr;
   unsigned sub_ = 0;
   std::string path_;
+  std::string last_preedit_;
+  int last_preedit_cursor_ = 0;
+  int rect_x_ = 0;
+  int rect_y_ = 0;
+  int rect_w_ = 1;
+  int rect_h_ = 1;
 };
 
 }  // namespace platform

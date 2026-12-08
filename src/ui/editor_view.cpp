@@ -1,6 +1,7 @@
 #include "ui/editor_view.h"
 
 #include "ui/emmet.h"
+#include "ui/offset_painter.h"
 #include "ui/snippets.h"
 
 #include <algorithm>
@@ -626,6 +627,9 @@ void EditorView::draw(Painter& p) {
   bool cursor_visible = false;
   double cursor_x = 0;
   double cursor_y = 0;
+  bool preedit_visible = false;
+  double preedit_x = 0;
+  double preedit_w = 0;
   // 配对括号不在同一行时，用一条竖线把开括号连到闭括号（VS Code 的 bracketPairGuides）
   if (b1_seg >= top_i && b2_seg > b1_seg && b2_seg < top_i + shown) {
     const double gy1 =
@@ -699,13 +703,46 @@ void EditorView::draw(Painter& p) {
       p.fill({x1, y, std::max(adv_ * 0.5, x2 - x1), lh_}, t.selection);
     }
 
-    draw_line_text(p, y, lb, le, text, wrap_ ? 0 : scroll_x_);
-    if (folded_.count(r) && sg.end == doc_.line_end(r))
-      p.text(content_x + width_between(lb, le) + adv_, baseline, "...", t.syntax_comment);
+    const bool draw_preedit_here = (top_i + i == cur_seg) && !preedit_text_.empty();
+    if (draw_preedit_here) {
+      // 该行需要按光标位置拆分并局部裁剪，先冲刷前面的批处理。
+      p.end_text_batch();
+      preedit_visible = true;
+      preedit_x = content_x + width_between(lb, std::clamp(cur, lb, le));
+      preedit_w = p.text_width(preedit_text_);
+      if (cur > lb) {
+        p.save();
+        p.clip({gutter_ + 1, y, std::max(0.0, preedit_x - (gutter_ + 1)), lh_});
+        draw_line_text(p, y, lb, le, text, wrap_ ? 0 : scroll_x_);
+        p.restore();
+      }
+      if (cur < le) {
+        const double tail_x = preedit_x + preedit_w;
+        p.save();
+        p.clip({tail_x, y, std::max(0.0, static_cast<double>(w_) - mm - tail_x), lh_});
+        OffsetPainter shifted(p, preedit_w, 0);
+        draw_line_text(shifted, y, lb, le, text, wrap_ ? 0 : scroll_x_);
+        p.restore();
+      }
+      p.fill({preedit_x, y, preedit_w, lh_}, t.elevated);
+      p.text(preedit_x, baseline, preedit_text_, t.text_primary);
+      p.fill({preedit_x, y + lh_ - 2.0, preedit_w, 1.5}, t.accent);
+      const size_t pc = std::min(preedit_text_.size(),
+                                 static_cast<size_t>(std::max(0, preedit_cursor_)));
+      const double pc_x = preedit_x + p.text_width(std::string_view(preedit_text_).substr(0, pc));
+      p.fill({pc_x, y + 2, 2.0, lh_ - 4}, t.accent);
+      p.begin_text_batch();
+    } else {
+      draw_line_text(p, y, lb, le, text, wrap_ ? 0 : scroll_x_);
+    }
+    if (folded_.count(r) && sg.end == doc_.line_end(r)) {
+      const double fx = content_x + width_between(lb, le) + adv_ + (draw_preedit_here ? preedit_w : 0);
+      p.text(fx, baseline, "...", t.syntax_comment);
+    }
 
     // 调试内联值：暂停行末尾显示局部变量摘要
     if (!inline_text_.empty() && r == inline_row_) {
-      const double ix = content_x + width_between(lb, le) + adv_ * 2;
+      const double ix = content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
       if (ix + adv_ * static_cast<double>(inline_text_.size()) < w_ - mm - 30)
         p.text(ix, y + asc_, inline_text_, t.text_secondary);
     }
@@ -729,8 +766,8 @@ void EditorView::draw(Painter& p) {
     }
   }
   p.end_text_batch();
-  // 光标和括号框压在文字上面，批处理把文本延后绘制后必须单独补画。
-  if (cursor_visible) p.fill({cursor_x, cursor_y + 2, 2.0, lh_ - 4}, t.accent);
+  // 光标和括号框压在文字上面，批处理把文本延后绘制后必须单独补画；有行内组字时用组字光标代替主光标。
+  if (cursor_visible && !preedit_visible) p.fill({cursor_x, cursor_y + 2, 2.0, lh_ - 4}, t.accent);
   {
     const Color c = t.text_secondary.with_alpha(0.5);
     if (b1_seg >= top_i && b1_seg < top_i + shown) {
@@ -864,6 +901,11 @@ void EditorView::draw(Painter& p) {
   }
 
   p.restore();
+}
+
+void EditorView::set_ime_preedit(const std::string& text, int cursor_bytes) {
+  preedit_text_ = text;
+  preedit_cursor_ = std::clamp(cursor_bytes, 0, static_cast<int>(text.size()));
 }
 
 void EditorView::cursor_screen(double& x, double& y) const {

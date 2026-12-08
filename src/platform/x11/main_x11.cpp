@@ -5,6 +5,7 @@
 #include <X11/extensions/sync.h>
 #include <X11/keysym.h>
 #include <cairo-xlib.h>
+#include <glib.h>
 
 #include <poll.h>
 
@@ -94,9 +95,13 @@ struct App {
   bool xim_retried = false;
   int width = 0;
   int height = 0;
+  int win_root_x = 0;
+  int win_root_y = 0;
+  bool win_root_valid = false;
   bool focused = false;
   bool fullscreen = false;
   bool modal_quit = false;
+  bool im_dirty = false;
   Atom utf8_string = 0;
   Atom net_wm_name = 0;
   std::string last_title;
@@ -203,11 +208,27 @@ void blit_backbuffer(App& app) {
   XFlush(app.dpy);
 }
 
+void update_ime_rect(App& app) {
+  if (!app.fim || !app.fim->available() || !app.dpy || !app.win || !app.ws) return;
+  int x = 0, y = 0, h = 0;
+  if (!app.ws->ime_caret_rect(x, y, h)) return;
+  if (!app.win_root_valid) {
+    Window child = 0;
+    XTranslateCoordinates(app.dpy, app.win, DefaultRootWindow(app.dpy), 0, 0,
+                          &app.win_root_x, &app.win_root_y, &child);
+    app.win_root_valid = true;
+  }
+  const int rx = app.win_root_x + x;
+  const int ry = app.win_root_y + std::max(0, y - h);
+  app.fim->set_cursor_rect(rx, ry, 1, std::max(1, h));
+}
+
 void render(App& app) {
   if (!app.painter || !app.back_pix || !app.blit_gc) return;
   app.ws->draw(*app.painter);
   cairo_surface_flush(app.surface);
   blit_backbuffer(app);
+  update_ime_rect(app);
 }
 
 /// 用同一套绘制代码离屏渲一张 PNG，用于在没有窗口的场合验证外观。
@@ -605,8 +626,9 @@ int main(int argc, char** argv) {
   app.win = XCreateWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
                           CopyFromParent, InputOutput, CopyFromParent,
                           CWBackPixel | CWBitGravity, &swa);
-  XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
-                                    PointerMotionMask | StructureNotifyMask | FocusChangeMask);
+  XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | KeyReleaseMask |
+                                    ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                                    StructureNotifyMask | FocusChangeMask);
   // 悬停在可拖动分界线上时换指针形状；ui 层只回报形状编号，具体光标由平台层建
   {
     const Cursor arrow = XCreateFontCursor(app.dpy, XC_left_ptr);
@@ -680,7 +702,15 @@ int main(int argc, char** argv) {
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
   app.fim = std::make_unique<platform::Fcitx5IM>();
   if (app.fim->available()) {
-    app.fim->on_commit = [&app](const std::string& text) { app.ws->text(text); };
+    app.fim->on_commit = [&app](const std::string& text) {
+      app.ws->set_ime_preedit({}, 0);
+      app.ws->text(text);
+      app.im_dirty = true;
+    };
+    app.fim->on_preedit = [&app](const std::string& text, int cursor) {
+      app.ws->set_ime_preedit(text, cursor);
+      app.im_dirty = true;
+    };
     std::fprintf(stderr, "fcitx5: 已连接（DBus 输入法）\n");
   } else {
     std::fprintf(stderr, "fcitx5: 未运行，退回 XIM\n");
@@ -714,6 +744,10 @@ int main(int argc, char** argv) {
   while (running) {
     // 把队列里的 X 事件一次处理完，再轮询子进程，最后统一重绘一次
     if (app.fim) app.fim->pump();
+    if (app.im_dirty) {
+      dirty = true;
+      app.im_dirty = false;
+    }
     while (running && XPending(app.dpy) > 0) {
       XEvent ev;
       XNextEvent(app.dpy, &ev);
@@ -738,21 +772,27 @@ int main(int argc, char** argv) {
               // 点哪里都不变，看起来就是卡死。
               dirty = true;
             }
+            app.win_root_valid = false;
+            update_ime_rect(app);
             break;
           case KeyPress: {
-            // XIM 这条路在本机不工作（fcitx5 在 Wayland 会话里没起 XIM 前端，Tk 控件也只能打出英文），
-            // 所以先问 fcitx5 的 DBus 客户端协议：它收下这个键（组字中）我们就不再处理。
-            // 带 Ctrl/Alt/Super 的按键默认不交给输入法：快捷键（Ctrl+`、Ctrl+S、Alt+方向）必须
-            // 留给编辑器，否则 rime 会把 Ctrl+` 当成自己的方案选单吃掉。
-            // 例外是输入法切换键（Super+space / Ctrl+space）：不放行的话 fcitx5 收不到切换，
-            // 窗口里就永远是上一种输入法 —— Wayland 会话里 fcitx5 不会全局抓这两个组合。
+            // 把按键（含 Alt+M / Ctrl+Space / Super+Space / 独立 Shift 等输入法热键）交给 fcitx5；
+            // 仅保留 Ctrl+` 给编辑器开关终端，避免被 Rime 方案选单劫持。
             const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
-            const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
-            const bool im_toggle = keysym == XK_space && (ev.xkey.state & (ControlMask | Mod4Mask)) != 0;
-            if (app.fim && app.fim->available() && (plain || im_toggle)) {
-              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) break;
+            const bool ctrl_grave = keysym == XK_grave && (ev.xkey.state & ControlMask) != 0;
+            if (app.fim && app.fim->available() && !ctrl_grave) {
+              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time))
+                break;
             }
             handle_key(app, ev.xkey);
+            break;
+          }
+          case KeyRelease: {
+            // 独立修饰键切换（如 Shift_L）依赖 KeyPress + KeyRelease 配对才触发。
+            if (app.fim && app.fim->available()) {
+              const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+              app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, true, ev.xkey.time);
+            }
             break;
           }
           case SelectionRequest:
@@ -760,7 +800,9 @@ int main(int argc, char** argv) {
             break;
           case FocusIn:
             app.focused = true;
+            app.win_root_valid = false;
             if (app.fim && app.fim->available()) app.fim->focus_in();
+            update_ime_rect(app);
             if (app.ic) {
               XSetICFocus(app.ic);
             } else if (!app.xim_retried) {
@@ -982,6 +1024,10 @@ int main(int argc, char** argv) {
     if (app.ws->toast_tick()) dirty = true;
     if (app.ws->disk_tick()) dirty = true;
     if (app.ws->poll_search()) dirty = true;
+    if (app.im_dirty) {
+      dirty = true;
+      app.im_dirty = false;
+    }
 
     if (dirty) {
       set_title(app, app.ws->title());
@@ -1009,7 +1055,52 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
-    ::poll(fds, nfds, 200);
+    int wait_ms = 200;
+    GPollFD gpfds[16]{};
+    gint max_prio = 0;
+    int g_added = 0;
+    nfds_t g_base = nfds;
+    bool g_acquired = false;
+    GMainContext* gctx = app.fim && app.fim->available() ? g_main_context_default() : nullptr;
+    if (gctx && g_main_context_acquire(gctx)) {
+      g_acquired = true;
+      const gboolean ready = g_main_context_prepare(gctx, &max_prio);
+      gint gtimeout = 200;
+      const gint gn = g_main_context_query(gctx, max_prio, &gtimeout, gpfds, 16);
+      if (ready)
+        wait_ms = 0;
+      else if (gtimeout >= 0 && gtimeout < wait_ms)
+        wait_ms = gtimeout;
+      g_added = std::min(static_cast<int>(gn), 16);
+      g_base = nfds;
+      for (int i = 0; i < g_added && nfds < 64; ++i) {
+        short ev = 0;
+        if (gpfds[i].events & G_IO_IN) ev |= POLLIN;
+        if (gpfds[i].events & G_IO_OUT) ev |= POLLOUT;
+        gpfds[i].revents = 0;
+        fds[nfds++] = {gpfds[i].fd, ev, 0};
+      }
+      g_added = static_cast<int>(nfds - g_base);
+    } else if (gctx) {
+      wait_ms = std::min(wait_ms, 50);
+    }
+    ::poll(fds, nfds, wait_ms);
+    if (g_acquired) {
+      for (int i = 0; i < g_added; ++i) {
+        const short re = fds[g_base + static_cast<nfds_t>(i)].revents;
+        gushort gre = 0;
+        if (re & POLLIN) gre |= G_IO_IN;
+        if (re & POLLOUT) gre |= G_IO_OUT;
+        if (re & POLLERR) gre |= G_IO_ERR;
+        if (re & POLLHUP) gre |= G_IO_HUP;
+        if (re & POLLNVAL) gre |= G_IO_NVAL;
+        gpfds[i].revents = gre;
+      }
+      if (g_main_context_check(gctx, max_prio, gpfds, g_added)) {
+        g_main_context_dispatch(gctx);
+      }
+      g_main_context_release(gctx);
+    }
   }
 
   teardown_device(app);

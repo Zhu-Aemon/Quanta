@@ -88,6 +88,8 @@ class Workspace {
   bool auto_scroll(double x, double y);
   /// 当前插入光标在窗口客户区里的 caret 位置（IME 候选框定位用）。
   bool ime_caret_rect(int& x, int& y, int& h) const;
+  /// 更新行内 IME 组字串（由平台层输入法事件驱动）。
+  void set_ime_preedit(const std::string& text, int cursor_bytes);
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
   void scroll(double rows, bool horizontal = false);
@@ -914,6 +916,8 @@ class Workspace {
   std::vector<Toast> toasts_;
   int hot_activity_ = -1;
   int tip_activity_ = -1;  // 正在显示名称提示的图标
+  std::string ime_preedit_;
+  int ime_preedit_cursor_ = 0;
   std::chrono::steady_clock::time_point activity_hover_at_{};
 };
 

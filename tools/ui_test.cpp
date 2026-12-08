@@ -2554,6 +2554,34 @@ void test_sidebar_unicode_typeahead() {
   fs::remove_all(root, ec);
 }
 
+void test_editor_ime_preedit() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "hello world\n");
+  ui::Theme theme;
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(400, 120);
+  view.move(5, 0, false);  // 光标停在 "hello" 与 " world" 之间
+  const unsigned ver = doc.version();
+  view.set_ime_preedit("ni hao", 6);
+  RecordingPainter painter;
+  view.draw(painter);
+  bool saw_preedit = false;
+  for (const std::string& text : painter.texts) {
+    if (text == "ni hao") saw_preedit = true;
+  }
+  check(saw_preedit, "编辑器行内绘制输入法组字串");
+  check(doc.text() == "hello world\n" && doc.version() == ver, "行内组字不会修改文档内容或版本号");
+  view.set_ime_preedit({}, 0);
+  painter.texts.clear();
+  view.draw(painter);
+  saw_preedit = false;
+  for (const std::string& text : painter.texts) {
+    if (text == "ni hao") saw_preedit = true;
+  }
+  check(!saw_preedit, "清空组字串后恢复正常行绘制");
+}
+
 }  // namespace
 
 int main() {
@@ -2619,6 +2647,7 @@ int main() {
   test_sidebar_keyboard_paging();
   test_sidebar_hierarchy_keys();
   test_sidebar_unicode_typeahead();
+  test_editor_ime_preedit();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

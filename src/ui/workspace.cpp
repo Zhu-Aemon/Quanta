@@ -3402,11 +3402,20 @@ void Workspace::draw(Painter& p) {
     if (t) outline_.set_active_row(t->view->cursor_row());
   }
 
-  // 断点要赶在编辑器自己绘制之前灌进视图，否则总慢一帧
+  // 断点要赶在编辑器自己绘制之前灌进视图，否则总慢一帧；行内组字只在焦点真在编辑器时显示
+  const Tab* act = active();
+  const bool ed_ime = !ime_preedit_.empty() && act && !picker_.active() && !find_.active() &&
+                      !prompt_.active() && !dialog_.active() && !ctx_.active() &&
+                      !settings_.active() && !menu_.open() && !diff_.visible() &&
+                      !(search_view_.visible() && search_view_.focus()) &&
+                      !(problems_view_.visible() && problems_view_.filter_focus()) &&
+                      !term_focus_ && !zen_;
   for (Tab& t : tabs_) {
     const auto it = breakpoints_.find(absolute_path(t.doc->path()));
     t.view->set_breakpoints(it == breakpoints_.end() ? std::set<int>() : it->second);
     t.view->set_debug_row(debug_row_);
+    t.view->set_ime_preedit(ed_ime && &t == act ? ime_preedit_ : std::string(),
+                            ime_preedit_cursor_);
   }
 
   const std::string active_path = active() ? active()->doc->path() : std::string();
@@ -3519,6 +3528,24 @@ void Workspace::draw(Painter& p) {
   settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
+  if (!ime_preedit_.empty() && !ed_ime) {
+    int cx = 0, cy = 0, ch = 0;
+    if (ime_caret_rect(cx, cy, ch)) {
+      const double pw = p.text_width(ime_preedit_) + 8;
+      const double ph = lh_;
+      const double px = std::clamp(static_cast<double>(cx), 2.0, std::max(2.0, w_ - pw - 2.0));
+      const double py =
+          std::clamp(static_cast<double>(cy - ch), 2.0, std::max(2.0, h_ - ph - 2.0));
+      p.fill({px, py, pw, ph}, theme_->elevated);
+      p.frame({px, py, pw, ph}, theme_->border, 1);
+      p.text(px + 4, py + asc_, ime_preedit_, theme_->text_primary);
+      p.fill({px + 4, py + ph - 2, pw - 8, 1.5}, theme_->accent);
+      const size_t pc =
+          std::min(ime_preedit_.size(), static_cast<size_t>(std::max(0, ime_preedit_cursor_)));
+      const double pc_x = px + 4 + p.text_width(std::string_view(ime_preedit_).substr(0, pc));
+      p.fill({pc_x, py + 2, 2.0, ph - 4}, theme_->accent);
+    }
+  }
 
   // 悬停提示压在最上面（但别盖住模态框）
   if (!hover_text_.empty() && !dialog_.active()) {
@@ -7021,6 +7048,11 @@ bool Workspace::auto_scroll(double x, double y) {
   else
     t->view->drag(local_x(x), local_y(cy));
   return true;
+}
+
+void Workspace::set_ime_preedit(const std::string& text, int cursor_bytes) {
+  ime_preedit_ = text;
+  ime_preedit_cursor_ = std::clamp(cursor_bytes, 0, static_cast<int>(text.size()));
 }
 
 bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
