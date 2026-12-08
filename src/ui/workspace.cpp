@@ -3879,13 +3879,15 @@ void Workspace::draw_tabs(Painter& p) {
 
   const double lh = p.line_height();
   const double asc = p.ascent();
+  const double icon_w = std::max(15.0, std::ceil(p.icon_width("\uf3d1", asc)));
+  const double icon_gap = std::max(23.0, icon_w + 8.0);
   // 先按自然宽度算一遍；放不下就整体压缩，别让标签和右侧的 + 跑到窗口外面
   std::vector<double> widths(tabs_.size());
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string nm = tabs_[i].doc->name();
     if (nm.empty()) nm = "未命名";
-    widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + 52, kTabMin, kTabMax);
+    widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + icon_gap + 34, kTabMin, kTabMax);
     total += widths[i];
   }
   const double actions_w = split_on() ? 72.0 : 40.0;
@@ -3944,9 +3946,9 @@ void Workspace::draw_tabs(Painter& p) {
     const IconStyle icon = icon_for(name);
     p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), icon.glyph, Color::hex(icon.color));
     p.save();
-    p.clip(Rect{x + kTabPad + 18, kMenuH,
-                std::max(0.0, right - 28 - (x + kTabPad + 18)), kTabH});
-    p.text(x + kTabPad + 18, baseline_in(kMenuH, kTabH, lh, asc), name,
+    p.clip(Rect{x + kTabPad + icon_gap, kMenuH,
+                std::max(0.0, right - 28 - (x + kTabPad + icon_gap)), kTabH});
+    p.text(x + kTabPad + icon_gap, baseline_in(kMenuH, kTabH, lh, asc), name,
            is_active ? theme_->text_primary
                      : (t.preview ? theme_->text_tertiary : theme_->text_secondary));
     p.restore();

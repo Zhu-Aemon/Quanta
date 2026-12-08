@@ -289,9 +289,9 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, double x,
   // 长期持有 scaled font，字形缓存不会因为 Latin/CJK 来回切换而清空。
   if (cairo_get_scaled_font(cr_) != scaled) cairo_set_scaled_font(cr_, scaled);
   if (kind == RunKind::Icon) {
-    // 图标字形整体画在基线上方 0.13–0.94 em，直接共用文本基线会显得偏高。
+    // 图标字形整体画在基线上方 0.13–0.94 em，略微下移以对齐正文视觉中心。
     cairo_new_path(cr_);
-    cairo_move_to(cr_, x, baseline + font_size_ * 0.18);
+    cairo_move_to(cr_, x, baseline + font_size_ * 0.13);
     cairo_show_text(cr_, std::string(s, bytes).c_str());
     return;
   }

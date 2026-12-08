@@ -688,16 +688,16 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
   const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
   static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
-  const double bw = 20;
+  const double bw = 22;
   for (int i = 0; i < 4; ++i) {
-    action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 2),
+    action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 3),
                             area_.y + (kHeaderH - bw) / 2, bw, bw};
     const Rect& b = action_boxes_[i];
     if (i == hot_action_) p.fill(b, t.hover);
     p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i],
            i == hot_action_ ? t.text_primary : t.text_tertiary);
   }
-  const double title_w = area_.w - 24 - 4 * (bw + 2);
+  const double title_w = area_.w - 24 - 4 * (bw + 3);
   p.save();
   p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, title_w), kHeaderH});
   p.text(area_.x + 14, hb, root_.name, t.text_secondary);
@@ -708,6 +708,8 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.save();
   p.clip(Rect{area_.x, top, area_.w, std::max(0.0, list_bottom() - top)});
 
+  const double icon_w = std::max(15.0, std::ceil(p.icon_width("\uf3d1", asc_)));
+  const double indent = std::max(14.0, std::round(icon_w * 0.95));
   const int first = scroll_;
   const int visible_rows = static_cast<int>((list_bottom() - top) / rh) + 1;
   for (int i = first; i < static_cast<int>(rows_.size()) && i < first + visible_rows; ++i) {
@@ -727,25 +729,32 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
       p.fill(Rect{area_.x, y, 2, rh}, t.accent);
     }
 
-    const double x = area_.x + 12 + row.depth * 14;
+    const double x = area_.x + 12 + row.depth * indent;
     const double baseline = y + (rh - lh_) / 2 + asc_;
     for (int d = 0; d < row.depth; ++d) {
-      const double gx = area_.x + 12 + d * 14 + 4;
+      const double gx = area_.x + 12 + d * indent + 4;
       p.fill(Rect{gx, y, 1, rh}, t.hairline.with_alpha(0.45));
     }
-    // 目录箭头单独占一列，文件没有箭头也留同样宽度，图标与文件名才能纵向对齐。
-    const double icon_x = x + 18;
-    const double name_x = x + 36;
+    // 目录箭头单独占一列，文件没有箭头也留同样宽度；图标与文件名之间留出呼吸间距避免紧贴。
+    const double icon_x = x + std::max(18.0, icon_w + 4.0);
+    const double name_x = icon_x + std::max(23.0, icon_w + 8.0);
     if (row.node->dir) {
       p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(icon_x, baseline, "\uf3d1", Color::hex(0x7FA9C9));
+      p.save();
+      p.clip(Rect{name_x, y, std::max(0.0, area_.right() - 12.0 - name_x), rh});
       p.text(name_x, baseline, row.node->name, t.text_secondary);
+      p.restore();
     } else {
       const IconStyle icon = icon_for(row.node->name);
       p.text(icon_x, baseline, icon.glyph, Color::hex(icon.color));
+      const auto mark = marks_.find(row.node->path);
+      const double text_right = area_.right() - (mark != marks_.end() ? 24.0 : 12.0);
+      p.save();
+      p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
       p.text(name_x, baseline, row.node->name,
              is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
-      const auto mark = marks_.find(row.node->path);
+      p.restore();
       if (mark != marks_.end()) {
         const Color color = mark->second == 'M' ? t.syntax_type
                             : mark->second == 'D' ? t.syntax_error
