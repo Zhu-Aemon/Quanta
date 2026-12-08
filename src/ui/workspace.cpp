@@ -581,7 +581,8 @@ void Workspace::build_menus() {
                            if (Tab* t = active()) t->view->unfold_all();
                          }});
   view.entries.push_back({"聚焦资源管理器", "Ctrl+Shift+E", [this] {
-                           sidebar_.set_visible(true);
+                           sidebar_open_ = true;
+                           side_tab_ = SideTab::Explorer;
                            sidebar_focus_ = true;
                            sidebar_.set_focused(true);
                            sidebar_.focus_row();
@@ -589,7 +590,8 @@ void Workspace::build_menus() {
                          }});
   view.entries.push_back({"Markdown 预览", "Ctrl+Shift+V", [this] { toggle_markdown_preview(); }});
   view.entries.push_back({"在文件树中定位", "Ctrl+Shift+E", [this] {
-                           sidebar_.set_visible(true);
+                           sidebar_open_ = true;
+                           side_tab_ = SideTab::Explorer;
                            layout_views();
                            if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
                          }});
@@ -850,15 +852,24 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   }
 }
 
+void Workspace::sync_side_visibility() {
+  const bool show = !zen_ && sidebar_open_;
+  sidebar_.set_visible(show && side_tab_ == SideTab::Explorer);
+  search_view_.set_visible(show && side_tab_ == SideTab::Search);
+  scm_.set_visible(show && side_tab_ == SideTab::Scm);
+  debug_panel_.set_visible(show && side_tab_ == SideTab::Debug);
+  outline_.set_visible(show && side_tab_ == SideTab::Outline);
+}
+
 void Workspace::layout_views() {
   const double menu_h = zen_ ? 0.0 : kMenuH;
   editor_top_ = zen_ ? 0.0 : kMenuH + kTabH + kBreadcrumbH;
-  const bool side_view = !zen_ && (scm_.visible() || debug_panel_.visible() || outline_.visible());
-  sidebar_.set_visible(!zen_ && !side_view);
+  sync_side_visibility();
   // 活动栏默认贴左，侧边栏停靠右侧时一起移到最右
   const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
   const double act_x = sidebar_right_ ? static_cast<double>(w_) - act_w : 0.0;
-  const double side_w_now = zen_ ? 0.0 : (side_view ? Scm::kWidth : sidebar_.width());
+  const double side_w_now =
+      (!zen_ && sidebar_open_) ? std::clamp(side_w_, Sidebar::kMinWidth, Sidebar::kMaxWidth) : 0.0;
   const double side_left = sidebar_right_ ? act_x - side_w_now : act_x + act_w;
   content_right_ = (sidebar_right_ && !zen_) ? side_left : static_cast<double>(w_);
   editor_x_ = sidebar_right_ ? 0.0 : act_w + side_w_now;
@@ -914,20 +925,21 @@ void Workspace::layout_views() {
   problems_view_.resize(pbody);
   ports_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ports_view_.resize(pbody);
+  const Rect side_rect{side_left, menu_h, side_w_now, std::max(0.0, h_ - kMenuH)};
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  sidebar_.set_width(side_w_);
-  sidebar_.resize(Rect{side_left, menu_h, sidebar_.width(), std::max(0.0, h_ - kMenuH)});
+  sidebar_.set_width(side_w_now > 0 ? side_w_now : side_w_);
+  sidebar_.resize(side_rect);
   diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
   diff_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                    static_cast<double>(editor_h)});
   search_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  search_view_.resize(Rect{side_left, menu_h, SearchView::kWidth, std::max(0.0, h_ - kMenuH)});
+  search_view_.resize(side_rect);
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  scm_.resize(Rect{side_left, menu_h, Scm::kWidth, std::max(0.0, h_ - kMenuH)});
+  scm_.resize(side_rect);
   debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  debug_panel_.resize(Rect{side_left, menu_h, DebugPanel::kWidth, std::max(0.0, h_ - kMenuH)});
-  outline_.resize(Rect{side_left, menu_h, Outline::kWidth, std::max(0.0, h_ - kMenuH)});
+  debug_panel_.resize(side_rect);
+  outline_.resize(side_rect);
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
@@ -977,20 +989,17 @@ void Workspace::pick_theme() {
 void Workspace::toggle_zen() {
   zen_ = !zen_;
   if (zen_) {
-    zen_sidebar_ = sidebar_.visible();
+    zen_sidebar_ = sidebar_open_;
     zen_panel_ = panel_.visible() || term().visible() || problems_view_.visible();
-    scm_.set_visible(false);
-    outline_.set_visible(false);
-    debug_panel_.set_visible(false);
     problems_view_.set_visible(false);
   } else {
-    sidebar_.set_visible(zen_sidebar_);
+    sidebar_open_ = zen_sidebar_;
   }
   layout_views();
 }
 
 void Workspace::toggle_sidebar() {
-  sidebar_.set_visible(!sidebar_.visible());
+  sidebar_open_ = !sidebar_open_;
   layout_views();
   find_.place(Rect{editor_x_, editor_top_, content_w(),
                    static_cast<double>(h_) - kMenuH - kTabH});
@@ -2187,8 +2196,8 @@ void Workspace::debug_start_or_continue() {
   debug_source_path_ = path;
   // 和 VS Code 一样：起调试就把侧栏切到运行视图，变量/监视/调用栈才看得见
   if (!debug_panel_.visible()) {
-    debug_panel_.set_visible(true);
-    scm_.set_visible(false);
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Debug;
     layout_views();
   }
   debug_row_ = -1;
@@ -4362,14 +4371,11 @@ void Workspace::quick_open_mode(const std::string& q) {
 }
 
 void Workspace::project_search() {
-  // 侧栏内嵌搜索（点放大镜）；Ctrl+Shift+F 仍走命令面板式弹窗。
-  sidebar_.set_visible(false);
-  scm_.set_visible(false);
-  debug_panel_.set_visible(false);
-  outline_.set_visible(false);
-  search_view_.set_visible(true);
-  search_view_.set_focus(true);
+  // 侧栏内嵌搜索（Ctrl+Shift+F / 活动栏）：切到搜索视图并聚焦输入框。
+  sidebar_open_ = true;
+  side_tab_ = SideTab::Search;
   layout_views();
+  search_view_.set_focus(true);
 }
 
 void Workspace::start_search(SearchTarget target, const std::string& query) {
@@ -4966,7 +4972,7 @@ void Workspace::right_click(double x, double y) {
     }
   }
   // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
-  if (!sidebar_.visible() || x >= editor_x_) {
+  if (!sidebar_open_ || (x >= editor_x_ && x < content_right_)) {
     if (Tab* t = active(); t && y >= editor_top_ && y < h_ - bottom_h_ - status_h()) {
       focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
       t->view->click(x - editor_x_, local_y(y), false);
@@ -6377,7 +6383,7 @@ void Workspace::text(std::string_view s) {
 // 鼠标落在哪条可拖动分界线上：侧栏竖边（1）或底部面板横边（2）。
 int Workspace::drag_edge_at(double x, double y) const {
   if (zen_) return 0;
-  if (y >= kMenuH) {
+  if (y >= kMenuH && sidebar_open_) {
     const bool on_side =
         sidebar_right_ ? (x >= content_right_ - 2 && x <= content_right_ + 6)
                        : (x >= editor_x_ - 6 && x <= editor_x_ + 2 && editor_x_ > 0);
@@ -6614,7 +6620,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
   }
-  if (search_view_.visible() && y >= kMenuH && x < editor_x_ && x >= activity_left() + kActivityW) {
+  const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
+  const double side_max =
+      sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
+  const bool in_side = !zen_ && sidebar_open_ && y >= kMenuH && x >= side_min && x < side_max;
+  if (in_side && search_view_.visible()) {
     const int hit = search_view_.mouse_down(x, y, shift);
     if (hit == -3)
       run_sidebar_search();
@@ -6626,26 +6636,30 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (search_view_.focus()) search_view_.set_focus(false);
   if (!zen_ && y >= kMenuH && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
-    if (hit == 0) {
-      search_view_.set_visible(false);
-      scm_.set_visible(false);
-      outline_.set_visible(false);
-      debug_panel_.set_visible(false);
-      sidebar_.set_visible(true);
-      layout_views();
-    } else if (hit == 1) {
-      project_search();
-    } else if (hit == 2) {
-      toggle_scm();
-    } else if (hit == 3) {
-      toggle_debug_panel();
-    } else if (hit == 4) {
+    if (hit == 4) {
       settings_.open();
       apply_settings();
+      return;
+    }
+    if (hit >= 0 && hit <= 3) {
+      const SideTab target = hit == 0 ? SideTab::Explorer
+                           : hit == 1 ? SideTab::Search
+                           : hit == 2 ? SideTab::Scm
+                                      : SideTab::Debug;
+      if (sidebar_open_ && side_tab_ == target) {
+        // 与 VS Code 一致：再次点击当前活动栏图标收起侧边栏。
+        sidebar_open_ = false;
+      } else {
+        sidebar_open_ = true;
+        side_tab_ = target;
+        if (target == SideTab::Scm) scm_refresh();
+      }
+      layout_views();
+      if (sidebar_open_ && side_tab_ == SideTab::Search) search_view_.set_focus(true);
     }
     return;
   }
-  if (y >= kMenuH && x < editor_x_) {
+  if (in_side) {
     if (outline_.visible()) {
       const int row = outline_.mouse_down(x, y);
       if (row >= 0) {
@@ -7254,11 +7268,20 @@ void Workspace::scroll(double rows, bool horizontal) {
     if (Tab* t = active()) t->view->scroll_horizontal(rows * lh_ * 2);
     return;
   }
-  if (debug_panel_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+  const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
+  const double side_max =
+      sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
+  const bool in_side =
+      !zen_ && sidebar_open_ && last_y_ >= kMenuH && last_x_ >= side_min && last_x_ < side_max;
+  if (in_side && search_view_.visible()) {
+    search_view_.scroll(rows);
+    return;
+  }
+  if (in_side && debug_panel_.visible()) {
     debug_panel_.scroll(rows);
     return;
   }
-  if (outline_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+  if (in_side && outline_.visible()) {
     outline_.scroll(rows);
     return;
   }
@@ -7270,11 +7293,11 @@ void Workspace::scroll(double rows, bool horizontal) {
     ports_view_.scroll(rows);
     return;
   }
-  if (scm_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+  if (in_side && scm_.visible()) {
     scm_.scroll(rows);
     return;
   }
-  if (sidebar_.visible() && last_x_ >= 0 && last_x_ < editor_x_ && last_y_ >= kMenuH) {
+  if (in_side && sidebar_.visible()) {
     sidebar_.scroll(rows);
     return;
   }
@@ -8358,12 +8381,11 @@ void Workspace::set_git_runner(std::function<std::string(const std::string&)> ru
 }
 
 void Workspace::toggle_scm() {
-  const bool on = !scm_.visible();
-  scm_.set_visible(on);
-  if (on) {
-    search_view_.set_visible(false);
-    debug_panel_.set_visible(false);
-    outline_.set_visible(false);
+  if (sidebar_open_ && side_tab_ == SideTab::Scm) {
+    sidebar_open_ = false;
+  } else {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Scm;
     scm_refresh();
   }
   layout_views();
@@ -8526,22 +8548,22 @@ void Workspace::open_problem(int index) {
 }
 
 void Workspace::toggle_outline() {
-  const bool on = !outline_.visible();
-  outline_.set_visible(on);
-  if (on) {
-    scm_.set_visible(false);
-    debug_panel_.set_visible(false);
+  if (sidebar_open_ && side_tab_ == SideTab::Outline) {
+    sidebar_open_ = false;
+  } else {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Outline;
     outline_version_ = 0;
   }
   layout_views();
 }
 
 void Workspace::toggle_debug_panel() {
-  const bool on = !debug_panel_.visible();
-  debug_panel_.set_visible(on);
-  if (on) {
-    search_view_.set_visible(false);
-    scm_.set_visible(false);
+  if (sidebar_open_ && side_tab_ == SideTab::Debug) {
+    sidebar_open_ = false;
+  } else {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Debug;
   }
   layout_views();
 }

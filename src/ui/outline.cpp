@@ -53,10 +53,12 @@ int Outline::mouse_down(double x, double y) {
 
 void Outline::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  p.save();
+  p.clip(area_);
   p.fill(area_, t.sidebar);
-  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.panel);
+  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
-  p.text(area_.x + 14, area_.y + (kHeaderH - lh_) / 2 + p.ascent(), "大纲", t.text_primary);
+  p.text(area_.x + 14, area_.y + (kHeaderH - lh_) / 2 + p.ascent(), "大纲", t.text_secondary);
 
   const int visible_rows = std::max(1, static_cast<int>((area_.h - kHeaderH) / lh_));
   const int end = std::min(static_cast<int>(entries_.size()), first_row_ + visible_rows);
@@ -74,6 +76,8 @@ void Outline::draw(Painter& p, const Theme& t) {
     p.text(area_.x + 14, area_.y + kHeaderH + lh_ / 2 + p.ascent(), "无符号",
            t.text_tertiary);
   }
+  p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
+  p.restore();
 }
 
 }  // namespace ui

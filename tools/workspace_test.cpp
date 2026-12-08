@@ -3706,14 +3706,26 @@ void test_activity_and_bottom_button_clicks(const fs::path& root) {
       return entry.text.find(needle) != std::string::npos;
     });
   };
-  check(click("\uf52a") && shown("输入关键字后回车"), "活动栏搜索图标打开搜索视图");
-  check(click("\uf69d") && shown("源代码管理"), "活动栏图标打开源代码管理");
-  check(click("\uf1dc") && shown("调用栈"), "活动栏图标打开运行和调试");
+  check(click("\uf52a") && shown("输入关键字后回车") && !shown("ui-buttons"),
+        "活动栏搜索图标打开搜索视图且隐藏文件树不重叠");
+  check(click("\uf52a") && !shown("输入关键字后回车") && !shown("ui-buttons"),
+        "再次点击当前搜索图标像 VS Code 一样收起侧边栏");
+  check(click("\uf52a") && shown("输入关键字后回车"), "再次点击活动栏图标重新展开对应侧栏视图");
+  check(click("\uf69d") && shown("0 个改动") && !shown("输入关键字后回车"),
+        "活动栏图标打开源代码管理");
+  check(click("\uf1dc") && shown("调用栈") && !shown("0 个改动"), "活动栏图标打开运行和调试");
   check(click("\uf3e5") && shown("自动保存"), "活动栏齿轮打开设置页");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
   check(click("\uf3d8") && shown("ui-buttons"), "活动栏资源管理器恢复文件树");
+  ui::KeyEvent ctrl_b;
+  ctrl_b.ctrl = true;
+  ctrl_b.code = 'b';
+  workspace.key(ctrl_b);
+  check(!shown("ui-buttons"), "Ctrl+B 可收起资源管理器");
+  workspace.key(ctrl_b);
+  check(shown("ui-buttons"), "Ctrl+B 再次按可恢复资源管理器");
 
   ui::KeyEvent terminal;
   terminal.ctrl = true;

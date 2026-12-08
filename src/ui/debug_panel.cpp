@@ -195,6 +195,7 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
     }
   }
   p.restore();
+  p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
 }
 
 }  // namespace ui

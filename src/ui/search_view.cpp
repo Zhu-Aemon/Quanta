@@ -263,6 +263,8 @@ void SearchView::ensure_selected_visible() {
 
 void SearchView::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  p.save();
+  p.clip(area_);
   p.fill(Rect{area_.x, area_.y, area_.w, area_.h}, t.sidebar);
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
 
@@ -315,18 +317,24 @@ void SearchView::draw(Painter& p, const Theme& t) {
   option_button(3, "AB", options_.preserve_case);
 
   const double list_top = box.bottom() + 10;
+  const double text_avail = std::max(40.0, area_.w - 24);
   if (query_.empty()) {
-    p.text(area_.x + 12, list_top + lh, "支持子串匹配，最多 200 条", t.text_tertiary);
+    p.text(area_.x + 12, list_top + lh, elide(p, "支持子串匹配，最多 200 条", text_avail),
+           t.text_tertiary);
     p.text(area_.x + 12, list_top + lh * 2,
-           "排除规则读 .vscode/settings.json 的 search.exclude", t.text_tertiary);
+           elide(p, "排除规则读 .vscode/settings.json", text_avail), t.text_tertiary);
+    p.text(area_.x + 12, list_top + lh * 3,
+           elide(p, "中的 search.exclude", text_avail), t.text_tertiary);
+    p.restore();
     return;
   }
   if (hits_.empty()) {
     const std::string msg = !error_.empty() ? "正则错误：" + error_
                             : searching_ ? "正在搜索：" + note_
                             : note_.empty() ? "回车开始搜索" : "没有匹配：" + note_;
-    p.text(area_.x + 12, list_top + lh, elide(p, msg, area_.w - 24),
+    p.text(area_.x + 12, list_top + lh, elide(p, msg, text_avail),
            error_.empty() ? t.text_tertiary : t.syntax_error);
+    p.restore();
     return;
   }
 
@@ -373,6 +381,7 @@ void SearchView::draw(Painter& p, const Theme& t) {
     }
     y += row_h();
   }
+  p.restore();
   p.restore();
 }
 

@@ -42,8 +42,8 @@ void Scm::set_status(std::string_view raw) {
 }
 
 Rect Scm::commit_rect() const {
-  const double w = adv_ * 5 + 22;
-  return Rect{area_.right() - w - 10, area_.y + 5, w, kHeaderH - 10};
+  const double w = std::max(46.0, adv_ * 4 + 16);
+  return Rect{area_.right() - w - 8, area_.y + 5, w, kHeaderH - 10};
 }
 
 Rect Scm::icon_rect(int i) const {
@@ -94,32 +94,44 @@ int Scm::mouse_down(double x, double y, std::string& path, bool& unstage) {
 
 void Scm::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  p.save();
+  p.clip(area_);
   p.fill(area_, t.sidebar);
   p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
+  p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
   const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
-  const std::string title = branch_.empty() ? "源代码管理" : "⎇ " + branch_;
-  p.text(area_.x + 14, hb, title, t.text_secondary);
-  branch_rect_ = branch_.empty()
-                     ? Rect{0, 0, 0, 0}
-                     : Rect{area_.x + 10, area_.y,
-                            std::min(icon_rect(0).x - area_.x - 20, adv_ * title.size() + 8),
-                            kHeaderH};
 
-  // 标题栏右侧：同步 / 拉取 / 推送（点一下直接执行 git 操作）
+  // 标题栏右侧：拉取 / 推送 / 提交按钮（文字各自居中，留足左侧分支名空间）。
   static const char* const kSyncGlyph[2] = {"拉", "推"};
   for (int i = 0; i < 2; ++i) {
     const Rect r = icon_rect(i);
     p.fill(r, t.hover.with_alpha(0.35));
     p.frame(r, t.hairline, 1.0);
-    p.text(r.x + 5, hb, kSyncGlyph[i], t.text_secondary);
+    const double tw = p.text_width(kSyncGlyph[i]);
+    p.text(r.x + std::max(0.0, (r.w - tw) / 2.0), hb, kSyncGlyph[i], t.text_secondary);
   }
-
-  // 标题栏右侧的提交按钮
   const Rect cb = commit_rect();
   p.fill(cb, t.accent.with_alpha(0.22));
   p.frame(cb, t.accent.with_alpha(0.5), 1.0);
-  p.text(cb.x + 11, hb, "提交", t.accent);
+  const double cw = p.text_width("提交");
+  p.text(cb.x + std::max(0.0, (cb.w - cw) / 2.0), hb, "提交", t.accent);
+
+  const double title_right = icon_rect(1).x - 8;
+  const double title_x = area_.x + 12;
+  p.save();
+  p.clip(Rect{title_x, area_.y, std::max(0.0, title_right - title_x), kHeaderH});
+  if (branch_.empty()) {
+    p.text(title_x, hb, "源代码管理", t.text_secondary);
+    branch_rect_ = Rect{0, 0, 0, 0};
+  } else {
+    const double icon_w = std::max(14.0, p.icon_width("\uf69d", asc_));
+    p.text(title_x, hb, "\uf69d", t.accent);
+    p.text(title_x + icon_w + 5, hb, branch_, t.text_secondary);
+    branch_rect_ = Rect{area_.x + 8, area_.y,
+                        std::max(0.0, title_right - (area_.x + 8)), kHeaderH};
+  }
+  p.restore();
 
   const double rh = row_h();
   const double top = area_.y + kHeaderH;
@@ -166,6 +178,7 @@ void Scm::draw(Painter& p, const Theme& t) {
   p.fill(Rect{area_.x, area_.bottom() - kFooterH, area_.w, 1}, t.hairline);
   const std::string summary = message_.empty() ? std::to_string(entries_.size()) + " 个改动" : message_;
   p.text(area_.x + 14, fb, summary, t.text_tertiary);
+  p.restore();
 }
 
 }  // namespace ui

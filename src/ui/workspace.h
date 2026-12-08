@@ -492,6 +492,7 @@ class Workspace {
   void repl_submit();
   void send_to_repl();
   void draw_repl_input(Painter& p);
+  void sync_side_visibility();
   void layout_views();
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
   static constexpr double kBottomTabH = 28;
@@ -899,6 +900,9 @@ class Workspace {
   double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
+  enum class SideTab { Explorer, Search, Scm, Debug, Outline };
+  SideTab side_tab_ = SideTab::Explorer;
+  bool sidebar_open_ = true;
   std::chrono::steady_clock::time_point last_edit_{};
 
   int w_ = 0;
