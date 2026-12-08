@@ -262,6 +262,43 @@ void CairoPainter::frame(Rect r, Color c, double line_width) {
   cairo_stroke(cr_);
 }
 
+namespace {
+
+void rounded_rect_path(cairo_t* cr, double x, double y, double w, double h, double radius) {
+  const double r = std::min({std::max(0.0, radius), w * 0.5, h * 0.5});
+  if (r <= 0.1) {
+    cairo_new_path(cr);
+    cairo_rectangle(cr, x, y, w, h);
+    return;
+  }
+  constexpr double kPi = 3.14159265358979323846;
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x + w - r, y + r, r, -kPi * 0.5, 0.0);
+  cairo_arc(cr, x + w - r, y + h - r, r, 0.0, kPi * 0.5);
+  cairo_arc(cr, x + r, y + h - r, r, kPi * 0.5, kPi);
+  cairo_arc(cr, x + r, y + r, r, kPi, kPi * 1.5);
+  cairo_close_path(cr);
+}
+
+}  // namespace
+
+void CairoPainter::fill_rounded(Rect r, double radius, Color c) {
+  if (r.empty()) return;
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  rounded_rect_path(cr_, r.x, r.y, r.w, r.h, radius);
+  cairo_fill(cr_);
+}
+
+void CairoPainter::frame_rounded(Rect r, double radius, Color c, double line_width) {
+  if (r.empty() || r.w <= line_width || r.h <= line_width) return;
+  const double inset = line_width / 2.0;
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_line_width(cr_, line_width);
+  rounded_rect_path(cr_, r.x + inset, r.y + inset, r.w - line_width, r.h - line_width,
+                    std::max(0.0, radius - inset));
+  cairo_stroke(cr_);
+}
+
 void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
   if (!argb32 || src_w <= 0 || src_h <= 0 || dst.empty()) return;
   cairo_surface_t* src = cairo_image_surface_create_for_data(

@@ -35,6 +35,15 @@ class Painter {
 
   virtual void fill(Rect r, Color c) = 0;
   virtual void frame(Rect r, Color c, double line_width) = 0;
+  /// 圆角填充与描边：测试用假 Painter 不必重写，默认退回直角。
+  virtual void fill_rounded(Rect r, double radius, Color c) {
+    (void)radius;
+    fill(r, c);
+  }
+  virtual void frame_rounded(Rect r, double radius, Color c, double line_width) {
+    (void)radius;
+    frame(r, c, line_width);
+  }
   /// 把预乘 ARGB32 位图（cairo 的 BGRA 字节序）缩放到 dst 画上去，图片预览用。
   virtual void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) = 0;
 
@@ -58,5 +67,13 @@ class Painter {
   virtual double line_height() const = 0;
   virtual double ascent() const = 0;
 };
+
+/// 柔和多层圆角阴影：用极低透明度逐层扩散，替代生硬的纯黑直角投影。
+inline void draw_soft_shadow(Painter& p, Rect r, double radius) {
+  if (r.empty()) return;
+  p.fill_rounded({r.x - 2, r.y + 1, r.w + 4, r.h + 7}, radius + 3, Color::hex(0x000000, 0.03));
+  p.fill_rounded({r.x - 1, r.y + 1, r.w + 2, r.h + 5}, radius + 2, Color::hex(0x000000, 0.05));
+  p.fill_rounded({r.x, r.y + 2, r.w, r.h + 3}, radius + 1, Color::hex(0x000000, 0.07));
+}
 
 }  // namespace ui

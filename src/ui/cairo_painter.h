@@ -30,6 +30,8 @@ class CairoPainter : public Painter {
 
   void fill(Rect r, Color c) override;
   void frame(Rect r, Color c, double line_width) override;
+  void fill_rounded(Rect r, double radius, Color c) override;
+  void frame_rounded(Rect r, double radius, Color c, double line_width) override;
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;
 
   void text(double x, double baseline, std::string_view utf8, Color c) override;
