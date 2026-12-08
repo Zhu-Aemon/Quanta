@@ -495,16 +495,20 @@ class Workspace {
   void sync_side_visibility();
   void layout_views();
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
-  static constexpr double kBottomTabH = 28;
+  static constexpr double kBottomTabH = 30;
+  static constexpr double kTermListW = 148;
   struct BottomTabHit {
     double x;
     double w;
-    int which;  // 0 终端，1 输出，2 问题
+    int which;  // 0..N-1 终端，1000 输出，1001 问题，1002 端口，1003..1007 按钮
   };
   std::vector<BottomTabHit> bottom_hits_;
-  bool term_list_open_ = false;  // 终端下拉列表是否展开
+  bool term_list_open_ = false;  // 窄面板下终端下拉列表是否展开
   std::vector<std::pair<Rect, int>> term_list_hits_;
+  int hot_bottom_hit_ = -1;
+  int hot_term_row_ = -1;
   double bottom_h_ = 0;
+  void draw_term_sidebar(Painter& p, const Theme& t);
   void draw_bottom_tabs(Painter& p, const Theme& t);
   /// 切到某个底部面板；点到已经激活的标签就整个收起。
   void activate_bottom(int which);

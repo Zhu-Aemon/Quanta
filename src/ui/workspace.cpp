@@ -736,7 +736,15 @@ void Workspace::resize(int width, int height) {
 }
 
 void Workspace::activate_bottom(int which) {
-  if (which == 1005) {  // 终端下拉列表
+  if (which == 1006) {  // 新建终端
+    term_new_tab();
+    return;
+  }
+  if (which == 1007) {  // 拆分 / 合并终端
+    toggle_term_split();
+    return;
+  }
+  if (which == 1005) {  // 窄面板下的终端下拉列表
     term_list_open_ = !term_list_open_;
     return;
   }
@@ -796,6 +804,48 @@ void Workspace::activate_bottom(int which) {
   layout_views();
 }
 
+void Workspace::draw_term_sidebar(Painter& p, const Theme& t) {
+  term_list_hits_.clear();
+  const int term_tabs = term_tab_count();
+  const Rect pbody = panel_body();
+  if (!term().visible() || term_tabs <= 1 || pbody.empty() || pbody.w < 360) return;
+
+  // 类 VS Code 终端右侧列表：竖向列出所有终端，带悬停高亮与逐行关闭按钮。
+  const Rect list{pbody.right() - kTermListW, pbody.y, kTermListW, pbody.h};
+  p.save();
+  p.clip(list);
+  p.fill(list, t.sidebar);
+  p.fill(Rect{list.x, list.y, 1, list.h}, t.hairline);
+  const double row_h = std::max(24.0, lh_ + 6.0);
+  for (int i = 0; i < term_tabs; ++i) {
+    const double ry = list.y + 4 + i * row_h;
+    if (ry >= list.bottom()) break;
+    const Rect row{list.x + 5, ry + 1, list.w - 10, row_h - 2};
+    const bool is_cur = (i == term_active_);
+    const bool is_split = term_split_on() && (i == term_split_);
+    const bool is_hot = (i == hot_term_row_);
+    if (is_cur)
+      p.fill_rounded(row, 5, t.selection);
+    else if (is_split)
+      p.fill_rounded(row, 5, t.selection.with_alpha(0.55));
+    else if (is_hot)
+      p.fill_rounded(row, 5, t.selection.with_alpha(0.45));
+    if (is_cur) p.fill_rounded(Rect{list.x + 1, ry + 4, 2, row_h - 8}, 1, t.accent);
+
+    const double base = ry + (row_h - lh_) / 2 + asc_;
+    const std::string name = i == 0 ? "终端" : "终端 " + std::to_string(i + 1);
+    p.text(row.x + 8, base, "\uf5c3", is_cur ? t.accent : t.text_tertiary);
+    p.text(row.x + 26, base, name,
+           is_cur || is_split ? t.text_primary : t.text_secondary);
+    if (is_hot || is_cur) {
+      p.text(row.right() - 17, base, "\uf659",
+             is_hot ? t.text_primary : t.text_tertiary);
+    }
+    term_list_hits_.push_back({Rect{list.x + 1, ry, list.w - 2, row_h}, i});
+  }
+  p.restore();
+}
+
 void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   bottom_hits_.clear();
   const Rect box = panel_box();
@@ -805,69 +855,86 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   const double width = box.w;
   p.fill(Rect{left, top, width, kBottomTabH}, t.panel);
   p.fill(Rect{left, top + kBottomTabH - 1, width, 1}, t.hairline);
-  std::vector<std::string> labels;
-  std::vector<bool> on;
-  std::vector<int> keys;
+
+  // 类 VS Code 底部标签栏：左侧固定 终端 / 输出 / 问题 / 端口 四个面板标签，
+  // 多个终端不再横向挤在主标签栏里，而是由右侧列表与工具栏管理。
   const int term_tabs = term_tab_count();
-  for (int i = 0; i < term_tabs; ++i) {
-    labels.push_back(i == 0 ? "终端" : "终端 " + std::to_string(i + 1));
-    on.push_back(terms_[static_cast<size_t>(i)]->visible());
-    keys.push_back(i);
-  }
-  labels.push_back("输出");
-  on.push_back(panel_.visible());
-  keys.push_back(1000);
-  labels.push_back("问题");
-  on.push_back(problems_view_.visible());
-  keys.push_back(1001);
-  labels.push_back("端口");
-  on.push_back(ports_view_.visible());
-  keys.push_back(1002);
+  const std::string labels[4] = {"终端", "输出", "问题", "端口"};
+  const bool on[4] = {term().visible(), panel_.visible(), problems_view_.visible(),
+                      ports_view_.visible()};
+  const int keys[4] = {term_active_, 1000, 1001, 1002};
   double x = left + 8;
-  for (size_t i = 0; i < labels.size(); ++i) {
+  for (int i = 0; i < 4; ++i) {
     const double tw = p.text_width(labels[i]) + 24;
+    const Rect pill{x + 2, top + 4, tw - 4, kBottomTabH - 8};
     if (on[i]) {
-      p.fill(Rect{x, top + 5, tw, kBottomTabH - 5}, t.elevated);
-      p.fill(Rect{x, top + kBottomTabH - 2, tw, 2}, t.accent);
+      p.fill_rounded(pill, 5, t.elevated);
+      p.fill_rounded(Rect{x + 8, top + kBottomTabH - 2, tw - 16, 2}, 1, t.accent);
+    } else if (hot_bottom_hit_ == keys[i]) {
+      p.fill_rounded(pill, 5, t.selection.with_alpha(0.45));
     }
     p.text(x + 12, top + (kBottomTabH - lh_) / 2 + asc_, labels[i],
            on[i] ? t.text_primary : t.text_secondary);
     bottom_hits_.push_back({x, tw, keys[i]});
     x += tw + 2;
   }
-  // 右侧：最大化 / 收起
+
+  // 右侧操作按钮：新建终端 / 拆分终端 / 窄屏终端列表 / 最大化 / 收起
   const double by = top + (kBottomTabH - lh_) / 2 + asc_;
-  double bx = static_cast<double>(w_) - 8 - 22;
-  p.text(bx + (22 - p.text_width("\uf659")) / 2, by, "\uf659", t.text_secondary);
-  bottom_hits_.push_back({bx, 22, 1004});
-  bx -= 22;
-  p.text(bx + (22 - p.text_width(panel_max_ ? "\uf3de" : "\uf3df")) / 2, by,
-         panel_max_ ? "\uf3de" : "\uf3df", t.text_secondary);
-  bottom_hits_.push_back({bx, 22, 1003});
-  // 终端下拉：像 VS Code 的终端列表，竖着列出所有终端，多了也不用横向挤
-  if (term_tabs > 1) {
-    bx -= 26;
-    p.fill(Rect{bx, top + 6, 22, kBottomTabH - 12},
-           term_list_open_ ? t.elevated : t.panel);
-    p.text(bx + (22 - p.text_width("\uf282")) / 2, by, "\uf282", t.text_secondary);
-    bottom_hits_.push_back({bx, 22, 1005});
+  const double bw = 24;
+  const double bh = kBottomTabH - 8;
+  const double btop = top + 4;
+  double bx = box.right() - 8 - bw;
+  const auto draw_btn = [&](int id, std::string_view glyph, bool active_btn) {
+    const Rect btn{bx, btop, bw, bh};
+    if (active_btn)
+      p.fill_rounded(btn, 5, t.selection);
+    else if (hot_bottom_hit_ == id)
+      p.fill_rounded(btn, 5, t.selection.with_alpha(0.55));
+    p.text(bx + (bw - p.text_width(glyph)) / 2, by, glyph,
+           active_btn || hot_bottom_hit_ == id ? t.text_primary : t.text_secondary);
+    bottom_hits_.push_back({bx, bw, id});
+    bx -= bw + 3;
+  };
+  draw_btn(1004, "\uf659", false);
+  draw_btn(1003, panel_max_ ? "\uf3de" : "\uf3df", panel_max_);
+  if (term().visible()) {
+    // 拆分终端图标（左右两格）
+    const Rect split_btn{bx, btop, bw, bh};
+    if (term_split_on())
+      p.fill_rounded(split_btn, 5, t.selection);
+    else if (hot_bottom_hit_ == 1007)
+      p.fill_rounded(split_btn, 5, t.selection.with_alpha(0.55));
+    const Color sc =
+        term_split_on() || hot_bottom_hit_ == 1007 ? t.text_primary : t.text_secondary;
+    p.frame_rounded({bx + 5, btop + 4, 14, bh - 8}, 2, sc, 1);
+    p.fill({bx + 12, btop + 5, 1, bh - 10}, sc);
+    bottom_hits_.push_back({bx, bw, 1007});
+    bx -= bw + 3;
+    draw_btn(1006, "+", false);
   }
-  // 展开的终端列表：每行 终端名 + 关闭叉
-  term_list_hits_.clear();
-  if (term_list_open_ && term_tabs > 0) {
-    const double row_h = 24;
-    const double list_w = 220;
-    const double list_h = row_h * term_tabs + 6;
+  // 面板太窄放不下右侧终端栏时，退回下拉按钮。
+  if (term_tabs > 1 && box.w < 360) {
+    draw_btn(1005, "\uf282", term_list_open_);
+  }
+
+  // 窄面板下展开的终端下拉列表
+  if (term_list_open_ && term_tabs > 0 && box.w < 360) {
+    term_list_hits_.clear();
+    const double row_h = 26;
+    const double list_w = 200;
+    const double list_h = row_h * term_tabs + 8;
     const Rect list{left + 8, top - list_h - 4, list_w, list_h};
-    p.fill(list, t.elevated);
-    p.frame(list, t.hairline, 1);
+    draw_soft_shadow(p, list, 8);
+    p.fill_rounded(list, 8, t.elevated);
+    p.frame_rounded(list, 8, t.border, 1);
     for (int i = 0; i < term_tabs; ++i) {
-      const double ry = list.y + 3 + i * row_h;
-      const Rect row{list.x + 1, ry, list.w - 2, row_h};
-      if (i == term_active_ && term().visible()) p.fill(row, t.hover);
+      const double ry = list.y + 4 + i * row_h;
+      const Rect row{list.x + 5, ry + 1, list.w - 10, row_h - 2};
+      if (i == term_active_ && term().visible()) p.fill_rounded(row, 5, t.selection);
       const std::string name = i == 0 ? "终端" : "终端 " + std::to_string(i + 1);
       p.text(row.x + 10, ry + (row_h - lh_) / 2 + asc_, name, t.text_primary);
-      p.text(row.right() - 20, ry + (row_h - lh_) / 2 + asc_, "\uf659", t.text_tertiary);
+      p.text(row.right() - 18, ry + (row_h - lh_) / 2 + asc_, "\uf659", t.text_tertiary);
       term_list_hits_.push_back({row, i});
     }
   }
@@ -931,16 +998,20 @@ void Workspace::layout_views() {
                    : Rect{editor_x_, body_y, content_right_ - editor_x_, body_h};
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(pbody);
+  const bool show_term_list = term().visible() && term_tab_count() > 1 && pbody.w >= 360;
+  const Rect term_body =
+      show_term_list ? Rect{pbody.x, pbody.y, std::max(120.0, pbody.w - kTermListW), pbody.h}
+                     : pbody;
   for (auto& tm : terms_) {
     tm->set_metrics(adv_, adv_wide_, lh_, asc_);
-    tm->resize(pbody);
+    tm->resize(term_body);
   }
   if (term_split_on()) {  // 左右各占一半
-    const double full = pbody.w;
+    const double full = term_body.w;
     const double half = std::floor((full - 1) / 2);
-    term().resize(Rect{pbody.x, pbody.y, half, pbody.h});
+    term().resize(Rect{term_body.x, term_body.y, half, term_body.h});
     terms_[static_cast<size_t>(term_split_)]->resize(
-        Rect{pbody.x + half + 1, pbody.y, full - half - 1, pbody.h});
+        Rect{term_body.x + half + 1, term_body.y, full - half - 1, term_body.h});
   }
   problems_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   problems_view_.resize(pbody);
@@ -3520,7 +3591,9 @@ void Workspace::draw(Painter& p) {
         const Rect& left = term().area();
         p.fill(Rect{left.right(), left.y, 1, left.h}, theme_->hairline);
       }
+      draw_term_sidebar(p, *theme_);
     } else {
+      term_list_hits_.clear();
       panel_.draw(p, *theme_, last_exit_);
     }
     draw_repl_input(p);
@@ -4853,15 +4926,8 @@ void Workspace::right_click(double x, double y) {
   if (dialog_.active() || prompt_.active() || picker_.active() || settings_.active() ||
       menu_.open() || diff_.visible() || md_.visible())
     return;
-  // 底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
-  const Rect ptab_rc = panel_box();
-  if (!ptab_rc.empty() && !bottom_hits_.empty() && y >= ptab_rc.y &&
-      y < ptab_rc.y + kBottomTabH && x >= ptab_rc.x && x < ptab_rc.right()) {
-    int which = -1;
-    for (const BottomTabHit& hit : bottom_hits_)
-      if (x >= hit.x && x < hit.x + hit.w) which = hit.which;
-    const bool on_term = which >= 0 && which < term_tab_count();
-    const int idx = on_term ? which : term_active_;
+  // 右侧终端列表或底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
+  auto open_term_ctx = [&](int idx, bool on_term) {
     std::vector<ContextMenu::Item> items;
     items.push_back({"关闭终端", [this, idx, on_term] {
                        if (on_term)
@@ -4881,6 +4947,21 @@ void Workspace::right_click(double x, double y) {
     items.push_back({"", nullptr, true});
     items.push_back({"关闭面板", [this] { hide_bottom(); }});
     ctx_.open(x, y, std::move(items));
+  };
+  for (const auto& [row_box, idx] : term_list_hits_) {
+    if (inside(row_box, x, y)) {
+      open_term_ctx(idx, true);
+      return;
+    }
+  }
+  const Rect ptab_rc = panel_box();
+  if (!ptab_rc.empty() && !bottom_hits_.empty() && y >= ptab_rc.y &&
+      y < ptab_rc.y + kBottomTabH && x >= ptab_rc.x && x < ptab_rc.right()) {
+    int which = -1;
+    for (const BottomTabHit& hit : bottom_hits_)
+      if (x >= hit.x && x < hit.x + hit.w) which = hit.which;
+    const bool on_term = which >= 0 && which < term_tab_count();
+    open_term_ctx(on_term ? which : term_active_, on_term);
     return;
   }
   // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
@@ -6519,6 +6600,16 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   const Rect pbody_hit = panel_body();
   if (problems_view_.visible() && !inside(pbody_hit, x, y)) problems_view_.clear_focus();
   if (term().visible() && !pbody_hit.empty() && y >= pbody_hit.y && y < pbody_hit.bottom()) {
+    // 先检查右侧终端列表（与 VS Code 一致），点行切换、点右侧叉关闭。
+    for (const auto& [row_box, idx] : term_list_hits_) {
+      if (inside(row_box, x, y)) {
+        if (x >= row_box.right() - 24)
+          term_close_tab(idx);
+        else
+          activate_bottom(idx);
+        return;
+      }
+    }
     if (term_split_on()) term_focus_right_ = x >= term().area().right();
     term_focus_ = true;
     if (x >= pbody_hit.x) {
@@ -7007,11 +7098,29 @@ void Workspace::mouse_move(double x, double y) {
       (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
     tree_drag_ = true;
   sidebar_.mouse_move(x, y);
+  if (search_view_.visible()) search_view_.mouse_move(x, y);
   diff_.mouse_move(x, y);
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
   problems_view_.mouse_move(x, y);
+  hot_bottom_hit_ = -1;
+  if (!panel_box().empty() && y >= panel_box().y && y < panel_box().y + kBottomTabH &&
+      x >= panel_box().x && x < panel_box().right()) {
+    for (const BottomTabHit& hit : bottom_hits_) {
+      if (x >= hit.x && x < hit.x + hit.w) {
+        hot_bottom_hit_ = hit.which;
+        break;
+      }
+    }
+  }
+  hot_term_row_ = -1;
+  for (const auto& [row_box, idx] : term_list_hits_) {
+    if (inside(row_box, x, y)) {
+      hot_term_row_ = idx;
+      break;
+    }
+  }
   hot_tab_ = -1;
   if (y >= kMenuH && y < kMenuH + kTabH) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
