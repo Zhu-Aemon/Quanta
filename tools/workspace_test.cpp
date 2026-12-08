@@ -4128,6 +4128,35 @@ void test_modal_right_click_isolation(const fs::path& root) {
   check(shown("命令") && !shown("新建文件夹"), "命令面板打开时右键不穿透到文件树");
   workspace.key(escape);
   check(!shown("新建文件夹"), "关闭命令面板后不残留文件树右键菜单");
+
+  // 验证打开顶部菜单后在文件树上方悬停时，菜单底下的文件树行不会误亮起 hover 底色。
+  const fs::path hover_file = root / "hover-check.txt";
+  write_file(hover_file, "hello\n");
+  workspace.open_folder(core::from_path(root));
+  struct FillCapture : public PositionPainter {
+    std::vector<ui::Rect> rounded_fills;
+    void fill_rounded(ui::Rect r, double, ui::Color) override { rounded_fills.push_back(r); }
+  };
+  FillCapture p_open;
+  workspace.draw(p_open);
+  double file_x = 80, file_y = 100;
+  for (const auto& e : p_open.entries) {
+    if (e.text == "转到") {
+      workspace.mouse_down(e.x + 2, 15, false);
+    } else if (e.text == "hover-check.txt") {
+      file_x = e.x;
+      file_y = e.baseline - p_open.ascent() + p_open.line_height() / 2;
+    }
+  }
+  workspace.mouse_move(file_x, file_y);
+  FillCapture p_hover;
+  workspace.draw(p_hover);
+  const bool leaked_side_hover = std::any_of(
+      p_hover.rounded_fills.begin(), p_hover.rounded_fills.end(), [&](const ui::Rect& r) {
+        return r.x >= 48 && r.x < 288 && r.y <= file_y && r.bottom() >= file_y && r.h < 40;
+      });
+  check(!leaked_side_hover, "顶部下拉菜单展开时鼠标移动不会隔着菜单高亮底层文件树行");
+  workspace.key(escape);
 }
 
 void test_settings_single_click(const fs::path& root) {
@@ -4154,6 +4183,35 @@ void test_settings_single_click(const fs::path& root) {
   const core::Json* automatic = saved.find("auto_save");
   check(automatic && automatic->is_bool() && automatic->boolean(),
         "设置行单击一次即可启用自动保存");
+
+  // 验证 VS Code 风格独立设置页：左侧边栏仍可见、可直接点 8 切换缩进、点 × 关闭页面。
+  PositionPainter p2;
+  workspace.draw(p2);
+  bool saw_sidebar = false;
+  double seg8_x = 0, seg8_y = 0, close_x = 0, close_y = 0;
+  for (const auto& item : p2.entries) {
+    if (item.text == "settings-click") saw_sidebar = true;
+    if (item.text == "8") {
+      seg8_x = item.x + 2;
+      seg8_y = item.baseline - p2.ascent() + p2.line_height() / 2;
+    }
+    if (item.text == "×" && item.baseline >= 86) {
+      close_x = item.x + 2;
+      close_y = item.baseline - p2.ascent() + p2.line_height() / 2;
+    }
+  }
+  if (seg8_x > 0) workspace.mouse_down(seg8_x, seg8_y, false);
+  const core::Json saved2 = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* indent8 = saved2.find("indent");
+  check(saw_sidebar && indent8 && indent8->is_number() && indent8->number() == 8,
+        "VS Code 风格设置页保留侧栏并可直接点击 8 切换缩进宽度");
+  if (close_x > 0) workspace.mouse_down(close_x, close_y, false);
+  PositionPainter p3;
+  workspace.draw(p3);
+  const bool still_open = std::any_of(p3.entries.begin(), p3.entries.end(), [](const auto& item) {
+    return item.text == "工作区配置 · .quanta/settings.json";
+  });
+  check(!still_open, "点击设置页标题栏 × 按钮可关闭设置页");
 }
 
 void test_settings_apply_and_persist(const fs::path& root) {

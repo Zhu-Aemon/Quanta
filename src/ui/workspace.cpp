@@ -1024,6 +1024,8 @@ void Workspace::layout_views() {
   diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
   diff_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                    static_cast<double>(editor_h)});
+  settings_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
+                       static_cast<double>(editor_h)});
   search_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   search_view_.resize(side_rect);
   scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -2492,6 +2494,7 @@ void Workspace::debug_log(const std::string& text) {
 }
 
 void Workspace::open_or_focus(const std::string& path, bool preview) {
+  settings_.close();
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (same_path(tabs_[i].doc->path(), path)) {
       active_ = static_cast<int>(i);
@@ -2504,6 +2507,7 @@ void Workspace::open_or_focus(const std::string& path, bool preview) {
 }
 
 void Workspace::new_blank() {
+  settings_.close();
   ensure_root("");
   add_tab(core::Document::blank());
 }
@@ -3581,6 +3585,7 @@ void Workspace::draw(Painter& p) {
 
   if (md_.visible()) md_.draw(p, *theme_);
   draw_lsp_status(p);
+  settings_.draw(p, *theme_, w_, h_);
 
   panel_.set_exit(last_exit_);
   if (!zen_) {
@@ -3609,7 +3614,6 @@ void Workspace::draw(Painter& p) {
   if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
   if (chrome) draw_activity_tip(p);
   draw_toasts(p);
-  settings_.draw(p, *theme_, w_, h_);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
   if (!ime_preedit_.empty() && !ed_ime) {
@@ -3830,8 +3834,13 @@ void Workspace::draw_activity(Painter& p) {
   // 底部齿轮：设置
   activity_boxes_[4] = Rect{ax, static_cast<double>(h_ - 48), kActivityW, 46};
   const Rect& g = activity_boxes_[4];
-  if (hot_activity_ == 4) p.fill(g, t.hover);
-  const Color gf = hot_activity_ == 4 ? t.text_primary : t.text_tertiary;
+  if (hot_activity_ == 4) p.fill(g, ui_hover(t));
+  if (settings_.active()) {
+    p.fill(Rect{sidebar_right_ ? g.x + g.w - 2 : g.x, g.y + 8, 2, g.h - 16}, t.accent);
+    p.fill(g, ui_active_row(t));
+  }
+  const Color gf =
+      settings_.active() ? t.text_primary : (hot_activity_ == 4 ? t.text_secondary : t.text_tertiary);
   p.icon(g.x + (g.w - p.icon_width("\uf3e5", kIconSize)) / 2, g.y + g.h / 2 + kIconSize * 0.53,
          "\uf3e5", kIconSize, gf);
 }
@@ -4099,6 +4108,7 @@ void Workspace::tab_mouse_down(double x, double y) {
   for (size_t i = 0; i < tabs_.size(); ++i) {
     const Rect& r = tabs_[i].box;
     if (!inside(tab_viewport_, x, y) || !inside(r, x, y)) continue;
+    settings_.close();
     if (x >= r.right() - 26) {
       active_ = static_cast<int>(i);
       close_active();
@@ -4923,8 +4933,9 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
 
 void Workspace::right_click(double x, double y) {
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
-  if (dialog_.active() || prompt_.active() || picker_.active() || settings_.active() ||
-      menu_.open() || diff_.visible() || md_.visible())
+  if (dialog_.active() || prompt_.active() || picker_.active() ||
+      (settings_.active() && inside(settings_.area(), x, y)) || menu_.open() || diff_.visible() ||
+      md_.visible())
     return;
   // 右侧终端列表或底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
   auto open_term_ctx = [&](int idx, bool on_term) {
@@ -6559,7 +6570,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     ctx_.mouse_down(x, y);
     return;
   }
-  if (settings_.active()) {
+  if (settings_.active() && inside(settings_.area(), x, y)) {
     settings_.mouse_down(x, y, w_, h_);
     apply_settings();
     return;
@@ -6582,6 +6593,17 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (!zen_ && y < kMenuH) {
     menu_.mouse_down(x, y);
+    if (menu_.open()) {
+      sidebar_.mouse_move(-1, -1);
+      if (search_view_.visible()) search_view_.mouse_move(-1, -1);
+      scm_.mouse_move(-1, -1);
+      debug_panel_.mouse_move(-1, -1);
+      outline_.mouse_move(-1, -1);
+      problems_view_.mouse_move(-1, -1);
+      hot_tab_ = -1;
+      hot_bottom_hit_ = -1;
+      hot_term_row_ = -1;
+    }
     return;
   }
   if (menu_.open()) {
@@ -6731,7 +6753,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (!zen_ && y >= kMenuH && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
     if (hit == 4) {
-      settings_.open();
+      if (settings_.active())
+        settings_.close();
+      else
+        settings_.open();
       apply_settings();
       return;
     }
@@ -7089,10 +7114,37 @@ void Workspace::mouse_move(double x, double y) {
   }
   menu_.mouse_move(x, y);
   ctx_.mouse_move(x, y);
-  if (dialog_.active()) {
-    dialog_.mouse_move(x, y);
+  if (menu_.open() || ctx_.active() || prompt_.active() || picker_.active() ||
+      dialog_.active() || diff_.visible()) {
+    // 顶部下拉菜单或模态浮层打开时，背景控件不能继续响应悬停，否则隔着菜单底下会亮出一行。
+    sidebar_.mouse_move(-1, -1);
+    if (search_view_.visible()) search_view_.mouse_move(-1, -1);
+    scm_.mouse_move(-1, -1);
+    debug_panel_.mouse_move(-1, -1);
+    outline_.mouse_move(-1, -1);
+    problems_view_.mouse_move(-1, -1);
+    hot_tab_ = -1;
+    hot_bottom_hit_ = -1;
+    hot_term_row_ = -1;
+    hot_activity_ = -1;
+    if (dialog_.active()) dialog_.mouse_move(x, y);
+    if (diff_.visible()) diff_.mouse_move(x, y);
     move_redraw_ = true;
     return;
+  }
+  if (settings_.active()) {
+    settings_.mouse_move(x, y);
+    if (inside(settings_.area(), x, y)) {
+      sidebar_.mouse_move(-1, -1);
+      if (search_view_.visible()) search_view_.mouse_move(-1, -1);
+      scm_.mouse_move(-1, -1);
+      debug_panel_.mouse_move(-1, -1);
+      outline_.mouse_move(-1, -1);
+      problems_view_.mouse_move(-1, -1);
+      hot_tab_ = -1;
+      move_redraw_ = true;
+      return;
+    }
   }
   if (!tree_drag_path_.empty() && !tree_drag_ &&
       (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
@@ -7353,7 +7405,11 @@ void Workspace::scroll(double rows, bool horizontal) {
     picker_.scroll(rows);
     return;
   }
-  if (prompt_.active() || settings_.active()) return;
+  if (settings_.active() && (settings_.area().empty() || inside(settings_.area(), last_x_, last_y_))) {
+    if (!horizontal && rows != 0) settings_.scroll(rows);
+    return;
+  }
+  if (prompt_.active()) return;
   if (dialog_.active()) {
     if (!horizontal && rows != 0) dialog_.scroll(rows);
     return;

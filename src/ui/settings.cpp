@@ -1,21 +1,23 @@
 #include "ui/settings.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "ui/theme.h"
 
 namespace ui {
 
 namespace {
-constexpr double kPanelW = 460;
-constexpr double kPanelH = 376;
-constexpr double kPadX = 20;
-constexpr double kTitleH = 44;
-constexpr double kRowH = 40;
+
+bool inside(const Rect& r, double x, double y) {
+  return !r.empty() && x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+}
+
 }  // namespace
 
-Rect Settings::panel(double w, double h) const {
-  return Rect{(w - kPanelW) / 2, (h - kPanelH) / 2, kPanelW, kPanelH};
+Rect Settings::page_rect(double w, double h) const {
+  if (!area_.empty()) return area_;
+  return Rect{0, 0, w, h};
 }
 
 std::string Settings::value_text(int index) const {
@@ -86,52 +88,254 @@ void Settings::key(const KeyEvent& ev) {
   }
 }
 
-void Settings::mouse_move(double x, double y) {
-  (void)x;
-  hot_ = -1;
+void Settings::scroll(double rows) {
   if (!active_) return;
+  scroll_ = std::clamp(scroll_ + rows * 36.0, 0.0, std::max(0.0, max_scroll_));
+}
+
+void Settings::mouse_move(double x, double y) {
+  hot_ = -1;
+  hot_close_ = false;
+  if (!active_) return;
+  if (inside(close_box_, x, y)) {
+    hot_close_ = true;
+    return;
+  }
+  for (int i = 0; i < kItems; ++i) {
+    if (inside(row_boxes_[i], x, y)) {
+      hot_ = i;
+      break;
+    }
+  }
 }
 
 void Settings::mouse_down(double x, double y, double w, double h) {
   if (!active_) return;
-  const Rect box = panel(w, h);
-  if (x < box.x || x >= box.right() || y < box.y || y >= box.bottom()) {
+  const Rect box = page_rect(w, h);
+  if (!inside(box, x, y)) {
     close();
     return;
   }
-  const int row = static_cast<int>((y - box.y - kTitleH) / kRowH);
-  if (row < 0 || row >= kItems) return;
-  // 鼠标没有先选一次的必要；单击与键盘 Right 共用同一套修改和保存逻辑。
-  index_ = row;
-  cycle(row, 1);
+  if (inside(close_box_, x, y)) {
+    close();
+    return;
+  }
+  // 缩进 2 / 4 / 8 分段按钮直接切换为对应宽度。
+  static constexpr int kIndentVals[3] = {2, 4, 8};
+  for (int s = 0; s < 3; ++s) {
+    if (inside(seg_boxes_[s], x, y)) {
+      index_ = 2;
+      if (indent_ != kIndentVals[s]) {
+        indent_ = kIndentVals[s];
+        changed_ = true;
+      }
+      return;
+    }
+  }
+  for (int i = 0; i < kItems; ++i) {
+    if (inside(dec_boxes_[i], x, y)) {
+      index_ = i;
+      cycle(i, -1);
+      return;
+    }
+    if (inside(inc_boxes_[i], x, y)) {
+      index_ = i;
+      cycle(i, 1);
+      return;
+    }
+    if (inside(row_boxes_[i], x, y)) {
+      index_ = i;
+      cycle(i, 1);
+      return;
+    }
+  }
 }
 
 void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   if (!active_) return;
-  p.fill(Rect{0, 0, w, h}, Color::hex(0x000000, 0.42));
-  const Rect box = panel(w, h);
-  p.fill(box, t.elevated);
-  p.frame(box, t.border, 1);
+  const Rect box = page_rect(w, h);
+  p.save();
+  p.clip(box);
+  p.fill(box, t.window);
 
   const double lh = p.line_height();
   const double asc = p.ascent();
-  p.text(box.x + kPadX, box.y + (kTitleH - lh) / 2 + asc, "设置", t.text_primary);
-  p.fill(Rect{box.x, box.y + kTitleH - 1, box.w, 1}, t.hairline);
+  const double header_h = std::max(52.0, lh * 2.1);
+  p.fill(Rect{box.x, box.y, box.w, header_h}, t.panel);
+  p.fill(Rect{box.x, box.y + header_h - 1, box.w, 1}, t.hairline);
 
-  static const char* kNames[kItems] = {"主题", "行号", "缩进宽度", "字号", "自动换行",
-                                      "自动保存", "使用 Tab 缩进"};
+  const double col_w = std::min(740.0, std::max(280.0, box.w - 48.0));
+  const double col_x = box.x + (box.w - col_w) / 2.0;
+
+  // 顶部标题栏：标题、工作区路径说明与关闭按钮
+  const double title_base = box.y + (header_h - lh) / 2.0 + asc;
+  p.text(col_x, title_base, "设置", t.text_primary);
+  const std::string sub = "工作区配置 · .quanta/settings.json";
+  const double sub_x = col_x + p.text_width("设置") + 16.0;
+  close_box_ = Rect{col_x + col_w - 28, box.y + (header_h - 26) / 2.0, 26, 26};
+  if (sub_x + p.text_width(sub) + 12 < close_box_.x) {
+    p.text(sub_x, title_base, sub, t.text_tertiary);
+  }
+  if (hot_close_) p.fill_rounded(close_box_, 6, ui_hover(t));
+  p.text(close_box_.x + (close_box_.w - p.text_width("×")) / 2.0,
+         close_box_.y + (close_box_.h - lh) / 2.0 + asc, "×",
+         hot_close_ ? t.text_primary : t.text_secondary);
+
+  // 内容区：按 VS Code 分组展示设置卡片（保持 0..6 顺序，键盘与单击语义完全一致）
+  const Rect body{box.x, box.y + header_h, box.w, std::max(0.0, box.h - header_h)};
+  p.save();
+  p.clip(body);
+
+  static const char* kNames[kItems] = {"主题",     "行号",     "缩进宽度",   "字号",
+                                      "自动换行", "自动保存", "使用 Tab 缩进"};
+  static const char* kDescs[kItems] = {
+      "切换编辑器、侧边栏与高亮主题配色",
+      "在编辑器左侧显示行号槽与代码折叠箭头",
+      "按 Tab 或自动缩进时使用的空格数量",
+      "控制编辑器与界面文字的字号（12–32 px）",
+      "单行超过视口宽度时自动折行显示",
+      "停止输入短暂停顿后自动写入磁盘",
+      "按 Tab 键插入真实制表符而非空格",
+  };
+  static const char* kSecTitle[kItems] = {"外观", "编辑器", nullptr, nullptr, nullptr,
+                                          "文件与缩进", nullptr};
+
   for (int i = 0; i < kItems; ++i) {
-    const double y = box.y + kTitleH + i * kRowH;
-    if (i == index_) p.fill(Rect{box.x + 1, y, box.w - 2, kRowH}, t.hover);
-    const double baseline = y + (kRowH - lh) / 2 + asc;
-    p.text(box.x + kPadX, baseline, kNames[i], t.text_primary.with_alpha(0.9));
-    const std::string value = value_text(i);
-    p.text(box.right() - kPadX - p.text_width(value), baseline, value,
-           i == index_ ? t.accent : t.text_secondary);
+    row_boxes_[i] = Rect{};
+    dec_boxes_[i] = Rect{};
+    inc_boxes_[i] = Rect{};
+  }
+  for (int s = 0; s < 3; ++s) seg_boxes_[s] = Rect{};
+
+  const double card_h = std::max(58.0, lh * 2.1 + 16.0);
+  const double card_gap = 6.0;
+  const double sec_h = std::max(28.0, lh + 10.0);
+  double total_h = 18.0;
+  for (int i = 0; i < kItems; ++i) {
+    if (kSecTitle[i]) total_h += (i == 0 ? 0.0 : 12.0) + sec_h;
+    total_h += card_h + card_gap;
+  }
+  total_h += 24.0;
+  max_scroll_ = std::max(0.0, total_h - body.h);
+  scroll_ = std::clamp(scroll_, 0.0, max_scroll_);
+
+  double y = body.y + 18.0 - scroll_;
+  for (int i = 0; i < kItems; ++i) {
+    if (kSecTitle[i]) {
+      if (i > 0) y += 12.0;
+      p.text(col_x + 4, y + (sec_h - lh) / 2.0 + asc, kSecTitle[i], t.text_secondary);
+      y += sec_h;
+    }
+
+    const Rect card{col_x, y, col_w, card_h};
+    row_boxes_[i] = card;
+    const bool selected = (i == index_);
+    const bool hovered = (i == hot_);
+    if (selected) {
+      p.fill_rounded(card, 8, ui_active_row(t));
+      p.frame_rounded(card, 8, t.accent.with_alpha(0.35), 1);
+      p.fill_rounded(Rect{card.x + 2, card.y + 10, 3, card.h - 20}, 1.5, t.accent);
+    } else if (hovered) {
+      p.fill_rounded(card, 8, ui_hover(t));
+      p.frame_rounded(card, 8, t.hairline, 1);
+    } else {
+      p.fill_rounded(card, 8, t.panel.with_alpha(0.55));
+      p.frame_rounded(card, 8, t.hairline.with_alpha(0.75), 1);
+    }
+
+    const double title_y = card.y + 10.0 + asc;
+    const double desc_y = card.y + card.h - 10.0 - (lh - asc);
+    p.text(card.x + 16, title_y, kNames[i], t.text_primary);
+    p.text(card.x + 16, desc_y, kDescs[i], t.text_tertiary);
+
+    // 右侧现代交互控件（全部对齐垂直居中）
+    const double ctrl_h = std::max(26.0, lh + 6.0);
+    const double ctrl_y = card.y + (card.h - ctrl_h) / 2.0;
+    const double ctrl_base = ctrl_y + (ctrl_h - lh) / 2.0 + asc;
+    const double right = card.right() - 16.0;
+
+    if (i == 0) {
+      // 主题选择器：<  Quanta Light  >
+      const double arrow_w = 26.0;
+      const double label_w = std::max(120.0, p.text_width(theme_) + 20.0);
+      const double box_w = arrow_w * 2 + label_w;
+      const Rect pill{right - box_w, ctrl_y, box_w, ctrl_h};
+      p.fill_rounded(pill, 6, t.elevated);
+      p.frame_rounded(pill, 6, t.border, 1);
+      dec_boxes_[i] = Rect{pill.x, pill.y, arrow_w, ctrl_h};
+      inc_boxes_[i] = Rect{pill.right() - arrow_w, pill.y, arrow_w, ctrl_h};
+      p.text(dec_boxes_[i].x + (arrow_w - p.text_width("<")) / 2.0, ctrl_base, "<",
+             t.text_secondary);
+      p.text(pill.x + arrow_w + (label_w - p.text_width(theme_)) / 2.0, ctrl_base, theme_,
+             t.accent);
+      p.text(inc_boxes_[i].x + (arrow_w - p.text_width(">")) / 2.0, ctrl_base, ">",
+             t.text_secondary);
+    } else if (i == 2) {
+      // 缩进宽度分段胶囊：[ 2 | 4 | 8 ]
+      static constexpr int kVals[3] = {2, 4, 8};
+      const double seg_w = 34.0;
+      const double box_w = seg_w * 3.0;
+      const Rect pill{right - box_w, ctrl_y, box_w, ctrl_h};
+      p.fill_rounded(pill, 6, t.elevated);
+      p.frame_rounded(pill, 6, t.border, 1);
+      for (int s = 0; s < 3; ++s) {
+        const Rect sr{pill.x + s * seg_w, pill.y, seg_w, ctrl_h};
+        seg_boxes_[s] = sr;
+        const bool on = (indent_ == kVals[s]);
+        if (on) {
+          p.fill_rounded(Rect{sr.x + 2, sr.y + 2, sr.w - 4, sr.h - 4}, 4, t.accent);
+        }
+        const std::string lbl = std::to_string(kVals[s]);
+        p.text(sr.x + (sr.w - p.text_width(lbl)) / 2.0, ctrl_base, lbl,
+               on ? Color::hex(0xFFFFFF) : t.text_secondary);
+      }
+    } else if (i == 3) {
+      // 字号步进器：[ - | 21 px | + ]
+      const double btn_w = 28.0;
+      const std::string val = value_text(i);
+      const double mid_w = std::max(56.0, p.text_width(val) + 16.0);
+      const double box_w = btn_w * 2 + mid_w;
+      const Rect pill{right - box_w, ctrl_y, box_w, ctrl_h};
+      p.fill_rounded(pill, 6, t.elevated);
+      p.frame_rounded(pill, 6, t.border, 1);
+      dec_boxes_[i] = Rect{pill.x, pill.y, btn_w, ctrl_h};
+      inc_boxes_[i] = Rect{pill.right() - btn_w, pill.y, btn_w, ctrl_h};
+      p.text(dec_boxes_[i].x + (btn_w - p.text_width("-")) / 2.0, ctrl_base, "-",
+             t.text_secondary);
+      p.text(pill.x + btn_w + (mid_w - p.text_width(val)) / 2.0, ctrl_base, val, t.text_primary);
+      p.text(inc_boxes_[i].x + (btn_w - p.text_width("+")) / 2.0, ctrl_base, "+",
+             t.text_secondary);
+    } else {
+      // 现代 Switch 开关：行号 / 自动换行 / 自动保存 / 使用 Tab 缩进
+      const bool on = (i == 1) ? numbers_ : (i == 4) ? wrap_ : (i == 5) ? auto_save_ : use_tabs_;
+      const std::string state = value_text(i);
+      const double sw = 38.0;
+      const double sh = 20.0;
+      const double sy = card.y + (card.h - sh) / 2.0;
+      const Rect track{right - sw, sy, sw, sh};
+      p.fill_rounded(track, sh / 2.0, on ? t.accent : t.border);
+      const double knob = sh - 4.0;
+      const double kx = on ? track.right() - knob - 2.0 : track.x + 2.0;
+      p.fill_rounded(Rect{kx, track.y + 2.0, knob, knob}, knob / 2.0, Color::hex(0xFFFFFF));
+      p.text(track.x - 10.0 - p.text_width(state), ctrl_base, state,
+             on ? t.text_primary : t.text_tertiary);
+    }
+
+    y += card_h + card_gap;
   }
 
-  const std::string hint = "↑↓ 选择   ←→ 切换   Esc 关闭";
-  p.text(box.x + kPadX, box.bottom() - 14, hint, t.text_tertiary);
+  // 右侧滚动条（页面高度不够时显示）
+  if (max_scroll_ > 0 && body.h > 24) {
+    const double thumb_h = std::max(28.0, body.h * body.h / total_h);
+    const double thumb_y = body.y + (body.h - thumb_h) * (scroll_ / max_scroll_);
+    p.fill_rounded(Rect{box.right() - 8, body.y + 4, 5, std::max(0.0, body.h - 8)}, 2.5,
+                   t.text_tertiary.with_alpha(0.08));
+    p.fill_rounded(Rect{box.right() - 8, thumb_y, 5, thumb_h}, 2.5,
+                   t.text_tertiary.with_alpha(0.42));
+  }
+
+  p.restore();
+  p.restore();
 }
 
 void Settings::load(const core::Json& j) {

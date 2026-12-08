@@ -11,17 +11,24 @@
 
 namespace ui {
 
-/// Ctrl+, 打开的设置浮层：主题、行号、缩进宽度。
+/// Ctrl+, 打开的 VS Code 风格独立设置页：主题、行号、缩进、字号、换行与自动保存。
 class Settings {
  public:
-  void open() { active_ = true; }
+  void open() {
+    active_ = true;
+    scroll_ = 0;
+    hot_ = -1;
+  }
   void close() { active_ = false; }
   bool active() const { return active_; }
+  void place(Rect area) { area_ = area; }
+  const Rect& area() const { return area_; }
 
   void key(const KeyEvent& ev);
   void draw(Painter& p, const Theme& t, double w, double h);
   void mouse_down(double x, double y, double w, double h);
   void mouse_move(double x, double y);
+  void scroll(double rows);
 
   /// 从 .quanta/settings.json 读回来的值覆盖当前设置（不触发保存）。
   void load(const core::Json& j);
@@ -56,10 +63,19 @@ class Settings {
   static constexpr int kItems = 7;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
-  Rect panel(double w, double h) const;
+  Rect page_rect(double w, double h) const;
 
   bool active_ = false;
   bool changed_ = false;
+  Rect area_;
+  double scroll_ = 0;
+  double max_scroll_ = 0;
+  Rect close_box_;
+  bool hot_close_ = false;
+  Rect row_boxes_[kItems]{};
+  Rect dec_boxes_[kItems]{};  // 仅用于 < 主题 > 与 - 字号 + 的减号命中区
+  Rect inc_boxes_[kItems]{};  // 仅用于 < 主题 > 与 - 字号 + 的加号命中区
+  Rect seg_boxes_[3]{};       // 缩进 2 / 4 / 8 分段胶囊
   std::string theme_ = default_theme_name();
   bool numbers_ = true;
   int indent_ = 4;
