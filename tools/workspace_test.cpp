@@ -4891,8 +4891,9 @@ void test_terminal_workspace_integration(const fs::path& root) {
     tui.resize({0, 0, 1280, 420});
     tui.feed("\x1b[1;38;2;122;162;247m╭─ CPU 42% ─ Mem 6.2/32 GiB ─ btop/Quanta ──────────────────────╮\x1b[0m\r\n");
     tui.feed("\x1b[38;2;158;206;106m\uf07c ~/envs/Quanta\x1b[0m \x1b[38;2;187;154;247m\ue0b0\x1b[0m "
-             "\x1b[3mgit:main\x1b[0m \x1b[1;38;2;247;118;142m中文对齐测试\x1b[0m\r\n");
-    tui.feed("\x1b[48;2;46;52;64m\x1b[38;2;236;239;244m 24-bit Truecolor + Bold + Italic + Nerd Icons \x1b[0m\r\n");
+             "\x1b[3mgit:main\x1b[0m \x1b[1;38;2;247;118;142m中文对齐测试\x1b[0m  "
+             "\x1b[38;2;125;207;255m⣀⣤⣶⣿⣶⣤⣀\x1b[0m  info \x1b[1m↵\x1b[0m\r\n");
+    tui.feed("\x1b[48;2;46;52;64m\x1b[38;2;236;239;244m 24-bit Truecolor + Bold + Italic + Nerd Icons + Braille ⣿ \x1b[0m\r\n");
     tui.draw(painter, ui::resolve_theme("Quanta Dark"));
     const bool saved = cairo_surface_write_to_png(surf, "build/agent/terminal-tui-verify.png") ==
                        CAIRO_STATUS_SUCCESS;

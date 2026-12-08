@@ -66,9 +66,11 @@ class CairoPainter : public Painter {
   struct GlyphInfo {
     unsigned long index = 0;
     double advance = 0;
+    uint8_t font_slot = 0;  // 0=主字体, 1=nerd_scaled_, 2=sym_scaled_
   };
   void draw_text(double x, double baseline, std::string_view utf8, Color c, uint8_t style);
   cairo_scaled_font_t* styled_mono_font(RunKind kind, uint8_t style);
+  cairo_scaled_font_t* fallback_sym_font();
   bool prefer_nerd_icon(char32_t cp, bool ui_font) const;
   GlyphInfo glyph_info(cairo_scaled_font_t* sf, RunKind kind, bool ui_font, const char* s,
                        size_t len, char32_t cp) const;
@@ -88,6 +90,7 @@ class CairoPainter : public Painter {
   cairo_font_face_t* emoji_;
   cairo_font_face_t* icon_;
   cairo_font_face_t* nerd_ = nullptr;
+  cairo_font_face_t* sym_ = nullptr;
   /// 长期持有的 scaled font：字形缓存挂在它身上，切 face 时不会丢掉缓存。
   cairo_scaled_font_t* latin_scaled_ = nullptr;
   cairo_scaled_font_t* latin_styled_[4]{};
@@ -98,6 +101,7 @@ class CairoPainter : public Painter {
   cairo_scaled_font_t* emoji_scaled_ = nullptr;
   cairo_scaled_font_t* icon_scaled_ = nullptr;
   cairo_scaled_font_t* nerd_scaled_ = nullptr;
+  cairo_scaled_font_t* sym_scaled_ = nullptr;
   bool has_nerd_ = false;
   double font_size_ = 0;
   double adv_ = 0;

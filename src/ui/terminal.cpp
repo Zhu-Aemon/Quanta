@@ -810,6 +810,31 @@ void Terminal::draw(Painter& p, const Theme& t) {
         }
       } else {
         flush_tr();
+        // 盲文点阵（U+2800..U+28FF）由几何子像素矩形直接绘制：btop 等监控图表
+        // 无论宿主有没有特定符号字体都能像素级对齐，绝不出现豆腐块。
+        const char32_t cp = core::codepoint_at(cell_utf8, 0);
+        if (cp >= 0x2800 && cp <= 0x28FF) {
+          const uint8_t mask = static_cast<uint8_t>(cp - 0x2800);
+          if (mask != 0) {
+            const double dw = std::max(1.5, std::floor(adv_ * 0.34));
+            const double dh = std::max(1.5, std::floor(lh_ * 0.17));
+            const double x0c = cx + std::floor(adv_ * 0.14);
+            const double x1c = cx + std::floor(adv_ * 0.54);
+            const double y0r = ry + std::floor(lh_ * 0.10);
+            const double y1r = ry + std::floor(lh_ * 0.32);
+            const double y2r = ry + std::floor(lh_ * 0.54);
+            const double y3r = ry + std::floor(lh_ * 0.76);
+            if (mask & 0x01) p.fill(Rect{x0c, y0r, dw, dh}, fg);
+            if (mask & 0x02) p.fill(Rect{x0c, y1r, dw, dh}, fg);
+            if (mask & 0x04) p.fill(Rect{x0c, y2r, dw, dh}, fg);
+            if (mask & 0x40) p.fill(Rect{x0c, y3r, dw, dh}, fg);
+            if (mask & 0x08) p.fill(Rect{x1c, y0r, dw, dh}, fg);
+            if (mask & 0x10) p.fill(Rect{x1c, y1r, dw, dh}, fg);
+            if (mask & 0x20) p.fill(Rect{x1c, y2r, dw, dh}, fg);
+            if (mask & 0x80) p.fill(Rect{x1c, y3r, dw, dh}, fg);
+          }
+          continue;
+        }
         const uint32_t off = static_cast<uint32_t>(text_pool.size());
         text_pool.append(cell_utf8);
         text_runs.push_back(
