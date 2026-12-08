@@ -74,6 +74,12 @@ class Workspace {
   /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
   void right_click(double x, double y);
   void mouse_move(double x, double y);
+  /// 上一次 mouse_move 是否改变了可见界面（纯编辑区内部移动光标无需全窗重绘）。
+  bool take_move_redraw() {
+    const bool r = move_redraw_;
+    move_redraw_ = false;
+    return r;
+  }
   void mouse_up(double x, double y);
   /// 丢掉所有「正在拖」的状态。窗口外松手时平台层收不到 ButtonRelease，
   /// 这些状态会一直挂着，把之后的点击全当成继续拖。
@@ -82,6 +88,8 @@ class Workspace {
   bool auto_scroll(double x, double y);
   /// 当前插入光标在窗口客户区里的 caret 位置（IME 候选框定位用）。
   bool ime_caret_rect(int& x, int& y, int& h) const;
+  /// 更新行内 IME 组字串（由平台层输入法事件驱动）。
+  void set_ime_preedit(const std::string& text, int cursor_bytes);
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
   void scroll(double rows, bool horizontal = false);
@@ -484,18 +492,27 @@ class Workspace {
   void repl_submit();
   void send_to_repl();
   void draw_repl_input(Painter& p);
+  void sync_side_visibility();
   void layout_views();
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
-  static constexpr double kBottomTabH = 28;
+  static constexpr double kBottomTabH = 30;
+  static constexpr double kTermListW = 148;
+  double menu_h() const { return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0); }
+  double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
+  double breadcrumb_h() const { return lh_ <= 21 ? 22.0 : std::round(lh_ + 10.0); }
+  double bottom_tab_h() const { return lh_ <= 21 ? kBottomTabH : std::round(lh_ + 14.0); }
   struct BottomTabHit {
     double x;
     double w;
-    int which;  // 0 终端，1 输出，2 问题
+    int which;  // 0..N-1 终端，1000 输出，1001 问题，1002 端口，1003..1007 按钮
   };
   std::vector<BottomTabHit> bottom_hits_;
-  bool term_list_open_ = false;  // 终端下拉列表是否展开
+  bool term_list_open_ = false;  // 窄面板下终端下拉列表是否展开
   std::vector<std::pair<Rect, int>> term_list_hits_;
+  int hot_bottom_hit_ = -1;
+  int hot_term_row_ = -1;
   double bottom_h_ = 0;
+  void draw_term_sidebar(Painter& p, const Theme& t);
   void draw_bottom_tabs(Painter& p, const Theme& t);
   /// 切到某个底部面板；点到已经激活的标签就整个收起。
   void activate_bottom(int which);
@@ -596,7 +613,10 @@ class Workspace {
   // 默认开启折叠；超大文件例外，见 add_tab/apply_settings_now 的行数阈值。
   bool folds_on_ = true;
   bool activity_hidden_ = false;
-  double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
+  double status_h() const {
+    return status_hidden_ ? 0.0
+                          : (lh_ <= 21 ? EditorView::kStatusHeight : std::round(lh_ + 10.0));
+  }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
   Scm scm_;
   SearchView search_view_;
@@ -884,12 +904,16 @@ class Workspace {
   bool sidebar_right_ = false;  // 侧边栏停靠右侧（默认左侧）
   double content_right_ = 0;    // 编辑区右边界（侧边栏在右时要让出宽度）
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
+  bool move_redraw_ = false;
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
   bool ed_scroll_minimap_ = false;  // 拖动目标是缩略图（否则是滚动条）
   double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
+  enum class SideTab { Explorer, Search, Scm, Debug, Outline };
+  SideTab side_tab_ = SideTab::Explorer;
+  bool sidebar_open_ = true;
   std::chrono::steady_clock::time_point last_edit_{};
 
   int w_ = 0;
@@ -907,6 +931,8 @@ class Workspace {
   std::vector<Toast> toasts_;
   int hot_activity_ = -1;
   int tip_activity_ = -1;  // 正在显示名称提示的图标
+  std::string ime_preedit_;
+  int ime_preedit_cursor_ = 0;
   std::chrono::steady_clock::time_point activity_hover_at_{};
 };
 

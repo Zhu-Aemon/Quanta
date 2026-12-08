@@ -172,6 +172,19 @@ std::string strip_utf8_bom(std::string text, bool& has_bom) {
   return text;
 }
 
+/// 128 位非加密双通道哈希：用来判断用户手动改回原样时是否已与磁盘基线一致，
+/// 不必为大文件在内存里长期保留第二份完整文本。
+std::pair<uint64_t, uint64_t> hash128(std::string_view s) {
+  uint64_t h1 = 14695981039346656037ULL;
+  uint64_t h2 = 0x9e3779b97f4a7c15ULL;
+  for (unsigned char c : s) {
+    h1 ^= c;
+    h1 *= 1099511628211ULL;
+    h2 ^= static_cast<uint64_t>(c) + 0x9e3779b97f4a7c15ULL + (h2 << 6) + (h2 >> 2);
+  }
+  return {h1, h2};
+}
+
 }  // namespace
 
 Document::Codec Document::codec_;
@@ -202,6 +215,7 @@ Document Document::open(const std::string& path) {
   // 记住原来的行尾风格，落盘时照原样写回；内存里统一用 "\n"。
   d.text_ = normalize_eol(std::move(d.text_), d.eol_);
   d.rebuild_lines();
+  d.record_saved_baseline();
   return d;
 }
 
@@ -230,7 +244,8 @@ void Document::set_encoding(std::string enc) {
 void Document::set_eol(std::string eol) {
   if (eol == eol_) return;
   eol_ = std::move(eol);
-  mark_changed();
+  update_dirty();
+  ++version_;
 }
 
 std::string Document::encode_bytes(std::string bytes) const {
@@ -325,9 +340,37 @@ void Document::checkpoint() {
   redo_states_.clear();
 }
 
+void Document::record_saved_baseline() {
+  const auto [lo, hi] = hash128(text_);
+  saved_hash_lo_ = lo;
+  saved_hash_hi_ = hi;
+  saved_size_ = text_.size();
+  saved_eol_ = eol_;
+  saved_bom_ = utf8_bom_;
+  saved_encoding_ = encoding_;
+  dirty_ = false;
+}
+
+void Document::update_dirty() {
+  if (eol_ != saved_eol_ || utf8_bom_ != saved_bom_ || encoding_ != saved_encoding_) {
+    dirty_ = true;
+    return;
+  }
+  if (current_state_ == saved_state_) {
+    dirty_ = false;
+    return;
+  }
+  if (text_.size() != saved_size_) {
+    dirty_ = true;
+    return;
+  }
+  const auto [lo, hi] = hash128(text_);
+  dirty_ = (lo != saved_hash_lo_ || hi != saved_hash_hi_);
+}
+
 void Document::mark_changed() {
   current_state_ = next_state_++;
-  dirty_ = current_state_ != saved_state_;
+  update_dirty();
   ++version_;
 }
 
@@ -339,7 +382,7 @@ void Document::reset_history() {
   redo_states_.clear();
   current_state_ = next_state_++;
   saved_state_ = current_state_;
-  dirty_ = false;
+  record_saved_baseline();
 }
 
 void Document::end_undo_group() {
@@ -424,7 +467,7 @@ bool Document::undo() {
   undo_.pop_back();
   undo_states_.pop_back();
   rebuild_lines();
-  dirty_ = current_state_ != saved_state_;
+  update_dirty();
   ++version_;
   return true;
 }
@@ -439,7 +482,7 @@ bool Document::redo() {
   redo_.pop_back();
   redo_states_.pop_back();
   rebuild_lines();
-  dirty_ = current_state_ != saved_state_;
+  update_dirty();
   ++version_;
   return true;
 }
@@ -476,7 +519,7 @@ void Document::save() {
   if (dirty_) snapshot();
   write_file(path_, encode_bytes(disk_text()));
   saved_state_ = current_state_;
-  dirty_ = false;
+  record_saved_baseline();
   mtime_ = mtime_of(path_);
 }
 
@@ -487,7 +530,7 @@ void Document::save_as(const std::string& path) {
   write_file(path, encode_bytes(disk_text()));
   path_ = path;
   saved_state_ = current_state_;
-  dirty_ = false;
+  record_saved_baseline();
   mtime_ = mtime_of(path_);
 }
 

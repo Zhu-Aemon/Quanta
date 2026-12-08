@@ -30,6 +30,8 @@ class CairoPainter : public Painter {
 
   void fill(Rect r, Color c) override;
   void frame(Rect r, Color c, double line_width) override;
+  void fill_rounded(Rect r, double radius, Color c) override;
+  void frame_rounded(Rect r, double radius, Color c, double line_width) override;
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;
 
   void text(double x, double baseline, std::string_view utf8, Color c) override;
@@ -45,6 +47,8 @@ class CairoPainter : public Painter {
   double advance_wide() const { return adv_wide_; }
   double line_height() const override { return lh_; }
   double ascent() const override { return asc_; }
+  void set_ui_font(bool ui) override { ui_font_ = ui; }
+  bool ui_font() const override { return ui_font_; }
 
  private:
   enum class RunKind { Latin, Wide, Emoji, Icon };
@@ -54,19 +58,31 @@ class CairoPainter : public Painter {
     double baseline = 0;
     Color color;
     RunKind kind = RunKind::Latin;
+    bool ui_font = false;
   };
-  void emit_run(const char* s, size_t bytes, RunKind kind, double x, double baseline);
+  struct GlyphInfo {
+    unsigned long index = 0;
+    double advance = 0;
+  };
+  GlyphInfo glyph_info(cairo_scaled_font_t* sf, RunKind kind, bool ui_font, const char* s,
+                       size_t len, char32_t cp) const;
+  double run_width(const char* s, size_t bytes, RunKind kind, bool ui_font, size_t chars) const;
+  void emit_run(const char* s, size_t bytes, RunKind kind, bool ui_font, double x, double baseline);
 
   cairo_t* cr_;
   int w_;
   int h_;
   cairo_font_face_t* latin_;
   cairo_font_face_t* cjk_;
+  cairo_font_face_t* ui_latin_ = nullptr;
+  cairo_font_face_t* ui_cjk_ = nullptr;
   cairo_font_face_t* emoji_;
   cairo_font_face_t* icon_;
   /// 长期持有的 scaled font：字形缓存挂在它身上，切 face 时不会丢掉缓存。
   cairo_scaled_font_t* latin_scaled_ = nullptr;
   cairo_scaled_font_t* cjk_scaled_ = nullptr;
+  cairo_scaled_font_t* ui_latin_scaled_ = nullptr;
+  cairo_scaled_font_t* ui_cjk_scaled_ = nullptr;
   cairo_scaled_font_t* emoji_scaled_ = nullptr;
   cairo_scaled_font_t* icon_scaled_ = nullptr;
   double font_size_ = 0;
@@ -76,9 +92,10 @@ class CairoPainter : public Painter {
   double asc_ = 0;
   std::vector<TextCmd> text_batch_;
   bool batching_ = false;
-  /// 码点 → 字形索引。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，
-  /// 预先取一次 glyph index 后用 show_glyphs 画，等宽网格由调用方给。
-  std::unordered_map<uint64_t, unsigned long> glyph_cache_;
+  bool ui_font_ = false;
+  /// 码点 → (字形索引, 步进宽)。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，
+  /// 预先取一次 glyph index 后用 show_glyphs 画；UI 比例字体同步缓存字符真实步进宽。
+  mutable std::unordered_map<uint64_t, GlyphInfo> glyph_cache_;
 };
 
 }  // namespace ui

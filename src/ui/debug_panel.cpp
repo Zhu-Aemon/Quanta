@@ -108,10 +108,12 @@ int DebugPanel::mouse_exception(double x, double y) {
 
 void DebugPanel::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   p.fill(area_, t.sidebar);
-  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
-  p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
-  const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
+  const double hh = header_h();
+  p.fill(Rect{area_.x, area_.y, area_.w, hh}, t.sidebar);
+  p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
+  const double hb = area_.y + (hh - lh_) / 2 + asc_;
   p.text(area_.x + 14, hb, "运行和调试", t.text_secondary);
 
   const Rect b = body();
@@ -195,6 +197,7 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
     }
   }
   p.restore();
+  p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
 }
 
 }  // namespace ui

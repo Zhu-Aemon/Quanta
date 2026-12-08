@@ -329,7 +329,7 @@ void Sidebar::mouse_move(double x, double y) {
     return;
   }
   hot_action_ = -1;
-  if (y < area_.y + kHeaderH) {
+  if (y < tree_top()) {
     for (int i = 0; i < 4; ++i)
       if (inside(action_boxes_[i], x, y)) hot_action_ = i;
     hot_row_ = -1;
@@ -459,7 +459,7 @@ void Sidebar::jump_to_letter(std::string_view s) {
 bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift, bool dbl) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
-  if (y < area_.y + kHeaderH) {
+  if (y < tree_top()) {
     for (int i = 0; i < 4; ++i) {
       if (!inside(action_boxes_[i], x, y)) continue;
       std::function<void()>* act = &act_new_file_;
@@ -679,27 +679,29 @@ void Sidebar::reload() {
 
 void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   if (dirty_) rebuild();
 
   p.fill(area_, t.sidebar);
 
   // 顶部对齐标签栏：显示根目录名，视觉上像一个分组标题
-  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
-  p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
-  const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
+  const double hh = header_h();
+  p.fill(Rect{area_.x, area_.y, area_.w, hh}, t.sidebar);
+  p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
+  const double hb = area_.y + (hh - lh_) / 2 + asc_;
   static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
-  const double bw = 20;
+  const double bw = lh_ <= 21 ? 22.0 : 26.0;
   for (int i = 0; i < 4; ++i) {
-    action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 2),
-                            area_.y + (kHeaderH - bw) / 2, bw, bw};
+    action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 3),
+                            area_.y + (hh - bw) / 2, bw, bw};
     const Rect& b = action_boxes_[i];
-    if (i == hot_action_) p.fill(b, t.hover);
+    if (i == hot_action_) p.fill_rounded(b, 5, ui_hover(t));
     p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i],
            i == hot_action_ ? t.text_primary : t.text_tertiary);
   }
-  const double title_w = area_.w - 24 - 4 * (bw + 2);
+  const double title_w = area_.w - 24 - 4 * (bw + 3);
   p.save();
-  p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, title_w), kHeaderH});
+  p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, title_w), hh});
   p.text(area_.x + 14, hb, root_.name, t.text_secondary);
   p.restore();
 
@@ -708,66 +710,89 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.save();
   p.clip(Rect{area_.x, top, area_.w, std::max(0.0, list_bottom() - top)});
 
+  const double icon_w = std::max(15.0, std::ceil(p.icon_width("\uf3d1", asc_)));
+  const double indent = std::max(14.0, std::round(icon_w * 0.95));
+  const int vis_rows = std::max(1, static_cast<int>((list_bottom() - top) / rh));
+  const bool has_scroll = static_cast<int>(rows_.size()) > vis_rows;
+  const double mark_right = area_.right() - (has_scroll ? 16.0 : 12.0);
+  const double row_w = std::max(0.0, area_.w - (has_scroll ? 16.0 : 10.0));
   const int first = scroll_;
   const int visible_rows = static_cast<int>((list_bottom() - top) / rh) + 1;
   for (int i = first; i < static_cast<int>(rows_.size()) && i < first + visible_rows; ++i) {
     const Row& row = rows_[static_cast<size_t>(i)];
     const double y = top + (i - first) * rh;
-    const Rect line{area_.x, y, area_.w, rh};
+    const Rect line{area_.x + 5, y + 1, row_w, rh - 2};
     const bool is_active = !row.node->dir && row.node->path == active_path;
-    const bool multi = is_selected(row.node->path) && (selected_.size() > 1 || !(focused_ && i == focused_row_));
-    if (multi)
-      p.fill(line, t.accent.with_alpha(0.12));
-    else if (is_active)
-      p.fill(line, t.accent.with_alpha(0.18));
-    else if (i == hot_row_)
-      p.fill(line, t.hover);
-    if (focused_ && i == focused_row_) {
-      p.fill(line, t.accent.with_alpha(is_active ? 0.10 : 0.16));
-      p.fill(Rect{area_.x, y, 2, rh}, t.accent);
+    const bool is_focused = focused_ && i == focused_row_;
+    const bool multi = is_selected(row.node->path) && (selected_.size() > 1 || !is_focused);
+
+    // 先画缩进参考线，再画胶囊底色，避免浅色参考线叠在选中/悬停行上切出一道白线。
+    for (int d = 0; d < row.depth; ++d) {
+      const double gx = area_.x + 12 + d * indent + 4;
+      p.fill(Rect{gx, y, 1, rh}, t.text_tertiary.with_alpha(0.16));
+    }
+    if (is_focused) {
+      p.fill_rounded(line, 6, ui_focus_row(t));
+    } else if (is_active) {
+      p.fill_rounded(line, 6, ui_active_row(t));
+    } else if (multi) {
+      p.fill_rounded(line, 6, t.accent.with_alpha(0.11));
+    } else if (i == hot_row_) {
+      p.fill_rounded(line, 6, ui_hover(t));
     }
 
-    const double x = area_.x + 12 + row.depth * 14;
+    const double x = area_.x + 12 + row.depth * indent;
     const double baseline = y + (rh - lh_) / 2 + asc_;
-    for (int d = 0; d < row.depth; ++d) {
-      const double gx = area_.x + 12 + d * 14 + 4;
-      p.fill(Rect{gx, y, 1, rh}, t.hairline.with_alpha(0.45));
-    }
-    // 目录箭头单独占一列，文件没有箭头也留同样宽度，图标与文件名才能纵向对齐。
-    const double icon_x = x + 18;
-    const double name_x = x + 36;
+    // 目录箭头单独占一列，文件没有箭头也留同样宽度；图标与文件名之间留出呼吸间距避免紧贴。
+    const double icon_x = x + std::max(18.0, icon_w + 4.0);
+    const double name_x = icon_x + std::max(23.0, icon_w + 8.0);
     if (row.node->dir) {
       p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(icon_x, baseline, "\uf3d1", Color::hex(0x7FA9C9));
+      p.save();
+      p.clip(Rect{name_x, y, std::max(0.0, mark_right - name_x), rh});
       p.text(name_x, baseline, row.node->name, t.text_secondary);
+      p.restore();
     } else {
       const IconStyle icon = icon_for(row.node->name);
       p.text(icon_x, baseline, icon.glyph, Color::hex(icon.color));
+      const auto mark = marks_.find(row.node->path);
+      double text_right = mark_right;
+      double mark_x = mark_right;
+      std::string letter;
+      if (mark != marks_.end()) {
+        letter.assign(1, mark->second);
+        mark_x = mark_right - p.text_width(letter);
+        text_right = mark_x - 8.0;
+      }
+      p.save();
+      p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
       p.text(name_x, baseline, row.node->name,
              is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
-      const auto mark = marks_.find(row.node->path);
+      p.restore();
       if (mark != marks_.end()) {
         const Color color = mark->second == 'M' ? t.syntax_type
                             : mark->second == 'D' ? t.syntax_error
                             : mark->second == 'A' ? t.syntax_string
                                                   : t.accent;
-        const std::string letter(1, mark->second);
-        p.text(area_.right() - 16, baseline, letter, color);
+        // 徽标靠右内缩，与滚动条及右侧边线之间留足空隙，避免被半截裁掉或贴线。
+        p.text(mark_x, baseline, letter, color);
       }
     }
   }
   p.restore();
 
   // 滚动条：文件多到一屏放不下才画，可拖动
-  const int vis_rows = std::max(1, static_cast<int>((list_bottom() - top) / rh));
-  if (static_cast<int>(rows_.size()) > vis_rows) {
+  if (has_scroll) {
     const double track_h = std::max(0.0, list_bottom() - top);
     const double thumb_h =
         std::max(24.0, track_h * vis_rows / static_cast<double>(rows_.size()));
     const double max_scroll = static_cast<double>(rows_.size() - vis_rows);
     const double thumb_y = top + (track_h - thumb_h) * (scroll_ / max_scroll);
-    p.fill(Rect{area_.right() - 10, top, 8, track_h}, t.text_tertiary.with_alpha(0.08));
-    p.fill(Rect{area_.right() - 9, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.5));
+    p.fill_rounded(Rect{area_.right() - 8, top + 2, 5, std::max(0.0, track_h - 4)}, 2.5,
+                   t.text_tertiary.with_alpha(0.08));
+    p.fill_rounded(Rect{area_.right() - 8, thumb_y, 5, thumb_h}, 2.5,
+                   t.text_tertiary.with_alpha(0.45));
   }
 
   // 底部“时间线”：当前文件的本地快照与提交记录，点一行跳过去

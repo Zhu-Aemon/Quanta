@@ -191,14 +191,14 @@ bool SearchView::caret_view_rect(double& x, double& y, double& h) const {
   if (!visible_ || !focus_) return false;
   const Rect box = input_rect();
   const double caret = measure(std::string_view(query_).substr(0, cursor_));
-  const double view_w = std::max(1.0, box.w - 16);
+  const double view_w = std::max(1.0, box.w - 18);
   double scroll = input_scroll_;
   if (caret < scroll) scroll = caret;
   if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
   scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(query_) - view_w + 2));
-  x = box.x + 8 - scroll + caret + 1;
-  y = box.y + 5;
-  h = box.h - 10;
+  x = box.x + 9 - scroll + caret + 1;
+  y = box.y + 6;
+  h = box.h - 12;
   return true;
 }
 
@@ -236,11 +236,12 @@ void SearchView::clear_results() {
 }
 
 Rect SearchView::input_rect() const {
-  return Rect{area_.x + 10, area_.y + kHeaderH + 7, std::max(0.0, area_.w - 128), kInputH};
+  return Rect{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24), input_h()};
 }
 
 Rect SearchView::option_rect(int index) const {
-  return Rect{area_.right() - 10 - (4 - index) * 26, area_.y + kHeaderH + 7, 22, kInputH};
+  const double y = input_rect().bottom() + 8;
+  return Rect{area_.right() - 12 - 28 - (3 - index) * 34, y, 28, 22};
 }
 
 void SearchView::toggle_preserve_case() {
@@ -249,7 +250,7 @@ void SearchView::toggle_preserve_case() {
 }
 
 int SearchView::visible_results() const {
-  const double list_top = input_rect().bottom() + 10;
+  const double list_top = option_rect(0).bottom() + 10;
   const double body = area_.bottom() - (list_top + lh_ + 6);
   return std::max(1, static_cast<int>(body / row_h()));
 }
@@ -263,50 +264,65 @@ void SearchView::ensure_selected_visible() {
 
 void SearchView::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
+  p.save();
+  p.clip(area_);
   p.fill(Rect{area_.x, area_.y, area_.w, area_.h}, t.sidebar);
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
 
+  const double hh = header_h();
   const double lh = p.line_height();
   const double asc = p.ascent();
-  p.text(area_.x + 12, area_.y + (kHeaderH - lh) / 2 + asc, "搜索", t.text_primary);
-  p.fill(Rect{area_.x, area_.y + kHeaderH, area_.w, 1}, t.hairline);
+  p.text(area_.x + 12, area_.y + (hh - lh) / 2 + asc, "搜索", t.text_primary);
+  p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
 
   const Rect box = input_rect();
-  p.fill(box, t.elevated);
-  p.frame(box, focus_ ? t.accent : t.hairline, 1);
+  p.fill_rounded(box, 6, t.elevated);
+  p.frame_rounded(box, 6, focus_ ? t.accent : t.border, 1);
   const double base = box.y + (box.h - lh) / 2 + asc;
-  const std::string_view text = query_;
-  const double caret = p.text_width(text.substr(0, cursor_));
-  const double view_w = std::max(1.0, box.w - 16);
-  if (focus_) {
-    if (caret < input_scroll_) input_scroll_ = caret;
-    if (caret > input_scroll_ + view_w - 2) input_scroll_ = caret - view_w + 2;
-  }
-  input_scroll_ =
-      std::clamp(input_scroll_, 0.0, std::max(0.0, p.text_width(query_) - view_w + 2));
-  const double text_x = box.x + 8 - input_scroll_;
-  p.save();
-  p.clip({box.x + 1, box.y + 1, std::max(1.0, box.w - 2), box.h - 2});
   if (query_.empty()) {
-    p.text(text_x, base, "输入关键字后回车", t.text_tertiary);
+    p.save();
+    p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
+    p.text(box.x + 11, base, "输入关键字后回车", t.text_tertiary);
+    if (focus_) p.fill({box.x + 10, box.y + 6, 1, box.h - 12}, t.accent);
+    p.restore();
   } else {
+    UiFontScope mono(p, false);
+    const std::string_view text = query_;
+    const double caret = p.text_width(text.substr(0, cursor_));
+    const double view_w = std::max(1.0, box.w - 18);
+    if (focus_) {
+      if (caret < input_scroll_) input_scroll_ = caret;
+      if (caret > input_scroll_ + view_w - 2) input_scroll_ = caret - view_w + 2;
+    }
+    input_scroll_ =
+        std::clamp(input_scroll_, 0.0, std::max(0.0, p.text_width(query_) - view_w + 2));
+    const double text_x = box.x + 9 - input_scroll_;
+    p.save();
+    p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
     if (focus_ && has_selection()) {
       size_t begin = 0;
       size_t end = 0;
       selection_range(begin, end);
       const double selection_x = text_x + p.text_width(text.substr(0, begin));
-      p.fill({selection_x, box.y + 3, p.text_width(text.substr(begin, end - begin)), box.h - 6},
+      p.fill({selection_x, box.y + 4, p.text_width(text.substr(begin, end - begin)), box.h - 8},
              t.selection);
     }
     p.text(text_x, base, query_, t.text_primary);
+    if (focus_) p.fill({text_x + caret + 1, box.y + 6, 1, box.h - 12}, t.accent);
+    p.restore();
   }
-  if (focus_) p.fill({text_x + caret + 1, box.y + 5, 1, box.h - 10}, t.accent);
-  p.restore();
+
+  const double opt_base = option_rect(0).y + (22 - lh) / 2 + asc;
+  p.text(area_.x + 12, opt_base, "选项", t.text_tertiary);
   const auto option_button = [&](int index, std::string_view label, bool enabled) {
     const Rect rect = option_rect(index);
-    p.fill(rect, enabled ? t.selection : t.elevated);
-    p.frame(rect, enabled ? t.accent : t.hairline, 1);
-    p.text(rect.x + (rect.w - p.text_width(label)) / 2, base, label,
+    const Color bg = enabled               ? ui_active_row(t)
+                     : hot_option_ == index ? ui_hover(t)
+                                            : t.elevated;
+    p.fill_rounded(rect, 5, bg);
+    p.frame_rounded(rect, 5, enabled ? t.accent : t.border.with_alpha(0.75), 1);
+    p.text(rect.x + (rect.w - p.text_width(label)) / 2, opt_base, label,
            enabled ? t.text_primary : t.text_secondary);
   };
   option_button(0, "Aa", !options_.case_sensitive);
@@ -314,19 +330,25 @@ void SearchView::draw(Painter& p, const Theme& t) {
   option_button(2, ".*", options_.regex);
   option_button(3, "AB", options_.preserve_case);
 
-  const double list_top = box.bottom() + 10;
+  const double list_top = option_rect(0).bottom() + 10;
+  const double text_avail = std::max(40.0, area_.w - 24);
   if (query_.empty()) {
-    p.text(area_.x + 12, list_top + lh, "支持子串匹配，最多 200 条", t.text_tertiary);
+    p.text(area_.x + 12, list_top + lh, elide(p, "支持子串匹配，最多 200 条", text_avail),
+           t.text_tertiary);
     p.text(area_.x + 12, list_top + lh * 2,
-           "排除规则读 .vscode/settings.json 的 search.exclude", t.text_tertiary);
+           elide(p, "排除规则：search.exclude", text_avail), t.text_tertiary);
+    p.text(area_.x + 12, list_top + lh * 3,
+           elide(p, "（.vscode/settings.json）", text_avail), t.text_tertiary);
+    p.restore();
     return;
   }
   if (hits_.empty()) {
     const std::string msg = !error_.empty() ? "正则错误：" + error_
                             : searching_ ? "正在搜索：" + note_
                             : note_.empty() ? "回车开始搜索" : "没有匹配：" + note_;
-    p.text(area_.x + 12, list_top + lh, elide(p, msg, area_.w - 24),
+    p.text(area_.x + 12, list_top + lh, elide(p, msg, text_avail),
            error_.empty() ? t.text_tertiary : t.syntax_error);
+    p.restore();
     return;
   }
 
@@ -345,13 +367,16 @@ void SearchView::draw(Painter& p, const Theme& t) {
   double y = list_top + lh + 6;
   for (int i = scroll_; i < static_cast<int>(hits_.size()) && y < area_.bottom(); ++i) {
     if (i == selected_)
-      p.fill(Rect{area_.x, y, area_.w - 1, row_h()}, t.selection);
+      p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
+                     ui_active_row(t));
     else if (i == hot_)
-      p.fill(Rect{area_.x, y, area_.w - 1, row_h()}, t.hover);
+      p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
+                     ui_hover(t));
     const Hit& h = hits_[static_cast<size_t>(i)];
     const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
     p.text(area_.x + 12, y + asc, loc, t.text_primary);
     if (row_h() > lh + 2) {
+      UiFontScope mono(p, false);
       const std::string shown = elide(p, h.text, area_.w - 24 - 4);
       const double baseline = y + lh + asc - 2;
       if (h.length == 0 || h.preview_col == std::string::npos ||
@@ -374,11 +399,12 @@ void SearchView::draw(Painter& p, const Theme& t) {
     y += row_h();
   }
   p.restore();
+  p.restore();
 }
 
 size_t SearchView::offset_at(double x) const {
   const Rect box = input_rect();
-  const double target = x - (box.x + 8 - input_scroll_);
+  const double target = x - (box.x + 9 - input_scroll_);
   double pen = 0;
   size_t pos = 0;
   while (pos < query_.size()) {
@@ -417,7 +443,7 @@ int SearchView::mouse_down(double x, double y, bool shift) {
     return -2;
   }
   set_focus(false);
-  const double top = box.bottom() + 16 + lh_;
+  const double top = option_rect(0).bottom() + 16 + lh_;
   if (y < top) return -1;
   const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
   if (idx < 0 || idx >= static_cast<int>(hits_.size())) return -1;
@@ -425,8 +451,23 @@ int SearchView::mouse_down(double x, double y, bool shift) {
   return idx;
 }
 
-void SearchView::mouse_move(double x, double) {
+void SearchView::mouse_move(double x, double y) {
+  if (!visible_) return;
   if (focus_ && dragging_) move_cursor(offset_at(x), true);
+  hot_option_ = -1;
+  for (int i = 0; i < 4; ++i) {
+    const Rect opt = option_rect(i);
+    if (x >= opt.x && x < opt.right() && y >= opt.y && y < opt.bottom()) {
+      hot_option_ = i;
+      break;
+    }
+  }
+  hot_ = -1;
+  const double top = option_rect(0).bottom() + 16 + lh_;
+  if (x >= area_.x && x < area_.right() && y >= top && y < area_.bottom()) {
+    const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
+    if (idx >= 0 && idx < static_cast<int>(hits_.size())) hot_ = idx;
+  }
 }
 
 void SearchView::mouse_up() { dragging_ = false; }

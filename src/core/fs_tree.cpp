@@ -70,6 +70,8 @@ FsNode fs_root(const std::string& path) {
   if (p.empty() || p == p.root_path()) p = std::filesystem::current_path(ec2);
 
   FsNode root;
+  p = p.lexically_normal();
+  if (p.filename().empty() && p != p.root_path()) p = p.parent_path();
   root.path = from_path(p);
   root.name = from_path(p.filename());
   if (root.name.empty()) root.name = root.path;

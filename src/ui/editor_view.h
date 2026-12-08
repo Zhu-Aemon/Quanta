@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -157,11 +158,19 @@ class EditorView {
   bool caret_view_rect(double& x, double& y, double& h) const;
   /// 光标在视图内的像素位置（相对编辑区左上角），补全弹窗要用。
   void cursor_screen(double& x, double& y) const;
+  /// 设置或清空当前输入法行内组字串（不修改文档内容，不进撤销栈）。
+  void set_ime_preedit(const std::string& text, int cursor_bytes);
   /// 行号槽里的断点（1 基行号）；调试停住的行高亮。
   void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
   /// 设置里的“显示行号”和“缩进宽度”。
   void set_show_numbers(bool on) { show_numbers_ = on; }
-  void set_status_visible(bool on) { status_h_ = on ? kStatusHeight : 0; }
+  void set_status_visible(bool on) {
+    status_visible_ = on;
+    status_h_ = on ? default_status_h() : 0;
+  }
+  double default_status_h() const {
+    return lh_ <= 21 ? kStatusHeight : std::round(lh_ + 10.0);
+  }
   double status_h() const { return status_h_; }
   void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
   void set_use_tabs(bool on) { use_tabs_ = on; }
@@ -296,6 +305,7 @@ class EditorView {
   std::vector<int> fold_parent_;  // folds_ 的父链，嵌套折叠用
   std::set<int> breakpoints_;
   bool show_numbers_ = true;
+  bool status_visible_ = true;
   double status_h_ = kStatusHeight;
   bool indent_guides_ = true;
   bool render_ws_ = true;
@@ -359,6 +369,8 @@ class EditorView {
   size_t anchor_ = 0;
   int inline_row_ = -1;
   std::string inline_text_;
+  std::string preedit_text_;
+  int preedit_cursor_ = 0;
   bool selecting_ = false;
   int scroll_ = 0;  // 视口顶端的视觉行号（不折行时等于逻辑行号）
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。

@@ -200,9 +200,11 @@ int Picker::row_at(double y) const {
 
 void Picker::draw(Painter& p, const Theme& t) {
   if (!active_) return;
+  UiFontScope ui_font(p);
   const Rect b = box();
-  p.fill(b, t.elevated);
-  p.frame(b, t.accent, 1);
+  draw_soft_shadow(p, b, 10);
+  p.fill_rounded(b, 10, t.elevated);
+  p.frame_rounded(b, 10, t.border, 1);
 
   // 输入行：左侧是模式名，右侧是输入的查询串和竖线光标
   const double in_y = b.y + (kInputH - lh_) / 2 + asc_;
@@ -252,7 +254,8 @@ void Picker::draw(Painter& p, const Theme& t) {
   for (int i = 0; i < visible; ++i) {
     const size_t index = hits_[static_cast<size_t>(first_ + i)];
     const double ry = top + i * kRowH;
-    if (first_ + i == selected_) p.fill(Rect{b.x + 1, ry, b.w - 2, kRowH}, t.selection);
+    if (first_ + i == selected_)
+      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10, kRowH - 2}, 5, ui_active_row(t));
     const Item& item = items_[index];
     const double baseline = ry + (kRowH - lh_) / 2 + asc_;
     double label_w = b.w - 24;

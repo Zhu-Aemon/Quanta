@@ -42,4 +42,22 @@ struct Theme {
 
 // 具体主题都在 ui/themes/ 下：themes/builtin.h 声明工厂，themes/themes.cpp 登记。
 
+inline bool is_light_theme(const Theme& t) {
+  return (t.window.r + t.window.g + t.window.b) > 1.5;
+}
+
+/// 柔和中性悬停底色：浅色主题用极淡灰黑，深色主题用极淡白，避免出现刺眼的饱和色块。
+inline Color ui_hover(const Theme& t) {
+  return is_light_theme(t) ? Color::hex(0x000000, 0.055) : Color::hex(0xFFFFFF, 0.075);
+}
+
+/// 激活/选中行底色：克制的低饱和强调色，保持文字与彩色文件图标清晰可读。
+inline Color ui_active_row(const Theme& t) {
+  return t.accent.with_alpha(is_light_theme(t) ? 0.11 : 0.18);
+}
+
+inline Color ui_focus_row(const Theme& t) {
+  return t.accent.with_alpha(is_light_theme(t) ? 0.15 : 0.24);
+}
+
 }  // namespace ui

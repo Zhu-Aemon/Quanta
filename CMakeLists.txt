@@ -131,6 +131,7 @@ else()
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp)
 
@@ -167,6 +168,7 @@ if(QUANTA_BUILD_TESTS)
 
   add_executable(quanta_ui_test
     tools/ui_test.cpp
+    src/ui/diff_view.cpp
     src/ui/menu_bar.cpp
     src/ui/file_dialog.cpp
     src/ui/find_bar.cpp

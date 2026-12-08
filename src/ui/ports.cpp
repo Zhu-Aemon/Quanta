@@ -21,6 +21,7 @@ void Ports::scroll(int delta) {
 
 void Ports::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   p.fill(area_, t.panel);
   if (header_h_ > 0) {
     p.fill(Rect{area_.x, area_.y, area_.w, header_h_}, t.elevated);

@@ -116,12 +116,13 @@ int ContextMenu::row_at(double x, double y) const {
 
 void ContextMenu::draw(Painter& p, const Theme& t) {
   if (!active_) return;
+  UiFontScope ui_font(p);
   const Rect b = box();
   first_ = std::clamp(first_, 0, max_first());
   p.save();
-  p.fill({b.x + 2, b.y + 3, b.w, b.h}, t.window.with_alpha(0.35));
-  p.fill(b, t.elevated);
-  p.frame(b, t.hairline, 1);
+  draw_soft_shadow(p, b, 8);
+  p.fill_rounded(b, 8, t.elevated);
+  p.frame_rounded(b, 8, t.border, 1);
   p.clip(b);
   const int end = std::min(static_cast<int>(items_.size()), first_ + visible_rows());
   for (int i = first_; i < end; ++i) {
@@ -131,18 +132,18 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
       p.fill({b.x + kPadX, y + row_h() / 2, b.w - kPadX * 2, 1}, t.hairline);
       continue;
     }
-    if (i == hot_) p.fill({b.x + 1, y, b.w - 2, row_h()}, t.selection);
+    if (i == hot_) p.fill_rounded({b.x + 5, y + 1, b.w - 10, row_h() - 2}, 5, ui_active_row(t));
     p.text(b.x + kPadX, y + (row_h() - lh_) / 2 + asc_, item.label,
            i == hot_ ? t.text_primary : t.text_secondary);
   }
   if (max_first() > 0) {
-    const double track_h = std::max(1.0, b.h - 8);
+    const double track_h = std::max(1.0, b.h - 12);
     const double thumb_h =
         std::min(track_h, std::max(18.0, track_h * visible_rows() / items_.size()));
     const double fraction = static_cast<double>(first_) / max_first();
-    p.fill({b.right() - 4, b.y + 4, 2, track_h}, t.text_tertiary.with_alpha(0.12));
-    p.fill({b.right() - 4, b.y + 4 + (track_h - thumb_h) * fraction, 2, thumb_h},
-           t.text_tertiary.with_alpha(0.55));
+    p.fill_rounded({b.right() - 5, b.y + 6, 3, track_h}, 1.5, t.text_tertiary.with_alpha(0.10));
+    p.fill_rounded({b.right() - 5, b.y + 6 + (track_h - thumb_h) * fraction, 3, thumb_h}, 1.5,
+                   t.text_tertiary.with_alpha(0.5));
   }
   p.restore();
 }
@@ -330,7 +331,10 @@ void Prompt::draw(Painter& p, const Theme& t) {
   p.fill({b.x + 3, b.y + 4, b.w, b.h}, t.window.with_alpha(0.4));
   p.fill(b, t.elevated);
   p.frame(b, t.hairline, 1);
-  p.text(b.x + 18, b.y + 8 + asc_, title_, t.text_secondary);
+  {
+    UiFontScope ui_font(p);
+    p.text(b.x + 18, b.y + 8 + asc_, title_, t.text_secondary);
+  }
   const Rect input{b.x + 16, b.y + 38, b.w - 32, 30};
   p.fill(input, t.window);
   p.frame(input, t.accent, 1);

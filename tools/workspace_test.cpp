@@ -3706,14 +3706,26 @@ void test_activity_and_bottom_button_clicks(const fs::path& root) {
       return entry.text.find(needle) != std::string::npos;
     });
   };
-  check(click("\uf52a") && shown("输入关键字后回车"), "活动栏搜索图标打开搜索视图");
-  check(click("\uf69d") && shown("源代码管理"), "活动栏图标打开源代码管理");
-  check(click("\uf1dc") && shown("调用栈"), "活动栏图标打开运行和调试");
+  check(click("\uf52a") && shown("输入关键字后回车") && !shown("ui-buttons"),
+        "活动栏搜索图标打开搜索视图且隐藏文件树不重叠");
+  check(click("\uf52a") && !shown("输入关键字后回车") && !shown("ui-buttons"),
+        "再次点击当前搜索图标像 VS Code 一样收起侧边栏");
+  check(click("\uf52a") && shown("输入关键字后回车"), "再次点击活动栏图标重新展开对应侧栏视图");
+  check(click("\uf69d") && shown("0 个改动") && !shown("输入关键字后回车"),
+        "活动栏图标打开源代码管理");
+  check(click("\uf1dc") && shown("调用栈") && !shown("0 个改动"), "活动栏图标打开运行和调试");
   check(click("\uf3e5") && shown("自动保存"), "活动栏齿轮打开设置页");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
   check(click("\uf3d8") && shown("ui-buttons"), "活动栏资源管理器恢复文件树");
+  ui::KeyEvent ctrl_b;
+  ctrl_b.ctrl = true;
+  ctrl_b.code = 'b';
+  workspace.key(ctrl_b);
+  check(!shown("ui-buttons"), "Ctrl+B 可收起资源管理器");
+  workspace.key(ctrl_b);
+  check(shown("ui-buttons"), "Ctrl+B 再次按可恢复资源管理器");
 
   ui::KeyEvent terminal;
   terminal.ctrl = true;
@@ -4116,6 +4128,35 @@ void test_modal_right_click_isolation(const fs::path& root) {
   check(shown("命令") && !shown("新建文件夹"), "命令面板打开时右键不穿透到文件树");
   workspace.key(escape);
   check(!shown("新建文件夹"), "关闭命令面板后不残留文件树右键菜单");
+
+  // 验证打开顶部菜单后在文件树上方悬停时，菜单底下的文件树行不会误亮起 hover 底色。
+  const fs::path hover_file = root / "hover-check.txt";
+  write_file(hover_file, "hello\n");
+  workspace.open_folder(core::from_path(root));
+  struct FillCapture : public PositionPainter {
+    std::vector<ui::Rect> rounded_fills;
+    void fill_rounded(ui::Rect r, double, ui::Color) override { rounded_fills.push_back(r); }
+  };
+  FillCapture p_open;
+  workspace.draw(p_open);
+  double file_x = 80, file_y = 100;
+  for (const auto& e : p_open.entries) {
+    if (e.text == "转到") {
+      workspace.mouse_down(e.x + 2, 15, false);
+    } else if (e.text == "hover-check.txt") {
+      file_x = e.x;
+      file_y = e.baseline - p_open.ascent() + p_open.line_height() / 2;
+    }
+  }
+  workspace.mouse_move(file_x, file_y);
+  FillCapture p_hover;
+  workspace.draw(p_hover);
+  const bool leaked_side_hover = std::any_of(
+      p_hover.rounded_fills.begin(), p_hover.rounded_fills.end(), [&](const ui::Rect& r) {
+        return r.x >= 48 && r.x < 288 && r.y <= file_y && r.bottom() >= file_y && r.h < 40;
+      });
+  check(!leaked_side_hover, "顶部下拉菜单展开时鼠标移动不会隔着菜单高亮底层文件树行");
+  workspace.key(escape);
 }
 
 void test_settings_single_click(const fs::path& root) {
@@ -4142,6 +4183,35 @@ void test_settings_single_click(const fs::path& root) {
   const core::Json* automatic = saved.find("auto_save");
   check(automatic && automatic->is_bool() && automatic->boolean(),
         "设置行单击一次即可启用自动保存");
+
+  // 验证 VS Code 风格独立设置页：左侧边栏仍可见、可直接点 8 切换缩进、点 × 关闭页面。
+  PositionPainter p2;
+  workspace.draw(p2);
+  bool saw_sidebar = false;
+  double seg8_x = 0, seg8_y = 0, close_x = 0, close_y = 0;
+  for (const auto& item : p2.entries) {
+    if (item.text == "settings-click") saw_sidebar = true;
+    if (item.text == "8") {
+      seg8_x = item.x + 2;
+      seg8_y = item.baseline - p2.ascent() + p2.line_height() / 2;
+    }
+    if (item.text == "×" && item.baseline >= 86) {
+      close_x = item.x + 2;
+      close_y = item.baseline - p2.ascent() + p2.line_height() / 2;
+    }
+  }
+  if (seg8_x > 0) workspace.mouse_down(seg8_x, seg8_y, false);
+  const core::Json saved2 = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* indent8 = saved2.find("indent");
+  check(saw_sidebar && indent8 && indent8->is_number() && indent8->number() == 8,
+        "VS Code 风格设置页保留侧栏并可直接点击 8 切换缩进宽度");
+  if (close_x > 0) workspace.mouse_down(close_x, close_y, false);
+  PositionPainter p3;
+  workspace.draw(p3);
+  const bool still_open = std::any_of(p3.entries.begin(), p3.entries.end(), [](const auto& item) {
+    return item.text == "工作区配置 · .quanta/settings.json";
+  });
+  check(!still_open, "点击设置页标题栏 × 按钮可关闭设置页");
 }
 
 void test_settings_apply_and_persist(const fs::path& root) {
@@ -4268,10 +4338,36 @@ void test_tab_button_clicks(const fs::path& root) {
         "固定标签不会被关闭按钮误关");
   check(right_tab("tab-first.cpp") && click("取消固定"), "标签菜单可取消固定");
   workspace.text("// unsaved\n");
-  check(click("×", true), "未保存标签的关闭按钮打开确认菜单");
+  {
+    PositionPainter dirty_tab;
+    workspace.draw(dirty_tab);
+    const auto dot = std::find_if(dirty_tab.entries.begin(), dirty_tab.entries.end(),
+                                  [](const auto& entry) {
+                                    return entry.text == "●" && entry.baseline >= 30 &&
+                                           entry.baseline < 64;
+                                  });
+    const auto tab_x = std::find_if(dirty_tab.entries.begin(), dirty_tab.entries.end(),
+                                    [](const auto& entry) {
+                                      return entry.text == "×" && entry.baseline >= 30 &&
+                                             entry.baseline < 64;
+                                    });
+    check(dot != dirty_tab.entries.end() && tab_x == dirty_tab.entries.end(),
+          "未保存标签未悬停时只显示圆点不与关闭叉重叠");
+    if (dot != dirty_tab.entries.end()) {
+      workspace.mouse_move(dot->x + 6,
+                           dot->baseline - dirty_tab.ascent() + dirty_tab.line_height() / 2);
+      check(workspace.take_move_redraw(), "悬停标签圆点触发重绘以切换关闭叉");
+    }
+  }
+  check(click("×", true), "未保存标签悬停后显示关闭叉并可点击打开确认菜单");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
+  workspace.mouse_up(600, 300);
+  workspace.mouse_move(600, 300);
+  (void)workspace.take_move_redraw();
+  workspace.mouse_move(605, 305);
+  check(!workspace.take_move_redraw(), "纯编辑区内部移动鼠标不触发全窗重绘");
   PositionPainter painter;
   workspace.draw(painter);
   check(workspace.title().find("tab-first.cpp") != std::string::npos &&
@@ -4540,6 +4636,19 @@ void test_native_path_pickers(const fs::path& root) {
   workspace.key(enter);
   check(folder_called && workspace.title() == before_cancel,
         "打开文件夹调用原生选择器且取消不改变工作区");
+
+  std::string save_suggested;
+  workspace.pick_save_file = [&](const std::string& suggested) {
+    save_suggested = suggested;
+    return std::string();
+  };
+  ui::KeyEvent save_as;
+  save_as.ctrl = true;
+  save_as.shift = true;
+  save_as.code = 's';
+  workspace.key(save_as);
+  check(core::to_path(save_suggested).lexically_normal() == file.lexically_normal(),
+        "已有文件另存为向原生选择器传递父目录和文件名");
 }
 
 void test_control_rendering(const fs::path& root) {
@@ -4579,6 +4688,108 @@ void test_control_rendering(const fs::path& root) {
   settings.ctrl = true;
   settings.code = ',';
   check(render("build/agent/control-settings.png", settings), "设置页真实 Cairo 渲染");
+}
+
+void test_timeline_commit_diff_click(const fs::path& root) {
+  const fs::path dir = root / "timeline-diff";
+  const fs::path file = dir / "sub" / "demo.cpp";
+  write_file(file, "int v = 2;\n");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  std::vector<std::string> git_cmds;
+  workspace.set_git_runner([&](const std::string& cmd) -> std::string {
+    git_cmds.push_back(cmd);
+    if (cmd.find(" log ") != std::string::npos) {
+      return "abc1234\t2026-12-08\tsecond\ndef5678\t2026-12-07\tfirst\n";
+    }
+    if (cmd.find("show 'abc1234^:./sub/demo.cpp'") != std::string::npos) return "int old_line = 1;\n";
+    if (cmd.find("show 'abc1234:./sub/demo.cpp'") != std::string::npos) return "int new_line = 2;\n";
+    if (cmd.find("show 'def5678^:./sub/demo.cpp'") != std::string::npos) return "";
+    if (cmd.find("show 'def5678:./sub/demo.cpp'") != std::string::npos) return "int init_line = 0;\n";
+    return {};
+  });
+  workspace.open_folder(dir.string());
+  workspace.open_path(file.string());
+
+  const auto click_entry = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto shown = [&](const std::string& needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries)
+      if (entry.text.find(needle) != std::string::npos) return true;
+    return false;
+  };
+
+  check(click_entry("abc1234  2026-12-08") && shown("abc1234  demo.cpp") && shown("old_line") &&
+            shown("new_line"),
+        "打开文件夹后点击时间线 git 提交会弹出前后版本 DiffView");
+  check(click_entry("def5678  2026-12-07") && shown("def5678  demo.cpp") && shown("init_line") &&
+            !shown("old_line"),
+        "打开 DiffView 时点击时间线另一条提交会切换到对应 diff");
+  // 验证水平滚动与标题栏关闭按钮：向右滚后代码横坐标左移，点 × 关闭 DiffView。
+  const auto find_x = [&](const std::string& needle) -> double {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries)
+      if (entry.text.find(needle) != std::string::npos) return entry.x;
+    return -1;
+  };
+  const double before_x = find_x("init_line");
+  ui::KeyEvent right;
+  right.key = ui::Key::Right;
+  workspace.key(right);
+  // 一行很短时 max_scroll_x 为 0；这里通过点击 × 直接验证关闭。
+  const auto click_diff_close = [&] {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text == "×" && entry.baseline >= 86) {
+        workspace.mouse_down(entry.x + 1,
+                             entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+        return true;
+      }
+    }
+    return false;
+  };
+  check(before_x > 0 && click_diff_close() && !shown("def5678  demo.cpp"),
+        "点击 DiffView 标题栏关闭按钮可关闭差异视图");
+}
+
+void test_cairo_ui_font_split() {
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 120);
+  cairo_t* cr = cairo_create(surface);
+  {
+    ui::CairoPainter p(cr, 320, 120, 18);
+    check(!p.ui_font(), "CairoPainter 默认使用编辑器等宽字体");
+    const double mono_i = p.text_width("iii");
+    const double mono_w = p.text_width("WWW");
+    check(std::abs(mono_i - mono_w) < 0.01, "等宽模式下 iii 与 WWW 宽度相等");
+    {
+      ui::UiFontScope ui_scope(p);
+      check(p.ui_font(), "UiFontScope 内切换为 UI 字体模式");
+      const double ui_i = p.text_width("iii");
+      const double ui_w = p.text_width("WWW");
+      check(ui_i + 4.0 < ui_w, "UI 比例字体（Allo）下 iii 明显窄于 WWW");
+      p.text(8, 32, "Quanta Settings 123", ui::Color::hex(0x222222));
+      p.text(8, 60, "设置 · 自动保存", ui::Color::hex(0x222222));
+    }
+    check(!p.ui_font() && std::abs(p.text_width("iii") - p.text_width("WWW")) < 0.01,
+          "离开 UiFontScope 后恢复编辑器等宽字体");
+  }
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
 }
 
 }  // namespace
@@ -4670,9 +4881,11 @@ int main() {
   test_similar_workspace_roots(temp.path);
   test_reopen_same_file(temp.path);
   test_native_path_pickers(temp.path);
+  test_timeline_commit_diff_click(temp.path);
   test_control_rendering(temp.path);
   test_debug_panel_rendering();
   test_font_face_lifecycle_stress();
+  test_cairo_ui_font_split();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

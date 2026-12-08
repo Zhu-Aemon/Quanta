@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -66,9 +67,11 @@ class SearchView {
 
   static constexpr double kWidth = 240;
   static constexpr double kHeaderH = 34;
-  static constexpr double kInputH = 26;
+  static constexpr double kInputH = 28;
 
  private:
+  double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
+  double input_h() const { return lh_ <= 21 ? kInputH : std::round(lh_ + 10.0); }
   Rect input_rect() const;
   Rect option_rect(int index) const;
   double row_h() const { return lh_ * 2 + 2; }
@@ -100,6 +103,7 @@ class SearchView {
   int scroll_ = 0;
   int selected_ = -1;
   int hot_ = -1;
+  int hot_option_ = -1;
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;

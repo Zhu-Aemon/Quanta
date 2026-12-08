@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,11 @@ class DebugPanel {
   int frames_title_row() const { return watch_first_row() + static_cast<int>(watches_.size()); }
   int frames_first_row() const { return frames_title_row() + 1; }
   int total_rows() const { return frames_first_row() + static_cast<int>(frames_.size()); }
-  Rect body() const { return Rect{area_.x, area_.y + kHeaderH, area_.w, area_.h - kHeaderH}; }
+  double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
+  Rect body() const {
+    const double hh = header_h();
+    return Rect{area_.x, area_.y + hh, area_.w, area_.h - hh};
+  }
   int row_at(double y) const;
 
   std::vector<BreakpointRow> breaks_;

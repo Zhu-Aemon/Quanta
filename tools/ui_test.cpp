@@ -10,6 +10,7 @@
 
 #include "core/file.h"
 #include "ui/clipboard.h"
+#include "ui/diff_view.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
@@ -1297,19 +1298,19 @@ void test_search_view_editing() {
   search.key(chord('a'));
   search.text("A中BC");
   search.draw(painter, theme);
-  constexpr double text_x = 18;
-  search.mouse_down(text_x + 2, 50);
-  search.mouse_move(text_x + 26, 50);
+  constexpr double text_x = 21;
+  search.mouse_down(text_x + 2, 56);
+  search.mouse_move(text_x + 26, 56);
   search.mouse_up();
   search.text("X");
-  search.mouse_move(text_x + 40, 50);
+  search.mouse_move(text_x + 40, 56);
   search.backspace();
   check(search.query() == "BC", "全局搜索拖选替换且释放后停止框选");
 
   search.key(chord('a'));
   search.text("abc");
   search.key(key(ui::Key::Home));
-  search.mouse_down(text_x + 10, 50, true);
+  search.mouse_down(text_x + 10, 56, true);
   search.text("X");
   check(search.query() == "Xbc", "全局搜索 Shift 点击扩展选区");
 
@@ -1335,7 +1336,7 @@ void test_search_view_editing() {
 
   ui::SearchView results;
   results.set_metrics(8, 16, 20, 14);
-  results.resize({0, 0, 240, 160});  // 结果区只放得下一行，便于验证自动滚动。
+  results.resize({0, 0, 240, 190});  // 结果区只放得下一行，便于验证自动滚动。
   results.set_visible(true);
   results.set_focus(true);
   results.text("q");
@@ -1350,7 +1351,7 @@ void test_search_view_editing() {
   check(results.selected_hit() == 2, "搜索结果上下键移动选中项");
   results.key(key(ui::Key::Up));
   results.key(key(ui::Key::Down));
-  check(results.mouse_down(20, 110) == 2 && results.selected_hit() == 2,
+  check(results.mouse_down(20, 140) == 2 && results.selected_hit() == 2,
         "键盘选中项自动滚动且鼠标命中保持一致");
   results.set_focus(true);
   results.text("x");
@@ -1363,7 +1364,7 @@ void test_search_view_editing() {
   results.key(key(ui::Key::PageDown));
   check(results.selected_hit() == 1, "搜索结果 PageDown 按可视行数移动");
   results.set_results(hits, "q", true);
-  results.resize({0, 0, 400, 160});
+  results.resize({0, 0, 400, 190});
   painter.texts.clear();
   results.draw(painter, theme);
   const auto has_text = [&painter](std::string_view needle) {
@@ -1391,13 +1392,13 @@ void test_search_view_editing() {
         "Alt+C 切换大小写并只发出一次重搜通知");
   results.key(alt('w'));
   check(results.options().whole_word, "Alt+W 启用全词匹配");
-  results.resize({0, 0, 240, 160});
-  check(results.mouse_down(137, 50) == -3 && results.options().case_sensitive,
+  results.resize({0, 0, 240, 190});
+  check(results.mouse_down(105, 80) == -3 && results.options().case_sensitive,
         "搜索选项按钮与快捷键共用切换状态");
-  check(!results.options().preserve_case && results.mouse_down(215, 50) == -3 &&
+  check(!results.options().preserve_case && results.mouse_down(210, 80) == -3 &&
             results.options().preserve_case,
         "替换时的保留大小写有独立开关");
-  check(results.mouse_down(215, 50) == -3 && !results.options().preserve_case,
+  check(results.mouse_down(210, 80) == -3 && !results.options().preserve_case,
         "保留大小写开关可以再次关闭");
   results.key(alt('p'));
   check(results.options().preserve_case && results.take_options_changed(),
@@ -2554,6 +2555,161 @@ void test_sidebar_unicode_typeahead() {
   fs::remove_all(root, ec);
 }
 
+void test_editor_ime_preedit() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "hello world\n");
+  ui::Theme theme;
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(400, 120);
+  view.move(5, 0, false);  // 光标停在 "hello" 与 " world" 之间
+  const unsigned ver = doc.version();
+  view.set_ime_preedit("ni hao", 6);
+  RecordingPainter painter;
+  view.draw(painter);
+  bool saw_preedit = false;
+  for (const std::string& text : painter.texts) {
+    if (text == "ni hao") saw_preedit = true;
+  }
+  check(saw_preedit, "编辑器行内绘制输入法组字串");
+  check(doc.text() == "hello world\n" && doc.version() == ver, "行内组字不会修改文档内容或版本号");
+  view.set_ime_preedit({}, 0);
+  painter.texts.clear();
+  view.draw(painter);
+  saw_preedit = false;
+  for (const std::string& text : painter.texts) {
+    if (text == "ni hao") saw_preedit = true;
+  }
+  check(!saw_preedit, "清空组字串后恢复正常行绘制");
+}
+
+void test_diff_view_clip_and_scroll() {
+  struct DiffPainter : public ui::Painter {
+    struct Entry {
+      double x = 0;
+      double baseline = 0;
+      std::string text;
+      ui::Rect clip_now;
+    };
+    int width() const override { return 800; }
+    int height() const override { return 400; }
+    void save() override { stack.push_back(current_clip); }
+    void restore() override {
+      if (!stack.empty()) {
+        current_clip = stack.back();
+        stack.pop_back();
+      }
+    }
+    void clip(ui::Rect r) override {
+      current_clip = r;
+      clips.push_back(r);
+    }
+    void fill(ui::Rect, ui::Color) override {}
+    void frame(ui::Rect, ui::Color, double) override {}
+    void image(ui::Rect, const unsigned char*, int, int) override {}
+    void text(double x, double baseline, std::string_view t, ui::Color) override {
+      entries.push_back({x, baseline, std::string(t), current_clip});
+    }
+    double text_width(std::string_view t) const override {
+      return static_cast<double>(t.size()) * 8.0;
+    }
+    void icon(double, double, std::string_view, double, ui::Color) override {}
+    double icon_width(std::string_view, double s) const override { return s; }
+    double advance() const override { return 8; }
+    double line_height() const override { return 20; }
+    double ascent() const override { return 14; }
+
+    ui::Rect current_clip{0, 0, 800, 400};
+    std::vector<ui::Rect> stack;
+    std::vector<ui::Rect> clips;
+    std::vector<Entry> entries;
+  };
+
+  std::string old_text;
+  std::string new_text;
+  for (int i = 1; i <= 125; ++i) {
+    if (i == 120) {
+      old_text += std::string(120, 'L') + "\n";
+      new_text += "RIGHT_ONLY_LINE\n";
+    } else {
+      old_text += "same line " + std::to_string(i) + "\n";
+      new_text += "same line " + std::to_string(i) + "\n";
+    }
+  }
+  ui::DiffView diff;
+  ui::Theme theme;
+  diff.set_metrics(8, 16, 20, 14);
+  diff.place({0, 0, 800, 400});
+  diff.open("demo.cpp  (提交对比)", old_text, new_text);
+
+  DiffPainter painter;
+  diff.draw(painter, theme);
+  double left_num_right = 0;
+  double left_code_x = 0;
+  ui::Rect left_clip{};
+  ui::Rect right_clip{};
+  double close_x = 0;
+  double close_y = 0;
+  for (const auto& e : painter.entries) {
+    if (e.text == "120" && e.x < 400) left_num_right = e.x + painter.text_width(e.text);
+    if (e.text.rfind("LLLL", 0) == 0) {
+      left_code_x = e.x;
+      left_clip = e.clip_now;
+    }
+    if (e.text == "RIGHT_ONLY_LINE") {
+      right_clip = e.clip_now;
+    }
+    if (e.text == "×") {
+      close_x = e.x + 2;
+      close_y = 14;
+    }
+  }
+  check(left_num_right > 0 && left_code_x > left_num_right + 4,
+        "DiffView 三位数行号与正文保持充足间距不重叠");
+  check(left_clip.w > 0 && left_clip.right() <= 400 && right_clip.x >= 400,
+        "DiffView 左右栏各自独立裁剪，长行不会越过中线覆盖对侧");
+
+  diff.key(key(ui::Key::Right));
+  DiffPainter p2;
+  diff.draw(p2, theme);
+  double scrolled_code_x = left_code_x;
+  for (const auto& e : p2.entries)
+    if (e.text.rfind("LLLL", 0) == 0) scrolled_code_x = e.x;
+  check(scrolled_code_x < left_code_x, "DiffView 支持水平滚动查看长行右侧内容");
+
+  double wrap_x = 0;
+  double wrap_y = 0;
+  for (const auto& e : p2.entries) {
+    if (e.text == "Word Wrap") {
+      wrap_x = e.x + 2;
+      wrap_y = e.baseline - 4;
+    }
+  }
+  check(wrap_x > 0 && diff.mouse_down(wrap_x, wrap_y) && diff.word_wrap(),
+        "DiffView 点击标题栏 Word Wrap 按钮可开启自动折行");
+  DiffPainter p3;
+  diff.draw(p3, theme);
+  int left_slices = 0;
+  int line120_nums = 0;
+  for (const auto& e : p3.entries) {
+    if (e.text == "120" && e.x < 400) ++line120_nums;
+    if (e.text.find("LLLL") != std::string::npos) {
+      ++left_slices;
+      check(e.x + static_cast<double>(e.text.size()) * 8.0 <= left_clip.right() + 1.0,
+            "DiffView 开启 Word Wrap 后长行切分不越出左栏可视区");
+    }
+  }
+  check(left_slices >= 3 && line120_nums == 1,
+        "DiffView 开启 Word Wrap 后长行折成多行且仅首行显示行号");
+  ui::KeyEvent alt_z;
+  alt_z.alt = true;
+  alt_z.code = 'z';
+  check(diff.key(alt_z) && !diff.word_wrap(), "DiffView 按 Alt+Z 可关闭 Word Wrap");
+
+  check(diff.mouse_down(close_x, close_y) && !diff.visible(),
+        "DiffView 点击标题栏关闭按钮可退出对比");
+}
+
 }  // namespace
 
 int main() {
@@ -2619,6 +2775,8 @@ int main() {
   test_sidebar_keyboard_paging();
   test_sidebar_hierarchy_keys();
   test_sidebar_unicode_typeahead();
+  test_editor_ime_preedit();
+  test_diff_view_clip_and_scroll();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

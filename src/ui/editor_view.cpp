@@ -1,6 +1,7 @@
 #include "ui/editor_view.h"
 
 #include "ui/emmet.h"
+#include "ui/offset_painter.h"
 #include "ui/snippets.h"
 
 #include <algorithm>
@@ -183,6 +184,7 @@ void EditorView::set_metrics(double advance, double advance_wide, double line_he
   adv_wide_ = advance_wide;
   lh_ = line_height;
   asc_ = ascent;
+  status_h_ = status_visible_ ? default_status_h() : 0;
   if (w_ > 0) layout();
 }
 
@@ -201,41 +203,54 @@ void EditorView::layout() {
   // 折叠箭头单独占一列，行号整体右移，避免箭头和行号贴在一起；折叠关掉时不占空列。
   constexpr double kFoldCol = 14;
   gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0);
-  rows_ = std::max(1, static_cast<int>((h_ - status_h_ - kTopPad) / lh_));
+  const double top_pad = lh_ <= 21 ? kTopPad : 8.0;
+  rows_ = std::max(1, static_cast<int>((h_ - status_h_ - top_pad) / lh_));
   text_x_ = gutter_ + kPadLeft;
-  top_ = kTopPad;
+  top_ = top_pad;
 }
 
 void EditorView::rebuild_segs() const {
   if (segs_version_ == doc_.version() && segs_w_ == w_ && segs_wrap_ == wrap_ && segs_adv_ == adv_ &&
       segs_fold_ == fold_rev_ && !segs_.empty())
     return;
+  const int lines = doc_.line_count();
   segs_.clear();
-  seg_start_.assign(static_cast<size_t>(doc_.line_count()) + 1, 0);
+  if (static_cast<int>(segs_.capacity()) < lines) segs_.reserve(static_cast<size_t>(lines));
+  seg_start_.assign(static_cast<size_t>(lines) + 1, 0);
   const std::string& t = doc_.text();
   const double avail = std::max(adv_ * 4.0, static_cast<double>(w_) - text_x_ - minimap_width() - 8);
-  for (int r = 0; r < doc_.line_count(); ++r) {
+  const double max_cw = std::max(1.0, std::max(adv_, adv_wide_));
+  const size_t safe_bytes = wrap_ ? static_cast<size_t>(avail / max_cw) : 0;
+  const bool check_hidden = !folded_.empty();
+  for (int r = 0; r < lines; ++r) {
     seg_start_[r] = static_cast<int>(segs_.size());
-    if (hidden(r)) continue;  // 被折叠掉的行不进视觉行表
+    if (check_hidden && hidden(r)) continue;  // 被折叠掉的行不进视觉行表
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
     size_t seg = lb;
-    size_t pos = lb;
-    double w = 0;
-    while (wrap_ && pos < le) {
-      const size_t n = std::min(core::next_codepoint(t, pos), le);
-      const double cw = core::utf8_wide(t, pos) ? adv_wide_ : adv_;
-      if (w + cw > avail && pos > seg) {
-        segs_.push_back({r, seg, pos});
-        seg = pos;
-        w = 0;
+    if (wrap_ && (le - lb) > safe_bytes) {
+      size_t pos = lb;
+      double w = 0;
+      while (pos < le) {
+        const unsigned char lead = static_cast<unsigned char>(t[pos]);
+        size_t n = pos + 1;
+        double cw = adv_;
+        if (lead >= 0x80) {
+          n = std::min(core::next_codepoint(t, pos), le);
+          cw = core::utf8_wide(t, pos) ? adv_wide_ : adv_;
+        }
+        if (w + cw > avail && pos > seg) {
+          segs_.push_back({r, seg, pos});
+          seg = pos;
+          w = 0;
+        }
+        w += cw;
+        pos = n;
       }
-      w += cw;
-      pos = n;
     }
     segs_.push_back({r, seg, le});
   }
-  seg_start_[doc_.line_count()] = static_cast<int>(segs_.size());
+  seg_start_[lines] = static_cast<int>(segs_.size());
   segs_version_ = doc_.version();
   segs_w_ = w_;
   segs_adv_ = adv_;
@@ -503,11 +518,9 @@ void EditorView::draw(Painter& p) {
   p.clip({0, 0, static_cast<double>(w_), static_cast<double>(h_)});
   p.fill({0, 0, static_cast<double>(w_), static_cast<double>(h_)}, t.window);
 
-  // 行号槽与状态栏
+  // 行号槽（状态栏背景延后到正文字段之后再画，避免底部半行或高光压线）
   p.fill({0, 0, gutter_, editor_h}, t.sidebar);
   p.fill({gutter_, 0, 1, editor_h}, t.hairline);
-  if (status_h_ > 0) p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
-  p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
 
   const int total = doc_.line_count();
   const double mm = minimap_width();
@@ -552,7 +565,9 @@ void EditorView::draw(Painter& p) {
   }
   const int cur_seg = visual_index(row_, cur);
 
-  // 第一遍：当前行底色 + 行号
+  // 第一遍：当前行底色 + 行号（裁剪在编辑区高度内，防止末尾半行溢出到状态栏）
+  p.save();
+  p.clip({0, 0, static_cast<double>(w_), editor_h});
   for (int i = 0; i < shown; ++i) {
     const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
     const int r = sg.row;
@@ -577,6 +592,7 @@ void EditorView::draw(Painter& p) {
     if (show_numbers_)
       p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
   }
+  p.restore();
 
   // 光标所在标识符的其他出现处，套个淡框（VS Code 的 occurrencesHighlight，默认开）
   std::string occ_word;
@@ -613,6 +629,9 @@ void EditorView::draw(Painter& p) {
   bool cursor_visible = false;
   double cursor_x = 0;
   double cursor_y = 0;
+  bool preedit_visible = false;
+  double preedit_x = 0;
+  double preedit_w = 0;
   // 配对括号不在同一行时，用一条竖线把开括号连到闭括号（VS Code 的 bracketPairGuides）
   if (b1_seg >= top_i && b2_seg > b1_seg && b2_seg < top_i + shown) {
     const double gy1 =
@@ -686,13 +705,46 @@ void EditorView::draw(Painter& p) {
       p.fill({x1, y, std::max(adv_ * 0.5, x2 - x1), lh_}, t.selection);
     }
 
-    draw_line_text(p, y, lb, le, text, wrap_ ? 0 : scroll_x_);
-    if (folded_.count(r) && sg.end == doc_.line_end(r))
-      p.text(content_x + width_between(lb, le) + adv_, baseline, "...", t.syntax_comment);
+    const bool draw_preedit_here = (top_i + i == cur_seg) && !preedit_text_.empty();
+    if (draw_preedit_here) {
+      // 该行需要按光标位置拆分并局部裁剪，先冲刷前面的批处理。
+      p.end_text_batch();
+      preedit_visible = true;
+      preedit_x = content_x + width_between(lb, std::clamp(cur, lb, le));
+      preedit_w = p.text_width(preedit_text_);
+      if (cur > lb) {
+        p.save();
+        p.clip({gutter_ + 1, y, std::max(0.0, preedit_x - (gutter_ + 1)), lh_});
+        draw_line_text(p, y, lb, le, text, wrap_ ? 0 : scroll_x_);
+        p.restore();
+      }
+      if (cur < le) {
+        const double tail_x = preedit_x + preedit_w;
+        p.save();
+        p.clip({tail_x, y, std::max(0.0, static_cast<double>(w_) - mm - tail_x), lh_});
+        OffsetPainter shifted(p, preedit_w, 0);
+        draw_line_text(shifted, y, lb, le, text, wrap_ ? 0 : scroll_x_);
+        p.restore();
+      }
+      p.fill({preedit_x, y, preedit_w, lh_}, t.elevated);
+      p.text(preedit_x, baseline, preedit_text_, t.text_primary);
+      p.fill({preedit_x, y + lh_ - 2.0, preedit_w, 1.5}, t.accent);
+      const size_t pc = std::min(preedit_text_.size(),
+                                 static_cast<size_t>(std::max(0, preedit_cursor_)));
+      const double pc_x = preedit_x + p.text_width(std::string_view(preedit_text_).substr(0, pc));
+      p.fill({pc_x, y + 2, 2.0, lh_ - 4}, t.accent);
+      p.begin_text_batch();
+    } else {
+      draw_line_text(p, y, lb, le, text, wrap_ ? 0 : scroll_x_);
+    }
+    if (folded_.count(r) && sg.end == doc_.line_end(r)) {
+      const double fx = content_x + width_between(lb, le) + adv_ + (draw_preedit_here ? preedit_w : 0);
+      p.text(fx, baseline, "...", t.syntax_comment);
+    }
 
     // 调试内联值：暂停行末尾显示局部变量摘要
     if (!inline_text_.empty() && r == inline_row_) {
-      const double ix = content_x + width_between(lb, le) + adv_ * 2;
+      const double ix = content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
       if (ix + adv_ * static_cast<double>(inline_text_.size()) < w_ - mm - 30)
         p.text(ix, y + asc_, inline_text_, t.text_secondary);
     }
@@ -716,8 +768,8 @@ void EditorView::draw(Painter& p) {
     }
   }
   p.end_text_batch();
-  // 光标和括号框压在文字上面，批处理把文本延后绘制后必须单独补画。
-  if (cursor_visible) p.fill({cursor_x, cursor_y + 2, 2.0, lh_ - 4}, t.accent);
+  // 光标和括号框压在文字上面，批处理把文本延后绘制后必须单独补画；有行内组字时用组字光标代替主光标。
+  if (cursor_visible && !preedit_visible) p.fill({cursor_x, cursor_y + 2, 2.0, lh_ - 4}, t.accent);
   {
     const Color c = t.text_secondary.with_alpha(0.5);
     if (b1_seg >= top_i && b1_seg < top_i + shown) {
@@ -799,13 +851,16 @@ void EditorView::draw(Painter& p) {
   }
 
   // 状态栏（隐藏时清掉各段的命中框）
-  const double sb = editor_h + 17;
+  const double sb = editor_h + (status_h_ - lh_) / 2.0 + asc_;
   ln_rect_ = Rect{};
   indent_rect_ = Rect{};
   enc_rect_ = Rect{};
   eol_rect_ = Rect{};
   lang_rect_ = Rect{};
   if (status_h_ > 0) {
+  UiFontScope ui_font(p);
+  p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
+  p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
   // 和 VS Code 一样：左侧 Ln/Col，右侧缩进、编码、行尾、语言；分屏变窄时
   // 从右往左丢弃次要段，不能让文件名和 Ln 挤在一起。
   const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +
@@ -849,6 +904,11 @@ void EditorView::draw(Painter& p) {
   }
 
   p.restore();
+}
+
+void EditorView::set_ime_preedit(const std::string& text, int cursor_bytes) {
+  preedit_text_ = text;
+  preedit_cursor_ = std::clamp(cursor_bytes, 0, static_cast<int>(text.size()));
 }
 
 void EditorView::cursor_screen(double& x, double& y) const {

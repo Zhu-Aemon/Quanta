@@ -5,6 +5,7 @@
 #include <X11/extensions/sync.h>
 #include <X11/keysym.h>
 #include <cairo-xlib.h>
+#include <glib.h>
 
 #include <poll.h>
 
@@ -26,6 +27,7 @@
 #include "core/document.h"
 #include "core/lsp_client.h"
 #include "platform/file_ops.h"
+#include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
 #include "platform/ports.h"
 #include "platform/process.h"
@@ -57,8 +59,11 @@ struct App {
   XSyncCounter sync_counter = 0;
   XSyncValue sync_value = {};
   bool sync_pending = false;
+  Pixmap back_pix = 0;
+  GC blit_gc = nullptr;
   cairo_surface_t* surface = nullptr;
   cairo_t* cr = nullptr;
+  int last_cursor = -1;
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
@@ -90,7 +95,16 @@ struct App {
   bool xim_retried = false;
   int width = 0;
   int height = 0;
+  int win_root_x = 0;
+  int win_root_y = 0;
+  bool win_root_valid = false;
+  bool focused = false;
   bool fullscreen = false;
+  bool modal_quit = false;
+  bool im_dirty = false;
+  Atom utf8_string = 0;
+  Atom net_wm_name = 0;
+  std::string last_title;
 };
 
 /// 把 file:// URI 还原成本地路径（%XX 反转义）。
@@ -149,21 +163,35 @@ void teardown_device(App& app) {
     cairo_surface_destroy(app.surface);
     app.surface = nullptr;
   }
+  if (app.back_pix && app.dpy) {
+    XFreePixmap(app.dpy, app.back_pix);
+    app.back_pix = 0;
+  }
   app.painter.reset();
 }
 
 void set_title(App& app, const std::string& text) {
-  const Atom utf8 = XInternAtom(app.dpy, "UTF8_STRING", False);
-  const Atom net_wm_name = XInternAtom(app.dpy, "_NET_WM_NAME", False);
-  XChangeProperty(app.dpy, app.win, net_wm_name, utf8, 8, PropModeReplace,
+  if (text == app.last_title) return;
+  app.last_title = text;
+  if (!app.utf8_string) app.utf8_string = XInternAtom(app.dpy, "UTF8_STRING", False);
+  if (!app.net_wm_name) app.net_wm_name = XInternAtom(app.dpy, "_NET_WM_NAME", False);
+  XChangeProperty(app.dpy, app.win, app.net_wm_name, app.utf8_string, 8, PropModeReplace,
                   reinterpret_cast<const unsigned char*>(text.data()), static_cast<int>(text.size()));
   XStoreName(app.dpy, app.win, text.c_str());
 }
 
 void make_device(App& app, int width, int height) {
+  width = std::max(1, width);
+  height = std::max(1, height);
   teardown_device(app);
-  app.surface = cairo_xlib_surface_create(app.dpy, app.win,
-                                          DefaultVisual(app.dpy, DefaultScreen(app.dpy)), width, height);
+  const int screen = DefaultScreen(app.dpy);
+  // 离屏 Pixmap 双缓冲：整帧画完后再用 XCopyArea 一次拷贝到窗口，避免鼠标移动/重绘时清背景导致的闪烁
+  app.back_pix = XCreatePixmap(app.dpy, app.win, static_cast<unsigned>(width),
+                               static_cast<unsigned>(height),
+                               static_cast<unsigned>(DefaultDepth(app.dpy, screen)));
+  if (!app.blit_gc) app.blit_gc = XCreateGC(app.dpy, app.win, 0, nullptr);
+  app.surface =
+      cairo_xlib_surface_create(app.dpy, app.back_pix, DefaultVisual(app.dpy, screen), width, height);
   app.cr = cairo_create(app.surface);
   app.width = width;
   app.height = height;
@@ -173,11 +201,34 @@ void make_device(App& app, int width, int height) {
   app.ws->resize(width, height);
 }
 
+void blit_backbuffer(App& app) {
+  if (!app.dpy || !app.win || !app.back_pix || !app.blit_gc) return;
+  XCopyArea(app.dpy, app.back_pix, app.win, app.blit_gc, 0, 0, static_cast<unsigned>(app.width),
+            static_cast<unsigned>(app.height), 0, 0);
+  XFlush(app.dpy);
+}
+
+void update_ime_rect(App& app) {
+  if (!app.fim || !app.fim->available() || !app.dpy || !app.win || !app.ws) return;
+  int x = 0, y = 0, h = 0;
+  if (!app.ws->ime_caret_rect(x, y, h)) return;
+  if (!app.win_root_valid) {
+    Window child = 0;
+    XTranslateCoordinates(app.dpy, app.win, DefaultRootWindow(app.dpy), 0, 0,
+                          &app.win_root_x, &app.win_root_y, &child);
+    app.win_root_valid = true;
+  }
+  const int rx = app.win_root_x + x;
+  const int ry = app.win_root_y + std::max(0, y - h);
+  app.fim->set_cursor_rect(rx, ry, 1, std::max(1, h));
+}
+
 void render(App& app) {
-  if (!app.painter) return;
+  if (!app.painter || !app.back_pix || !app.blit_gc) return;
   app.ws->draw(*app.painter);
   cairo_surface_flush(app.surface);
-  XFlush(app.dpy);
+  blit_backbuffer(app);
+  update_ime_rect(app);
 }
 
 /// 用同一套绘制代码离屏渲一张 PNG，用于在没有窗口的场合验证外观。
@@ -329,7 +380,7 @@ void locate_assets() {
   buf[n] = '\0';
   const std::string exe = buf;
   const std::string dir = exe.substr(0, exe.rfind('/'));
-  for (const std::string cand : {dir + "/assets", dir + "/../assets"}) {
+  for (const std::string& cand : {dir + "/assets", dir + "/../assets"}) {
     if (access((cand + "/fonts/QuantaIcons.ttf").c_str(), R_OK) == 0) {
       setenv("QUANTA_ASSET_DIR", cand.c_str(), 1);
       return;
@@ -395,52 +446,114 @@ int main(int argc, char** argv) {
     app.fullscreen = on;
   };
   app.ws->open_externally = [](const std::string& dir) {
+    std::string quoted = "'";
+    for (char c : dir) {
+      if (c == '\'') quoted += "'\\''";
+      else quoted += c;
+    }
+    quoted += "'";
     // 独立进程 + 不阻塞编辑器；没有文件管理器时 xdg-open 自己会退
-    std::string cmd = "cd '" + dir + "' && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
+    std::string cmd = "cd " + quoted + " && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
     if (std::system(cmd.c_str()) == -1) std::fprintf(stderr, "OPENFAIL %s\n", dir.c_str());
   };
   app.ws->set_port_lister([] { return platform::list_listen_ports(); });
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
-  // Linux 没有统一的"选目录"系统接口：借桌面自带的 zenity / kdialog 开系统对话框。
-  // 两个都没有时不注入，工作区会退回自绘的 FileDialog。
-  if (platform::exec("command -v zenity || command -v kdialog").code == 0) {
-    app.ws->pick_folder = [](const std::string& start) -> std::string {
-      auto quote = [](const std::string& s) {
-        std::string q = "'";
-        for (char c : s) {
-          if (c == '\'') q += "'\\''";
-          else q += c;
+  // Linux 优先走 xdg-desktop-portal（带当前窗口 XID，在 Hyprland 等平铺 WM 下自动作为模态浮窗）；
+  // 不可用时退回非阻塞 zenity / kdialog；两者都没有时不注入，工作区自动退回自绘 FileDialog。
+  const auto pump_modal = [&app]() -> bool {
+    if (!app.dpy || !app.win) return true;
+    bool modal_dirty = false;
+    while (XPending(app.dpy) > 0) {
+      XEvent ev;
+      XNextEvent(app.dpy, &ev);
+      switch (ev.type) {
+        case Expose:
+          if (ev.xexpose.count == 0) {
+            if (app.back_pix && !modal_dirty)
+              blit_backbuffer(app);
+            else {
+              if (!app.back_pix) make_device(app, app.width, app.height);
+              modal_dirty = true;
+            }
+          }
+          break;
+        case ConfigureNotify:
+          if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
+            make_device(app, ev.xconfigure.width, ev.xconfigure.height);
+            modal_dirty = true;
+          }
+          break;
+        case SelectionRequest:
+          app.clipboard.serve_request(ev);
+          break;
+        case FocusIn:
+          if (app.fim && app.fim->available()) app.fim->focus_in();
+          if (app.ic) XSetICFocus(app.ic);
+          break;
+        case FocusOut:
+          if (app.fim && app.fim->available()) app.fim->focus_out();
+          if (app.ic) XUnsetICFocus(app.ic);
+          break;
+        case ClientMessage: {
+          const Atom mt = ev.xclient.message_type;
+          if (mt == app.wm_protocols &&
+              static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
+            app.modal_quit = true;
+            return false;
+          }
+          if (mt == app.wm_protocols &&
+              static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_sync_request) {
+            XSyncIntsToValue(&app.sync_value, static_cast<unsigned>(ev.xclient.data.l[2]),
+                             static_cast<int>(ev.xclient.data.l[3]));
+            app.sync_pending = true;
+            modal_dirty = true;
+          }
+          break;
         }
-        return q + "'";
-      };
-      const std::string dir = start.empty() ? std::string(".") : start;
-      // KDE 上 kdialog 才是原生外观，其余桌面用 zenity（GTK）。
-      const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
-      const bool kde = desktop && std::string(desktop).find("KDE") != std::string::npos;
-      const std::pair<const char*, std::string> zenity{
-          "command -v zenity",
-          "zenity --file-selection --directory --title=选择文件夹 --filename=" + quote(dir + "/")};
-      const std::pair<const char*, std::string> kdialog{"command -v kdialog",
-                                                        "kdialog --getexistingdirectory " + quote(dir)};
-      const std::pair<const char*, std::string> choosers[] = {kde ? kdialog : zenity, kde ? zenity : kdialog};
-      for (const auto& chooser : choosers) {
-        if (platform::exec(chooser.first).code != 0) continue;
-        const platform::ExecResult r = platform::exec(chooser.second);
-        if (r.code != 0) return std::string();  // 用户点了取消
-        // exec 把 stderr 并进了 stdout：kdialog 退出时会打 QThreadStorage 之类的 Qt 警告，
-        // 整段当路径用会 is_directory 失败，所以逐行找真正存在的目录。
-        std::size_t pos = 0;
-        while (pos < r.out.size()) {
-          const std::size_t nl = r.out.find('\n', pos);
-          std::string line = r.out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-          if (!line.empty() && line.back() == '\r') line.pop_back();
-          if (!line.empty() && std::filesystem::is_directory(line)) return line;
-          if (nl == std::string::npos) break;
-          pos = nl + 1;
-        }
-        std::fprintf(stderr, "选择文件夹失败，选择器输出：%s\n", r.out.c_str());
+        default:
+          break;
       }
-      return std::string();
+    }
+    if (modal_dirty) {
+      render(app);
+    }
+    if (app.sync_pending) {
+      XSyncSetCounter(app.dpy, app.sync_counter, app.sync_value);
+      XSync(app.dpy, False);
+      app.sync_pending = false;
+    }
+    if (XPending(app.dpy) == 0) {
+      struct pollfd pfd{ConnectionNumber(app.dpy), POLLIN, 0};
+      ::poll(&pfd, 1, 16);
+    }
+    return true;
+  };
+  if (platform::linux_dialogs_available()) {
+    const auto prepare_modal = [&app] {
+      app.modal_quit = false;
+      app.ws->cancel_drags();
+      render(app);
+    };
+    app.ws->pick_folder = [&app, prepare_modal, pump_modal](const std::string& start) -> std::string {
+      prepare_modal();
+      std::string chosen;
+      platform::pick_folder_dialog(static_cast<unsigned long>(app.win), start, chosen, pump_modal);
+      return chosen;
+    };
+    app.ws->pick_file = [&app, prepare_modal, pump_modal](const std::string& start) -> std::string {
+      prepare_modal();
+      std::string chosen;
+      platform::pick_file_dialog(static_cast<unsigned long>(app.win), false, start, chosen,
+                                 pump_modal);
+      return chosen;
+    };
+    app.ws->pick_save_file =
+        [&app, prepare_modal, pump_modal](const std::string& suggested) -> std::string {
+      prepare_modal();
+      std::string chosen;
+      platform::pick_file_dialog(static_cast<unsigned long>(app.win), true, suggested, chosen,
+                                 pump_modal);
+      return chosen;
     };
   }
   app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
@@ -498,10 +611,24 @@ int main(int argc, char** argv) {
     return 1;
   }
   const int screen = DefaultScreen(app.dpy);
-  app.win = XCreateSimpleWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
-                                 BlackPixel(app.dpy, screen), BlackPixel(app.dpy, screen));
-  XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
-                                    PointerMotionMask | StructureNotifyMask | FocusChangeMask);
+  unsigned long bg_pixel = WhitePixel(app.dpy, screen);
+  {
+    XColor xc{};
+    xc.red = static_cast<unsigned short>(theme.window.r * 257);
+    xc.green = static_cast<unsigned short>(theme.window.g * 257);
+    xc.blue = static_cast<unsigned short>(theme.window.b * 257);
+    xc.flags = DoRed | DoGreen | DoBlue;
+    if (XAllocColor(app.dpy, DefaultColormap(app.dpy, screen), &xc)) bg_pixel = xc.pixel;
+  }
+  XSetWindowAttributes swa{};
+  swa.background_pixel = bg_pixel;
+  swa.bit_gravity = NorthWestGravity;
+  app.win = XCreateWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
+                          CopyFromParent, InputOutput, CopyFromParent,
+                          CWBackPixel | CWBitGravity, &swa);
+  XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | KeyReleaseMask |
+                                    ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                                    StructureNotifyMask | FocusChangeMask);
   // 悬停在可拖动分界线上时换指针形状；ui 层只回报形状编号，具体光标由平台层建
   {
     const Cursor arrow = XCreateFontCursor(app.dpy, XC_left_ptr);
@@ -509,6 +636,8 @@ int main(int argc, char** argv) {
     const Cursor vert = XCreateFontCursor(app.dpy, XC_sb_v_double_arrow);
     const Cursor text = XCreateFontCursor(app.dpy, XC_xterm);
     app.ws->on_cursor = [&app, arrow, horiz, vert, text](int kind) {
+      if (kind == app.last_cursor) return;
+      app.last_cursor = kind;
       XDefineCursor(app.dpy, app.win,
                     kind == 1 ? horiz : kind == 2 ? vert : kind == 3 ? text : arrow);
       XFlush(app.dpy);
@@ -573,7 +702,15 @@ int main(int argc, char** argv) {
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
   app.fim = std::make_unique<platform::Fcitx5IM>();
   if (app.fim->available()) {
-    app.fim->on_commit = [&app](const std::string& text) { app.ws->text(text); };
+    app.fim->on_commit = [&app](const std::string& text) {
+      app.ws->set_ime_preedit({}, 0);
+      app.ws->text(text);
+      app.im_dirty = true;
+    };
+    app.fim->on_preedit = [&app](const std::string& text, int cursor) {
+      app.ws->set_ime_preedit(text, cursor);
+      app.im_dirty = true;
+    };
     std::fprintf(stderr, "fcitx5: 已连接（DBus 输入法）\n");
   } else {
     std::fprintf(stderr, "fcitx5: 未运行，退回 XIM\n");
@@ -607,6 +744,10 @@ int main(int argc, char** argv) {
   while (running) {
     // 把队列里的 X 事件一次处理完，再轮询子进程，最后统一重绘一次
     if (app.fim) app.fim->pump();
+    if (app.im_dirty) {
+      dirty = true;
+      app.im_dirty = false;
+    }
     while (running && XPending(app.dpy) > 0) {
       XEvent ev;
       XNextEvent(app.dpy, &ev);
@@ -616,8 +757,12 @@ int main(int argc, char** argv) {
         switch (ev.type) {
           case Expose:
             if (ev.xexpose.count == 0) {
-              make_device(app, app.width, app.height);
-              dirty = true;  // 换了 surface，旧内容全丢，不重画就是一片空白
+              if (app.back_pix && !dirty)
+                blit_backbuffer(app);
+              else {
+                if (!app.back_pix) make_device(app, app.width, app.height);
+                dirty = true;
+              }
             }
             break;
           case ConfigureNotify:
@@ -627,28 +772,37 @@ int main(int argc, char** argv) {
               // 点哪里都不变，看起来就是卡死。
               dirty = true;
             }
+            app.win_root_valid = false;
+            update_ime_rect(app);
             break;
           case KeyPress: {
-            // XIM 这条路在本机不工作（fcitx5 在 Wayland 会话里没起 XIM 前端，Tk 控件也只能打出英文），
-            // 所以先问 fcitx5 的 DBus 客户端协议：它收下这个键（组字中）我们就不再处理。
-            // 带 Ctrl/Alt/Super 的按键默认不交给输入法：快捷键（Ctrl+`、Ctrl+S、Alt+方向）必须
-            // 留给编辑器，否则 rime 会把 Ctrl+` 当成自己的方案选单吃掉。
-            // 例外是输入法切换键（Super+space / Ctrl+space）：不放行的话 fcitx5 收不到切换，
-            // 窗口里就永远是上一种输入法 —— Wayland 会话里 fcitx5 不会全局抓这两个组合。
+            // 把按键（含 Alt+M / Ctrl+Space / Super+Space / 独立 Shift 等输入法热键）交给 fcitx5；
+            // 仅保留 Ctrl+` 给编辑器开关终端，避免被 Rime 方案选单劫持。
             const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
-            const bool plain = (ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0;
-            const bool im_toggle = keysym == XK_space && (ev.xkey.state & (ControlMask | Mod4Mask)) != 0;
-            if (app.fim && app.fim->available() && (plain || im_toggle)) {
-              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) break;
+            const bool ctrl_grave = keysym == XK_grave && (ev.xkey.state & ControlMask) != 0;
+            if (app.fim && app.fim->available() && !ctrl_grave) {
+              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time))
+                break;
             }
             handle_key(app, ev.xkey);
+            break;
+          }
+          case KeyRelease: {
+            // 独立修饰键切换（如 Shift_L）依赖 KeyPress + KeyRelease 配对才触发。
+            if (app.fim && app.fim->available()) {
+              const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+              app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, true, ev.xkey.time);
+            }
             break;
           }
           case SelectionRequest:
             app.clipboard.serve_request(ev);
             break;
           case FocusIn:
+            app.focused = true;
+            app.win_root_valid = false;
             if (app.fim && app.fim->available()) app.fim->focus_in();
+            update_ime_rect(app);
             if (app.ic) {
               XSetICFocus(app.ic);
             } else if (!app.xim_retried) {
@@ -664,13 +818,16 @@ int main(int argc, char** argv) {
             }
             break;
           case FocusOut:
+            app.focused = false;
             if (app.fim && app.fim->available()) app.fim->focus_out();
             if (app.ic) XUnsetICFocus(app.ic);
             break;
           case ButtonPress:
-            // 没有窗口管理器时点击不会自动给焦点，自己抢一次，否则键盘输入打不到这个窗口
-            XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
-            XFlush(app.dpy);
+            // 仅在尚未获焦时抢一次焦点（无 WM 兜底），避免每次点击都在 XWayland 下触发焦点切换。
+            if (!app.focused) {
+              XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
+              XFlush(app.dpy);
+            }
             // 上次拖拽是在窗口外松的手，ButtonRelease 永远不会来，不在这里清掉，
             // 之后每一次点击都会被当成「继续拖」，界面完整却点哪都没反应。
             if ((ev.xbutton.state & Button1Mask) == 0) app.ws->cancel_drags();
@@ -699,13 +856,21 @@ int main(int argc, char** argv) {
           case ButtonRelease:
             if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
             break;
-          case MotionNotify:
+          case MotionNotify: {
+            // 合并紧邻的连续 MotionNotify，避免高回报率鼠标在慢帧时堆积重绘把 XWayland/桌面拖卡。
+            if (XPending(app.dpy) > 0) {
+              XEvent peek{};
+              XPeekEvent(app.dpy, &peek);
+              if (peek.type == MotionNotify) break;
+            }
             // 鼠标移动事件的 state 带着当前按住的键：左键没按住却还留着拖拽状态，
             // 就是上次在窗口外松手丢了 ButtonRelease，先清掉再动，否则拖到窗口外
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
+            if (app.ws->take_move_redraw()) dirty = true;
             break;
+          }
           case ClientMessage: {
             const Atom mt = ev.xclient.message_type;
             if (mt == app.wm_protocols &&
@@ -786,6 +951,16 @@ int main(int argc, char** argv) {
         if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
         running = false;
       }
+      if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
+          ev.type != SelectionRequest)
+        dirty = true;
+    }
+    if (app.modal_quit) {
+      app.modal_quit = false;
+      if (app.ws->dirty())
+        app.ws->request_quit();
+      else
+        running = false;
       dirty = true;
     }
     if (!running) break;
@@ -849,6 +1024,10 @@ int main(int argc, char** argv) {
     if (app.ws->toast_tick()) dirty = true;
     if (app.ws->disk_tick()) dirty = true;
     if (app.ws->poll_search()) dirty = true;
+    if (app.im_dirty) {
+      dirty = true;
+      app.im_dirty = false;
+    }
 
     if (dirty) {
       set_title(app, app.ws->title());
@@ -862,8 +1041,8 @@ int main(int argc, char** argv) {
       app.sync_pending = false;
     }
 
-    // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
-    struct pollfd fds[8];
+    // 等 X 事件、DBus(GLib) 信号或子进程输出；200ms 兜底一次，避免漏掉边角状态
+    struct pollfd fds[64];
     nfds_t nfds = 0;
     fds[nfds++] = {ConnectionNumber(app.dpy), POLLIN, 0};
     const int pfd = app.ws->process_fd();
@@ -876,10 +1055,56 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
-    ::poll(fds, nfds, 200);
+    int wait_ms = 200;
+    GPollFD gpfds[16]{};
+    gint max_prio = 0;
+    int g_added = 0;
+    nfds_t g_base = nfds;
+    bool g_acquired = false;
+    GMainContext* gctx = app.fim && app.fim->available() ? g_main_context_default() : nullptr;
+    if (gctx && g_main_context_acquire(gctx)) {
+      g_acquired = true;
+      const gboolean ready = g_main_context_prepare(gctx, &max_prio);
+      gint gtimeout = 200;
+      const gint gn = g_main_context_query(gctx, max_prio, &gtimeout, gpfds, 16);
+      if (ready)
+        wait_ms = 0;
+      else if (gtimeout >= 0 && gtimeout < wait_ms)
+        wait_ms = gtimeout;
+      g_added = std::min(static_cast<int>(gn), 16);
+      g_base = nfds;
+      for (int i = 0; i < g_added && nfds < 64; ++i) {
+        short ev = 0;
+        if (gpfds[i].events & G_IO_IN) ev |= POLLIN;
+        if (gpfds[i].events & G_IO_OUT) ev |= POLLOUT;
+        gpfds[i].revents = 0;
+        fds[nfds++] = {gpfds[i].fd, ev, 0};
+      }
+      g_added = static_cast<int>(nfds - g_base);
+    } else if (gctx) {
+      wait_ms = std::min(wait_ms, 50);
+    }
+    ::poll(fds, nfds, wait_ms);
+    if (g_acquired) {
+      for (int i = 0; i < g_added; ++i) {
+        const short re = fds[g_base + static_cast<nfds_t>(i)].revents;
+        gushort gre = 0;
+        if (re & POLLIN) gre |= G_IO_IN;
+        if (re & POLLOUT) gre |= G_IO_OUT;
+        if (re & POLLERR) gre |= G_IO_ERR;
+        if (re & POLLHUP) gre |= G_IO_HUP;
+        if (re & POLLNVAL) gre |= G_IO_NVAL;
+        gpfds[i].revents = gre;
+      }
+      if (g_main_context_check(gctx, max_prio, gpfds, g_added)) {
+        g_main_context_dispatch(gctx);
+      }
+      g_main_context_release(gctx);
+    }
   }
 
   teardown_device(app);
+  if (app.blit_gc) XFreeGC(app.dpy, app.blit_gc);
   if (app.ic) XDestroyIC(app.ic);
   if (app.im) XCloseIM(app.im);
   XDestroyWindow(app.dpy, app.win);

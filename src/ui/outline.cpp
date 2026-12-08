@@ -26,7 +26,7 @@ void Outline::clear() {
 }
 
 int Outline::row_at(double y) const {
-  const double top = area_.y + kHeaderH;
+  const double top = area_.y + header_h();
   if (y < top || y >= area_.bottom()) return -1;
   const int index = static_cast<int>((y - top) / lh_) + first_row_;
   return (index >= 0 && index < static_cast<int>(entries_.size())) ? index : -1;
@@ -39,7 +39,7 @@ void Outline::mouse_move(double x, double y) {
 
 void Outline::scroll(int delta) {
   if (!visible_) return;
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - kHeaderH) / lh_));
+  const int visible_rows = std::max(1, static_cast<int>((area_.h - header_h()) / lh_));
   const int max_first = std::max(0, static_cast<int>(entries_.size()) - visible_rows);
   first_row_ = std::clamp(first_row_ + delta, 0, max_first);
 }
@@ -53,27 +53,35 @@ int Outline::mouse_down(double x, double y) {
 
 void Outline::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
+  p.save();
+  p.clip(area_);
   p.fill(area_, t.sidebar);
-  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.panel);
-  p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
-  p.text(area_.x + 14, area_.y + (kHeaderH - lh_) / 2 + p.ascent(), "大纲", t.text_primary);
+  const double hh = header_h();
+  p.fill(Rect{area_.x, area_.y, area_.w, hh}, t.sidebar);
+  p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
+  p.text(area_.x + 14, area_.y + (hh - lh_) / 2 + p.ascent(), "大纲", t.text_secondary);
 
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - kHeaderH) / lh_));
+  const int visible_rows = std::max(1, static_cast<int>((area_.h - hh) / lh_));
   const int end = std::min(static_cast<int>(entries_.size()), first_row_ + visible_rows);
   for (int i = first_row_; i < end; ++i) {
     const Entry& entry = entries_[static_cast<size_t>(i)];
-    const double y = area_.y + kHeaderH + (i - first_row_) * lh_;
-    if (i == hot_row_) p.fill(Rect{area_.x, y, area_.w, lh_}, t.hover);
+    const double y = area_.y + hh + (i - first_row_) * lh_;
+    const Rect row{area_.x + 6, y + 1, std::max(0.0, area_.w - 13), lh_ - 2};
     if (entry.row == active_row_)
-      p.fill(Rect{area_.x, y, 2, lh_}, t.accent);
+      p.fill_rounded(row, 5, ui_active_row(t));
+    else if (i == hot_row_)
+      p.fill_rounded(row, 5, ui_hover(t));
     const double indent = 14 + entry.depth * 14;
     p.text(area_.x + indent, y + p.ascent(), entry.name,
            entry.row == active_row_ ? t.text_primary : t.text_secondary);
   }
   if (entries_.empty()) {
-    p.text(area_.x + 14, area_.y + kHeaderH + lh_ / 2 + p.ascent(), "无符号",
+    p.text(area_.x + 14, area_.y + hh + lh_ / 2 + p.ascent(), "无符号",
            t.text_tertiary);
   }
+  p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
+  p.restore();
 }
 
 }  // namespace ui
