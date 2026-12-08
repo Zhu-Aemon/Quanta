@@ -46,6 +46,7 @@ void MenuBar::scroll(double rows) {
 }
 
 void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
+  UiFontScope ui_font(p);
   p.fill(Rect{0, 0, width, kHeight}, t.panel);
   p.fill(Rect{0, kHeight - 1, width, 1}, t.hairline);
 

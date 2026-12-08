@@ -53,6 +53,7 @@ int Outline::mouse_down(double x, double y) {
 
 void Outline::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   p.save();
   p.clip(area_);
   p.fill(area_, t.sidebar);

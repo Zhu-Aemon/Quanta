@@ -116,6 +116,7 @@ int ContextMenu::row_at(double x, double y) const {
 
 void ContextMenu::draw(Painter& p, const Theme& t) {
   if (!active_) return;
+  UiFontScope ui_font(p);
   const Rect b = box();
   first_ = std::clamp(first_, 0, max_first());
   p.save();
@@ -330,7 +331,10 @@ void Prompt::draw(Painter& p, const Theme& t) {
   p.fill({b.x + 3, b.y + 4, b.w, b.h}, t.window.with_alpha(0.4));
   p.fill(b, t.elevated);
   p.frame(b, t.hairline, 1);
-  p.text(b.x + 18, b.y + 8 + asc_, title_, t.text_secondary);
+  {
+    UiFontScope ui_font(p);
+    p.text(b.x + 18, b.y + 8 + asc_, title_, t.text_secondary);
+  }
   const Rect input{b.x + 16, b.y + 38, b.w - 32, 30};
   p.fill(input, t.window);
   p.frame(input, t.accent, 1);

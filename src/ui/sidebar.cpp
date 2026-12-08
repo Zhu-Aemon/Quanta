@@ -679,6 +679,7 @@ void Sidebar::reload() {
 
 void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   if (dirty_) rebuild();
 
   p.fill(area_, t.sidebar);

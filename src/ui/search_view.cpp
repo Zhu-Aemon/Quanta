@@ -264,6 +264,7 @@ void SearchView::ensure_selected_visible() {
 
 void SearchView::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   p.save();
   p.clip(area_);
   p.fill(Rect{area_.x, area_.y, area_.w, area_.h}, t.sidebar);
@@ -278,21 +279,26 @@ void SearchView::draw(Painter& p, const Theme& t) {
   p.fill_rounded(box, 6, t.elevated);
   p.frame_rounded(box, 6, focus_ ? t.accent : t.border, 1);
   const double base = box.y + (box.h - lh) / 2 + asc;
-  const std::string_view text = query_;
-  const double caret = p.text_width(text.substr(0, cursor_));
-  const double view_w = std::max(1.0, box.w - 18);
-  if (focus_) {
-    if (caret < input_scroll_) input_scroll_ = caret;
-    if (caret > input_scroll_ + view_w - 2) input_scroll_ = caret - view_w + 2;
-  }
-  input_scroll_ =
-      std::clamp(input_scroll_, 0.0, std::max(0.0, p.text_width(query_) - view_w + 2));
-  const double text_x = box.x + 9 - input_scroll_;
-  p.save();
-  p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
   if (query_.empty()) {
-    p.text(text_x + 2, base, "输入关键字后回车", t.text_tertiary);
+    p.save();
+    p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
+    p.text(box.x + 11, base, "输入关键字后回车", t.text_tertiary);
+    if (focus_) p.fill({box.x + 10, box.y + 6, 1, box.h - 12}, t.accent);
+    p.restore();
   } else {
+    UiFontScope mono(p, false);
+    const std::string_view text = query_;
+    const double caret = p.text_width(text.substr(0, cursor_));
+    const double view_w = std::max(1.0, box.w - 18);
+    if (focus_) {
+      if (caret < input_scroll_) input_scroll_ = caret;
+      if (caret > input_scroll_ + view_w - 2) input_scroll_ = caret - view_w + 2;
+    }
+    input_scroll_ =
+        std::clamp(input_scroll_, 0.0, std::max(0.0, p.text_width(query_) - view_w + 2));
+    const double text_x = box.x + 9 - input_scroll_;
+    p.save();
+    p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
     if (focus_ && has_selection()) {
       size_t begin = 0;
       size_t end = 0;
@@ -302,9 +308,9 @@ void SearchView::draw(Painter& p, const Theme& t) {
              t.selection);
     }
     p.text(text_x, base, query_, t.text_primary);
+    if (focus_) p.fill({text_x + caret + 1, box.y + 6, 1, box.h - 12}, t.accent);
+    p.restore();
   }
-  if (focus_) p.fill({text_x + caret + 1, box.y + 6, 1, box.h - 12}, t.accent);
-  p.restore();
 
   const double opt_base = option_rect(0).y + (22 - lh) / 2 + asc;
   p.text(area_.x + 12, opt_base, "选项", t.text_tertiary);
@@ -369,6 +375,7 @@ void SearchView::draw(Painter& p, const Theme& t) {
     const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
     p.text(area_.x + 12, y + asc, loc, t.text_primary);
     if (row_h() > lh + 2) {
+      UiFontScope mono(p, false);
       const std::string shown = elide(p, h.text, area_.w - 24 - 4);
       const double baseline = y + lh + asc - 2;
       if (h.length == 0 || h.preview_col == std::string::npos ||

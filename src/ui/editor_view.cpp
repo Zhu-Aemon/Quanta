@@ -856,6 +856,7 @@ void EditorView::draw(Painter& p) {
   eol_rect_ = Rect{};
   lang_rect_ = Rect{};
   if (status_h_ > 0) {
+  UiFontScope ui_font(p);
   p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
   p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
   // 和 VS Code 一样：左侧 Ln/Col，右侧缩进、编码、行尾、语言；分屏变窄时

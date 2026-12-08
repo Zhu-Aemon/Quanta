@@ -94,6 +94,7 @@ int Scm::mouse_down(double x, double y, std::string& path, bool& unstage) {
 
 void Scm::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   p.save();
   p.clip(area_);
   p.fill(area_, t.sidebar);

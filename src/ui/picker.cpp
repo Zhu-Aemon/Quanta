@@ -200,6 +200,7 @@ int Picker::row_at(double y) const {
 
 void Picker::draw(Painter& p, const Theme& t) {
   if (!active_) return;
+  UiFontScope ui_font(p);
   const Rect b = box();
   draw_soft_shadow(p, b, 10);
   p.fill_rounded(b, 10, t.elevated);

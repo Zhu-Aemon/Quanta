@@ -805,6 +805,7 @@ void Workspace::activate_bottom(int which) {
 }
 
 void Workspace::draw_term_sidebar(Painter& p, const Theme& t) {
+  UiFontScope ui_font(p);
   term_list_hits_.clear();
   const int term_tabs = term_tab_count();
   const Rect pbody = panel_body();
@@ -847,6 +848,7 @@ void Workspace::draw_term_sidebar(Painter& p, const Theme& t) {
 }
 
 void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
+  UiFontScope ui_font(p);
   bottom_hits_.clear();
   const Rect box = panel_box();
   if (box.empty()) return;
@@ -3637,6 +3639,7 @@ void Workspace::draw(Painter& p) {
 
   // 悬停提示压在最上面（但别盖住模态框）
   if (!hover_text_.empty() && !dialog_.active()) {
+    UiFontScope ui_font(p);
     std::vector<std::string> lines;
     size_t pos = 0;
     while (pos <= hover_text_.size() && lines.size() < 14) {
@@ -3693,6 +3696,7 @@ std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) con
 /// 空工作区时的欢迎屏：品牌行 + 开始动作 + 最近文件 + 底部快捷键提示。
 /// 只有一种字号，靠间距、颜色和强调条分层；行内右侧对齐快捷键。
 void Workspace::draw_welcome(Painter& p) {
+  UiFontScope ui_font(p);
   welcome_hits_.clear();
   const Theme& t = *theme_;
   const double lh = p.line_height();
@@ -3779,6 +3783,7 @@ void Workspace::welcome_activate(int id) {
 }
 
 void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
+  UiFontScope ui_font(p);
   breadcrumb_hits_.clear();
   const double top = kMenuH + kTabH;
   const double width = content_w();
@@ -3809,6 +3814,7 @@ double Workspace::activity_left() const {
 }
 
 void Workspace::draw_activity(Painter& p) {
+  UiFontScope ui_font(p);
   const Theme& t = *theme_;
   const double ax = activity_left();
   p.fill(Rect{ax, kMenuH, kActivityW, h_ - kMenuH}, t.sidebar);
@@ -3847,6 +3853,7 @@ void Workspace::draw_activity(Painter& p) {
 
 void Workspace::draw_activity_tip(Painter& p) {
   if (tip_activity_ < 0 || tip_activity_ > 4 || tip_activity_ >= 5) return;
+  UiFontScope ui_font(p);
   static const char* kTips[5] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
                                  "源代码管理   Ctrl+Shift+G", "运行和调试   Ctrl+Shift+D",
                                  "设置   Ctrl+,"};
@@ -3942,6 +3949,7 @@ bool Workspace::toast_tick() {
 
 void Workspace::draw_toasts(Painter& p) {
   if (toasts_.empty() || zen_) return;
+  UiFontScope ui_font(p);
   const Theme& t = *theme_;
   const double lh = p.line_height();
   const double asc = p.ascent();
@@ -3967,6 +3975,7 @@ int Workspace::activity_hit(double x, double y) const {
 }
 
 void Workspace::draw_tabs(Painter& p) {
+  UiFontScope ui_font(p);
   p.fill(Rect{editor_x_, kMenuH, content_w(), kTabH}, theme_->panel);
   p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
 
@@ -7749,6 +7758,7 @@ bool Workspace::completion_key(const KeyEvent& ev) {
 
 void Workspace::draw_completion(Painter& p) {
   if (!comp_.active || comp_.items.empty()) return;
+  UiFontScope ui_font(p);
   const int visible = std::min<int>(10, static_cast<int>(comp_.items.size()));
   double width = 220;
   for (int i = 0; i < visible; ++i) width = std::max(width, p.text_width(comp_.items[i].label) + 100);
@@ -9176,6 +9186,7 @@ void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::Ls
 
 void Workspace::draw_lsp_status(Painter& p) {
   if (status_hidden_ || zen_ || status_h() <= 0) return;
+  UiFontScope ui_font(p);
   const Tab* t = active();
   if (!t || !t->view) return;
   int errors = 0;

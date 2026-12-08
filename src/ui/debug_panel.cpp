@@ -108,6 +108,7 @@ int DebugPanel::mouse_exception(double x, double y) {
 
 void DebugPanel::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
+  UiFontScope ui_font(p);
   p.fill(area_, t.sidebar);
   p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);

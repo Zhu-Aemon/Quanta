@@ -171,6 +171,7 @@ void FindBar::layout() {
 
 void FindBar::draw(Painter& p, const Theme& t) {
   if (!active_) return;
+  UiFontScope ui_font(p);
   layout();
 
   draw_soft_shadow(p, box_, 8);
@@ -182,6 +183,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
     p.fill_rounded(r, 5, t.panel);
     p.frame_rounded(r, 5, focused ? t.accent : t.border.with_alpha(0.75), 1);
     const double base = r.y + (r.h - p.line_height()) / 2 + p.ascent();
+    UiFontScope input_font(p, s.empty());
     const std::string_view text = s;
     const size_t cursor = std::min(cursors_[index], s.size());
     const double caret = p.text_width(text.substr(0, cursor));

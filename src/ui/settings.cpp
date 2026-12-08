@@ -153,6 +153,7 @@ void Settings::mouse_down(double x, double y, double w, double h) {
 
 void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   if (!active_) return;
+  UiFontScope ui_font(p);
   const Rect box = page_rect(w, h);
   p.save();
   p.clip(box);

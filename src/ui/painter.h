@@ -66,6 +66,23 @@ class Painter {
   virtual double advance() const = 0;
   virtual double line_height() const = 0;
   virtual double ascent() const = 0;
+
+  /// 切换 UI 比例字体（Allo）与编辑器等宽字体（JetBrains Mono）；默认 false（等宽）。
+  /// 测试用假 Painter 不必重写，保留原有行为。
+  virtual void set_ui_font(bool ui) { (void)ui; }
+  virtual bool ui_font() const { return false; }
+};
+
+/// 作用域内切到指定字体模式，离开作用域恢复原状，避免跨控件污染。
+struct UiFontScope {
+  Painter& painter;
+  bool prev;
+  explicit UiFontScope(Painter& p, bool ui = true) : painter(p), prev(p.ui_font()) {
+    painter.set_ui_font(ui);
+  }
+  ~UiFontScope() { painter.set_ui_font(prev); }
+  UiFontScope(const UiFontScope&) = delete;
+  UiFontScope& operator=(const UiFontScope&) = delete;
 };
 
 /// 柔和多层圆角阴影：用极低透明度逐层扩散，替代生硬的纯黑直角投影。

@@ -243,15 +243,18 @@ void DiffView::draw(Painter& p, const Theme& t) {
   p.fill({area_.x, area_.y + kTitleH - 1, area_.w, 1}, t.hairline);
   close_box_ = Rect{area_.right() - 28, area_.y + 4, 20, kTitleH - 8};
   if (hot_close_) p.fill(close_box_, t.hover);
-  const double title_base = area_.y + (kTitleH - lh_) / 2 + asc_;
-  const double close_w = p.text_width("×");
-  p.text(close_box_.x + (close_box_.w - close_w) / 2, title_base, "×", t.text_secondary);
+  {
+    UiFontScope ui_font(p);
+    const double title_base = area_.y + (kTitleH - lh_) / 2 + asc_;
+    const double close_w = p.text_width("×");
+    p.text(close_box_.x + (close_box_.w - close_w) / 2, title_base, "×", t.text_secondary);
 
-  const std::string stats = "+" + std::to_string(added_) + "  -" + std::to_string(removed_);
-  const double stats_w = p.text_width(stats);
-  const double stats_x = close_box_.x - 10 - stats_w;
-  p.text(stats_x, title_base, stats, t.text_secondary);
-  text_fit(p, area_.x + 12, stats_x - 10, title_base, title_, t.text_primary);
+    const std::string stats = "+" + std::to_string(added_) + "  -" + std::to_string(removed_);
+    const double stats_w = p.text_width(stats);
+    const double stats_x = close_box_.x - 10 - stats_w;
+    p.text(stats_x, title_base, stats, t.text_secondary);
+    text_fit(p, area_.x + 12, stats_x - 10, title_base, title_, t.text_primary);
+  }
 
   const double top = area_.y + kTitleH;
   const double body_h = std::max(0.0, area_.bottom() - top - 1);

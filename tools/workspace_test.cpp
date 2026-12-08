@@ -4767,6 +4767,31 @@ void test_timeline_commit_diff_click(const fs::path& root) {
         "点击 DiffView 标题栏关闭按钮可关闭差异视图");
 }
 
+void test_cairo_ui_font_split() {
+  cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 120);
+  cairo_t* cr = cairo_create(surface);
+  {
+    ui::CairoPainter p(cr, 320, 120, 18);
+    check(!p.ui_font(), "CairoPainter 默认使用编辑器等宽字体");
+    const double mono_i = p.text_width("iii");
+    const double mono_w = p.text_width("WWW");
+    check(std::abs(mono_i - mono_w) < 0.01, "等宽模式下 iii 与 WWW 宽度相等");
+    {
+      ui::UiFontScope ui_scope(p);
+      check(p.ui_font(), "UiFontScope 内切换为 UI 字体模式");
+      const double ui_i = p.text_width("iii");
+      const double ui_w = p.text_width("WWW");
+      check(ui_i + 4.0 < ui_w, "UI 比例字体（Allo）下 iii 明显窄于 WWW");
+      p.text(8, 32, "Quanta Settings 123", ui::Color::hex(0x222222));
+      p.text(8, 60, "设置 · 自动保存", ui::Color::hex(0x222222));
+    }
+    check(!p.ui_font() && std::abs(p.text_width("iii") - p.text_width("WWW")) < 0.01,
+          "离开 UiFontScope 后恢复编辑器等宽字体");
+  }
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+}
+
 }  // namespace
 
 int main() {
@@ -4860,6 +4885,7 @@ int main() {
   test_control_rendering(temp.path);
   test_debug_panel_rendering();
   test_font_face_lifecycle_stress();
+  test_cairo_ui_font_split();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }
