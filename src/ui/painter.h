@@ -50,6 +50,13 @@ class Painter {
   /// baseline 是基线 y；文本若含非 ASCII 字符，自动切到宽字符字形绘制。
   /// 私有区码点（U+E000–U+F8FF）走图标字体，字号与正文相同。
   virtual void text(double x, double baseline, std::string_view utf8, Color c) = 0;
+  /// 带粗体/斜体样式的等宽文本（终端用）；测试用假 Painter 默认退回普通 text()。
+  virtual void text_styled(double x, double baseline, std::string_view utf8, Color c, bool bold,
+                           bool italic) {
+    (void)bold;
+    (void)italic;
+    text(x, baseline, utf8, c);
+  }
   virtual double text_width(std::string_view utf8) const = 0;
 
   /// 把一段区域内的文本先攒起来，最后按字形族分组绘制。

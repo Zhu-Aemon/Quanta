@@ -35,6 +35,8 @@ class CairoPainter : public Painter {
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;
 
   void text(double x, double baseline, std::string_view utf8, Color c) override;
+  void text_styled(double x, double baseline, std::string_view utf8, Color c, bool bold,
+                   bool italic) override;
   double text_width(std::string_view utf8) const override;
 
   void begin_text_batch() override;
@@ -58,33 +60,45 @@ class CairoPainter : public Painter {
     double baseline = 0;
     Color color;
     RunKind kind = RunKind::Latin;
+    uint8_t style = 0;
     bool ui_font = false;
   };
   struct GlyphInfo {
     unsigned long index = 0;
     double advance = 0;
   };
+  void draw_text(double x, double baseline, std::string_view utf8, Color c, uint8_t style);
+  cairo_scaled_font_t* styled_mono_font(RunKind kind, uint8_t style);
+  bool prefer_nerd_icon(char32_t cp, bool ui_font) const;
   GlyphInfo glyph_info(cairo_scaled_font_t* sf, RunKind kind, bool ui_font, const char* s,
                        size_t len, char32_t cp) const;
   double run_width(const char* s, size_t bytes, RunKind kind, bool ui_font, size_t chars) const;
-  void emit_run(const char* s, size_t bytes, RunKind kind, bool ui_font, double x, double baseline);
+  void emit_run(const char* s, size_t bytes, RunKind kind, uint8_t style, bool ui_font, double x,
+                double baseline);
 
   cairo_t* cr_;
   int w_;
   int h_;
+  std::string latin_family_;
+  std::string cjk_family_;
   cairo_font_face_t* latin_;
   cairo_font_face_t* cjk_;
   cairo_font_face_t* ui_latin_ = nullptr;
   cairo_font_face_t* ui_cjk_ = nullptr;
   cairo_font_face_t* emoji_;
   cairo_font_face_t* icon_;
+  cairo_font_face_t* nerd_ = nullptr;
   /// 长期持有的 scaled font：字形缓存挂在它身上，切 face 时不会丢掉缓存。
   cairo_scaled_font_t* latin_scaled_ = nullptr;
+  cairo_scaled_font_t* latin_styled_[4]{};
   cairo_scaled_font_t* cjk_scaled_ = nullptr;
+  cairo_scaled_font_t* cjk_bold_scaled_ = nullptr;
   cairo_scaled_font_t* ui_latin_scaled_ = nullptr;
   cairo_scaled_font_t* ui_cjk_scaled_ = nullptr;
   cairo_scaled_font_t* emoji_scaled_ = nullptr;
   cairo_scaled_font_t* icon_scaled_ = nullptr;
+  cairo_scaled_font_t* nerd_scaled_ = nullptr;
+  bool has_nerd_ = false;
   double font_size_ = 0;
   double adv_ = 0;
   double adv_wide_ = 0;

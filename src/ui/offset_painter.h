@@ -33,6 +33,10 @@ class OffsetPainter : public Painter {
   void text(double x, double baseline, std::string_view utf8, Color c) override {
     inner_.text(x + dx_, baseline + dy_, utf8, c);
   }
+  void text_styled(double x, double baseline, std::string_view utf8, Color c, bool bold,
+                   bool italic) override {
+    inner_.text_styled(x + dx_, baseline + dy_, utf8, c, bold, italic);
+  }
   double text_width(std::string_view utf8) const override { return inner_.text_width(utf8); }
 
   // 批处理必须透传到真正的后端，否则编辑器视图拿到的只是一个空实现。
