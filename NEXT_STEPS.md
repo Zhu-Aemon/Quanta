@@ -88,6 +88,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 
 ### 3. 终端与 REPL 体验
 
+- **终端底层替换为 `libghostty`**：当前自研 VT/终端解析与每帧绘制在大数据输出下偏慢，后续将终端仿真器内核切换为 `libghostty`（保留 PTY/ConPTY 平台抽象与分层约定）。
 - IPython 的 `In [n]:` / `Out[n]:` 提示符着色。
 - 继续核对 ConPTY 的 IME、选择、搜索和程序异常退出。
 - 补齐常见 shell 的标题、清屏、光标与超宽字符组合测试。
@@ -100,6 +101,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 
 ## P2：界面质量与可维护性
 
+- **构建速度优化**：`CMakeLists.txt` 抽取公共 `OBJECT` 库供 `quanta` 与测试共享、将 `QUANTA_VERSION` 隔离到独立小文件避免重配全量重编、拆分 `src/ui/workspace.cpp` 与 `tools/workspace_test.cpp` 单文件大 TU。
 - 为自绘编辑器、菜单、文件树、面板补可访问性语义；目前 UIA 主要能读到窗口框架，不能据此宣称辅助功能可用。
 - 对窄窗口、高 DPI、最小化恢复、多显示器和字体缺失做真实截图回归。
 - 在不改变行为的前提下拆分过大的 Workspace 编辑/调试/任务逻辑，优先降低重复和状态遗漏。
