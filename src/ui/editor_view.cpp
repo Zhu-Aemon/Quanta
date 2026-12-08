@@ -210,32 +210,44 @@ void EditorView::rebuild_segs() const {
   if (segs_version_ == doc_.version() && segs_w_ == w_ && segs_wrap_ == wrap_ && segs_adv_ == adv_ &&
       segs_fold_ == fold_rev_ && !segs_.empty())
     return;
+  const int lines = doc_.line_count();
   segs_.clear();
-  seg_start_.assign(static_cast<size_t>(doc_.line_count()) + 1, 0);
+  if (static_cast<int>(segs_.capacity()) < lines) segs_.reserve(static_cast<size_t>(lines));
+  seg_start_.assign(static_cast<size_t>(lines) + 1, 0);
   const std::string& t = doc_.text();
   const double avail = std::max(adv_ * 4.0, static_cast<double>(w_) - text_x_ - minimap_width() - 8);
-  for (int r = 0; r < doc_.line_count(); ++r) {
+  const double max_cw = std::max(1.0, std::max(adv_, adv_wide_));
+  const size_t safe_bytes = wrap_ ? static_cast<size_t>(avail / max_cw) : 0;
+  const bool check_hidden = !folded_.empty();
+  for (int r = 0; r < lines; ++r) {
     seg_start_[r] = static_cast<int>(segs_.size());
-    if (hidden(r)) continue;  // 被折叠掉的行不进视觉行表
+    if (check_hidden && hidden(r)) continue;  // 被折叠掉的行不进视觉行表
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
     size_t seg = lb;
-    size_t pos = lb;
-    double w = 0;
-    while (wrap_ && pos < le) {
-      const size_t n = std::min(core::next_codepoint(t, pos), le);
-      const double cw = core::utf8_wide(t, pos) ? adv_wide_ : adv_;
-      if (w + cw > avail && pos > seg) {
-        segs_.push_back({r, seg, pos});
-        seg = pos;
-        w = 0;
+    if (wrap_ && (le - lb) > safe_bytes) {
+      size_t pos = lb;
+      double w = 0;
+      while (pos < le) {
+        const unsigned char lead = static_cast<unsigned char>(t[pos]);
+        size_t n = pos + 1;
+        double cw = adv_;
+        if (lead >= 0x80) {
+          n = std::min(core::next_codepoint(t, pos), le);
+          cw = core::utf8_wide(t, pos) ? adv_wide_ : adv_;
+        }
+        if (w + cw > avail && pos > seg) {
+          segs_.push_back({r, seg, pos});
+          seg = pos;
+          w = 0;
+        }
+        w += cw;
+        pos = n;
       }
-      w += cw;
-      pos = n;
     }
     segs_.push_back({r, seg, le});
   }
-  seg_start_[doc_.line_count()] = static_cast<int>(segs_.size());
+  seg_start_[lines] = static_cast<int>(segs_.size());
   segs_version_ = doc_.version();
   segs_w_ = w_;
   segs_adv_ = adv_;
