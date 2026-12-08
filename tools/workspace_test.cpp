@@ -4286,12 +4286,18 @@ void test_tab_button_clicks(const fs::path& root) {
     if (dot != dirty_tab.entries.end()) {
       workspace.mouse_move(dot->x + 6,
                            dot->baseline - dirty_tab.ascent() + dirty_tab.line_height() / 2);
+      check(workspace.take_move_redraw(), "悬停标签圆点触发重绘以切换关闭叉");
     }
   }
   check(click("×", true), "未保存标签悬停后显示关闭叉并可点击打开确认菜单");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
+  workspace.mouse_up(600, 300);
+  workspace.mouse_move(600, 300);
+  (void)workspace.take_move_redraw();
+  workspace.mouse_move(605, 305);
+  check(!workspace.take_move_redraw(), "纯编辑区内部移动鼠标不触发全窗重绘");
   PositionPainter painter;
   workspace.draw(painter);
   check(workspace.title().find("tab-first.cpp") != std::string::npos &&

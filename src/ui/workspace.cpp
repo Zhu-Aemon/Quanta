@@ -6808,6 +6808,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
 }
 
 void Workspace::mouse_move(double x, double y) {
+  const int prev_cur = last_cursor_;
+  const int prev_hot_tab = hot_tab_;
+  const int prev_hot_act = hot_activity_;
+  const bool prev_hover = !hover_text_.empty() || sig_box_ || peek_show_;
+  const bool any_drag = side_drag_ || panel_drag_ || split_drag_ || ed_scroll_drag_ ||
+                        tab_drag_ >= 0 || term_select_ >= 0 || dragging_ ||
+                        !tree_drag_path_.empty();
+  const bool any_overlay = prompt_.active() || picker_.active() || find_.active() ||
+                           dialog_.active() || menu_.open() || ctx_.active() ||
+                           settings_.active() || tabs_.empty() ||
+                           (search_view_.visible() && search_view_.focus()) ||
+                           (problems_view_.visible() && problems_view_.filter_focus());
+  move_redraw_ = false;
   // 悬停在分界线上把指针换成双向箭头；已经开始拖了就保持住，别因为手抖跳回箭头
   int cur = drag_edge_at(x, y);
   if (cur == 0 && side_drag_) cur = 1;
@@ -6837,22 +6850,27 @@ void Workspace::mouse_move(double x, double y) {
   last_y_ = y;
   if (prompt_.active()) {
     prompt_.mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   if (picker_.active()) {
     picker_.mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   if (find_.active()) {
     find_.mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   if (search_view_.visible() && search_view_.focus()) {
     search_view_.mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   if (problems_view_.visible() && problems_view_.filter_focus()) {
     problems_view_.mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   // 欢迎页不能抢正在进行的拖拽，否则空工作区的侧栏只能按下、无法调整。
@@ -6863,10 +6881,12 @@ void Workspace::mouse_move(double x, double y) {
       if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom())
         hover = hit.second;
     welcome_hover_ = hover;
+    move_redraw_ = true;
     return;
   }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   if (ed_scroll_drag_) {
@@ -6876,12 +6896,14 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->scrollbar_drag_to(local_y(y), ed_scroll_grab_);
     }
+    move_redraw_ = true;
     return;
   }
   if (side_drag_) {
     side_w_ = std::clamp(sidebar_right_ ? static_cast<double>(w_) - x : x - kActivityW,
                          Sidebar::kMinWidth, Sidebar::kMaxWidth);
     layout_views();
+    move_redraw_ = true;
     return;
   }
   if (split_drag_) {
@@ -6894,6 +6916,7 @@ void Workspace::mouse_move(double x, double y) {
       split_ratio_ = std::clamp((x - editor_x_) / span, 0.15, 0.85);
     }
     layout_views();
+    move_redraw_ = true;
     return;
   }
   if (panel_drag_) {
@@ -6902,6 +6925,7 @@ void Workspace::mouse_move(double x, double y) {
     else
       panel_h_want_ = std::clamp(h_ - y, 120.0, std::max(120.0, h_ - editor_top_ - 120));
     layout_views();
+    move_redraw_ = true;
     return;
   }
   if (tab_drag_ >= 0 && y >= kMenuH && y < kMenuH + kTabH) {
@@ -6927,6 +6951,7 @@ void Workspace::mouse_move(double x, double y) {
   ctx_.mouse_move(x, y);
   if (dialog_.active()) {
     dialog_.mouse_move(x, y);
+    move_redraw_ = true;
     return;
   }
   if (!tree_drag_path_.empty() && !tree_drag_ &&
@@ -6950,6 +6975,11 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->drag(local_x(x), local_y(y));
     }
+  move_redraw_ = any_drag || any_overlay || prev_hover ||
+                 cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
+                 hot_tab_ != prev_hot_tab || hot_activity_ != prev_hot_act ||
+                 y < editor_top_ || x < editor_x_ || x >= content_right_ ||
+                 y >= h_ - bottom_h_ || split_on();
 }
 
 void Workspace::clear_hover() {

@@ -57,8 +57,11 @@ struct App {
   XSyncCounter sync_counter = 0;
   XSyncValue sync_value = {};
   bool sync_pending = false;
+  Pixmap back_pix = 0;
+  GC blit_gc = nullptr;
   cairo_surface_t* surface = nullptr;
   cairo_t* cr = nullptr;
+  int last_cursor = -1;
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
@@ -90,7 +93,11 @@ struct App {
   bool xim_retried = false;
   int width = 0;
   int height = 0;
+  bool focused = false;
   bool fullscreen = false;
+  Atom utf8_string = 0;
+  Atom net_wm_name = 0;
+  std::string last_title;
 };
 
 /// 把 file:// URI 还原成本地路径（%XX 反转义）。
@@ -149,21 +156,35 @@ void teardown_device(App& app) {
     cairo_surface_destroy(app.surface);
     app.surface = nullptr;
   }
+  if (app.back_pix && app.dpy) {
+    XFreePixmap(app.dpy, app.back_pix);
+    app.back_pix = 0;
+  }
   app.painter.reset();
 }
 
 void set_title(App& app, const std::string& text) {
-  const Atom utf8 = XInternAtom(app.dpy, "UTF8_STRING", False);
-  const Atom net_wm_name = XInternAtom(app.dpy, "_NET_WM_NAME", False);
-  XChangeProperty(app.dpy, app.win, net_wm_name, utf8, 8, PropModeReplace,
+  if (text == app.last_title) return;
+  app.last_title = text;
+  if (!app.utf8_string) app.utf8_string = XInternAtom(app.dpy, "UTF8_STRING", False);
+  if (!app.net_wm_name) app.net_wm_name = XInternAtom(app.dpy, "_NET_WM_NAME", False);
+  XChangeProperty(app.dpy, app.win, app.net_wm_name, app.utf8_string, 8, PropModeReplace,
                   reinterpret_cast<const unsigned char*>(text.data()), static_cast<int>(text.size()));
   XStoreName(app.dpy, app.win, text.c_str());
 }
 
 void make_device(App& app, int width, int height) {
+  width = std::max(1, width);
+  height = std::max(1, height);
   teardown_device(app);
-  app.surface = cairo_xlib_surface_create(app.dpy, app.win,
-                                          DefaultVisual(app.dpy, DefaultScreen(app.dpy)), width, height);
+  const int screen = DefaultScreen(app.dpy);
+  // 离屏 Pixmap 双缓冲：整帧画完后再用 XCopyArea 一次拷贝到窗口，避免鼠标移动/重绘时清背景导致的闪烁
+  app.back_pix = XCreatePixmap(app.dpy, app.win, static_cast<unsigned>(width),
+                               static_cast<unsigned>(height),
+                               static_cast<unsigned>(DefaultDepth(app.dpy, screen)));
+  if (!app.blit_gc) app.blit_gc = XCreateGC(app.dpy, app.win, 0, nullptr);
+  app.surface =
+      cairo_xlib_surface_create(app.dpy, app.back_pix, DefaultVisual(app.dpy, screen), width, height);
   app.cr = cairo_create(app.surface);
   app.width = width;
   app.height = height;
@@ -173,11 +194,18 @@ void make_device(App& app, int width, int height) {
   app.ws->resize(width, height);
 }
 
+void blit_backbuffer(App& app) {
+  if (!app.dpy || !app.win || !app.back_pix || !app.blit_gc) return;
+  XCopyArea(app.dpy, app.back_pix, app.win, app.blit_gc, 0, 0, static_cast<unsigned>(app.width),
+            static_cast<unsigned>(app.height), 0, 0);
+  XFlush(app.dpy);
+}
+
 void render(App& app) {
-  if (!app.painter) return;
+  if (!app.painter || !app.back_pix || !app.blit_gc) return;
   app.ws->draw(*app.painter);
   cairo_surface_flush(app.surface);
-  XFlush(app.dpy);
+  blit_backbuffer(app);
 }
 
 /// 用同一套绘制代码离屏渲一张 PNG，用于在没有窗口的场合验证外观。
@@ -329,7 +357,7 @@ void locate_assets() {
   buf[n] = '\0';
   const std::string exe = buf;
   const std::string dir = exe.substr(0, exe.rfind('/'));
-  for (const std::string cand : {dir + "/assets", dir + "/../assets"}) {
+  for (const std::string& cand : {dir + "/assets", dir + "/../assets"}) {
     if (access((cand + "/fonts/QuantaIcons.ttf").c_str(), R_OK) == 0) {
       setenv("QUANTA_ASSET_DIR", cand.c_str(), 1);
       return;
@@ -498,8 +526,21 @@ int main(int argc, char** argv) {
     return 1;
   }
   const int screen = DefaultScreen(app.dpy);
-  app.win = XCreateSimpleWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
-                                 BlackPixel(app.dpy, screen), BlackPixel(app.dpy, screen));
+  unsigned long bg_pixel = WhitePixel(app.dpy, screen);
+  {
+    XColor xc{};
+    xc.red = static_cast<unsigned short>(theme.window.r * 257);
+    xc.green = static_cast<unsigned short>(theme.window.g * 257);
+    xc.blue = static_cast<unsigned short>(theme.window.b * 257);
+    xc.flags = DoRed | DoGreen | DoBlue;
+    if (XAllocColor(app.dpy, DefaultColormap(app.dpy, screen), &xc)) bg_pixel = xc.pixel;
+  }
+  XSetWindowAttributes swa{};
+  swa.background_pixel = bg_pixel;
+  swa.bit_gravity = NorthWestGravity;
+  app.win = XCreateWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
+                          CopyFromParent, InputOutput, CopyFromParent,
+                          CWBackPixel | CWBitGravity, &swa);
   XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
                                     PointerMotionMask | StructureNotifyMask | FocusChangeMask);
   // 悬停在可拖动分界线上时换指针形状；ui 层只回报形状编号，具体光标由平台层建
@@ -509,6 +550,8 @@ int main(int argc, char** argv) {
     const Cursor vert = XCreateFontCursor(app.dpy, XC_sb_v_double_arrow);
     const Cursor text = XCreateFontCursor(app.dpy, XC_xterm);
     app.ws->on_cursor = [&app, arrow, horiz, vert, text](int kind) {
+      if (kind == app.last_cursor) return;
+      app.last_cursor = kind;
       XDefineCursor(app.dpy, app.win,
                     kind == 1 ? horiz : kind == 2 ? vert : kind == 3 ? text : arrow);
       XFlush(app.dpy);
@@ -616,8 +659,12 @@ int main(int argc, char** argv) {
         switch (ev.type) {
           case Expose:
             if (ev.xexpose.count == 0) {
-              make_device(app, app.width, app.height);
-              dirty = true;  // 换了 surface，旧内容全丢，不重画就是一片空白
+              if (app.back_pix && !dirty)
+                blit_backbuffer(app);
+              else {
+                if (!app.back_pix) make_device(app, app.width, app.height);
+                dirty = true;
+              }
             }
             break;
           case ConfigureNotify:
@@ -648,6 +695,7 @@ int main(int argc, char** argv) {
             app.clipboard.serve_request(ev);
             break;
           case FocusIn:
+            app.focused = true;
             if (app.fim && app.fim->available()) app.fim->focus_in();
             if (app.ic) {
               XSetICFocus(app.ic);
@@ -664,13 +712,16 @@ int main(int argc, char** argv) {
             }
             break;
           case FocusOut:
+            app.focused = false;
             if (app.fim && app.fim->available()) app.fim->focus_out();
             if (app.ic) XUnsetICFocus(app.ic);
             break;
           case ButtonPress:
-            // 没有窗口管理器时点击不会自动给焦点，自己抢一次，否则键盘输入打不到这个窗口
-            XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
-            XFlush(app.dpy);
+            // 仅在尚未获焦时抢一次焦点（无 WM 兜底），避免每次点击都在 XWayland 下触发焦点切换。
+            if (!app.focused) {
+              XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
+              XFlush(app.dpy);
+            }
             // 上次拖拽是在窗口外松的手，ButtonRelease 永远不会来，不在这里清掉，
             // 之后每一次点击都会被当成「继续拖」，界面完整却点哪都没反应。
             if ((ev.xbutton.state & Button1Mask) == 0) app.ws->cancel_drags();
@@ -699,13 +750,21 @@ int main(int argc, char** argv) {
           case ButtonRelease:
             if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
             break;
-          case MotionNotify:
+          case MotionNotify: {
+            // 合并紧邻的连续 MotionNotify，避免高回报率鼠标在慢帧时堆积重绘把 XWayland/桌面拖卡。
+            if (XPending(app.dpy) > 0) {
+              XEvent peek{};
+              XPeekEvent(app.dpy, &peek);
+              if (peek.type == MotionNotify) break;
+            }
             // 鼠标移动事件的 state 带着当前按住的键：左键没按住却还留着拖拽状态，
             // 就是上次在窗口外松手丢了 ButtonRelease，先清掉再动，否则拖到窗口外
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
+            if (app.ws->take_move_redraw()) dirty = true;
             break;
+          }
           case ClientMessage: {
             const Atom mt = ev.xclient.message_type;
             if (mt == app.wm_protocols &&
@@ -786,7 +845,9 @@ int main(int argc, char** argv) {
         if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
         running = false;
       }
-      dirty = true;
+      if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
+          ev.type != SelectionRequest)
+        dirty = true;
     }
     if (!running) break;
 
@@ -862,8 +923,8 @@ int main(int argc, char** argv) {
       app.sync_pending = false;
     }
 
-    // 等 X 事件或子进程输出；200ms 兜底一次，避免漏掉边角状态
-    struct pollfd fds[8];
+    // 等 X 事件、DBus(GLib) 信号或子进程输出；200ms 兜底一次，避免漏掉边角状态
+    struct pollfd fds[64];
     nfds_t nfds = 0;
     fds[nfds++] = {ConnectionNumber(app.dpy), POLLIN, 0};
     const int pfd = app.ws->process_fd();
@@ -880,6 +941,7 @@ int main(int argc, char** argv) {
   }
 
   teardown_device(app);
+  if (app.blit_gc) XFreeGC(app.dpy, app.blit_gc);
   if (app.ic) XDestroyIC(app.ic);
   if (app.im) XCloseIM(app.im);
   XDestroyWindow(app.dpy, app.win);

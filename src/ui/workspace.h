@@ -74,6 +74,12 @@ class Workspace {
   /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
   void right_click(double x, double y);
   void mouse_move(double x, double y);
+  /// 上一次 mouse_move 是否改变了可见界面（纯编辑区内部移动光标无需全窗重绘）。
+  bool take_move_redraw() {
+    const bool r = move_redraw_;
+    move_redraw_ = false;
+    return r;
+  }
   void mouse_up(double x, double y);
   /// 丢掉所有「正在拖」的状态。窗口外松手时平台层收不到 ButtonRelease，
   /// 这些状态会一直挂着，把之后的点击全当成继续拖。
@@ -884,6 +890,7 @@ class Workspace {
   bool sidebar_right_ = false;  // 侧边栏停靠右侧（默认左侧）
   double content_right_ = 0;    // 编辑区右边界（侧边栏在右时要让出宽度）
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
+  bool move_redraw_ = false;
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
   bool ed_scroll_minimap_ = false;  // 拖动目标是缩略图（否则是滚动条）
