@@ -16,6 +16,7 @@ namespace core {
 /// 撤销用整块快照，不做增量日志（M0 阶段够用）。
 class Document {
  public:
+  Document() { record_saved_baseline(); }
   static Document open(const std::string& path);
   static Document blank();
 
@@ -25,6 +26,7 @@ class Document {
   void set_path(std::string path) {
     path_ = std::move(path);
     utf8_bom_ = false;
+    saved_bom_ = false;
   }
   /// 本地历史目录：每次保存前把磁盘上的旧版本复制进去（由 Workspace 按文件分配）。
   void set_history_dir(std::string dir) { history_dir_ = std::move(dir); }
@@ -39,7 +41,7 @@ class Document {
   void set_utf8_bom(bool value) {
     if (utf8_bom_ == value) return;
     utf8_bom_ = value;
-    dirty_ = true;
+    update_dirty();
     ++version_;
   }
   void set_encoding(std::string enc);
@@ -101,10 +103,13 @@ class Document {
   void checkpoint();
   void mark_changed();
   void reset_history();
+  void record_saved_baseline();
+  void update_dirty();
 
   std::string text_;
   std::string path_;
   std::string eol_ = "\n";
+  std::string saved_eol_ = "\n";
   std::vector<size_t> lines_{0};
   std::vector<std::string> undo_;
   std::vector<std::string> redo_;
@@ -113,10 +118,15 @@ class Document {
   uint64_t current_state_ = 0;
   uint64_t saved_state_ = 0;
   uint64_t next_state_ = 1;
+  uint64_t saved_hash_lo_ = 0;
+  uint64_t saved_hash_hi_ = 0;
+  size_t saved_size_ = 0;
   bool dirty_ = false;
   bool read_only_ = false;
   bool utf8_bom_ = false;
+  bool saved_bom_ = false;
   std::string encoding_ = "UTF-8";
+  std::string saved_encoding_ = "UTF-8";
   static Codec codec_;
   std::string history_dir_;
   std::filesystem::file_time_type mtime_{};

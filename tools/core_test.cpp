@@ -852,6 +852,24 @@ void test_saved_state_undo(const fs::path& dir) {
   doc.save();
   doc.reload();
   check(!doc.dirty() && doc.text() == "new branch\n", "外部重载建立新的已保存基线");
+
+  // 手动编辑再改回原样（不走 Ctrl+Z）：内容与行尾/BOM 与基线一致时应清除脏标记。
+  doc.insert(0, "x");
+  check(doc.dirty(), "手动插入字符后标记为未保存");
+  doc.erase(0, 1);
+  check(!doc.dirty() && doc.text() == "new branch\n", "手动删回原内容后自动清除脏标记");
+  doc.splice(0, 3, "old");
+  check(doc.dirty(), "等长替换后标记为未保存");
+  doc.splice(0, 3, "new");
+  check(!doc.dirty(), "等长替换回原文后自动清除脏标记");
+  doc.set_eol("\r\n");
+  check(doc.dirty(), "切换行尾风格后标记为未保存");
+  doc.set_eol("\n");
+  check(!doc.dirty(), "行尾风格改回基线后清除脏标记");
+  doc.set_utf8_bom(true);
+  check(doc.dirty(), "切换 UTF-8 BOM 后标记为未保存");
+  doc.set_utf8_bom(false);
+  check(!doc.dirty(), "UTF-8 BOM 改回基线后清除脏标记");
 }
 
 void test_unicode_filesystem_paths(const fs::path& dir) {
