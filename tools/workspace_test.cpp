@@ -4566,6 +4566,19 @@ void test_native_path_pickers(const fs::path& root) {
   workspace.key(enter);
   check(folder_called && workspace.title() == before_cancel,
         "打开文件夹调用原生选择器且取消不改变工作区");
+
+  std::string save_suggested;
+  workspace.pick_save_file = [&](const std::string& suggested) {
+    save_suggested = suggested;
+    return std::string();
+  };
+  ui::KeyEvent save_as;
+  save_as.ctrl = true;
+  save_as.shift = true;
+  save_as.code = 's';
+  workspace.key(save_as);
+  check(core::to_path(save_suggested).lexically_normal() == file.lexically_normal(),
+        "已有文件另存为向原生选择器传递父目录和文件名");
 }
 
 void test_control_rendering(const fs::path& root) {

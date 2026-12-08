@@ -2606,7 +2606,10 @@ void Workspace::show_save_dialog(std::function<void(bool)> done) {
   }
   std::filesystem::path start = std::filesystem::current_path();
   if (!root_dir_.empty()) start = to_path(root_dir_);
-  if (!t->doc->path().empty()) start = to_path(t->doc->path());
+  if (!t->doc->path().empty()) {
+    const std::filesystem::path parent = to_path(t->doc->path()).parent_path();
+    if (!parent.empty()) start = parent;
+  }
   const std::string name = t->doc->name().empty() ? "untitled.txt" : t->doc->name();
   if (pick_save_file) {
     const std::string chosen = pick_save_file(core::from_path(start / name));

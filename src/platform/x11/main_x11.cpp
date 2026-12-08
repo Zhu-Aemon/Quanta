@@ -26,6 +26,7 @@
 #include "core/document.h"
 #include "core/lsp_client.h"
 #include "platform/file_ops.h"
+#include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
 #include "platform/ports.h"
 #include "platform/process.h"
@@ -95,6 +96,7 @@ struct App {
   int height = 0;
   bool focused = false;
   bool fullscreen = false;
+  bool modal_quit = false;
   Atom utf8_string = 0;
   Atom net_wm_name = 0;
   std::string last_title;
@@ -423,52 +425,114 @@ int main(int argc, char** argv) {
     app.fullscreen = on;
   };
   app.ws->open_externally = [](const std::string& dir) {
+    std::string quoted = "'";
+    for (char c : dir) {
+      if (c == '\'') quoted += "'\\''";
+      else quoted += c;
+    }
+    quoted += "'";
     // 独立进程 + 不阻塞编辑器；没有文件管理器时 xdg-open 自己会退
-    std::string cmd = "cd '" + dir + "' && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
+    std::string cmd = "cd " + quoted + " && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
     if (std::system(cmd.c_str()) == -1) std::fprintf(stderr, "OPENFAIL %s\n", dir.c_str());
   };
   app.ws->set_port_lister([] { return platform::list_listen_ports(); });
   app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
-  // Linux 没有统一的"选目录"系统接口：借桌面自带的 zenity / kdialog 开系统对话框。
-  // 两个都没有时不注入，工作区会退回自绘的 FileDialog。
-  if (platform::exec("command -v zenity || command -v kdialog").code == 0) {
-    app.ws->pick_folder = [](const std::string& start) -> std::string {
-      auto quote = [](const std::string& s) {
-        std::string q = "'";
-        for (char c : s) {
-          if (c == '\'') q += "'\\''";
-          else q += c;
+  // Linux 优先走 xdg-desktop-portal（带当前窗口 XID，在 Hyprland 等平铺 WM 下自动作为模态浮窗）；
+  // 不可用时退回非阻塞 zenity / kdialog；两者都没有时不注入，工作区自动退回自绘 FileDialog。
+  const auto pump_modal = [&app]() -> bool {
+    if (!app.dpy || !app.win) return true;
+    bool modal_dirty = false;
+    while (XPending(app.dpy) > 0) {
+      XEvent ev;
+      XNextEvent(app.dpy, &ev);
+      switch (ev.type) {
+        case Expose:
+          if (ev.xexpose.count == 0) {
+            if (app.back_pix && !modal_dirty)
+              blit_backbuffer(app);
+            else {
+              if (!app.back_pix) make_device(app, app.width, app.height);
+              modal_dirty = true;
+            }
+          }
+          break;
+        case ConfigureNotify:
+          if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
+            make_device(app, ev.xconfigure.width, ev.xconfigure.height);
+            modal_dirty = true;
+          }
+          break;
+        case SelectionRequest:
+          app.clipboard.serve_request(ev);
+          break;
+        case FocusIn:
+          if (app.fim && app.fim->available()) app.fim->focus_in();
+          if (app.ic) XSetICFocus(app.ic);
+          break;
+        case FocusOut:
+          if (app.fim && app.fim->available()) app.fim->focus_out();
+          if (app.ic) XUnsetICFocus(app.ic);
+          break;
+        case ClientMessage: {
+          const Atom mt = ev.xclient.message_type;
+          if (mt == app.wm_protocols &&
+              static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
+            app.modal_quit = true;
+            return false;
+          }
+          if (mt == app.wm_protocols &&
+              static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_sync_request) {
+            XSyncIntsToValue(&app.sync_value, static_cast<unsigned>(ev.xclient.data.l[2]),
+                             static_cast<int>(ev.xclient.data.l[3]));
+            app.sync_pending = true;
+            modal_dirty = true;
+          }
+          break;
         }
-        return q + "'";
-      };
-      const std::string dir = start.empty() ? std::string(".") : start;
-      // KDE 上 kdialog 才是原生外观，其余桌面用 zenity（GTK）。
-      const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
-      const bool kde = desktop && std::string(desktop).find("KDE") != std::string::npos;
-      const std::pair<const char*, std::string> zenity{
-          "command -v zenity",
-          "zenity --file-selection --directory --title=选择文件夹 --filename=" + quote(dir + "/")};
-      const std::pair<const char*, std::string> kdialog{"command -v kdialog",
-                                                        "kdialog --getexistingdirectory " + quote(dir)};
-      const std::pair<const char*, std::string> choosers[] = {kde ? kdialog : zenity, kde ? zenity : kdialog};
-      for (const auto& chooser : choosers) {
-        if (platform::exec(chooser.first).code != 0) continue;
-        const platform::ExecResult r = platform::exec(chooser.second);
-        if (r.code != 0) return std::string();  // 用户点了取消
-        // exec 把 stderr 并进了 stdout：kdialog 退出时会打 QThreadStorage 之类的 Qt 警告，
-        // 整段当路径用会 is_directory 失败，所以逐行找真正存在的目录。
-        std::size_t pos = 0;
-        while (pos < r.out.size()) {
-          const std::size_t nl = r.out.find('\n', pos);
-          std::string line = r.out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-          if (!line.empty() && line.back() == '\r') line.pop_back();
-          if (!line.empty() && std::filesystem::is_directory(line)) return line;
-          if (nl == std::string::npos) break;
-          pos = nl + 1;
-        }
-        std::fprintf(stderr, "选择文件夹失败，选择器输出：%s\n", r.out.c_str());
+        default:
+          break;
       }
-      return std::string();
+    }
+    if (modal_dirty) {
+      render(app);
+    }
+    if (app.sync_pending) {
+      XSyncSetCounter(app.dpy, app.sync_counter, app.sync_value);
+      XSync(app.dpy, False);
+      app.sync_pending = false;
+    }
+    if (XPending(app.dpy) == 0) {
+      struct pollfd pfd{ConnectionNumber(app.dpy), POLLIN, 0};
+      ::poll(&pfd, 1, 16);
+    }
+    return true;
+  };
+  if (platform::linux_dialogs_available()) {
+    const auto prepare_modal = [&app] {
+      app.modal_quit = false;
+      app.ws->cancel_drags();
+      render(app);
+    };
+    app.ws->pick_folder = [&app, prepare_modal, pump_modal](const std::string& start) -> std::string {
+      prepare_modal();
+      std::string chosen;
+      platform::pick_folder_dialog(static_cast<unsigned long>(app.win), start, chosen, pump_modal);
+      return chosen;
+    };
+    app.ws->pick_file = [&app, prepare_modal, pump_modal](const std::string& start) -> std::string {
+      prepare_modal();
+      std::string chosen;
+      platform::pick_file_dialog(static_cast<unsigned long>(app.win), false, start, chosen,
+                                 pump_modal);
+      return chosen;
+    };
+    app.ws->pick_save_file =
+        [&app, prepare_modal, pump_modal](const std::string& suggested) -> std::string {
+      prepare_modal();
+      std::string chosen;
+      platform::pick_file_dialog(static_cast<unsigned long>(app.win), true, suggested, chosen,
+                                 pump_modal);
+      return chosen;
     };
   }
   app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
@@ -848,6 +912,14 @@ int main(int argc, char** argv) {
       if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
           ev.type != SelectionRequest)
         dirty = true;
+    }
+    if (app.modal_quit) {
+      app.modal_quit = false;
+      if (app.ws->dirty())
+        app.ws->request_quit();
+      else
+        running = false;
+      dirty = true;
     }
     if (!running) break;
 

@@ -131,6 +131,7 @@ else()
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp)
 
