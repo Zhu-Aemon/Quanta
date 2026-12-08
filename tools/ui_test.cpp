@@ -1298,19 +1298,19 @@ void test_search_view_editing() {
   search.key(chord('a'));
   search.text("A中BC");
   search.draw(painter, theme);
-  constexpr double text_x = 18;
-  search.mouse_down(text_x + 2, 50);
-  search.mouse_move(text_x + 26, 50);
+  constexpr double text_x = 21;
+  search.mouse_down(text_x + 2, 56);
+  search.mouse_move(text_x + 26, 56);
   search.mouse_up();
   search.text("X");
-  search.mouse_move(text_x + 40, 50);
+  search.mouse_move(text_x + 40, 56);
   search.backspace();
   check(search.query() == "BC", "全局搜索拖选替换且释放后停止框选");
 
   search.key(chord('a'));
   search.text("abc");
   search.key(key(ui::Key::Home));
-  search.mouse_down(text_x + 10, 50, true);
+  search.mouse_down(text_x + 10, 56, true);
   search.text("X");
   check(search.query() == "Xbc", "全局搜索 Shift 点击扩展选区");
 
@@ -1336,7 +1336,7 @@ void test_search_view_editing() {
 
   ui::SearchView results;
   results.set_metrics(8, 16, 20, 14);
-  results.resize({0, 0, 240, 160});  // 结果区只放得下一行，便于验证自动滚动。
+  results.resize({0, 0, 240, 190});  // 结果区只放得下一行，便于验证自动滚动。
   results.set_visible(true);
   results.set_focus(true);
   results.text("q");
@@ -1351,7 +1351,7 @@ void test_search_view_editing() {
   check(results.selected_hit() == 2, "搜索结果上下键移动选中项");
   results.key(key(ui::Key::Up));
   results.key(key(ui::Key::Down));
-  check(results.mouse_down(20, 110) == 2 && results.selected_hit() == 2,
+  check(results.mouse_down(20, 140) == 2 && results.selected_hit() == 2,
         "键盘选中项自动滚动且鼠标命中保持一致");
   results.set_focus(true);
   results.text("x");
@@ -1364,7 +1364,7 @@ void test_search_view_editing() {
   results.key(key(ui::Key::PageDown));
   check(results.selected_hit() == 1, "搜索结果 PageDown 按可视行数移动");
   results.set_results(hits, "q", true);
-  results.resize({0, 0, 400, 160});
+  results.resize({0, 0, 400, 190});
   painter.texts.clear();
   results.draw(painter, theme);
   const auto has_text = [&painter](std::string_view needle) {
@@ -1392,13 +1392,13 @@ void test_search_view_editing() {
         "Alt+C 切换大小写并只发出一次重搜通知");
   results.key(alt('w'));
   check(results.options().whole_word, "Alt+W 启用全词匹配");
-  results.resize({0, 0, 240, 160});
-  check(results.mouse_down(137, 50) == -3 && results.options().case_sensitive,
+  results.resize({0, 0, 240, 190});
+  check(results.mouse_down(105, 80) == -3 && results.options().case_sensitive,
         "搜索选项按钮与快捷键共用切换状态");
-  check(!results.options().preserve_case && results.mouse_down(215, 50) == -3 &&
+  check(!results.options().preserve_case && results.mouse_down(210, 80) == -3 &&
             results.options().preserve_case,
         "替换时的保留大小写有独立开关");
-  check(results.mouse_down(215, 50) == -3 && !results.options().preserve_case,
+  check(results.mouse_down(210, 80) == -3 && !results.options().preserve_case,
         "保留大小写开关可以再次关闭");
   results.key(alt('p'));
   check(results.options().preserve_case && results.take_options_changed(),
