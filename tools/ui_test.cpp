@@ -2677,6 +2677,35 @@ void test_diff_view_clip_and_scroll() {
     if (e.text.rfind("LLLL", 0) == 0) scrolled_code_x = e.x;
   check(scrolled_code_x < left_code_x, "DiffView 支持水平滚动查看长行右侧内容");
 
+  double wrap_x = 0;
+  double wrap_y = 0;
+  for (const auto& e : p2.entries) {
+    if (e.text == "Word Wrap") {
+      wrap_x = e.x + 2;
+      wrap_y = e.baseline - 4;
+    }
+  }
+  check(wrap_x > 0 && diff.mouse_down(wrap_x, wrap_y) && diff.word_wrap(),
+        "DiffView 点击标题栏 Word Wrap 按钮可开启自动折行");
+  DiffPainter p3;
+  diff.draw(p3, theme);
+  int left_slices = 0;
+  int line120_nums = 0;
+  for (const auto& e : p3.entries) {
+    if (e.text == "120" && e.x < 400) ++line120_nums;
+    if (e.text.find("LLLL") != std::string::npos) {
+      ++left_slices;
+      check(e.x + static_cast<double>(e.text.size()) * 8.0 <= left_clip.right() + 1.0,
+            "DiffView 开启 Word Wrap 后长行切分不越出左栏可视区");
+    }
+  }
+  check(left_slices >= 3 && line120_nums == 1,
+        "DiffView 开启 Word Wrap 后长行折成多行且仅首行显示行号");
+  ui::KeyEvent alt_z;
+  alt_z.alt = true;
+  alt_z.code = 'z';
+  check(diff.key(alt_z) && !diff.word_wrap(), "DiffView 按 Alt+Z 可关闭 Word Wrap");
+
   check(diff.mouse_down(close_x, close_y) && !diff.visible(),
         "DiffView 点击标题栏关闭按钮可退出对比");
 }

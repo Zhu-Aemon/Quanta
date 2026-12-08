@@ -379,6 +379,17 @@ void Workspace::init_commands() {
       {"view.zoomOut", [this] { zoom(-1); }},
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
+      {"view.wordWrap", [this] {
+         if (diff_.visible()) {
+           diff_.set_word_wrap(!diff_.word_wrap());
+         } else if (Tab* t = active()) {
+           const bool next = !t->view->word_wrap();
+           t->view->set_word_wrap(next);
+           if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+             tabs_[static_cast<size_t>(split_tab_)].view->set_word_wrap(next);
+           }
+         }
+       }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
   };
 }
@@ -629,8 +640,17 @@ void Workspace::build_menus() {
   view.entries.push_back({"切换空白字符显示", "", [this] {
                             if (Tab* t = active()) t->view->toggle_render_whitespace();
                           }});
-  view.entries.push_back({"自动换行", "Alt+Z", [this] {
-                            if (Tab* t = active()) t->view->set_word_wrap(!t->view->word_wrap());
+  view.entries.push_back({"自动换行 (Word Wrap)", "Alt+Z", [this] {
+                            if (diff_.visible()) {
+                              diff_.set_word_wrap(!diff_.word_wrap());
+                            } else if (Tab* t = active()) {
+                              const bool next = !t->view->word_wrap();
+                              t->view->set_word_wrap(next);
+                              if (split_on() && split_tab_ >= 0 &&
+                                  split_tab_ < static_cast<int>(tabs_.size())) {
+                                tabs_[static_cast<size_t>(split_tab_)].view->set_word_wrap(next);
+                              }
+                            }
                           }});
   view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
   view.entries.push_back({"代码折叠", "", [this] { toggle_folds(); }});
@@ -1224,6 +1244,7 @@ void Workspace::apply_settings_now() {
     t.view->set_minimap(minimap_on_);
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   }
+  diff_.set_word_wrap(settings_.wrap());
   lsp_dirty_ = true;
 }
 
@@ -4137,7 +4158,11 @@ void Workspace::editor_key(const KeyEvent& ev) {
   }
   EditorView& v = *t->view;
   if (ev.alt && ev.code == 'z') {
-    v.set_word_wrap(!v.word_wrap());
+    const bool next = !v.word_wrap();
+    v.set_word_wrap(next);
+    if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+      tabs_[static_cast<size_t>(split_tab_)].view->set_word_wrap(next);
+    }
     return;
   }
   if (ev.alt && ev.shift && ev.code == 'f') {
