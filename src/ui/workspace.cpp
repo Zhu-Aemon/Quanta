@@ -3914,14 +3914,27 @@ void Workspace::draw_tabs(Painter& p) {
     const IconStyle icon = icon_for(name);
     p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), icon.glyph, Color::hex(icon.color));
     p.save();
-    p.clip(Rect{x + kTabPad + 18, kMenuH, std::max(0.0, w - 44), kTabH});
+    p.clip(Rect{x + kTabPad + 18, kMenuH,
+                std::max(0.0, right - 28 - (x + kTabPad + 18)), kTabH});
     p.text(x + kTabPad + 18, baseline_in(kMenuH, kTabH, lh, asc), name,
            is_active ? theme_->text_primary
                      : (t.preview ? theme_->text_tertiary : theme_->text_secondary));
     p.restore();
-    if (t.doc->dirty())
-      p.text(right - 30, baseline_in(kMenuH, kTabH, lh, asc), "●", theme_->accent);
-    p.text(right - 18, baseline_in(kMenuH, kTabH, lh, asc), "×", theme_->text_tertiary);
+    // 脏标记圆点与关闭叉共用右侧单一槽位：平时显示圆点，悬停该槽位时切为关闭叉，避免重叠。
+    const Rect close_box{right - 25, kMenuH + (kTabH - 20) / 2.0, 20, 20};
+    const bool close_hot = inside(close_box, last_x_, last_y_);
+    const double base_y = baseline_in(kMenuH, kTabH, lh, asc);
+    if (close_hot) {
+      p.fill(close_box, theme_->hover);
+      const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
+      p.text(close_box.x + off, base_y, "×", theme_->text_primary);
+    } else if (t.doc->dirty()) {
+      const double off = std::max(0.0, (close_box.w - p.text_width("●")) / 2.0);
+      p.text(close_box.x + off, base_y, "●", theme_->accent);
+    } else {
+      const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
+      p.text(close_box.x + off, base_y, "×", theme_->text_tertiary);
+    }
     p.fill(Rect{right - 1, kMenuH + 8, 1, kTabH - 16}, theme_->hairline);
     x = right;
   }

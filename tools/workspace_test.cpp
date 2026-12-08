@@ -4268,7 +4268,27 @@ void test_tab_button_clicks(const fs::path& root) {
         "固定标签不会被关闭按钮误关");
   check(right_tab("tab-first.cpp") && click("取消固定"), "标签菜单可取消固定");
   workspace.text("// unsaved\n");
-  check(click("×", true), "未保存标签的关闭按钮打开确认菜单");
+  {
+    PositionPainter dirty_tab;
+    workspace.draw(dirty_tab);
+    const auto dot = std::find_if(dirty_tab.entries.begin(), dirty_tab.entries.end(),
+                                  [](const auto& entry) {
+                                    return entry.text == "●" && entry.baseline >= 30 &&
+                                           entry.baseline < 64;
+                                  });
+    const auto tab_x = std::find_if(dirty_tab.entries.begin(), dirty_tab.entries.end(),
+                                    [](const auto& entry) {
+                                      return entry.text == "×" && entry.baseline >= 30 &&
+                                             entry.baseline < 64;
+                                    });
+    check(dot != dirty_tab.entries.end() && tab_x == dirty_tab.entries.end(),
+          "未保存标签未悬停时只显示圆点不与关闭叉重叠");
+    if (dot != dirty_tab.entries.end()) {
+      workspace.mouse_move(dot->x + 6,
+                           dot->baseline - dirty_tab.ascent() + dirty_tab.line_height() / 2);
+    }
+  }
+  check(click("×", true), "未保存标签悬停后显示关闭叉并可点击打开确认菜单");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
