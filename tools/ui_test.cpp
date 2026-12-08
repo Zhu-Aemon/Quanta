@@ -10,6 +10,7 @@
 
 #include "core/file.h"
 #include "ui/clipboard.h"
+#include "ui/diff_view.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
@@ -2582,6 +2583,104 @@ void test_editor_ime_preedit() {
   check(!saw_preedit, "清空组字串后恢复正常行绘制");
 }
 
+void test_diff_view_clip_and_scroll() {
+  struct DiffPainter : public ui::Painter {
+    struct Entry {
+      double x = 0;
+      double baseline = 0;
+      std::string text;
+      ui::Rect clip_now;
+    };
+    int width() const override { return 800; }
+    int height() const override { return 400; }
+    void save() override { stack.push_back(current_clip); }
+    void restore() override {
+      if (!stack.empty()) {
+        current_clip = stack.back();
+        stack.pop_back();
+      }
+    }
+    void clip(ui::Rect r) override {
+      current_clip = r;
+      clips.push_back(r);
+    }
+    void fill(ui::Rect, ui::Color) override {}
+    void frame(ui::Rect, ui::Color, double) override {}
+    void image(ui::Rect, const unsigned char*, int, int) override {}
+    void text(double x, double baseline, std::string_view t, ui::Color) override {
+      entries.push_back({x, baseline, std::string(t), current_clip});
+    }
+    double text_width(std::string_view t) const override {
+      return static_cast<double>(t.size()) * 8.0;
+    }
+    void icon(double, double, std::string_view, double, ui::Color) override {}
+    double icon_width(std::string_view, double s) const override { return s; }
+    double advance() const override { return 8; }
+    double line_height() const override { return 20; }
+    double ascent() const override { return 14; }
+
+    ui::Rect current_clip{0, 0, 800, 400};
+    std::vector<ui::Rect> stack;
+    std::vector<ui::Rect> clips;
+    std::vector<Entry> entries;
+  };
+
+  std::string old_text;
+  std::string new_text;
+  for (int i = 1; i <= 125; ++i) {
+    if (i == 120) {
+      old_text += std::string(120, 'L') + "\n";
+      new_text += "RIGHT_ONLY_LINE\n";
+    } else {
+      old_text += "same line " + std::to_string(i) + "\n";
+      new_text += "same line " + std::to_string(i) + "\n";
+    }
+  }
+  ui::DiffView diff;
+  ui::Theme theme;
+  diff.set_metrics(8, 16, 20, 14);
+  diff.place({0, 0, 800, 400});
+  diff.open("demo.cpp  (提交对比)", old_text, new_text);
+
+  DiffPainter painter;
+  diff.draw(painter, theme);
+  double left_num_right = 0;
+  double left_code_x = 0;
+  ui::Rect left_clip{};
+  ui::Rect right_clip{};
+  double close_x = 0;
+  double close_y = 0;
+  for (const auto& e : painter.entries) {
+    if (e.text == "120" && e.x < 400) left_num_right = e.x + painter.text_width(e.text);
+    if (e.text.rfind("LLLL", 0) == 0) {
+      left_code_x = e.x;
+      left_clip = e.clip_now;
+    }
+    if (e.text == "RIGHT_ONLY_LINE") {
+      right_clip = e.clip_now;
+    }
+    if (e.text == "×") {
+      close_x = e.x + 2;
+      close_y = 14;
+    }
+  }
+  check(left_num_right > 0 && left_code_x > left_num_right + 4,
+        "DiffView 三位数行号与正文保持充足间距不重叠");
+  check(left_clip.w > 0 && left_clip.right() <= 400 && right_clip.x >= 400,
+        "DiffView 左右栏各自独立裁剪，长行不会越过中线覆盖对侧");
+
+  diff.key(key(ui::Key::Right));
+  DiffPainter p2;
+  diff.draw(p2, theme);
+  double scrolled_code_x = left_code_x;
+  for (const auto& e : p2.entries)
+    if (e.text.rfind("LLLL", 0) == 0) scrolled_code_x = e.x;
+  check(scrolled_code_x < left_code_x, "DiffView 支持水平滚动查看长行右侧内容");
+
+  check(diff.mouse_down(close_x, close_y) && !diff.visible(),
+        "DiffView 点击标题栏关闭按钮可退出对比");
+}
+
 }  // namespace
 
 int main() {
@@ -2648,6 +2747,7 @@ int main() {
   test_sidebar_hierarchy_keys();
   test_sidebar_unicode_typeahead();
   test_editor_ime_preedit();
+  test_diff_view_clip_and_scroll();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

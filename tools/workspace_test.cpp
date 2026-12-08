@@ -4632,6 +4632,83 @@ void test_control_rendering(const fs::path& root) {
   check(render("build/agent/control-settings.png", settings), "设置页真实 Cairo 渲染");
 }
 
+void test_timeline_commit_diff_click(const fs::path& root) {
+  const fs::path dir = root / "timeline-diff";
+  const fs::path file = dir / "sub" / "demo.cpp";
+  write_file(file, "int v = 2;\n");
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  std::vector<std::string> git_cmds;
+  workspace.set_git_runner([&](const std::string& cmd) -> std::string {
+    git_cmds.push_back(cmd);
+    if (cmd.find(" log ") != std::string::npos) {
+      return "abc1234\t2026-12-08\tsecond\ndef5678\t2026-12-07\tfirst\n";
+    }
+    if (cmd.find("show 'abc1234^:./sub/demo.cpp'") != std::string::npos) return "int old_line = 1;\n";
+    if (cmd.find("show 'abc1234:./sub/demo.cpp'") != std::string::npos) return "int new_line = 2;\n";
+    if (cmd.find("show 'def5678^:./sub/demo.cpp'") != std::string::npos) return "";
+    if (cmd.find("show 'def5678:./sub/demo.cpp'") != std::string::npos) return "int init_line = 0;\n";
+    return {};
+  });
+  workspace.open_folder(dir.string());
+  workspace.open_path(file.string());
+
+  const auto click_entry = [&](const std::string& label) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text != label) continue;
+      workspace.mouse_down(entry.x + 1,
+                           entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+      return true;
+    }
+    return false;
+  };
+  const auto shown = [&](const std::string& needle) {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries)
+      if (entry.text.find(needle) != std::string::npos) return true;
+    return false;
+  };
+
+  check(click_entry("abc1234  2026-12-08") && shown("abc1234  demo.cpp") && shown("old_line") &&
+            shown("new_line"),
+        "打开文件夹后点击时间线 git 提交会弹出前后版本 DiffView");
+  check(click_entry("def5678  2026-12-07") && shown("def5678  demo.cpp") && shown("init_line") &&
+            !shown("old_line"),
+        "打开 DiffView 时点击时间线另一条提交会切换到对应 diff");
+  // 验证水平滚动与标题栏关闭按钮：向右滚后代码横坐标左移，点 × 关闭 DiffView。
+  const auto find_x = [&](const std::string& needle) -> double {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries)
+      if (entry.text.find(needle) != std::string::npos) return entry.x;
+    return -1;
+  };
+  const double before_x = find_x("init_line");
+  ui::KeyEvent right;
+  right.key = ui::Key::Right;
+  workspace.key(right);
+  // 一行很短时 max_scroll_x 为 0；这里通过点击 × 直接验证关闭。
+  const auto click_diff_close = [&] {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      if (entry.text == "×" && entry.baseline >= 86) {
+        workspace.mouse_down(entry.x + 1,
+                             entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+        return true;
+      }
+    }
+    return false;
+  };
+  check(before_x > 0 && click_diff_close() && !shown("def5678  demo.cpp"),
+        "点击 DiffView 标题栏关闭按钮可关闭差异视图");
+}
+
 }  // namespace
 
 int main() {
@@ -4721,6 +4798,7 @@ int main() {
   test_similar_workspace_roots(temp.path);
   test_reopen_same_file(temp.path);
   test_native_path_pickers(temp.path);
+  test_timeline_commit_diff_click(temp.path);
   test_control_rendering(temp.path);
   test_debug_panel_rendering();
   test_font_face_lifecycle_stress();

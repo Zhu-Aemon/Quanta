@@ -168,6 +168,7 @@ if(QUANTA_BUILD_TESTS)
 
   add_executable(quanta_ui_test
     tools/ui_test.cpp
+    src/ui/diff_view.cpp
     src/ui/menu_bar.cpp
     src/ui/file_dialog.cpp
     src/ui/find_bar.cpp

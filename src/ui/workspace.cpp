@@ -6462,6 +6462,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   if (diff_.visible()) {
+    if (diff_.mouse_down(x, y)) return;
     if (x >= editor_x_ && y >= editor_top_) {
       last_x_ = x;
       last_y_ = y;
@@ -7006,6 +7007,7 @@ void Workspace::mouse_move(double x, double y) {
       (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
     tree_drag_ = true;
   sidebar_.mouse_move(x, y);
+  diff_.mouse_move(x, y);
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
@@ -7023,7 +7025,7 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->drag(local_x(x), local_y(y));
     }
-  move_redraw_ = any_drag || any_overlay || prev_hover ||
+  move_redraw_ = any_drag || any_overlay || prev_hover || diff_.visible() ||
                  cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
                  hot_tab_ != prev_hot_tab || hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
@@ -7256,7 +7258,7 @@ void Workspace::scroll(double rows, bool horizontal) {
     return;
   }
   if (diff_.visible()) {
-    diff_.scroll(rows);
+    diff_.scroll(rows, horizontal);
     return;
   }
   if (md_.visible()) {
@@ -7879,7 +7881,8 @@ void Workspace::compare_with_saved() {
     return;
   }
   const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  diff_.open(std::filesystem::path(path).filename().string(), disk, t->doc->text());
+  diff_.open(std::filesystem::path(path).filename().string() + "  (磁盘 ↔ 编辑区)", disk,
+             t->doc->text());
 }
 
 void Workspace::compare_files(const std::string& left, const std::string& right) {
@@ -7888,7 +7891,9 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
     if (!in) return std::string();
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   };
-  diff_.open(std::filesystem::path(left).filename().string(), slurp(left), slurp(right));
+  diff_.open(std::filesystem::path(left).filename().string() + " ↔ " +
+                 std::filesystem::path(right).filename().string(),
+             slurp(left), slurp(right));
   lsp_dirty_ = true;
 }
 
