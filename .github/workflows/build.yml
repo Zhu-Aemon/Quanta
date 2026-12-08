@@ -36,9 +36,39 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config \
+            build-essential cmake pkg-config curl xz-utils \
             libcairo2-dev libx11-dev libxext-dev libjpeg-dev libwebp-dev \
             xvfb xdotool
+
+      - name: 缓存并安装 libghostty-vt
+        id: ghostty-vt-linux
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/include/ghostty
+            /usr/local/lib/libghostty-vt*
+            /usr/local/lib/cmake/ghostty-vt
+          key: ghostty-vt-1.0.2-linux-x86_64
+
+      - name: 构建安装 libghostty-vt 1.0.2
+        run: |
+          if [ ! -f /usr/local/include/ghostty/vt.h ] || [ ! -f /usr/local/lib/libghostty-vt.a ]; then
+            curl -sSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+            echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+            tar -xf /tmp/zig.tar.xz -C /tmp
+            export PATH="/tmp/zig-x86_64-linux-0.17.1:$PATH"
+            curl -sSL -o /tmp/vt.tar.gz https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2.tar.gz
+            curl -sSL -o /tmp/vt-deps.tar.gz https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2-deps.tar.gz
+            echo "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e  /tmp/vt.tar.gz" | sha256sum -c -
+            echo "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d  /tmp/vt-deps.tar.gz" | sha256sum -c -
+            mkdir -p /tmp/vt-build && tar -xf /tmp/vt.tar.gz -C /tmp/vt-build
+            tar -xf /tmp/vt-deps.tar.gz -C /tmp/vt-build/libghostty-vt-1.0.2
+            cd /tmp/vt-build/libghostty-vt-1.0.2
+            sudo env "PATH=$PATH" zig build --prefix /usr/local \
+              --system /tmp/vt-build/libghostty-vt-1.0.2/libghostty-vt-1.0.2-deps \
+              -Doptimize=ReleaseFast -Dcpu=baseline
+            rm -rf /tmp/zig* /tmp/vt*
+          fi
 
       - name: 配置
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DQUANTA_VERSION=${{ steps.version.outputs.value }}
@@ -120,8 +150,16 @@ jobs:
             mingw-w64-ucrt-x86_64-libwebp
             mingw-w64-ucrt-x86_64-libjpeg-turbo
 
+      - name: 下载 libghostty-vt 1.0.2（Windows GNU）
+        run: |
+          curl -sSL -o /tmp/ghostty-vt-win.zip \
+            https://release.files.ghostty.org/libghostty-vt/1.0.2/ghostty-vt-1.0.2-x86_64-windows-gnu.zip
+          echo "f16ec4c167631e7feb24b9793d1f4b8e9b922e959c900dee984b111bb94a8fa8  /tmp/ghostty-vt-win.zip" | sha256sum -c -
+          mkdir -p /tmp/ghostty-vt-win
+          unzip -q /tmp/ghostty-vt-win.zip -d /tmp/ghostty-vt-win
+
       - name: 配置
-        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUANTA_VERSION=${{ steps.version.outputs.value }}
+        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/tmp/ghostty-vt-win/ghostty-vt-1.0.2-x86_64-windows-gnu -DQUANTA_VERSION=${{ steps.version.outputs.value }}
 
       - name: 编译
         run: cmake --build build
@@ -138,7 +176,7 @@ jobs:
         # 让 tag 构建不被环境问题拖死（失败在 job 结论里照旧可见）。
         timeout-minutes: 10
         run: |
-          cmake -B build -S . -DQUANTA_BUILD_TESTS=ON
+          cmake -B build -S . -DQUANTA_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH=/tmp/ghostty-vt-win/ghostty-vt-1.0.2-x86_64-windows-gnu
           cmake --build build --target quanta_platform_test
           ./build/quanta_platform_test.exe
 

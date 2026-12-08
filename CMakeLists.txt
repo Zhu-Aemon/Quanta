@@ -48,6 +48,7 @@ set(QUANTA_CORE_SOURCES
   src/core/lsp_client.cpp
   src/core/dap_client.cpp
   src/core/search.cpp
+  src/core/vt_terminal.cpp
 )
 
 set(QUANTA_UI_SOURCES
@@ -87,7 +88,12 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 find_package(Threads REQUIRED)
-set(QUANTA_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads)
+find_package(ghostty-vt CONFIG QUIET PATHS "$ENV{HOME}/.local" "/usr/local")
+if(NOT ghostty-vt_FOUND)
+  message(FATAL_ERROR
+    "未找到 libghostty-vt（需 1.0+）：请先安装或通过 -DCMAKE_PREFIX_PATH=<路径> 指定包含 lib/cmake/ghostty-vt 的目录")
+endif()
+set(QUANTA_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads ghostty-vt::ghostty-vt-static)
 
 if(WIN32)
   enable_language(RC)
@@ -162,8 +168,10 @@ if(QUANTA_BUILD_TESTS)
     src/core/json.cpp
     src/core/lsp_client.cpp
     src/core/dap_client.cpp
-    src/core/search.cpp)
+    src/core/search.cpp
+    src/core/vt_terminal.cpp)
   target_include_directories(quanta_core_test PRIVATE src)
+  target_link_libraries(quanta_core_test PRIVATE ghostty-vt::ghostty-vt-static)
   target_compile_options(quanta_core_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
   add_executable(quanta_ui_test
@@ -185,6 +193,7 @@ if(QUANTA_BUILD_TESTS)
     src/core/fs_tree.cpp
     src/core/highlight.cpp
     src/core/search.cpp
+    src/core/vt_terminal.cpp
     src/core/languages/languages.cpp
     src/core/languages/cpp.cpp
     src/core/languages/python.cpp
@@ -196,6 +205,7 @@ if(QUANTA_BUILD_TESTS)
     src/core/languages/markdown.cpp
     src/core/languages/plain.cpp)
   target_include_directories(quanta_ui_test PRIVATE src)
+  target_link_libraries(quanta_ui_test PRIVATE ghostty-vt::ghostty-vt-static)
   target_compile_options(quanta_ui_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 if(QUANTA_BUILD_TESTS AND WIN32)

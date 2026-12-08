@@ -14,6 +14,7 @@
 #include "core/lsp_client.h"
 #include "core/search.h"
 #include "core/text.h"
+#include "core/vt_terminal.h"
 
 namespace {
 
@@ -907,6 +908,88 @@ void test_json_comments_preserve_strings() {
         "JSONC 注释不会破坏字符串中的 URL 和注释标记");
 }
 
+void test_vt_terminal() {
+  core::VtTerminal vt(40, 10);
+  core::VtPalette pal;
+  pal.light_theme = true;
+  pal.fg = {10, 20, 30};
+  pal.bg = {250, 250, 250};
+  vt.set_palette(pal);
+
+  // 1) Alt-Screen 切换：进入副屏写 TUI，再切回主屏，主屏历史丝毫不乱
+  vt.feed("primary-line\r\n");
+  vt.feed("\x1b[?1049h\x1b[2;5HALT_TUI");
+  check(vt.alt_screen() && vt.screen_text(false).find("ALT_TUI") != std::string::npos &&
+            vt.screen_text(false).find("primary-line") == std::string::npos,
+        "VtTerminal 支持备用屏幕 ?1049h 切换与绝对定位");
+  vt.feed("\x1b[?1049l");
+  check(!vt.alt_screen() && vt.screen_text(false).find("primary-line") != std::string::npos &&
+            vt.screen_text(false).find("ALT_TUI") == std::string::npos,
+        "VtTerminal 退出备用屏幕 ?1049l 后完整恢复主屏内容");
+
+  // 2) 真彩前景/背景、粗斜体、下划线、反显与宽字符宽度
+  vt.feed("\x1b[1;3;4;7;38;2;12;34;56;48;2;200;100;50m中A\x1b[0m\r\n");
+  core::VtCursor cur{};
+  core::VtRgb bg{}, fg{};
+  bool saw_zh = false;
+  bool saw_tail = false;
+  bool saw_a = false;
+  vt.render_frame(true, cur, bg, fg, [&](const core::VtRowView& row) {
+    if (row.viewport_y != 1) return;
+    if (row.cell_count >= 3) {
+      const core::VtCell& c0 = row.cells[0];
+      const core::VtCell& c1 = row.cells[1];
+      const core::VtCell& c2 = row.cells[2];
+      const std::string_view t0 = row.utf8_pool.substr(c0.utf8_offset, c0.utf8_len);
+      const std::string_view t2 = row.utf8_pool.substr(c2.utf8_offset, c2.utf8_len);
+      saw_zh = t0 == "中" && c0.width == 2 && c0.bold && c0.italic && c0.underline == 1 &&
+               c0.inverse && c0.has_fg && c0.fg == core::VtRgb{12, 34, 56} && c0.has_bg &&
+               c0.bg == core::VtRgb{200, 100, 50};
+      saw_tail = c1.wide_tail;
+      saw_a = t2 == "A" && c2.width == 1;
+    }
+  });
+  check(saw_zh && saw_tail && saw_a && bg == pal.bg && fg == pal.fg,
+        "VtTerminal render_frame 正确暴露 24-bit RGB、属性、反显与中文宽字符占位");
+
+  // 3) DSR/DA/ColorScheme/OSC0/OSC7 回调自动应答进 outbox_，且不阻塞
+  vt.feed("\x1b[6n\x1b[?996n\x1b]0;ipython\x07\x1b]7;file://host/tmp/my%20dir\x07");
+  std::string replies;
+  check(vt.take_pty_writes(replies) && replies.find("\x1b[") != std::string::npos &&
+            replies.find("997;2n") != std::string::npos && vt.title() == "ipython" &&
+            vt.cwd() == "/tmp/my dir",
+        "VtTerminal 自动应答光标/亮暗查询并解析 OSC 0 标题与 OSC 7 目录");
+
+  // 4) Bracketed Paste & 按键编码
+  vt.feed("\x1b[?2004h");
+  vt.send_paste("a\nb");
+  std::string pasted;
+  check(vt.take_pty_writes(pasted) && pasted == "\x1b[200~a\nb\x1b[201~",
+        "VtTerminal 开启 ?2004h 后对粘贴内容自动加 Bracketed Paste 包裹");
+
+  core::VtKeyInput up{};
+  up.key = core::VtKeyCode::Up;
+  vt.send_key(up);
+  std::string key_bytes;
+  check(vt.take_pty_writes(key_bytes) && key_bytes == "\x1b[A",
+        "VtTerminal KeyEncoder 编码方向键为 VT 序列");
+
+  // 5) Resize Reflow、选区提取与全文搜索
+  vt.feed("0123456789abcdefghijklmnopqrstuvwxyz\r\n");
+  vt.resize(20, 10, 9, 20);
+  check(vt.cols() == 20 && vt.rows() == 10 &&
+            vt.screen_text(true).find("0123456789abcdefghijklmnopqrstuvwxyz") !=
+                std::string::npos,
+        "VtTerminal resize 保持逻辑行完整可重排");
+  vt.set_search("primary-line");
+  size_t sel_idx = 0, total = 0;
+  vt.search_counts(sel_idx, total);
+  check(total >= 1 && vt.search_next(false), "VtTerminal 支持回滚搜索与跳转");
+  vt.select_line_at(0, 0);
+  check(vt.has_selection() && !vt.selection_text().empty(),
+        "VtTerminal 支持选区并提取纯文本");
+}
+
 }  // namespace
 
 int main() {
@@ -932,6 +1015,7 @@ int main() {
   test_dap_frame_request_epochs();
   test_dap_adapter_exit();
   test_lsp_navigation_requests();
+  test_vt_terminal();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }
