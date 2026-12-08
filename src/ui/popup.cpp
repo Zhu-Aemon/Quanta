@@ -131,7 +131,7 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
       p.fill({b.x + kPadX, y + row_h() / 2, b.w - kPadX * 2, 1}, t.hairline);
       continue;
     }
-    if (i == hot_) p.fill_rounded({b.x + 5, y + 1, b.w - 10, row_h() - 2}, 5, t.selection);
+    if (i == hot_) p.fill_rounded({b.x + 5, y + 1, b.w - 10, row_h() - 2}, 5, ui_active_row(t));
     p.text(b.x + kPadX, y + (row_h() - lh_) / 2 + asc_, item.label,
            i == hot_ ? t.text_primary : t.text_secondary);
   }

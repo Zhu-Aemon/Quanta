@@ -117,7 +117,7 @@ class Sidebar {
   double tree_top() const { return area_.y + kHeaderH; }
   int timeline_row_at(double y) const;
   void clamp_timeline();
-  double row_h() const { return lh_ + 7; }
+  double row_h() const { return lh_ <= 21 ? lh_ + 7 : lh_ + 10; }
   void clamp_scroll();
   /// 拖动滚动条时把 y 换算成首个可见行。
   void scroll_to_y(double y);

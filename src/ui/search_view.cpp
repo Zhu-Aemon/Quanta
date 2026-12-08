@@ -310,8 +310,8 @@ void SearchView::draw(Painter& p, const Theme& t) {
   p.text(area_.x + 12, opt_base, "选项", t.text_tertiary);
   const auto option_button = [&](int index, std::string_view label, bool enabled) {
     const Rect rect = option_rect(index);
-    const Color bg = enabled             ? t.selection
-                     : hot_option_ == index ? t.selection.with_alpha(0.45)
+    const Color bg = enabled               ? ui_active_row(t)
+                     : hot_option_ == index ? ui_hover(t)
                                             : t.elevated;
     p.fill_rounded(rect, 5, bg);
     p.frame_rounded(rect, 5, enabled ? t.accent : t.border.with_alpha(0.75), 1);
@@ -361,10 +361,10 @@ void SearchView::draw(Painter& p, const Theme& t) {
   for (int i = scroll_; i < static_cast<int>(hits_.size()) && y < area_.bottom(); ++i) {
     if (i == selected_)
       p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
-                     t.selection);
+                     ui_active_row(t));
     else if (i == hot_)
       p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
-                     t.selection.with_alpha(0.55));
+                     ui_hover(t));
     const Hit& h = hits_[static_cast<size_t>(i)];
     const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
     p.text(area_.x + 12, y + asc, loc, t.text_primary);

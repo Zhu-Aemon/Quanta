@@ -1,16 +1,16 @@
 #include "ui/menu_bar.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ui {
 
 namespace {
 
-constexpr double kPadX = 14;      // 标题与条目的左右内边距
-constexpr double kEntryH = 26;
-constexpr double kSepH = 10;
-constexpr double kPopupPad = 6;
-constexpr double kMinPopupW = 196;
+constexpr double kPadX = 16;      // 标题与条目的左右内边距
+constexpr double kMinEntryH = 28;
+constexpr double kPopupPad = 8;
+constexpr double kMinPopupW = 220;
 
 double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
 
@@ -51,17 +51,19 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
 
   const double lh = p.line_height();
   const double asc = p.ascent();
+  const double entry_h = std::max(kMinEntryH, lh + 10.0);
+  const double sep_h = std::max(10.0, std::round(lh * 0.45));
 
   titles_.assign(menus_.size(), Box{});
-  double x = 6;
+  double x = 8;
   for (size_t i = 0; i < menus_.size(); ++i) {
-    const double w = p.text_width(menus_[i].title) + kPadX * 2;
+    const double w = p.text_width(menus_[i].title) + kPadX * 1.5;
     titles_[i] = Box{x, x + w};
     if (open_ == static_cast<int>(i))
-      p.fill_rounded(Rect{x + 2, 4, w - 4, kHeight - 8}, 5, t.selection);
+      p.fill_rounded(Rect{x + 2, 3, w - 4, kHeight - 6}, 5, ui_active_row(t));
     else if (hot_title_ == static_cast<int>(i))
-      p.fill_rounded(Rect{x + 2, 4, w - 4, kHeight - 8}, 5, t.selection.with_alpha(0.6));
-    p.text(x + kPadX, baseline_in(0, kHeight, lh, asc), menus_[i].title, t.text_primary);
+      p.fill_rounded(Rect{x + 2, 3, w - 4, kHeight - 6}, 5, ui_hover(t));
+    p.text(x + kPadX * 0.75, baseline_in(0, kHeight, lh, asc), menus_[i].title, t.text_primary);
     x += w + 2;
   }
 
@@ -78,11 +80,11 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
     w = std::max(w, ew);
   }
   double content_h = kPopupPad * 2;
-  for (const MenuEntry& e : m.entries) content_h += e.separator ? kSepH : kEntryH;
+  for (const MenuEntry& e : m.entries) content_h += e.separator ? sep_h : entry_h;
   content_h_ = content_h;
   const double py = kHeight + 2;
   // 窗口矮时菜单收在窗口内，超出的条目逐条滚，不能把半行画到屏幕外。
-  const double available = std::max(kEntryH * 2, height - py - 8);
+  const double available = std::max(entry_h * 2, height - py - 8);
   const int last = static_cast<int>(m.entries.size()) - 1;
   max_first_ = content_h > available ? std::max(0, last) : 0;
   first_ = std::clamp(first_, 0, max_first_);
@@ -91,7 +93,7 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   double page_h = kPopupPad * 2;
   int page_shown = 0;
   for (int i = 0; i < static_cast<int>(m.entries.size()); ++i) {
-    const double step = m.entries[static_cast<size_t>(i)].separator ? kSepH : kEntryH;
+    const double step = m.entries[static_cast<size_t>(i)].separator ? sep_h : entry_h;
     if (page_shown > 0 && page_h + step > available) break;
     page_h += step;
     ++page_shown;
@@ -113,21 +115,21 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   double y = py + kPopupPad;
   for (int i = first_; i < static_cast<int>(m.entries.size()); ++i) {
     const MenuEntry& e = m.entries[static_cast<size_t>(i)];
-    if (y + (e.separator ? kSepH : kEntryH) > content_bottom + 0.5) break;
+    if (y + (e.separator ? sep_h : entry_h) > content_bottom + 0.5) break;
     if (e.separator) {
-      p.fill(Rect{px + 12, y + kSepH / 2, w - 24, 1}, t.hairline);
-      y += kSepH;
+      p.fill(Rect{px + 14, y + sep_h / 2, w - 28, 1}, t.hairline);
+      y += sep_h;
       continue;
     }
-    const Rect r{px + 5, y + 1, w - 10, kEntryH - 2};
+    const Rect r{px + 6, y + 1, w - 12, entry_h - 2};
     popup_entries_.push_back(PopupEntry{r, static_cast<size_t>(i)});
-    if (hot_entry_ == i && e.enabled) p.fill_rounded(r, 5, t.selection);
-    p.text(px + kPadX, baseline_in(y, kEntryH, lh, asc), e.label,
+    if (hot_entry_ == i && e.enabled) p.fill_rounded(r, 6, ui_active_row(t));
+    p.text(px + kPadX, baseline_in(y, entry_h, lh, asc), e.label,
            e.enabled ? t.text_primary : t.text_tertiary);
     if (!e.accel.empty())
-      p.text(px + w - kPadX - p.text_width(e.accel), baseline_in(y, kEntryH, lh, asc), e.accel,
+      p.text(px + w - kPadX - p.text_width(e.accel), baseline_in(y, entry_h, lh, asc), e.accel,
              hot_entry_ == i && e.enabled ? t.text_secondary : t.text_tertiary);
-    y += kEntryH;
+    y += entry_h;
   }
   p.restore();
 

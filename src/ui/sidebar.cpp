@@ -693,7 +693,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 3),
                             area_.y + (kHeaderH - bw) / 2, bw, bw};
     const Rect& b = action_boxes_[i];
-    if (i == hot_action_) p.fill_rounded(b, 5, t.selection.with_alpha(0.65));
+    if (i == hot_action_) p.fill_rounded(b, 5, ui_hover(t));
     p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i],
            i == hot_action_ ? t.text_primary : t.text_tertiary);
   }
@@ -713,32 +713,36 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   const int vis_rows = std::max(1, static_cast<int>((list_bottom() - top) / rh));
   const bool has_scroll = static_cast<int>(rows_.size()) > vis_rows;
   const double mark_right = area_.right() - (has_scroll ? 16.0 : 12.0);
-  const double row_w = std::max(0.0, area_.w - (has_scroll ? 14.0 : 9.0));
+  const double row_w = std::max(0.0, area_.w - (has_scroll ? 16.0 : 10.0));
   const int first = scroll_;
   const int visible_rows = static_cast<int>((list_bottom() - top) / rh) + 1;
   for (int i = first; i < static_cast<int>(rows_.size()) && i < first + visible_rows; ++i) {
     const Row& row = rows_[static_cast<size_t>(i)];
     const double y = top + (i - first) * rh;
-    const Rect line{area_.x + 4, y + 1, row_w, rh - 2};
+    const Rect line{area_.x + 5, y + 1, row_w, rh - 2};
     const bool is_active = !row.node->dir && row.node->path == active_path;
-    const bool multi = is_selected(row.node->path) && (selected_.size() > 1 || !(focused_ && i == focused_row_));
-    if (multi)
-      p.fill_rounded(line, 5, t.accent.with_alpha(0.12));
-    else if (is_active)
-      p.fill_rounded(line, 5, t.accent.with_alpha(0.18));
-    else if (i == hot_row_)
-      p.fill_rounded(line, 5, t.selection.with_alpha(0.55));
-    if (focused_ && i == focused_row_) {
-      p.fill_rounded(line, 5, t.accent.with_alpha(is_active ? 0.10 : 0.16));
-      p.fill_rounded(Rect{area_.x + 1, y + 3, 2, rh - 6}, 1, t.accent);
+    const bool is_focused = focused_ && i == focused_row_;
+    const bool multi = is_selected(row.node->path) && (selected_.size() > 1 || !is_focused);
+
+    // 先画缩进参考线，再画胶囊底色，避免浅色参考线叠在选中/悬停行上切出一道白线。
+    for (int d = 0; d < row.depth; ++d) {
+      const double gx = area_.x + 12 + d * indent + 4;
+      p.fill(Rect{gx, y, 1, rh}, t.text_tertiary.with_alpha(0.16));
+    }
+    if (is_focused) {
+      p.fill_rounded(line, 6, ui_focus_row(t));
+      p.fill_rounded(Rect{area_.x + 1, y + 4, 2.5, rh - 8}, 1.25, t.accent);
+    } else if (is_active) {
+      p.fill_rounded(line, 6, ui_active_row(t));
+      p.fill_rounded(Rect{area_.x + 1, y + 5, 2, rh - 10}, 1, t.accent.with_alpha(0.65));
+    } else if (multi) {
+      p.fill_rounded(line, 6, t.accent.with_alpha(0.11));
+    } else if (i == hot_row_) {
+      p.fill_rounded(line, 6, ui_hover(t));
     }
 
     const double x = area_.x + 12 + row.depth * indent;
     const double baseline = y + (rh - lh_) / 2 + asc_;
-    for (int d = 0; d < row.depth; ++d) {
-      const double gx = area_.x + 12 + d * indent + 4;
-      p.fill(Rect{gx, y, 1, rh}, t.hairline.with_alpha(0.45));
-    }
     // 目录箭头单独占一列，文件没有箭头也留同样宽度；图标与文件名之间留出呼吸间距避免紧贴。
     const double icon_x = x + std::max(18.0, icon_w + 4.0);
     const double name_x = icon_x + std::max(23.0, icon_w + 8.0);

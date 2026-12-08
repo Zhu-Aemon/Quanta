@@ -825,11 +825,11 @@ void Workspace::draw_term_sidebar(Painter& p, const Theme& t) {
     const bool is_split = term_split_on() && (i == term_split_);
     const bool is_hot = (i == hot_term_row_);
     if (is_cur)
-      p.fill_rounded(row, 5, t.selection);
+      p.fill_rounded(row, 5, ui_active_row(t));
     else if (is_split)
-      p.fill_rounded(row, 5, t.selection.with_alpha(0.55));
+      p.fill_rounded(row, 5, ui_active_row(t).with_alpha(0.65));
     else if (is_hot)
-      p.fill_rounded(row, 5, t.selection.with_alpha(0.45));
+      p.fill_rounded(row, 5, ui_hover(t));
     if (is_cur) p.fill_rounded(Rect{list.x + 1, ry + 4, 2, row_h - 8}, 1, t.accent);
 
     const double base = ry + (row_h - lh_) / 2 + asc_;
@@ -871,7 +871,7 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
       p.fill_rounded(pill, 5, t.elevated);
       p.fill_rounded(Rect{x + 8, top + kBottomTabH - 2, tw - 16, 2}, 1, t.accent);
     } else if (hot_bottom_hit_ == keys[i]) {
-      p.fill_rounded(pill, 5, t.selection.with_alpha(0.45));
+      p.fill_rounded(pill, 5, ui_hover(t));
     }
     p.text(x + 12, top + (kBottomTabH - lh_) / 2 + asc_, labels[i],
            on[i] ? t.text_primary : t.text_secondary);
@@ -888,9 +888,9 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   const auto draw_btn = [&](int id, std::string_view glyph, bool active_btn) {
     const Rect btn{bx, btop, bw, bh};
     if (active_btn)
-      p.fill_rounded(btn, 5, t.selection);
+      p.fill_rounded(btn, 5, ui_active_row(t));
     else if (hot_bottom_hit_ == id)
-      p.fill_rounded(btn, 5, t.selection.with_alpha(0.55));
+      p.fill_rounded(btn, 5, ui_hover(t));
     p.text(bx + (bw - p.text_width(glyph)) / 2, by, glyph,
            active_btn || hot_bottom_hit_ == id ? t.text_primary : t.text_secondary);
     bottom_hits_.push_back({bx, bw, id});
@@ -902,9 +902,9 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
     // 拆分终端图标（左右两格）
     const Rect split_btn{bx, btop, bw, bh};
     if (term_split_on())
-      p.fill_rounded(split_btn, 5, t.selection);
+      p.fill_rounded(split_btn, 5, ui_active_row(t));
     else if (hot_bottom_hit_ == 1007)
-      p.fill_rounded(split_btn, 5, t.selection.with_alpha(0.55));
+      p.fill_rounded(split_btn, 5, ui_hover(t));
     const Color sc =
         term_split_on() || hot_bottom_hit_ == 1007 ? t.text_primary : t.text_secondary;
     p.frame_rounded({bx + 5, btop + 4, 14, bh - 8}, 2, sc, 1);
@@ -3818,10 +3818,10 @@ void Workspace::draw_activity(Painter& p) {
     const double y = kMenuH + 8 + i * 46;
     activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
     const Rect& b = activity_boxes_[i];
-    if (i == hot_activity_) p.fill(b, t.hover);
+    if (i == hot_activity_) p.fill(b, ui_hover(t));
     if (on[i]) {
       p.fill(Rect{sidebar_right_ ? b.x + b.w - 2 : b.x, b.y + 8, 2, b.h - 16}, t.accent);
-      p.fill(Rect{b.x, b.y, b.w, b.h}, t.accent.with_alpha(0.10));
+      p.fill(Rect{b.x, b.y, b.w, b.h}, ui_active_row(t));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
     p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
@@ -4024,7 +4024,7 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill(t.box, theme_->window);
       p.fill(Rect{x, kMenuH, w, 2}, theme_->accent);
     } else if (static_cast<int>(i) == hot_tab_) {
-      p.fill(t.box, theme_->hover);
+      p.fill(t.box, ui_hover(*theme_));
     }
     if (t.pinned) p.fill(Rect{x + 3, kMenuH + 6, 2, kTabH - 12}, theme_->accent);
     const IconStyle icon = icon_for(name);
@@ -4041,7 +4041,7 @@ void Workspace::draw_tabs(Painter& p) {
     const bool close_hot = inside(close_box, last_x_, last_y_);
     const double base_y = baseline_in(kMenuH, kTabH, lh, asc);
     if (close_hot) {
-      p.fill(close_box, theme_->hover);
+      p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_primary);
     } else if (t.doc->dirty()) {

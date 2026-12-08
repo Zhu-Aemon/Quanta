@@ -254,7 +254,7 @@ void Picker::draw(Painter& p, const Theme& t) {
     const size_t index = hits_[static_cast<size_t>(first_ + i)];
     const double ry = top + i * kRowH;
     if (first_ + i == selected_)
-      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10, kRowH - 2}, 5, t.selection);
+      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10, kRowH - 2}, 5, ui_active_row(t));
     const Item& item = items_[index];
     const double baseline = ry + (kRowH - lh_) / 2 + asc_;
     double label_w = b.w - 24;
