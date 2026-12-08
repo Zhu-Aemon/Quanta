@@ -322,6 +322,27 @@ Workspace::Workspace(const Theme& theme) : theme_(&theme) {
   term_ids_.push_back(term_next_id_++);
   build_menus();
   init_commands();
+  // 资源管理器顶部按钮与时间线点击回调必须随工作区一起生效，不能只在单文件 ensure_root 里装。
+  sidebar_.set_actions(
+      [this] { prompt_new(root_dir_.empty() ? "." : root_dir_, false); },
+      [this] { prompt_new(root_dir_.empty() ? "." : root_dir_, true); },
+      [this] {
+        sidebar_.reload();
+        scm_refresh();
+      },
+      [this] { sidebar_.collapse_all(); });
+  sidebar_.set_timeline_handler([this](const std::string& key) {
+    if (key.rfind("git:", 0) == 0) {
+      const std::string rest = key.substr(4);
+      const size_t p1 = rest.find('|');
+      if (p1 == std::string::npos) return;
+      const size_t p2 = rest.find('|', p1 + 1);
+      if (p2 == std::string::npos) return;
+      show_commit_diff(rest.substr(0, p1), rest.substr(p1 + 1, p2 - p1 - 1), rest.substr(p2 + 1));
+      return;
+    }
+    open_path(key);
+  });
   // 自定义键位读不到就当没配置，内置快捷键照常
   {
     std::ifstream in(to_path(keybindings_path()));
@@ -1019,25 +1040,6 @@ void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
   root_dir_ = absolute_path(core::from_path(to_path(hint).parent_path()));
   if (root_dir_.empty()) root_dir_ = ".";
-  sidebar_.set_actions(
-      [this] { prompt_new(root_dir_, false); }, [this] { prompt_new(root_dir_, true); },
-      [this] {
-        sidebar_.reload();
-        scm_refresh();
-      },
-      [this] { sidebar_.collapse_all(); });
-  sidebar_.set_timeline_handler([this](const std::string& key) {
-    if (key.rfind("git:", 0) == 0) {
-      const std::string rest = key.substr(4);
-      const size_t p1 = rest.find('|');
-      if (p1 == std::string::npos) return;
-      const size_t p2 = rest.find('|', p1 + 1);
-      if (p2 == std::string::npos) return;
-      show_commit_diff(rest.substr(0, p1), rest.substr(p1 + 1, p2 - p1 - 1), rest.substr(p2 + 1));
-      return;
-    }
-    open_path(key);
-  });
   sidebar_.set_root(hint);
   root_set_ = true;
   load_settings();
@@ -8021,13 +8023,23 @@ void Workspace::show_file_history() {
 
 void Workspace::show_commit_diff(const std::string& sha, const std::string& full,
                                  const std::string& root) {
-  // git show 要仓库内相对路径，传绝对路径 gdb 会认不出
-  const std::string rel = std::filesystem::relative(full, root).string();
-  const std::string dir = shell_quote(root);
-  const std::string before = git_run_("git -C " + dir + " show " + shell_quote(sha + "^:" + rel));
-  const std::string after = git_run_("git -C " + dir + " show " + shell_quote(sha + ":" + rel));
-  const std::string name = std::filesystem::path(full).filename().string();
-  diff_.open(sha + "  " + name, before, after);
+  if (!git_run_) return;
+  // git show 要仓库内路径；加 "./" 前缀后即使只打开了子目录也能基于 -C 正确定位文件。
+  std::error_code ec;
+  std::string use_root = root;
+  std::string rel = core::from_path(std::filesystem::relative(to_path(full), to_path(root), ec));
+  if (ec || rel.empty() || rel.rfind("..", 0) == 0) {
+    use_root = core::from_path(to_path(full).parent_path());
+    rel = core::from_path(to_path(full).filename());
+  }
+  std::replace(rel.begin(), rel.end(), '\\', '/');
+  const std::string dir = shell_quote(use_root.empty() ? "." : use_root);
+  const std::string before =
+      git_run_("git -C " + dir + " show " + shell_quote(sha + "^:./" + rel));
+  const std::string after =
+      git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel));
+  const std::string name = core::from_path(to_path(full).filename());
+  diff_.open(sha + "  " + name + "  (提交对比)", before, after);
 }
 
 void Workspace::show_shortcuts() {
@@ -8437,7 +8449,7 @@ void Workspace::refresh_timeline() {
   Tab* t = active();
   if (t && !t->doc->path().empty()) {
     const std::string full = absolute_path(t->doc->path());
-    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    const std::string root = root_for(full);
     std::error_code ec;
     std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
     if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
