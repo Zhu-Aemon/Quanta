@@ -732,10 +732,8 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
     }
     if (is_focused) {
       p.fill_rounded(line, 6, ui_focus_row(t));
-      p.fill_rounded(Rect{area_.x + 1, y + 4, 2.5, rh - 8}, 1.25, t.accent);
     } else if (is_active) {
       p.fill_rounded(line, 6, ui_active_row(t));
-      p.fill_rounded(Rect{area_.x + 1, y + 5, 2, rh - 10}, 1, t.accent.with_alpha(0.65));
     } else if (multi) {
       p.fill_rounded(line, 6, t.accent.with_alpha(0.11));
     } else if (i == hot_row_) {

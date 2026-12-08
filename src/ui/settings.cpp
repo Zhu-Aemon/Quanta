@@ -234,8 +234,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     const bool hovered = (i == hot_);
     if (selected) {
       p.fill_rounded(card, 8, ui_active_row(t));
-      p.frame_rounded(card, 8, t.accent.with_alpha(0.35), 1);
-      p.fill_rounded(Rect{card.x + 2, card.y + 10, 3, card.h - 20}, 1.5, t.accent);
+      p.frame_rounded(card, 8, t.accent.with_alpha(0.45), 1);
     } else if (hovered) {
       p.fill_rounded(card, 8, ui_hover(t));
       p.frame_rounded(card, 8, t.hairline, 1);

@@ -66,9 +66,11 @@ void Outline::draw(Painter& p, const Theme& t) {
   for (int i = first_row_; i < end; ++i) {
     const Entry& entry = entries_[static_cast<size_t>(i)];
     const double y = area_.y + kHeaderH + (i - first_row_) * lh_;
-    if (i == hot_row_) p.fill(Rect{area_.x, y, area_.w, lh_}, t.hover);
+    const Rect row{area_.x + 6, y + 1, std::max(0.0, area_.w - 13), lh_ - 2};
     if (entry.row == active_row_)
-      p.fill(Rect{area_.x, y, 2, lh_}, t.accent);
+      p.fill_rounded(row, 5, ui_active_row(t));
+    else if (i == hot_row_)
+      p.fill_rounded(row, 5, ui_hover(t));
     const double indent = 14 + entry.depth * 14;
     p.text(area_.x + indent, y + p.ascent(), entry.name,
            entry.row == active_row_ ? t.text_primary : t.text_secondary);

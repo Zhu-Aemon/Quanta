@@ -851,7 +851,6 @@ void Workspace::draw_term_sidebar(Painter& p, const Theme& t) {
       p.fill_rounded(row, 5, ui_active_row(t).with_alpha(0.65));
     else if (is_hot)
       p.fill_rounded(row, 5, ui_hover(t));
-    if (is_cur) p.fill_rounded(Rect{list.x + 1, ry + 4, 2, row_h - 8}, 1, t.accent);
 
     const double base = ry + (row_h - lh_) / 2 + asc_;
     const std::string name = i == 0 ? "终端" : "终端 " + std::to_string(i + 1);
@@ -3741,10 +3740,7 @@ void Workspace::draw_welcome(Painter& p) {
   auto item = [&](const std::string& label, const std::string& accel, int id) {
     const Rect row{x0, y - 4, col, lh + 8};
     const bool hot = welcome_hover_ == id;
-    if (hot) {
-      p.fill(row, t.hover);
-      p.fill(Rect{x0, row.y, 2, row.h}, t.accent);
-    }
+    if (hot) p.fill_rounded(row, 6, ui_hover(t));
     p.text(x0 + 14, y + asc, label, hot ? t.text_primary : t.text_secondary);
     if (!accel.empty()) p.text(x0 + col - 14 - p.text_width(accel), y + asc, accel, t.text_tertiary);
     welcome_hits_.push_back({row, id});
@@ -3768,10 +3764,7 @@ void Workspace::draw_welcome(Painter& p) {
       const int id = 100 + static_cast<int>(i);
       const Rect row{x0, y - 4, col, lh + 8};
       const bool hot = welcome_hover_ == id;
-      if (hot) {
-        p.fill(row, t.hover);
-        p.fill(Rect{x0, row.y, 2, row.h}, t.accent);
-      }
+      if (hot) p.fill_rounded(row, 6, ui_hover(t));
       p.text(x0 + 14, y + asc, name, hot ? t.text_primary : t.text_secondary);
       // 目录太长就从左边截，保证文件名始终看得见
       const double avail = col - 28 - p.text_width(name) - 16;
