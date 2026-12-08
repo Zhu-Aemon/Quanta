@@ -1,8 +1,10 @@
 #include "ui/terminal.h"
 
 #include <algorithm>
-#include <cstddef>
-#include <cstdlib>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
 
 #include "core/text.h"
 #include "ui/clipboard.h"
@@ -11,591 +13,466 @@ namespace ui {
 
 namespace {
 
-// xterm 256 色：0-15 是标准 ANSI 调色板，16-231 是 6×6×6 立方，232-255 是灰阶
-// 深色主题这 16 色抄 termdock（Konsole Breeze Dark 取色），在深底上够亮；
-// 浅色主题上这套会糊成一片（白字压白底、亮绿亮黄几乎看不见），换成配套的浅底色板。
-Color term_color(uint8_t idx, const Theme& t) {
-  static const uint32_t kBaseDark[16] = {
-      0x232e39, 0xe06c75, 0x9ed072, 0xe5c07b, 0x7aa2f7, 0xc49cea, 0x62c5c0, 0xc8cfdb,
-      0x4a505c, 0xf08a92, 0xb2e38a, 0xf2d393, 0x9abaff, 0xd7b4f5, 0x84dcd6, 0xf4f7fb};
-  static const uint32_t kBaseLight[16] = {
-      0x000000, 0xcd3131, 0x00bc00, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555,
-      0x666666, 0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5};
-  const bool light_bg = 0.299 * t.panel.r + 0.587 * t.panel.g + 0.114 * t.panel.b > 0.5;
-  const uint32_t* kBase = light_bg ? kBaseLight : kBaseDark;
-  if (idx < 16) return Color::hex(kBase[idx]);
-  if (idx < 232) {
-    const int v = idx - 16;
-    const int r = v / 36, g = (v / 6) % 6, b = v % 6;
-    const auto step = [](int n) { return n == 0 ? 0 : 55 + n * 40; };
-    const unsigned rgb = static_cast<unsigned>((step(r) << 16) | (step(g) << 8) | step(b));
-    return Color::hex(rgb);
-  }
-  const int gray = 8 + (idx - 232) * 10;
-  return Color::hex(static_cast<unsigned>((gray << 16) | (gray << 8) | gray));
+Color rgb_to_color(core::VtRgb c, double alpha = 1.0) {
+  return Color{c.r / 255.0, c.g / 255.0, c.b / 255.0, alpha};
 }
 
-size_t byte_at_display_column(std::string_view line, size_t target) {
-  size_t column = 0;
-  size_t pos = 0;
-  while (pos < line.size()) {
-    const size_t next = std::min(line.size(), pos + core::utf8_len(
-        static_cast<unsigned char>(line[pos])));
-    const size_t width = core::utf8_wide(line, pos) ? 2 : 1;
-    if (column + width > target) return pos;
-    column += width;
-    pos = next;
-    if (column == target) return pos;
-  }
-  return line.size();
+core::VtRgb color_to_rgb(Color c) {
+  auto ch = [](double v) -> uint8_t {
+    return static_cast<uint8_t>(std::clamp(std::lround(v * 255.0), 0L, 255L));
+  };
+  return core::VtRgb{ch(c.r), ch(c.g), ch(c.b)};
 }
 
-size_t display_at_byte(std::string_view line, size_t bytes) {
-  size_t width = 0;
-  const size_t end = std::min(bytes, line.size());
-  for (size_t pos = 0; pos < end; pos += core::utf8_len(static_cast<unsigned char>(line[pos])))
-    width += core::utf8_wide(line, pos) ? 2 : 1;
-  return width;
+bool same_color(Color a, Color b) {
+  return std::abs(a.r - b.r) < 1e-4 && std::abs(a.g - b.g) < 1e-4 &&
+         std::abs(a.b - b.b) < 1e-4 && std::abs(a.a - b.a) < 1e-4;
+}
+
+bool rect_contains(Rect r, double x, double y) {
+  return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+}
+
+core::VtKeyCode map_key_code(const KeyEvent& ev, char& ascii_out) {
+  ascii_out = 0;
+  switch (ev.key) {
+    case Key::Enter: return core::VtKeyCode::Enter;
+    case Key::Tab: return core::VtKeyCode::Tab;
+    case Key::Backspace: return core::VtKeyCode::Backspace;
+    case Key::Escape: return core::VtKeyCode::Escape;
+    case Key::Delete: return core::VtKeyCode::Delete;
+    case Key::Home: return core::VtKeyCode::Home;
+    case Key::End: return core::VtKeyCode::End;
+    case Key::PageUp: return core::VtKeyCode::PageUp;
+    case Key::PageDown: return core::VtKeyCode::PageDown;
+    case Key::Left: return core::VtKeyCode::Left;
+    case Key::Right: return core::VtKeyCode::Right;
+    case Key::Up: return core::VtKeyCode::Up;
+    case Key::Down: return core::VtKeyCode::Down;
+    case Key::F1: return core::VtKeyCode::F1;
+    case Key::F2: return core::VtKeyCode::F2;
+    case Key::F3: return core::VtKeyCode::F3;
+    case Key::F5: return core::VtKeyCode::F5;
+    case Key::F6: return core::VtKeyCode::F6;
+    case Key::F8: return core::VtKeyCode::F8;
+    case Key::F9: return core::VtKeyCode::F9;
+    case Key::F10: return core::VtKeyCode::F10;
+    case Key::F11: return core::VtKeyCode::F11;
+    case Key::F12: return core::VtKeyCode::F12;
+    default:
+      if (ev.code >= 32 && ev.code < 127) {
+        ascii_out = static_cast<char>(ev.code);
+        return core::VtKeyCode::Char;
+      }
+      return core::VtKeyCode::Unidentified;
+  }
+}
+
+bool is_ascii_cell(const core::VtCell& c, std::string_view pool) {
+  return c.width == 1 && !c.wide_tail && c.utf8_len == 1 &&
+         static_cast<unsigned char>(pool[c.utf8_offset]) < 0x80;
 }
 
 }  // namespace
 
-void Terminal::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
-  adv_ = advance;
-  adv_wide_ = advance_wide;
-  lh_ = line_height;
+void Terminal::set_focused(bool v) {
+  if (focused_ == v) return;
+  focused_ = v;
+  vt_.send_focus(v);
+}
+
+void Terminal::set_metrics(double advance, double advance_wide, double line_height,
+                           double ascent) {
+  adv_ = std::max(4.0, advance);
+  adv_wide_ = std::max(adv_ * 1.5, advance_wide);
+  lh_ = std::max(8.0, line_height);
   asc_ = ascent;
+  sync_grid_size();
 }
 
-void Terminal::push_line() {
-  if (line_dropped_ > 0) {
-    const std::string marker = " ... [" + std::to_string(line_dropped_) + " bytes omitted]";
-    cur_ += marker;
-    cur_colors_.insert(cur_colors_.end(), marker.size(), 0);
-  }
-  buffer_bytes_ += cur_.size();
-  lines_.push_back(cur_);
-  colors_.push_back(cur_colors_);
-  cur_.clear();
-  cur_colors_.clear();
-  line_dropped_ = 0;
-  col_ = 0;
+void Terminal::resize(Rect area) {
+  area_ = area;
+  sync_grid_size();
 }
 
-void Terminal::trim(size_t previous_lines) {
-  constexpr size_t kMaxLines = 5000;
-  const size_t added = lines_.size() - previous_lines;
-  size_t drop = 0;
-  size_t dropped_bytes = 0;
-  while (drop < lines_.size() &&
-         (lines_.size() - drop > kMaxLines || buffer_bytes_ - dropped_bytes > kMaxBufferBytes)) {
-    dropped_bytes += lines_[drop].size();
-    ++drop;
-  }
-  if (drop == 0) return;
-  buffer_bytes_ -= dropped_bytes;
-  lines_.erase(lines_.begin(), lines_.begin() + static_cast<std::ptrdiff_t>(drop));
-  if (colors_.size() >= drop)
-    colors_.erase(colors_.begin(), colors_.begin() + static_cast<std::ptrdiff_t>(drop));
-
-  if (scroll_back_ > 0) {
-    const size_t viewed_begin = previous_lines - static_cast<size_t>(scroll_back_);
-    if (drop >= viewed_begin) {
-      scroll_back_ = 0;  // 回看到的旧内容已整体裁掉，回到最新输出。
-    } else {
-      // 旧行在目标之前，不影响目标后面的行数；新增行才需要增加回退量。
-      const size_t oldest = lines_.size() - 1;
-      scroll_back_ = static_cast<int>(
-          std::min(oldest, static_cast<size_t>(scroll_back_) + added));
-    }
-  }
-  if (sel_row0_ >= 0 || sel_row1_ >= 0) {
-    const int removed = static_cast<int>(drop);
-    if (sel_row0_ < removed || sel_row1_ < removed) {
-      clear_selection();
-    } else {
-      sel_row0_ -= removed;
-      sel_row1_ -= removed;
-    }
+void Terminal::sync_grid_size() {
+  if (area_.w <= 0 || area_.h <= 0 || adv_ <= 0 || lh_ <= 0) return;
+  const double inner_w = std::max(0.0, area_.w - kPadX * 2);
+  const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
+  const int cols = std::max(2, static_cast<int>(std::floor(inner_w / adv_)));
+  const int rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
+  const uint32_t cw = static_cast<uint32_t>(std::max(1L, std::lround(adv_)));
+  const uint32_t ch = static_cast<uint32_t>(std::max(1L, std::lround(lh_)));
+  const bool changed = (cols != vt_.cols() || rows != vt_.rows());
+  vt_.resize(cols, rows, cw, ch);
+  if (changed) {
+    last_resize_cols_ = cols;
+    last_resize_rows_ = rows;
+    pending_resize_ = true;
   }
 }
 
-void Terminal::clear() {
-  lines_.clear();
-  colors_.clear();
-  buffer_bytes_ = 0;
-  cur_.clear();
-  cur_colors_.clear();
-  pending_.clear();
-  line_dropped_ = 0;
-  col_ = 0;
-  search_cur_ = -1;
-  search_hits_dirty_ = true;
-  scroll_back_ = 0;
-  clear_selection();
+void Terminal::sync_theme(const Theme& t) {
+  if (theme_synced_ && same_color(t.panel, last_panel_) &&
+      same_color(t.text_primary, last_fg_) && same_color(t.accent, last_accent_)) {
+    return;
+  }
+  theme_synced_ = true;
+  last_panel_ = t.panel;
+  last_fg_ = t.text_primary;
+  last_accent_ = t.accent;
+
+  core::VtPalette pal;
+  pal.light_theme = (t.panel.r + t.panel.g + t.panel.b) > 1.5;
+  pal.bg = color_to_rgb(t.panel);
+  pal.fg = color_to_rgb(t.text_primary);
+  pal.cursor = color_to_rgb(t.accent);
+  pal.has_cursor = true;
+
+  if (pal.light_theme) {
+    pal.ansi[0] = {31, 35, 40};
+    pal.ansi[1] = {0xCD, 0x31, 0x31};
+    pal.ansi[2] = {0x00, 0x80, 0x00};
+    pal.ansi[3] = {0x94, 0x68, 0x00};
+    pal.ansi[4] = {0x04, 0x51, 0xA5};
+    pal.ansi[5] = {0xBC, 0x05, 0xBC};
+    pal.ansi[6] = {0x05, 0x98, 0xBC};
+    pal.ansi[7] = {0xD4, 0xD4, 0xD4};
+    pal.ansi[8] = {0x66, 0x66, 0x66};
+    pal.ansi[9] = {0xCD, 0x31, 0x31};
+    pal.ansi[10] = {0x14, 0xCE, 0x14};
+    pal.ansi[11] = {0xB5, 0xBA, 0x00};
+    pal.ansi[12] = {0x04, 0x51, 0xA5};
+    pal.ansi[13] = {0xBC, 0x05, 0xBC};
+    pal.ansi[14] = {0x05, 0x98, 0xBC};
+    pal.ansi[15] = {0xA5, 0xA5, 0xA5};
+  } else {
+    pal.ansi[0] = {0x2B, 0x30, 0x3B};
+    pal.ansi[1] = {0xF7, 0x76, 0x8E};
+    pal.ansi[2] = {0x9E, 0xCE, 0x6A};
+    pal.ansi[3] = {0xE0, 0xAF, 0x68};
+    pal.ansi[4] = {0x7A, 0xA2, 0xF7};
+    pal.ansi[5] = {0xBB, 0x9A, 0xF7};
+    pal.ansi[6] = {0x7D, 0xCF, 0xFF};
+    pal.ansi[7] = {0xC0, 0xCA, 0xF5};
+    pal.ansi[8] = {0x6B, 0x73, 0x85};
+    pal.ansi[9] = {0xFF, 0x7A, 0x93};
+    pal.ansi[10] = {0xB9, 0xF2, 0x7C};
+    pal.ansi[11] = {0xFF, 0x9E, 0x64};
+    pal.ansi[12] = {0x7D, 0xA6, 0xFF};
+    pal.ansi[13] = {0xD2, 0xAD, 0xFF};
+    pal.ansi[14] = {0x0D, 0xB9, 0xD7};
+    pal.ansi[15] = {0xEC, 0xF0, 0xFF};
+  }
+  vt_.set_palette(pal);
 }
 
 void Terminal::feed(std::string_view bytes) {
-  search_hits_dirty_ = true;
-  const size_t previous_lines = lines_.size();
-  std::string joined;
-  if (!pending_.empty()) {
-    joined.reserve(pending_.size() + bytes.size());
-    joined = pending_;
-    joined += bytes;
-    pending_.clear();
-  }
-  const std::string_view data = joined.empty() ? bytes : joined;
-  for (size_t i = 0; i < data.size(); ++i) {
-    const char c = data[i];
-    if (c == '\033') {
-      if (i + 1 >= data.size()) {
-        pending_.assign(data.substr(i));
-        break;
-      }
-      if (data[i + 1] == '[') {
-        // CSI：一直扫到终结符；分包末尾没有终结符时留给下一次 feed。
-        size_t j = i + 2;
-        std::string params;
-        while (j < data.size() && !(static_cast<unsigned char>(data[j]) >= 0x40 &&
-                                    static_cast<unsigned char>(data[j]) <= 0x7e)) {
-          params.push_back(data[j]);
-          ++j;
-        }
-        if (j >= data.size()) {
-          pending_.assign(data.substr(i));
-          break;
-        }
-        apply_csi(params, data[j]);
-        i = j;
-        continue;
-      }
-      if (data[i + 1] == ']') {
-        // OSC：标题、超链接一类，整段忽略到 BEL 或 ST。
-        size_t j = i + 2;
-        while (j < data.size() && data[j] != '\007' && data[j] != '\033') ++j;
-        if (j >= data.size() || (data[j] == '\033' && j + 1 >= data.size())) {
-          pending_.assign(data.substr(i));
-          break;
-        }
-        if (data[j] == '\007')
-          i = j;
-        else if (data[j + 1] == '\\')
-          i = j + 1;
-        else
-          i = j - 1;  // OSC 后的新 ESC 序列仍需正常解析。
-        continue;
-      }
-      ++i;
-      continue;
-    }
-    if (c == '\r') {
-      col_ = 0;
-      continue;
-    }
-    if (c == '\n') {
-      push_line();
-      continue;
-    }
-    if (c == '\b') {
-      const size_t column = display_at_byte(cur_, col_);
-      col_ = column > 0 ? byte_at_display_column(cur_, column - 1) : 0;
-      continue;
-    }
-    if (c == '\007') continue;
-    const uint8_t color = fg_;
-    if (col_ < cur_.size()) {
-      // 从中间重写时把后半行截掉：ConPTY 的提示符有时不带 \r，光标停在行首，
-      // 逐字替换会把提示符尾巴留在屏幕上（"echo hita\\samples>"）。
-      cur_.resize(col_);
-      if (col_ < cur_colors_.size()) cur_colors_.resize(col_);
-      line_dropped_ = 0;
-    }
-    const size_t char_bytes = std::max<size_t>(1, core::utf8_len(c));
-    if (line_dropped_ > 0 || cur_.size() + char_bytes > kMaxLineBytes) {
-      ++line_dropped_;  // 整行已达上限；多字节字符也不会只保留一半。
-      continue;
-    }
-    cur_.push_back(c);
-    cur_colors_.push_back(color);
-    ++col_;
-  }
-  // 恶意或损坏输出不能靠永不终结的控制序列无限占内存。
-  if (pending_.size() > 4096) pending_.clear();
-  trim(previous_lines);
-}
-
-void Terminal::apply_csi(const std::string& params, char fin) {
-  if (fin == 'm') {
-    sgr(params);
-    return;
-  }
-  // 其余序列里我们真正在意的只有清屏、清行、归位
-  const bool private_seq = !params.empty() && (params[0] == '?' || params[0] == '>');
-  const long num = private_seq || params.empty() ? 0 : std::strtol(params.c_str(), nullptr, 10);
-  if (fin == 'K') {
-    line_dropped_ = 0;
-    if (num == 2) {
-      cur_.clear();
-      cur_colors_.clear();
-      col_ = 0;
-    } else if (num == 1) {
-      size_t end = std::min(col_, cur_.size());
-      if (end < cur_.size()) end = core::next_codepoint(cur_, end);
-      const size_t cells = display_at_byte(cur_, end);
-      cur_.replace(0, end, cells, ' ');
-      cur_colors_.erase(cur_colors_.begin(),
-                        cur_colors_.begin() + std::min(end, cur_colors_.size()));
-      cur_colors_.insert(cur_colors_.begin(), cells, 0);
-    } else if (col_ < cur_.size()) {
-      cur_.resize(col_);
-      if (col_ < cur_colors_.size()) cur_colors_.resize(col_);
-    }
-  } else if (fin == 'J') {
-    if (num == 2 || num == 3) clear();
-  } else if (fin == 'G') {
-    // CHA/CUP 的列是显示单元，不是 UTF-8 字节数。
-    col_ = num > 0 ? byte_at_display_column(cur_, static_cast<size_t>(num - 1)) : 0;
-  } else if (fin == 'H' || fin == 'f') {
-    // CUP：参数是 "行;列"，这里只关心列；行由 push_line 维护。
-    const size_t semi = params.find(';');
-    const long column = semi == std::string::npos ? 1 : std::strtol(params.c_str() + semi + 1, nullptr, 10);
-    col_ = column > 0 ? byte_at_display_column(cur_, static_cast<size_t>(column - 1)) : 0;
-  }
-}
-
-void Terminal::sgr(const std::string& params) {
-  std::vector<int> args;
-  size_t start = 0;
-  while (true) {
-    const size_t semi = params.find(';', start);
-    const std::string piece =
-        params.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
-    args.push_back(piece.empty() ? 0 : std::atoi(piece.c_str()));
-    if (semi == std::string::npos) break;
-    start = semi + 1;
-  }
-  for (size_t k = 0; k < args.size(); ++k) {
-    const int n = args[k];
-    if (n == 0) {
-      fg_ = 0;
-      bold_ = false;
-    } else if (n == 1) {
-      bold_ = true;
-    } else if (n == 22) {
-      bold_ = false;
-    } else if (n >= 30 && n <= 37) {
-      fg_ = static_cast<uint8_t>(n - 30);
-    } else if (n == 39) {
-      fg_ = 0;
-    } else if (n >= 90 && n <= 97) {
-      fg_ = static_cast<uint8_t>(n - 90 + 8);
-    } else if (n == 38 || n == 48) {
-      // 38;5;n（256 色）和 38;2;r;g;b（真彩）：真彩按 6×6×6 立方就近取
-      if (k + 2 < args.size() && args[k + 1] == 5) {
-        if (n == 38) fg_ = static_cast<uint8_t>(std::clamp(args[k + 2], 0, 255));
-        k += 2;
-      } else if (k + 4 < args.size() && args[k + 1] == 2) {
-        if (n == 38) {
-          const int r = std::clamp(args[k + 2], 0, 255) * 5 / 255;
-          const int g = std::clamp(args[k + 3], 0, 255) * 5 / 255;
-          const int b = std::clamp(args[k + 4], 0, 255) * 5 / 255;
-          fg_ = static_cast<uint8_t>(16 + 36 * r + 6 * g + b);
-        }
-        k += 4;
-      }
-    }
-  }
-}
-
-void Terminal::draw_row(Painter& p, const std::string& s, const std::vector<uint8_t>& cs,
-                        double y, const Theme& t) {
-  if (s.empty()) return;
-  const bool has_color = cs.size() == s.size();
-  const Color def = t.text_primary;
-  const double right = area_.right();
-  double x = area_.x + kPadX;
-  size_t i = 0;
-  while (i < s.size() && x < right) {
-    const uint8_t c = has_color ? cs[i] : 0;
-    size_t j = i;
-    double w = 0;
-    while (j < s.size() && (has_color ? cs[j] : 0) == c) {
-      const unsigned char lead = static_cast<unsigned char>(s[j]);
-      w += core::utf8_wide(s, j) ? adv_wide_ : adv_;
-      j += std::max<size_t>(1, core::utf8_len(lead));
-      if (x + w >= right) break;  // 屏幕外后缀不再测量，也不创建绘制字符串。
-    }
-    p.text(x, y + asc_, std::string_view(s).substr(i, j - i), c == 0 ? def : term_color(c, t));
-    x += w;
-    i = j;
-  }
-}
-
-double Terminal::text_width(const std::string& s, size_t n, double limit) const {
-  n = std::min(n, s.size());
-  double w = 0;
-  for (size_t i = 0; i < n;) {
-    const unsigned char lead = static_cast<unsigned char>(s[i]);
-    const size_t len = std::max<size_t>(1, core::utf8_len(lead));
-    w += core::utf8_wide(s, i) ? adv_wide_ : adv_;
-    i += len;
-    if (limit >= 0 && w >= limit) break;
-  }
-  return w;
-}
-
-bool Terminal::take_input(std::string& out) {
-  if (inbox_.empty()) return false;
-  out = std::move(inbox_);
-  inbox_.clear();
-  return true;
+  if (bytes.empty()) return;
+  fed_bytes_ = std::min(kMaxBufferBytes, fed_bytes_ + bytes.size());
+  vt_.feed(bytes);
 }
 
 void Terminal::key(const KeyEvent& ev) {
-  if (ev.ctrl && ev.code != 0) {
-    const char c = ev.code;
-    if (c >= 'a' && c <= 'z') {
-      inbox_.push_back(static_cast<char>(c - 'a' + 1));
+  if (ev.shift && !ev.ctrl && !ev.alt && !vt_.alt_screen() && !vt_.mouse_tracking()) {
+    if (ev.key == Key::PageUp) {
+      vt_.scroll_viewport(-std::max(1, vt_.rows() - 2));
       return;
     }
-    if (c == '[') { inbox_ += "\033"; return; }
+    if (ev.key == Key::PageDown) {
+      vt_.scroll_viewport(std::max(1, vt_.rows() - 2));
+      return;
+    }
   }
-  switch (ev.key) {
-    case Key::Enter: inbox_ += "\r"; return;
-    case Key::Backspace: inbox_.push_back(0x7f); return;
-    case Key::Tab: inbox_ += "\t"; return;
-    case Key::Escape: inbox_ += "\033"; return;
-    case Key::Delete: inbox_ += "\033[3~"; return;
-    case Key::Up: inbox_ += "\033[A"; return;
-    case Key::Down: inbox_ += "\033[B"; return;
-    case Key::Right: inbox_ += "\033[C"; return;
-    case Key::Left: inbox_ += "\033[D"; return;
-    case Key::Home: inbox_ += "\033[H"; return;
-    case Key::End: inbox_ += "\033[F"; return;
-    case Key::PageUp: inbox_ += "\033[5~"; return;
-    case Key::PageDown: inbox_ += "\033[6~"; return;
-    default: return;
-  }
+  if (vt_.has_selection()) vt_.clear_selection();
+  if (vt_.viewport_active()) vt_.scroll_to_bottom();
+
+  core::VtKeyInput ki{};
+  ki.action = core::VtKeyAction::Press;
+  ki.key = map_key_code(ev, ki.ascii);
+  ki.ctrl = ev.ctrl;
+  ki.alt = ev.alt;
+  ki.shift = ev.shift;
+  vt_.send_key(ki);
 }
+
+void Terminal::text(std::string_view s) {
+  if (s.empty()) return;
+  if (vt_.has_selection()) vt_.clear_selection();
+  if (vt_.viewport_active()) vt_.scroll_to_bottom();
+  vt_.send_text(s);
+}
+
+void Terminal::send_paste(std::string_view s) {
+  if (s.empty()) return;
+  if (vt_.has_selection()) vt_.clear_selection();
+  if (vt_.viewport_active()) vt_.scroll_to_bottom();
+  vt_.send_paste(s);
+}
+
+bool Terminal::take_input(std::string& out) { return vt_.take_pty_writes(out); }
+
+bool Terminal::take_resize(int& cols, int& rows) {
+  if (!pending_resize_) return false;
+  pending_resize_ = false;
+  cols = last_resize_cols_;
+  rows = last_resize_rows_;
+  return true;
+}
+
+void Terminal::clear() {
+  fed_bytes_ = 0;
+  vt_.reset();
+}
+
+size_t Terminal::buffered_bytes() const { return fed_bytes_; }
 
 void Terminal::open_search() {
   search_open_ = true;
-  search_.clear();
-  search_cursor_ = search_anchor_ = 0;
-  search_scroll_x_ = 0;
+  search_cursor_ = search_.size();
+  search_anchor_ = 0;
   search_dragging_ = false;
-  search_hits_.clear();
-  search_hits_dirty_ = true;
-  search_cur_ = -1;
-  scroll_back_ = 0;
 }
 
 void Terminal::close_search() {
   search_open_ = false;
   search_.clear();
-  search_cursor_ = search_anchor_ = 0;
+  search_cursor_ = 0;
+  search_anchor_ = 0;
   search_scroll_x_ = 0;
   search_dragging_ = false;
-  search_hits_.clear();
-  search_hits_dirty_ = true;
-  search_cur_ = -1;
-  scroll_back_ = 0;
+  vt_.set_search({});
 }
 
 void Terminal::search_selection(size_t& begin, size_t& end) const {
-  begin = std::min(search_cursor_, search_anchor_);
-  end = std::max(search_cursor_, search_anchor_);
+  begin = std::min(search_anchor_, search_cursor_);
+  end = std::max(search_anchor_, search_cursor_);
 }
 
 void Terminal::search_move(size_t pos, bool selecting) {
-  search_cursor_ = std::min(pos, search_.size());
-  if (!selecting) search_anchor_ = search_cursor_;
+  search_cursor_ = pos;
+  if (!selecting) search_anchor_ = pos;
 }
 
 void Terminal::search_replace_selection(std::string_view text) {
-  size_t begin = 0;
-  size_t end = 0;
+  size_t begin = 0, end = 0;
   search_selection(begin, end);
-  std::string clean;
-  clean.reserve(text.size());
-  for (size_t i = 0; i < text.size(); ++i) {
-    if (text[i] == '\r' || text[i] == '\n') {
-      if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') ++i;
-      clean.push_back(' ');
-    } else {
-      clean.push_back(text[i]);
-    }
-  }
-  search_.replace(begin, end - begin, clean);
-  search_cursor_ = search_anchor_ = begin + clean.size();
-  search_hits_dirty_ = true;
-  search_cur_ = -1;
+  search_.replace(begin, end - begin, text);
+  search_cursor_ = begin + text.size();
+  search_anchor_ = search_cursor_;
+  vt_.set_search(search_);
+  if (!search_.empty()) vt_.search_next(false);
 }
 
 void Terminal::search_text(std::string_view s) {
-  search_replace_selection(s);
-}
-
-void Terminal::rebuild_search_hits() {
-  if (!search_hits_dirty_) return;
-  search_hits_dirty_ = false;
-  search_hits_.clear();
-  if (search_.empty()) return;
-  for (size_t i = 0; i < lines_.size(); ++i)
-    if (lines_[i].find(search_) != std::string::npos)
-      search_hits_.push_back(static_cast<int>(i));
-  if (search_cur_ >= static_cast<int>(search_hits_.size())) search_cur_ = -1;
-}
-
-void Terminal::jump_to_match(bool previous) {
-  // 空串在每行都能命中，但不能因此把视口跳到缓冲区开头。
-  rebuild_search_hits();
-  if (search_hits_.empty()) {
-    search_cur_ = -1;
-    scroll_back_ = 0;
-    return;
+  std::string sanitized;
+  sanitized.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\r' || s[i] == '\n') {
+      if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ++i;
+      sanitized.push_back(' ');
+    } else {
+      sanitized.push_back(s[i]);
+    }
   }
-  const int count = static_cast<int>(search_hits_.size());
-  if (previous)
-    search_cur_ = search_cur_ < 0 ? count - 1 : (search_cur_ + count - 1) % count;
-  else
-    search_cur_ = (search_cur_ + 1) % count;
-  const int total = static_cast<int>(lines_.size());
-  scroll_back_ = std::max(0, total - 1 - search_hits_[static_cast<size_t>(search_cur_)]);
+  search_replace_selection(sanitized);
 }
 
 bool Terminal::search_key(const KeyEvent& ev) {
   if (!search_open_) return false;
+  size_t begin = 0, end = 0;
+  search_selection(begin, end);
+  const bool has_sel = begin < end;
   if (ev.key == Key::Escape) {
     close_search();
     return true;
   }
   if (ev.key == Key::Enter) {
-    jump_to_match(ev.shift);
+    vt_.search_next(ev.shift);
     return true;
   }
-  size_t begin = 0;
-  size_t end = 0;
-  search_selection(begin, end);
-  const bool selected = begin < end;
-  if (ev.ctrl && ev.code != 0) {
-    const char c = ev.code;
-    if (c == 'a') {
-      search_anchor_ = 0;
-      search_cursor_ = search_.size();
-    } else if (c == 'c') {
-      if (selected && clipboard_) clipboard_->set(search_.substr(begin, end - begin));
-    } else if (c == 'x') {
-      if (selected && clipboard_) clipboard_->set(search_.substr(begin, end - begin));
-      if (selected) search_replace_selection({});
-    } else if (c == 'v') {
-      if (clipboard_) search_replace_selection(clipboard_->get());
+  if (ev.ctrl && ev.code == 'a') {
+    search_anchor_ = 0;
+    search_cursor_ = search_.size();
+    return true;
+  }
+  if (ev.ctrl && (ev.code == 'c' || ev.code == 'x')) {
+    if (has_sel && clipboard_) clipboard_->set(search_.substr(begin, end - begin));
+    if (ev.code == 'x' && has_sel) search_replace_selection({});
+    return true;
+  }
+  if (ev.ctrl && ev.code == 'v') {
+    if (clipboard_) search_text(clipboard_->get());
+    return true;
+  }
+  if (ev.key == Key::Left) {
+    if (has_sel && !ev.shift)
+      search_move(begin, false);
+    else
+      search_move(core::prev_codepoint(search_, search_cursor_), ev.shift);
+    return true;
+  }
+  if (ev.key == Key::Right) {
+    if (has_sel && !ev.shift)
+      search_move(end, false);
+    else
+      search_move(core::next_codepoint(search_, search_cursor_), ev.shift);
+    return true;
+  }
+  if (ev.key == Key::Home) {
+    search_move(0, ev.shift);
+    return true;
+  }
+  if (ev.key == Key::End) {
+    search_move(search_.size(), ev.shift);
+    return true;
+  }
+  if (ev.key == Key::Backspace) {
+    if (has_sel) {
+      search_replace_selection({});
+    } else if (search_cursor_ > 0) {
+      const size_t prev = core::prev_codepoint(search_, search_cursor_);
+      search_.erase(prev, search_cursor_ - prev);
+      search_cursor_ = prev;
+      search_anchor_ = prev;
+      vt_.set_search(search_);
+      if (!search_.empty()) vt_.search_next(false);
     }
     return true;
   }
-  switch (ev.key) {
-    case Key::Left:
-      search_move(selected && !ev.shift ? begin : core::prev_codepoint(search_, search_cursor_),
-                  ev.shift);
-      return true;
-    case Key::Right:
-      search_move(selected && !ev.shift ? end : core::next_codepoint(search_, search_cursor_),
-                  ev.shift);
-      return true;
-    case Key::Home:
-      search_move(0, ev.shift);
-      return true;
-    case Key::End:
-      search_move(search_.size(), ev.shift);
-      return true;
-    case Key::Backspace:
-      if (selected) {
-        search_replace_selection({});
-      } else if (search_cursor_ > 0) {
-        search_anchor_ = core::prev_codepoint(search_, search_cursor_);
-        search_replace_selection({});
-      }
-      jump_to_match();
-      return true;
-    case Key::Delete:
-      if (selected) {
-        search_replace_selection({});
-      } else if (search_cursor_ < search_.size()) {
-        search_anchor_ = core::next_codepoint(search_, search_cursor_);
-        search_replace_selection({});
-      }
-      jump_to_match();
-      return true;
-    default:
-      return true;  // 搜索框吞掉其余按键，别漏给 shell
-  }
-}
-
-int Terminal::viewport_bottom() const {
-  return std::max(0, static_cast<int>(lines_.size()) - scroll_back_);
-}
-
-int Terminal::viewport_first() const {
-  const int visible = std::max(1, static_cast<int>((area_.h - header_h_) / lh_));
-  return std::max(0, viewport_bottom() - (visible - 1));
-}
-
-void Terminal::row_col_at(double x, double y, int& row, size_t& col) const {
-  const int total = static_cast<int>(lines_.size());
-  const int first = viewport_first();
-  const int idx = first + static_cast<int>(std::max(0.0, (y - (area_.y + header_h_ + kPadY)) / lh_));
-  row = std::clamp(idx, 0, std::max(0, total - 1));
-  col = 0;
-  if (row >= total) return;
-  const std::string& line = lines_[static_cast<size_t>(row)];
-  const double offset = x - (area_.x + kPadX);
-  double left = 0;
-  for (size_t i = 0; i < line.size();) {
-    const size_t next = core::next_codepoint(line, i);
-    const double width = core::utf8_wide(line, i) ? adv_wide_ : adv_;
-    if (offset < left + width / 2) {
-      col = i;
-      return;
+  if (ev.key == Key::Delete) {
+    if (has_sel) {
+      search_replace_selection({});
+    } else if (search_cursor_ < search_.size()) {
+      const size_t next = core::next_codepoint(search_, search_cursor_);
+      search_.erase(search_cursor_, next - search_cursor_);
+      vt_.set_search(search_);
+      if (!search_.empty()) vt_.search_next(false);
     }
-    left += width;
-    i = next;
-    col = i;
+    return true;
   }
+  return false;
+}
+
+double Terminal::text_width(const std::string& s, size_t n, double limit) const {
+  double width = 0;
+  for (size_t i = 0; i < n && i < s.size();) {
+    width += core::utf8_wide(s, i) ? adv_wide_ : adv_;
+    if (limit >= 0 && width >= limit) return width;
+    i += core::utf8_len(static_cast<unsigned char>(s[i]));
+  }
+  return width;
+}
+
+Rect Terminal::search_box_rect() const {
+  const double sw = 240;
+  const double sh = lh_ + 10;
+  const double sx = area_.right() - sw - 12;
+  const double sy = area_.y + 8;
+  return Rect{sx, sy, sw, sh};
 }
 
 size_t Terminal::search_offset_at(double x) const {
-  const double bx = area_.right() - 240 - 12 + 10;
-  const double offset = x - bx + search_scroll_x_;
-  if (offset <= 0) return 0;
-  double left = 0;
-  for (size_t i = 0; i < search_.size();) {
-    const size_t next = core::next_codepoint(search_, i);
-    const double width = core::utf8_wide(search_, i) ? adv_wide_ : adv_;
-    if (offset < left + width / 2) return i;
-    left += width;
-    i = next;
+  const Rect box = search_box_rect();
+  const double target = std::max(0.0, x - (box.x + 10) + search_scroll_x_);
+  double width = 0;
+  size_t pos = 0;
+  while (pos < search_.size()) {
+    const double cw = core::utf8_wide(search_, pos) ? adv_wide_ : adv_;
+    if (width + cw * 0.5 >= target) return pos;
+    width += cw;
+    pos += core::utf8_len(static_cast<unsigned char>(search_[pos]));
   }
   return search_.size();
 }
 
+void Terminal::pixel_to_cell(double x, double y, int& col, int& row, int bias_x) const {
+  const double x0 = area_.x + kPadX;
+  const double y0 = area_.y + header_h_ + kPadY;
+  double dx = x - x0;
+  if (bias_x < 0) dx -= 0.5;
+  const int max_col = std::max(0, vt_.cols() - 1);
+  const int max_row = std::max(0, vt_.rows() - 1);
+  col = std::clamp(static_cast<int>(std::floor(dx / adv_)), 0, max_col);
+  row = std::clamp(static_cast<int>(std::floor((y - y0) / lh_)), 0, max_row);
+}
+
 bool Terminal::mouse_down(double x, double y, bool shift) {
-  if (!visible_) return false;
-  const Rect search_box{area_.right() - 240 - 12, area_.y + 8, 240, lh_ + 10};
-  if (search_open_ && x >= search_box.x && x < search_box.right() && y >= search_box.y &&
-      y < search_box.bottom()) {
-    const size_t pos = search_offset_at(x);
-    if (!shift) search_anchor_ = pos;
-    search_cursor_ = pos;
-    search_dragging_ = true;
-    clear_selection();
+  return mouse_down_ex(x, y, shift, false, false, 1);
+}
+
+bool Terminal::mouse_down_ex(double x, double y, bool shift, bool ctrl, bool alt, int button) {
+  if (!visible_ || !rect_contains(area_, x, y)) return false;
+  if (search_open_) {
+    const Rect box = search_box_rect();
+    if (rect_contains(box, x, y)) {
+      const size_t pos = search_offset_at(x);
+      search_move(pos, shift);
+      search_dragging_ = true;
+      return true;
+    }
+  }
+
+  if (!shift && vt_.mouse_tracking()) {
+    core::VtMouseInput mi{};
+    mi.action = core::VtMouseAction::Press;
+    mi.button = button == 2   ? core::VtMouseButton::Right
+                : button == 3 ? core::VtMouseButton::Middle
+                              : core::VtMouseButton::Left;
+    mi.x_px = static_cast<float>(x - area_.x);
+    mi.y_px = static_cast<float>(y - area_.y - header_h_);
+    mi.pad_left_px = static_cast<float>(kPadX);
+    mi.pad_top_px = static_cast<float>(kPadY);
+    mi.screen_w_px = static_cast<uint32_t>(std::max(1.0, area_.w - kPadX * 2));
+    mi.screen_h_px = static_cast<uint32_t>(std::max(1.0, area_.h - header_h_ - kPadY * 2));
+    mi.ctrl = ctrl;
+    mi.alt = alt;
+    mi.shift = shift;
+    mi.any_pressed = true;
+    if (vt_.send_mouse(mi)) {
+      mouse_captured_ = true;
+      mouse_button_ = button;
+      return true;
+    }
+  }
+
+  int col = 0, row = 0;
+  pixel_to_cell(x, y, col, row, 0);
+  if (shift && vt_.has_selection()) {
+    vt_.extend_selection(col, row);
+    selecting_ = true;
+    drag_moved_ = true;
     return true;
   }
-  if (y < area_.y + header_h_) return false;
-  row_col_at(x, y, sel_row0_, sel_col0_);
-  sel_row1_ = sel_row0_;
-  sel_col1_ = sel_col0_;
+
+  const auto now = std::chrono::steady_clock::now();
+  const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(now - last_click_at_).count();
+  if (elapsed <= 400 && col == last_click_col_ && row == last_click_row_) {
+    click_count_ = (click_count_ % 3) + 1;
+  } else {
+    click_count_ = 1;
+  }
+  last_click_at_ = now;
+  last_click_col_ = col;
+  last_click_row_ = row;
+
   selecting_ = true;
+  drag_moved_ = false;
+  sel_down_x_ = x;
+  sel_down_y_ = y;
+  sel_down_col_ = col;
+  sel_down_row_ = row;
+
+  if (click_count_ == 2) {
+    vt_.select_word_at(col, row);
+    drag_moved_ = true;
+  } else if (click_count_ == 3) {
+    vt_.select_line_at(col, row);
+    drag_moved_ = true;
+  } else {
+    vt_.clear_selection();
+  }
   return true;
 }
 
@@ -604,124 +481,355 @@ void Terminal::mouse_move(double x, double y) {
     search_cursor_ = search_offset_at(x);
     return;
   }
+  if (mouse_captured_) {
+    core::VtMouseInput mi{};
+    mi.action = core::VtMouseAction::Motion;
+    mi.button = mouse_button_ == 2   ? core::VtMouseButton::Right
+                : mouse_button_ == 3 ? core::VtMouseButton::Middle
+                                     : core::VtMouseButton::Left;
+    mi.x_px = static_cast<float>(x - area_.x);
+    mi.y_px = static_cast<float>(y - area_.y - header_h_);
+    mi.pad_left_px = static_cast<float>(kPadX);
+    mi.pad_top_px = static_cast<float>(kPadY);
+    mi.screen_w_px = static_cast<uint32_t>(std::max(1.0, area_.w - kPadX * 2));
+    mi.screen_h_px = static_cast<uint32_t>(std::max(1.0, area_.h - header_h_ - kPadY * 2));
+    mi.any_pressed = true;
+    vt_.send_mouse(mi);
+    return;
+  }
   if (!selecting_) return;
-  row_col_at(x, y, sel_row1_, sel_col1_);
+  if (!drag_moved_) {
+    if (std::abs(x - sel_down_x_) < 1.5 && std::abs(y - sel_down_y_) < lh_ * 0.5) return;
+    drag_moved_ = true;
+    vt_.start_selection(sel_down_col_, sel_down_row_);
+  }
+  int col = 0, row = 0;
+  // 向右拖拽到达字符右边界时（x 刚好踩在下一格左缘）只算到前一个字符，避免多选一格。
+  const int bias = x > sel_down_x_ ? -1 : 0;
+  pixel_to_cell(x, y, col, row, bias);
+  vt_.extend_selection(col, row);
 }
 
-std::string Terminal::selection_text() const {
-  if (!has_selection()) return {};
-  int r0 = sel_row0_, r1 = sel_row1_;
-  size_t c0 = sel_col0_, c1 = sel_col1_;
-  if (r0 > r1 || (r0 == r1 && c0 > c1)) {
-    std::swap(r0, r1);
-    std::swap(c0, c1);
+void Terminal::mouse_up() {
+  if (mouse_captured_) {
+    core::VtMouseInput mi{};
+    mi.action = core::VtMouseAction::Release;
+    mi.button = mouse_button_ == 2   ? core::VtMouseButton::Right
+                : mouse_button_ == 3 ? core::VtMouseButton::Middle
+                                     : core::VtMouseButton::Left;
+    mi.x_px = 0;
+    mi.y_px = 0;
+    mi.pad_left_px = static_cast<float>(kPadX);
+    mi.pad_top_px = static_cast<float>(kPadY);
+    mi.screen_w_px = static_cast<uint32_t>(std::max(1.0, area_.w - kPadX * 2));
+    mi.screen_h_px = static_cast<uint32_t>(std::max(1.0, area_.h - header_h_ - kPadY * 2));
+    mi.any_pressed = false;
+    vt_.send_mouse(mi);
+    mouse_captured_ = false;
   }
-  std::string out;
-  for (int r = r0; r <= r1 && r < static_cast<int>(lines_.size()); ++r) {
-    const std::string& line = lines_[static_cast<size_t>(r)];
-    const size_t a = std::min(c0, line.size());
-    const size_t b = std::min(c1, line.size());
-    if (a < b) out += line.substr(a, b - a);
-    if (r < r1) out += '\n';
+  if (selecting_ && !drag_moved_) vt_.clear_selection();
+  selecting_ = false;
+  search_dragging_ = false;
+}
+
+bool Terminal::scroll(double x, double y, double delta_lines, bool shift) {
+  if (!visible_ || !rect_contains(area_, x, y) || delta_lines == 0) return false;
+  if (!shift && vt_.mouse_tracking()) {
+    core::VtMouseInput mi{};
+    mi.action = core::VtMouseAction::Press;
+    mi.button = delta_lines < 0 ? core::VtMouseButton::WheelUp : core::VtMouseButton::WheelDown;
+    mi.x_px = static_cast<float>(x - area_.x);
+    mi.y_px = static_cast<float>(y - area_.y - header_h_);
+    mi.pad_left_px = static_cast<float>(kPadX);
+    mi.pad_top_px = static_cast<float>(kPadY);
+    mi.screen_w_px = static_cast<uint32_t>(std::max(1.0, area_.w - kPadX * 2));
+    mi.screen_h_px = static_cast<uint32_t>(std::max(1.0, area_.h - header_h_ - kPadY * 2));
+    const int steps = std::max(1, static_cast<int>(std::lround(std::abs(delta_lines))));
+    bool sent = false;
+    for (int i = 0; i < steps; ++i) sent = vt_.send_mouse(mi) || sent;
+    if (sent) return true;
   }
-  return out;
+  int delta = static_cast<int>(std::lround(delta_lines));
+  if (delta == 0) delta = delta_lines < 0 ? -1 : 1;
+  vt_.scroll_viewport(delta);
+  return true;
 }
 
 void Terminal::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
-  p.fill(area_, t.panel);
-  p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.hairline);
+  sync_theme(t);
+  sync_grid_size();
 
-  if (header_h_ > 0) {
-    const double hb = area_.y + (header_h_ - lh_) / 2 + asc_;
-    p.text(area_.x + 14, hb, "终端", t.text_secondary);
-    const std::string status = running_ ? "运行中" : "已退出";
-    p.text(area_.right() - 18 - p.text_width(status), hb, status,
-           running_ ? t.accent : t.text_tertiary);
+  p.fill(area_, t.panel);
+  p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.border);
+
+  if (show_header_) {
+    p.fill(Rect{area_.x, area_.y + 1, area_.w, header_h_ - 1}, t.sidebar);
+    p.fill(Rect{area_.x, area_.y + header_h_ - 1, area_.w, 1}, t.border);
+    p.text(area_.x + 12, area_.y + (header_h_ - lh_) / 2 + asc_,
+           running_ ? "终端" : "终端（已退出）", t.text_primary);
   }
 
-  rebuild_search_hits();
   p.save();
   p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
-  const int visible = static_cast<int>((area_.h - header_h_ - kPadY) / lh_);
-  const int total = static_cast<int>(lines_.size());
-  const int bottom = std::max(0, total - scroll_back_);  // 视口最后一行（不含 cur_）
-  const int first = std::max(0, bottom - (visible - 1));
-  double y = area_.y + header_h_ + kPadY;
-  for (int i = first; i < bottom && i < first + visible; ++i) {
-    if (std::binary_search(search_hits_.begin(), search_hits_.end(), i)) {
-      p.fill(Rect{area_.x, y, area_.w, lh_}, t.accent.with_alpha(0.18));
-    }
-    if (has_selection()) {
-      int r0 = std::min(sel_row0_, sel_row1_), r1 = std::max(sel_row0_, sel_row1_);
-      // 反着选时起止列也要跟着换
-      size_t c0 = sel_col0_, c1 = sel_col1_;
-      if (sel_row0_ > sel_row1_ || (sel_row0_ == sel_row1_ && sel_col0_ > sel_col1_)) std::swap(c0, c1);
-      if (i >= r0 && i <= r1) {
-        const std::string& ln = lines_[static_cast<size_t>(i)];
-        const size_t a = (i == r0) ? std::min(c0, ln.size()) : 0;
-        const size_t b = (i == r1) ? std::min(c1, ln.size()) : ln.size();
-        const double x1 = area_.x + kPadX + text_width(ln, a, area_.w);
-        const double x2 = area_.x + kPadX + text_width(ln, b, area_.w);
-        if (x2 > x1) p.fill(Rect{x1, y, x2 - x1, lh_}, t.selection);
+
+  const double x0 = area_.x + kPadX;
+  const double y0 = area_.y + header_h_ + kPadY;
+
+  if (search_open_ && !search_.empty()) {
+    vt_.viewport_search_matches(search_highlights_);
+  } else {
+    search_highlights_.clear();
+  }
+
+  core::VtCursor cur{};
+  core::VtRgb def_bg_rgb{};
+  core::VtRgb def_fg_rgb{};
+
+  struct TextRun {
+    double x = 0;
+    double baseline = 0;
+    Color fg{};
+    bool bold = false;
+    bool italic = false;
+    uint32_t offset = 0;
+    uint32_t len = 0;
+  };
+  std::vector<TextRun> text_runs;
+  std::string text_pool;
+  text_runs.reserve(128);
+  text_pool.reserve(2048);
+
+  vt_.render_frame(true, cur, def_bg_rgb, def_fg_rgb, [&](const core::VtRowView& row) {
+    const double ry = y0 + row.viewport_y * lh_;
+    if (ry + lh_ < area_.y + header_h_ || ry > area_.bottom()) return;
+
+    const Color def_bg = t.panel;
+    const Color def_fg = t.text_primary;
+
+    // Pass 1：合并相邻同背景色单元格（含选区与反显）。
+    bool run_open = false;
+    uint16_t run_col = 0;
+    uint16_t run_len = 0;
+    Color run_bg{};
+    auto flush_bg = [&] {
+      if (!run_open) return;
+      p.fill(Rect{x0 + run_col * adv_, ry, run_len * adv_, lh_}, run_bg);
+      run_open = false;
+    };
+
+    for (size_t i = 0; i < row.cell_count; ++i) {
+      const core::VtCell& c = row.cells[i];
+      bool draw_bg = false;
+      Color bg = def_bg;
+      if (c.selected) {
+        bg = t.selection;
+        draw_bg = true;
+      } else if (c.inverse) {
+        bg = c.has_fg ? rgb_to_color(c.fg) : def_fg;
+        draw_bg = true;
+      } else if (c.has_bg) {
+        bg = rgb_to_color(c.bg);
+        draw_bg = !same_color(bg, def_bg);
+      }
+      if (!draw_bg) {
+        flush_bg();
+        continue;
+      }
+      if (run_open && run_col + run_len == c.col && same_color(run_bg, bg)) {
+        ++run_len;
+      } else {
+        flush_bg();
+        run_open = true;
+        run_col = c.col;
+        run_len = 1;
+        run_bg = bg;
       }
     }
-    const size_t idx = static_cast<size_t>(i);
-    static const std::vector<uint8_t> kNoColor;
-    draw_row(p, lines_[idx], idx < colors_.size() ? colors_[idx] : kNoColor, y, t);
-    y += lh_;
-  }
-  if (scroll_back_ == 0 && y + lh_ <= area_.bottom()) {
-    const double available = std::max(0.0, area_.w - kPadX);
-    const double width = text_width(cur_, col_, available);
-    if (width < available) {
-      const double cx = area_.x + kPadX + width;
-      // 光标先画底，字符压在它上面，中文和制表符都不会把光标挤歪
-      p.fill(Rect{cx, y + 1, std::max(2.0, adv_ * 0.55), lh_ - 2}, t.accent.with_alpha(0.55));
-    }
-    draw_row(p, cur_, cur_colors_, y, t);
-  }
-  p.restore();
+    flush_bg();
 
-  // 搜索框：浮在终端右上角
-  if (search_open_) {
-    const double sw = 240;
-    const double sh = lh_ + 10;
-    const Rect box{area_.right() - sw - 12, area_.y + 8, sw, sh};
-    p.fill(box, t.elevated);
-    p.frame(box, t.accent, 1);
-    const double bx = box.x + 10;
-    const double by = box.y + (box.h - lh_) / 2 + asc_;
-    const size_t hits = search_hits_.size();
-    const std::string count = hits > 0 ? std::to_string(search_cur_ + 1) + "/" + std::to_string(hits)
-                                       : "无匹配";
-    const double reserved = search_.empty() ? 0 : std::max(48.0, text_width(count, count.size()) + 8);
-    const double available = std::max(0.0, box.w - 20 - reserved);
-    const double caret_offset = text_width(search_, search_cursor_);
-    if (available > 4) {
-      if (caret_offset - search_scroll_x_ > available - 4)
-        search_scroll_x_ = caret_offset - available + 4;
-      if (caret_offset < search_scroll_x_) search_scroll_x_ = caret_offset;
+    // Pass 1.5：搜索高亮层。
+    for (const core::VtSearchHighlight& h : search_highlights_) {
+      if (h.viewport_y != row.viewport_y) continue;
+      Color hc = h.selected ? t.accent : t.selection;
+      hc.a = h.selected ? 0.36 : 0.25;
+      p.fill(Rect{x0 + h.start_x * adv_, ry, (h.end_x - h.start_x + 1) * adv_, lh_}, hc);
     }
-    search_scroll_x_ = std::max(0.0, search_scroll_x_);
-    p.save();
-    p.clip(Rect{bx - 2, box.y + 2, available, box.h - 4});
-    size_t begin = 0;
-    size_t end = 0;
-    search_selection(begin, end);
-    if (begin < end) {
-      const double x0 = bx - search_scroll_x_ + text_width(search_, begin);
-      const double x1 = bx - search_scroll_x_ + text_width(search_, end);
-      p.fill(Rect{x0, box.y + 3, x1 - x0, box.h - 6}, t.selection);
+
+    // Pass 2 预收集：连续单宽 ASCII 批处理，宽字符/Emoji/Nerd 图标按格精确放置。
+    bool tr_open = false;
+    uint16_t tr_col = 0;
+    uint16_t tr_next_col = 0;
+    Color tr_fg{};
+    bool tr_bold = false;
+    bool tr_italic = false;
+    uint32_t tr_off = 0;
+    uint32_t tr_len = 0;
+    auto flush_tr = [&] {
+      if (!tr_open) return;
+      text_runs.push_back(
+          TextRun{x0 + tr_col * adv_, ry + asc_, tr_fg, tr_bold, tr_italic, tr_off, tr_len});
+      tr_open = false;
+    };
+
+    for (size_t i = 0; i < row.cell_count; ++i) {
+      const core::VtCell& c = row.cells[i];
+      if (c.wide_tail || c.invisible) {
+        flush_tr();
+        continue;
+      }
+
+      Color fg = def_fg;
+      if (c.inverse) {
+        fg = c.has_bg ? rgb_to_color(c.fg == c.bg ? c.fg : c.bg) : def_bg;
+      } else if (c.has_fg) {
+        fg = rgb_to_color(c.fg);
+      }
+      if (c.faint) fg.a *= 0.62;
+
+      const double cell_w = std::max<uint8_t>(1, c.width) * adv_;
+      const double cx = x0 + c.col * adv_;
+      if (c.underline != 0) {
+        const Color uc = c.has_underline_color ? rgb_to_color(c.underline_color) : fg;
+        p.fill(Rect{cx, ry + asc_ + 2, cell_w, 1.0}, uc);
+        if (c.underline == 2) p.fill(Rect{cx, ry + asc_ + 4, cell_w, 1.0}, uc);
+      }
+      if (c.strikethrough) p.fill(Rect{cx, ry + lh_ * 0.52, cell_w, 1.0}, fg);
+      if (c.overline) p.fill(Rect{cx, ry + 1, cell_w, 1.0}, fg);
+
+      if (c.utf8_len == 0) {
+        flush_tr();
+        continue;
+      }
+      const std::string_view cell_utf8 = row.utf8_pool.substr(c.utf8_offset, c.utf8_len);
+      if (is_ascii_cell(c, row.utf8_pool)) {
+        if (tr_open && tr_next_col == c.col && same_color(tr_fg, fg) && tr_bold == c.bold &&
+            tr_italic == c.italic) {
+          text_pool.push_back(cell_utf8[0]);
+          ++tr_len;
+          ++tr_next_col;
+        } else {
+          flush_tr();
+          tr_open = true;
+          tr_col = c.col;
+          tr_next_col = static_cast<uint16_t>(c.col + 1);
+          tr_fg = fg;
+          tr_bold = c.bold;
+          tr_italic = c.italic;
+          tr_off = static_cast<uint32_t>(text_pool.size());
+          text_pool.push_back(cell_utf8[0]);
+          tr_len = 1;
+        }
+      } else {
+        flush_tr();
+        const uint32_t off = static_cast<uint32_t>(text_pool.size());
+        text_pool.append(cell_utf8);
+        text_runs.push_back(
+            TextRun{cx, ry + asc_, fg, c.bold, c.italic, off, static_cast<uint32_t>(cell_utf8.size())});
+      }
     }
-    p.text(bx - search_scroll_x_, by, search_.empty() ? "搜索…" : search_,
-           search_.empty() ? t.text_tertiary : t.text_primary);
-    const double caret = bx + caret_offset - search_scroll_x_;
-    p.fill(Rect{caret, box.y + 4, 1.5, box.h - 8}, t.accent);
-    p.restore();
-    if (!search_.empty())
-      p.text(box.right() - 10 - p.text_width(count), by, count,
-             hits > 0 ? t.text_secondary : t.text_tertiary);
+    flush_tr();
+  });
+
+  // 批量发射文本运行：同样式同一字体批次，避免每格切换 scaled font。
+  p.begin_text_batch();
+  for (const TextRun& r : text_runs) {
+    const std::string_view sv(text_pool.data() + r.offset, r.len);
+    if (r.bold || r.italic) {
+      p.text_styled(r.x, r.baseline, sv, r.fg, r.bold, r.italic);
+    } else {
+      p.text(r.x, r.baseline, sv, r.fg);
+    }
+  }
+  p.end_text_batch();
+
+  // Pass 3：绘制终端光标并更新 IME 定位矩形。
+  if (cur.viewport_valid) {
+    const double cx = x0 + cur.x * adv_;
+    const double cy = y0 + cur.y * lh_;
+    const double cw = cur.wide_tail ? adv_ : adv_;
+    last_cursor_rect_ = Rect{cx, cy, cw, lh_};
+    if (cur.visible) {
+      Color cc = cur.has_color ? rgb_to_color(cur.color) : t.accent;
+      if (!focused_ || cur.style == 3) {
+        p.frame(Rect{cx + 0.5, cy + 0.5, cw - 1, lh_ - 1}, cc, 1.0);
+      } else if (cur.style == 0) {
+        p.fill(Rect{cx, cy + 1, 2.0, std::max(4.0, lh_ - 2)}, cc);
+      } else if (cur.style == 2) {
+        p.fill(Rect{cx, cy + lh_ - 2.5, cw, 2.0}, cc);
+      } else {
+        Color fill_c = cc;
+        fill_c.a = 0.38;
+        p.fill(Rect{cx, cy, cw, lh_}, fill_c);
+        p.frame(Rect{cx + 0.5, cy + 0.5, cw - 1, lh_ - 1}, cc, 1.0);
+      }
+    }
+  } else {
+    last_cursor_rect_ = Rect{x0, y0, adv_, lh_};
+  }
+
+  // 回滚滚动条指示（仅当处于历史回滚位置或存在较多历史行时显示）。
+  size_t sb_total = 0, sb_off = 0, sb_len = 0;
+  vt_.scrollbar(sb_total, sb_off, sb_len);
+  if (sb_total > sb_len && sb_len > 0 && sb_off + sb_len < sb_total) {
+    const double track_h = std::max(10.0, area_.h - header_h_ - 8);
+    const double thumb_h =
+        std::clamp(track_h * (static_cast<double>(sb_len) / sb_total), 18.0, track_h);
+    const double frac = static_cast<double>(sb_off) / std::max<size_t>(1, sb_total - sb_len);
+    const double thumb_y = area_.y + header_h_ + 4 + (track_h - thumb_h) * frac;
+    Color tc = t.text_secondary;
+    tc.a = 0.45;
+    p.fill_rounded(Rect{area_.right() - 6, thumb_y, 3.5, thumb_h}, 1.75, tc);
+  }
+
+  p.restore();
+  if (search_open_) draw_search_bar(p, t);
+}
+
+void Terminal::draw_search_bar(Painter& p, const Theme& t) {
+  const Rect box = search_box_rect();
+  const double sx = box.x;
+  const double sy = box.y;
+  const double sw = box.w;
+  const double sh = box.h;
+  draw_soft_shadow(p, box, 6);
+  p.fill_rounded(box, 6, t.elevated);
+  p.frame_rounded(box, 6, t.accent, 1.0);
+
+  size_t sel_idx = 0, total = 0;
+  vt_.search_counts(sel_idx, total);
+  std::string count;
+  if (search_.empty()) {
+    count = "查找";
+  } else if (total == 0) {
+    count = "无匹配";
+  } else {
+    count = std::to_string(sel_idx) + "/" + std::to_string(total);
+  }
+  const double reserved = search_.empty() ? 0 : std::max(48.0, text_width(count, count.size()) + 8);
+  const double text_x = sx + 10;
+  const double text_w = std::max(0.0, sw - 20 - reserved);
+  const double cursor_x = text_width(search_, search_cursor_);
+  if (text_w > 4) {
+    if (cursor_x - search_scroll_x_ > text_w - 4) search_scroll_x_ = cursor_x - text_w + 4;
+    if (cursor_x < search_scroll_x_) search_scroll_x_ = cursor_x;
+  }
+  search_scroll_x_ = std::max(0.0, search_scroll_x_);
+
+  p.save();
+  p.clip(Rect{text_x - 2, sy + 2, text_w, sh - 4});
+  size_t sel_begin = 0, sel_end = 0;
+  search_selection(sel_begin, sel_end);
+  if (sel_begin < sel_end) {
+    const double x0 = text_x + text_width(search_, sel_begin) - search_scroll_x_;
+    const double x1 = text_x + text_width(search_, sel_end) - search_scroll_x_;
+    p.fill(Rect{x0, sy + 3, std::max(2.0, x1 - x0), sh - 6}, t.selection);
+  }
+  p.text(text_x - search_scroll_x_, sy + (sh - lh_) / 2 + asc_, search_, t.text_primary);
+  p.fill(Rect{text_x + cursor_x - search_scroll_x_, sy + 4, 1.5, sh - 8}, t.accent);
+  p.restore();
+  if (!search_.empty()) {
+    p.text(box.right() - reserved, sy + (sh - lh_) / 2 + asc_, count, t.text_secondary);
   }
 }
 

@@ -71,11 +71,11 @@ struct VtKeyInput {
 };
 
 enum class VtMouseAction { Press, Release, Motion };
-enum class VtMouseButton { None = 0, Left = 1, Right = 2, Middle = 3, WheelUp = 4, WheelDown = 5 };
+enum class VtMouseButton { NoButton = 0, Left = 1, Right = 2, Middle = 3, WheelUp = 4, WheelDown = 5 };
 
 struct VtMouseInput {
   VtMouseAction action = VtMouseAction::Press;
-  VtMouseButton button = VtMouseButton::None;
+  VtMouseButton button = VtMouseButton::NoButton;
   float x_px = 0;
   float y_px = 0;
   float pad_left_px = 0;

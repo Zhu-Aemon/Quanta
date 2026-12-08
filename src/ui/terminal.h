@@ -1,9 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
 
+#include "core/vt_terminal.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
@@ -12,34 +14,59 @@ namespace ui {
 
 class Clipboard;
 
-/// 底部终端：只管显示与输入缓冲，真正的 shell 进程由平台层驱动。
+/// 底部终端视图：底层状态机由 core::VtTerminal（libghostty-vt）驱动，
+/// 本类只负责网格尺寸、主题调色板同步、3-pass 绘制、选区/鼠标交互和搜索框 UI。
 class Terminal {
  public:
+  Terminal() = default;
+  explicit Terminal(size_t max_scrollback_bytes) : vt_(80, 24, max_scrollback_bytes) {}
+
   void set_visible(bool v) { visible_ = v; }
   bool visible() const { return visible_; }
+  void set_focused(bool v);
+  bool focused() const { return focused_; }
   /// 有底部标签栏时代管标题，隐藏自己那一条。
   void set_show_header(bool v) {
     show_header_ = v;
     header_h_ = v ? kHeaderH : 0;
+    sync_grid_size();
   }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
-  void resize(Rect area) { area_ = area; }
+  void resize(Rect area);
   const Rect& area() const { return area_; }
   double height() const { return visible_ ? kHeight : 0; }
 
-  /// 解析一段原始输出（含 ANSI 控制序列）。
+  /// 解析一段原始输出（含 VT/ANSI/OSC/DCS 控制序列）。
   void feed(std::string_view bytes);
-  /// 键盘按键转成要写给进程的字节。
+  /// 键盘按键转成要写给 PTY 的 VT 字节序列。
   void key(const KeyEvent& ev);
-  /// 普通文字输入。
-  void text(std::string_view s) { inbox_ += std::string(s); }
-  /// 取走待写出的字节。
+  /// 普通文字/IME 提交输入。
+  void text(std::string_view s);
+  /// 粘贴文本（若启用 ?2004h 则自动加 Bracketed Paste 包裹）。
+  void send_paste(std::string_view s);
+  /// 取走待写回 PTY 的字节（用户输入 + DSR/DA/尺寸/颜色查询自动应答）。
   bool take_input(std::string& out);
+  /// 若网格列数或行数变化，返回 true 并给出最新 PTY 尺寸。
+  bool take_resize(int& cols, int& rows);
   void clear();
   void set_running(bool v) { running_ = v; }
   bool running() const { return running_; }
 
-  /// 终端内搜索（Ctrl+F）：在回滚缓冲里找关键字并滚动到命中行。
+  int cols() const { return vt_.cols(); }
+  int rows() const { return vt_.rows(); }
+  bool alt_screen() const { return vt_.alt_screen(); }
+  bool mouse_tracking() const { return vt_.mouse_tracking(); }
+  const std::string& title() const { return vt_.title(); }
+  const std::string& cwd() const { return vt_.cwd(); }
+  bool take_clipboard_write(std::string& utf8) { return vt_.take_clipboard_write(utf8); }
+  bool take_bell() { return vt_.take_bell(); }
+  /// 返回当前光标所在的屏幕像素矩形（供 IME 候选窗定位）。
+  Rect cursor_rect() const { return last_cursor_rect_; }
+  std::string screen_text(bool include_scrollback = false) const {
+    return vt_.screen_text(include_scrollback);
+  }
+
+  /// 终端内搜索（Ctrl+F）：在回滚缓冲与当前屏幕里查找关键字并跳转。
   void open_search();
   void close_search();
   bool search_open() const { return search_open_; }
@@ -49,18 +76,17 @@ class Terminal {
   void search_text(std::string_view s);
   const std::string& search_query() const { return search_; }
 
-  /// 鼠标选择：按下开始、拖动扩展，松开结束（Ctrl+Shift+C 复制）。
+  /// 鼠标交互：若终端启用鼠标报告（且未按住 Shift），转发到 PTY；否则执行文本选择。
   bool mouse_down(double x, double y, bool shift = false);
+  bool mouse_down_ex(double x, double y, bool shift, bool ctrl, bool alt, int button = 1);
   void mouse_move(double x, double y);
-  void mouse_up() {
-    selecting_ = false;
-    search_dragging_ = false;
-  }
+  void mouse_up();
+  bool scroll(double x, double y, double delta_lines, bool shift = false);
   bool selecting() const { return selecting_; }
-  bool has_selection() const { return sel_row0_ >= 0 && sel_row1_ >= 0; }
-  std::string selection_text() const;
+  bool has_selection() const { return vt_.has_selection(); }
+  std::string selection_text() const { return vt_.selection_text(); }
   void clear_selection() {
-    sel_row0_ = sel_row1_ = -1;
+    vt_.clear_selection();
     selecting_ = false;
   }
 
@@ -70,49 +96,40 @@ class Terminal {
   static constexpr double kHeaderH = 26;
   static constexpr size_t kMaxLineBytes = 256 * 1024;
   static constexpr size_t kMaxBufferBytes = 16 * 1024 * 1024;
-  size_t buffered_bytes() const { return buffer_bytes_ + cur_.size(); }
+  size_t buffered_bytes() const;
   static constexpr double kPadX = 16;  // 正文左边距
   static constexpr double kPadY = 6;   // 正文上边距
 
  private:
-  void push_line();
-  void trim(size_t previous_lines);
-  /// CSI 序列：参数已经剥出来，fin 是终结符。
-  void apply_csi(const std::string& params, char fin);
-  /// SGR（ESC[...m）：只留前景色，足够看清 ls、编译器报错和 git 的着色。
-  void sgr(const std::string& params);
-  /// 从行首量到第 n 个字节的像素宽度；达到 limit 后可提前停止。
+  void sync_grid_size();
+  void sync_theme(const Theme& t);
+  Rect search_box_rect() const;
   double text_width(const std::string& s, size_t n, double limit = -1) const;
-  /// 按颜色分段画一行；色号 0 用主题正文色。
-  void draw_row(Painter& p, const std::string& s, const std::vector<uint8_t>& cs, double y,
-                const Theme& t);
-  void rebuild_search_hits();
-  void jump_to_match(bool previous = false);
-  int viewport_bottom() const;
-  int viewport_first() const;
-  void row_col_at(double x, double y, int& row, size_t& col) const;
+  void pixel_to_cell(double x, double y, int& col, int& row, int bias_x = 0) const;
   void search_selection(size_t& begin, size_t& end) const;
   void search_move(size_t pos, bool selecting);
   void search_replace_selection(std::string_view text);
   size_t search_offset_at(double x) const;
+  void draw_search_bar(Painter& p, const Theme& t);
 
-  std::vector<std::string> lines_;
-  size_t buffer_bytes_ = 0;
-  /// 和 lines_ 一一对应的前景色（xterm 256 色号，0 表示用主题默认色）
-  std::vector<std::vector<uint8_t>> colors_;
-  std::string cur_;
-  std::vector<uint8_t> cur_colors_;
-  std::string pending_;  // 跨 feed() 的未完成 CSI/OSC，避免网络或管道分片截断序列。
-  size_t line_dropped_ = 0;
-  uint8_t fg_ = 0;
-  bool bold_ = false;
-  size_t col_ = 0;
-  std::string inbox_;
+  core::VtTerminal vt_{80, 24, kMaxBufferBytes};
   Rect area_;
+  Rect last_cursor_rect_;
   bool visible_ = false;
+  bool focused_ = false;
   bool show_header_ = true;
   double header_h_ = kHeaderH;
   bool running_ = false;
+  bool pending_resize_ = false;
+  int last_resize_cols_ = 80;
+  int last_resize_rows_ = 24;
+  size_t fed_bytes_ = 0;
+
+  bool theme_synced_ = false;
+  Color last_panel_{};
+  Color last_fg_{};
+  Color last_accent_{};
+
   bool search_open_ = false;
   std::string search_;
   size_t search_cursor_ = 0;
@@ -120,17 +137,25 @@ class Terminal {
   double search_scroll_x_ = 0;
   bool search_dragging_ = false;
   Clipboard* clipboard_ = nullptr;
-  std::vector<int> search_hits_;
-  bool search_hits_dirty_ = true;
-  int search_cur_ = -1;   // 第几个命中
-  int scroll_back_ = 0;   // 视口往后翻多少行（搜索跳转用）
-  int sel_row0_ = -1, sel_row1_ = -1;
-  size_t sel_col0_ = 0, sel_col1_ = 0;
+
   bool selecting_ = false;
+  bool drag_moved_ = false;
+  bool mouse_captured_ = false;
+  int mouse_button_ = 1;
+  double sel_down_x_ = 0;
+  double sel_down_y_ = 0;
+  int sel_down_col_ = 0;
+  int sel_down_row_ = 0;
+  int click_count_ = 0;
+  std::chrono::steady_clock::time_point last_click_at_{};
+  int last_click_col_ = -1;
+  int last_click_row_ = -1;
+
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;
   double asc_ = 15;
+  std::vector<core::VtSearchHighlight> search_highlights_;
 };
 
 }  // namespace ui

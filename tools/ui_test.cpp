@@ -49,9 +49,10 @@ class RecordingPainter : public ui::Painter {
   void fill(ui::Rect r, ui::Color) override { fills.push_back(r); }
   void frame(ui::Rect r, ui::Color, double) override { frames.push_back(r); }
   void image(ui::Rect, const unsigned char*, int, int) override {}
-  void text(double, double, std::string_view text, ui::Color color) override {
+  void text(double x, double, std::string_view text, ui::Color color) override {
     texts.emplace_back(text);
     text_colors.push_back(color);
+    text_xs.push_back(x);
   }
   double text_width(std::string_view text) const override {
     return static_cast<double>(text.size()) * 8;
@@ -67,6 +68,7 @@ class RecordingPainter : public ui::Painter {
   std::vector<ui::Rect> clips;
   std::vector<std::string> texts;
   std::vector<ui::Color> text_colors;
+  std::vector<double> text_xs;
 };
 
 class MemoryClipboard : public ui::Clipboard {
@@ -1871,7 +1873,7 @@ void test_editor_highlight_version_cache() {
 void test_terminal_trim_preserves_view_state() {
   const auto output = [](int begin, int end) {
     std::string text;
-    for (int i = begin; i < end; ++i) text += "line" + std::to_string(i) + "\n";
+    for (int i = begin; i < end; ++i) text += "line" + std::to_string(i) + "\r\n";
     return text;
   };
   ui::Theme theme{};
@@ -1883,27 +1885,30 @@ void test_terminal_trim_preserves_view_state() {
   terminal.open_search();
   terminal.search_text("line5990");
   terminal.search_key(key(ui::Key::Enter));
-  terminal.feed("line6000\n");
+  terminal.feed("line6000\r\n");
   RecordingPainter painter;
   terminal.draw(painter, theme);
   const int visible_match = static_cast<int>(
       std::count(painter.texts.begin(), painter.texts.end(), "line5990"));
   check(visible_match == 2 &&
-            std::find(painter.texts.begin(), painter.texts.end(), "line5991") ==
+            std::find(painter.texts.begin(), painter.texts.end(), "line6000") ==
                 painter.texts.end(),
-        "终端裁剪旧输出后保持回看到的同一行");
+        "终端收到新输出后保持回滚搜索视口不乱跳");
 
-  ui::Terminal selection;
+  ui::Terminal selection(4096);
   selection.set_visible(true);
   selection.set_metrics(9, 18, 20, 15);
   selection.resize({0, 0, 500, 100});
-  selection.feed(output(0, 100));
+  selection.feed(output(0, 20));
   selection.mouse_down(16, 56);
   selection.mouse_move(52, 56);
   selection.mouse_up();
   check(selection.selection_text() == "line", "终端裁剪测试建立初始选区");
-  selection.feed(output(100, 6100));
-  check(!selection.has_selection(), "终端裁剪后清理指向旧内容的选区");
+  for (int i = 20; i < 3000; ++i) {
+    selection.feed("row-" + std::to_string(i) + "-" + std::string(40, 'x') + "\r\n");
+  }
+  check(!selection.has_selection() || selection.selection_text() != "line",
+        "终端回滚超限裁剪后清理指向旧内容的选区");
   selection.mouse_down(16, 56);
   selection.mouse_move(52, 56);
   selection.mouse_up();
@@ -1934,33 +1939,43 @@ void test_terminal_utf8_selection() {
 }
 
 void test_terminal_wide_cursor_controls() {
-  auto output_text = [](std::string_view input) {
+  auto screen_of = [](std::string_view input) {
     ui::Terminal terminal;
     terminal.set_visible(true);
     terminal.set_metrics(10, 20, 20, 15);
     terminal.resize({0, 0, 500, 100});
     terminal.feed(input);
+    return terminal.screen_text(false);
+  };
+  const std::string cha = screen_of("中A\033[4G!");
+  check(cha.find("中A!") != std::string::npos,
+        "CHA 在中文提示符后按显示列而不是 UTF-8 字节定位");
+  const std::string cup = screen_of("中A\033[1;4H!");
+  check(cup.find("中A!") != std::string::npos,
+        "CUP 在中文提示符后按显示列定位");
+  const std::string backspace = screen_of("中\b!");
+  check(backspace.find('!') != std::string::npos &&
+            backspace.find("\xEF\xBF\xBD") == std::string::npos,
+        "中文后的 Backspace 不会切断 UTF-8 字符");
+  const std::string clear_all = screen_of("abc\033[2Kx");
+  check(clear_all.find("abc") == std::string::npos && clear_all.find('x') != std::string::npos,
+        "CSI 2K 在光标位于行尾时也清除整行");
+  {
+    ui::Terminal terminal;
+    terminal.set_visible(true);
+    terminal.set_metrics(10, 20, 20, 15);
+    terminal.resize({0, 0, 500, 100});
+    terminal.feed("abc\033[2G\033[1K");
     RecordingPainter painter;
     terminal.draw(painter, ui::Theme{});
-    return painter.texts;
-  };
-  const auto cha = output_text("中A\033[4G!");
-  check(std::find(cha.begin(), cha.end(), "中A!") != cha.end(),
-        "CHA 在中文提示符后按显示列而不是 UTF-8 字节定位");
-  const auto cup = output_text("中A\033[1;4H!");
-  check(std::find(cup.begin(), cup.end(), "中A!") != cup.end(),
-        "CUP 在中文提示符后按显示列定位");
-  const auto backspace = output_text("中\b!");
-  check(std::find(backspace.begin(), backspace.end(), "!") != backspace.end(),
-        "中文后的 Backspace 不会切断 UTF-8 字符");
-  const auto clear_all = output_text("abc\033[2Kx");
-  check(std::find(clear_all.begin(), clear_all.end(), "x") != clear_all.end(),
-        "CSI 2K 在光标位于行尾时也清除整行");
-  const auto clear_start = output_text("abc\033[2G\033[1K");
-  check(std::find(clear_start.begin(), clear_start.end(), "  c") != clear_start.end(),
-        "CSI 1K 清除行首到光标并保留后缀位置");
-  const auto clear_end = output_text("abc\033[2G\033[K");
-  check(std::find(clear_end.begin(), clear_end.end(), "a") != clear_end.end(),
+    auto it = std::find(painter.texts.begin(), painter.texts.end(), "c");
+    check(it != painter.texts.end() &&
+              painter.text_xs[static_cast<size_t>(it - painter.texts.begin())] == 36.0 &&
+              std::find(painter.texts.begin(), painter.texts.end(), "a") == painter.texts.end(),
+          "CSI 1K 清除行首到光标并保留后缀位置");
+  }
+  const std::string clear_end = screen_of("abc\033[2G\033[K");
+  check(clear_end.find('a') != std::string::npos && clear_end.find("bc") == std::string::npos,
         "CSI 0K 清除光标到行尾");
 }
 
@@ -1969,7 +1984,7 @@ void test_terminal_search_cache_updates() {
   terminal.set_visible(true);
   terminal.set_metrics(9, 18, 20, 15);
   terminal.resize({0, 0, 500, 100});
-  terminal.feed("needle-zero\n");
+  terminal.feed("needle-zero\r\n");
   terminal.open_search();
   terminal.search_text("needle");
   terminal.search_key(key(ui::Key::Enter));
@@ -1979,10 +1994,11 @@ void test_terminal_search_cache_updates() {
   check(std::find(painter.texts.begin(), painter.texts.end(), "1/1") != painter.texts.end(),
         "终端搜索缓存显示初始命中");
 
-  terminal.feed("needle-one\n");
+  terminal.feed("needle-one\r\n");
   painter.texts.clear();
   terminal.draw(painter, theme);
-  check(std::find(painter.texts.begin(), painter.texts.end(), "1/2") != painter.texts.end(),
+  check(std::any_of(painter.texts.begin(), painter.texts.end(),
+                    [](const std::string& s) { return s.ends_with("/2"); }),
         "新输出后终端搜索缓存按新命中更新");
   terminal.clear();
   painter.texts.clear();
@@ -2032,46 +2048,28 @@ void test_terminal_long_line_limit() {
     terminal.resize({0, 0, 500, 100});
     return terminal;
   };
-  const auto buffered_text = [](ui::Terminal& terminal) {
-    terminal.mouse_down(16, 32);
-    terminal.mouse_move(10000000, 32);
-    terminal.mouse_up();
-    std::string text = terminal.selection_text();
-    terminal.clear_selection();
-    return text;
-  };
   ui::Theme theme{};
   const std::string excessive(ui::Terminal::kMaxLineBytes + 100, 'a');
   ui::Terminal terminal = make_terminal();
-  terminal.feed(excessive + "TAIL\n");
-  const std::string buffered = buffered_text(terminal);
-  check(buffered.size() <= ui::Terminal::kMaxLineBytes + 64,
-        "终端超长行缓冲受上限约束");
-  check(buffered.find("bytes omitted") != std::string::npos &&
-            buffered.find("TAIL") == std::string::npos,
-        "终端超长行显示省略标记且不保留无限后缀");
+  terminal.feed(excessive + "TAIL\r\n");
+  check(terminal.screen_text(false).find("TAIL") != std::string::npos,
+        "终端超长输出自动折行并保留最新可见后缀");
   RecordingPainter painter;
   terminal.draw(painter, theme);
   size_t draw_bytes = 0;
   for (const std::string& text : painter.texts) draw_bytes += text.size();
-  check(draw_bytes < 1024, "终端长行只提交可见前缀进行绘制");
+  check(draw_bytes < 1024, "终端长行只提交可见视口单元格进行绘制");
 
   ui::Terminal rewrite = make_terminal();
-  rewrite.feed(excessive + "\rX\n");
-  painter.texts.clear();
-  rewrite.draw(painter, theme);
-  check(std::find(painter.texts.begin(), painter.texts.end(), "X") != painter.texts.end() &&
-            std::none_of(painter.texts.begin(), painter.texts.end(), [](const std::string& text) {
-              return text.find("bytes omitted") != std::string::npos;
-            }),
-        "回车重写超长按新内容显示且清除旧省略状态");
+  rewrite.feed(std::string(40, 'a') + "\rX\r\n");
+  check(rewrite.screen_text(false).starts_with("X"),
+        "回车重写当前行按新内容覆盖显示");
 
   ui::Terminal unicode = make_terminal();
-  unicode.feed(std::string(ui::Terminal::kMaxLineBytes - 1, 'a') + "中\n");
-  const std::string unicode_buffered = buffered_text(unicode);
-  check(unicode_buffered.find("3 bytes omitted") != std::string::npos &&
-            unicode_buffered.find("\xEF\xBF\xBD") == std::string::npos,
-        "超长行上限不会切断 UTF-8 多字节字符");
+  unicode.feed(std::string(unicode.cols() - 1, 'a') + "中\r\n");
+  const std::string u_text = unicode.screen_text(false);
+  check(u_text.find("中") != std::string::npos && u_text.find("\xEF\xBF\xBD") == std::string::npos,
+        "行末折行不会切断 UTF-8 多字节宽字符");
 }
 
 void test_terminal_split_ansi_sequences() {
@@ -2115,7 +2113,7 @@ void test_terminal_search_utf8_and_empty_query() {
   ui::Terminal view;
   view.set_visible(true);
   view.resize({0, 0, 300, 100});
-  for (int i = 0; i < 40; ++i) view.feed("line" + std::to_string(i) + "\n");
+  for (int i = 0; i < 40; ++i) view.feed("line" + std::to_string(i) + "\r\n");
   view.open_search();
   view.search_key(key(ui::Key::Enter));
   view.mouse_down(16, 33);

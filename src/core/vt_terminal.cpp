@@ -395,6 +395,7 @@ void VtTerminal::reset() {
   if (!impl_->term) return;
   clear_selection();
   ghostty_terminal_reset(impl_->term);
+  if (impl_->search_active && impl_->search) ghostty_search_run(impl_->search);
 }
 
 void VtTerminal::feed(std::string_view bytes) {
@@ -531,7 +532,7 @@ bool VtTerminal::send_mouse(const VtMouseInput& ev) {
     case VtMouseButton::WheelDown:
       ghostty_mouse_event_set_button(impl_->mouse_ev, GHOSTTY_MOUSE_BUTTON_FIVE);
       break;
-    case VtMouseButton::None:
+    case VtMouseButton::NoButton:
       ghostty_mouse_event_clear_button(impl_->mouse_ev);
       break;
   }
