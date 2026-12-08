@@ -189,7 +189,14 @@ void make_device(App& app, int width, int height) {
   app.back_pix = XCreatePixmap(app.dpy, app.win, static_cast<unsigned>(width),
                                static_cast<unsigned>(height),
                                static_cast<unsigned>(DefaultDepth(app.dpy, screen)));
-  if (!app.blit_gc) app.blit_gc = XCreateGC(app.dpy, app.win, 0, nullptr);
+  if (!app.blit_gc) {
+    // graphics_exposures 默认是 True：每 XCopyArea 一次都会回一个 NoExpose，主循环把它当成
+    // 界面变化不断置脏重绘，又 blit 出下一个 NoExpose —— 空闲时 2000 帧/秒的空转。
+    // Pixmap 永远是完整的一帧，不需要 X 帮我们算暴露区域，关掉它。
+    XGCValues gcv{};
+    gcv.graphics_exposures = False;
+    app.blit_gc = XCreateGC(app.dpy, app.win, GCGraphicsExposures, &gcv);
+  }
   app.surface =
       cairo_xlib_surface_create(app.dpy, app.back_pix, DefaultVisual(app.dpy, screen), width, height);
   app.cr = cairo_create(app.surface);
@@ -952,7 +959,7 @@ int main(int argc, char** argv) {
         running = false;
       }
       if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
-          ev.type != SelectionRequest)
+          ev.type != SelectionRequest && ev.type != NoExpose && ev.type != GraphicsExpose)
         dirty = true;
     }
     if (app.modal_quit) {

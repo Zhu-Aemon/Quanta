@@ -65,7 +65,8 @@
 - 5 套内置主题：**Quanta Light**（默认）/ Quanta Dark / Monokai / Solarized Light / Solarized Dark
 - 主题、语言、快捷键全部是可扩展的独立模块（见下文）
 - 禅模式、可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧
-- 正文字体用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体），界面图标用自带的 Bootstrap Icons 子集字体
+- 代码区、终端、差异视图用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体），菜单/侧栏/设置页等界面文字用随仓库带的 Allo 比例字体（© Josh Puckett，基于 Inter），
+  界面图标用自带的 Bootstrap Icons 子集字体
 
 <div align="center">
   <img src="assets/screenshot-light.png" width="880" alt="Quanta 亮色主题">
@@ -85,7 +86,7 @@
 | --- | --- |
 | 编译 | `g++` 13+（C++20）、`cmake` 3.20+、`pkg-config` |
 | 运行 | `libcairo2`、`libX11`、`libXext`（窗口缩放的同步协议）、`libjpeg`、`libwebp` |
-| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`zenity` 或 `kdialog`（「打开文件夹」用系统选择器） |
+| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`xdg-desktop-portal`（或 `zenity` / `kdialog`）——打开文件、保存、选文件夹用系统选择器 |
 
 Debian / Ubuntu / LMDE：
 
@@ -308,6 +309,7 @@ cmake --build build -j"$(nproc)"
 
 - [Bootstrap Icons](https://github.com/twbs/icons) — `assets/fonts/QuantaIcons.ttf` 取自 1.13.1 版并做了子集化（MIT，许可见 [assets/fonts/LICENSE](assets/fonts/LICENSE)）
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — 编辑器等宽字体，中英文混排（OFL）
+- Allo — 界面比例字体（© Josh Puckett，基于 [Inter](https://github.com/rsms/inter)；OFL，许可见 [assets/fonts/Allo-OFL.txt](assets/fonts/Allo-OFL.txt)）
 - [cairo](https://www.cairographics.org/) — 整个自绘界面的 2D 绘图引擎（LGPL/MPL）
 
 ## 许可证
