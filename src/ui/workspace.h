@@ -248,13 +248,22 @@ class Workspace {
   /// 平台层驱动 shell：每个终端标签一个 shell，按索引驱动。
   int term_tab_count() const { return static_cast<int>(terms_.size()); }
   bool term_wants_start(int idx, std::string& dir);
-  void term_feed(int idx, std::string_view bytes) {
-    if (idx >= 0 && idx < static_cast<int>(terms_.size()))
-      terms_[static_cast<size_t>(idx)]->feed(bytes);
-  }
+  void term_feed(int idx, std::string_view bytes);
   bool term_take_input(int idx, std::string& out) {
     return idx >= 0 && idx < static_cast<int>(terms_.size()) &&
            terms_[static_cast<size_t>(idx)]->take_input(out);
+  }
+  bool term_take_resize(int idx, int& cols, int& rows) {
+    return idx >= 0 && idx < static_cast<int>(terms_.size()) &&
+           terms_[static_cast<size_t>(idx)]->take_resize(cols, rows);
+  }
+  int term_cols(int idx) const {
+    return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->cols()
+                                                             : 100;
+  }
+  int term_rows(int idx) const {
+    return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->rows()
+                                                             : 30;
   }
   void term_set_running(int idx, bool v) {
     if (idx >= 0 && idx < static_cast<int>(terms_.size()))
@@ -604,6 +613,7 @@ class Workspace {
   }
   /// 键盘实际打进去的那个终端。
   Terminal& input_term() { return *terms_[static_cast<size_t>(term_focus_index())]; }
+  const Terminal& input_term() const { return *terms_[static_cast<size_t>(term_focus_index())]; }
   std::vector<std::unique_ptr<Terminal>> terms_;  // 每个终端标签一个实例
   int term_active_ = 0;
   int term_split_ = -1;
@@ -654,7 +664,9 @@ class Workspace {
   std::vector<char> term_pending_;  // 每个标签各自的待启动标记
   std::vector<char> term_kill_;     // 每个标签各自的终止请求
   std::vector<int> term_ids_;       // 标签 id，与 terms_ 一一对应
+  std::vector<std::string> term_start_dirs_;
   int term_next_id_ = 1;
+  void sync_term_focus();
   char quick_mode_ = 0;  // 快速打开当前的前缀模式（0 表示文件模式）
   std::vector<std::string> watch_exprs_;              // 监视表达式
   std::map<std::string, std::string> watch_vals_;     // 表达式 → 最近一次结果

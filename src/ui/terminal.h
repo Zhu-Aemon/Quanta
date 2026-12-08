@@ -62,6 +62,8 @@ class Terminal {
   bool take_bell() { return vt_.take_bell(); }
   /// 返回当前光标所在的屏幕像素矩形（供 IME 候选窗定位）。
   Rect cursor_rect() const { return last_cursor_rect_; }
+  /// 从指定屏幕坐标提取疑似 file[:line[:col]] 引用（供 Ctrl+点击跳转源码）。
+  bool link_at(double x, double y, std::string& path_out, int& line_out, int& col_out) const;
   std::string screen_text(bool include_scrollback = false) const {
     return vt_.screen_text(include_scrollback);
   }

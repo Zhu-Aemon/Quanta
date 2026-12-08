@@ -555,6 +555,94 @@ bool Terminal::scroll(double x, double y, double delta_lines, bool shift) {
   return true;
 }
 
+bool Terminal::link_at(double x, double y, std::string& path_out, int& line_out,
+                       int& col_out) const {
+  path_out.clear();
+  line_out = 1;
+  col_out = 1;
+  if (!visible_ || !rect_contains(area_, x, y)) return false;
+  int target_col = 0;
+  int target_row = 0;
+  pixel_to_cell(x, y, target_col, target_row, 0);
+
+  const std::string screen = vt_.screen_text(false);
+  size_t line_start = 0;
+  int cur_row = 0;
+  while (cur_row < target_row && line_start < screen.size()) {
+    const size_t nl = screen.find('\n', line_start);
+    if (nl == std::string::npos) return false;
+    line_start = nl + 1;
+    ++cur_row;
+  }
+  const size_t line_end = screen.find('\n', line_start);
+  const std::string_view row_text =
+      std::string_view(screen).substr(line_start, line_end == std::string::npos ? screen.size() - line_start
+                                                                                : line_end - line_start);
+  if (row_text.empty()) return false;
+
+  // 按显示列定位到对应 UTF-8 字节位置
+  int vis_col = 0;
+  size_t byte_at = row_text.size();
+  for (size_t i = 0; i < row_text.size();) {
+    const int cw = core::utf8_wide(row_text, i) ? 2 : 1;
+    if (vis_col + cw > target_col) {
+      byte_at = i;
+      break;
+    }
+    vis_col += cw;
+    i += core::utf8_len(static_cast<unsigned char>(row_text[i]));
+  }
+  if (byte_at >= row_text.size()) return false;
+
+  auto is_delim = [](char c) {
+    return c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '`' || c == '<' ||
+           c == '>' || c == '(' || c == ')' || c == '[' || c == ']' || c == ',' || c == ';';
+  };
+  if (is_delim(row_text[byte_at])) return false;
+  size_t tok_l = byte_at;
+  while (tok_l > 0 && !is_delim(row_text[tok_l - 1])) --tok_l;
+  size_t tok_r = byte_at;
+  while (tok_r < row_text.size() && !is_delim(row_text[tok_r])) ++tok_r;
+  std::string_view tok = row_text.substr(tok_l, tok_r - tok_l);
+  while (!tok.empty() && tok.back() == ':') tok.remove_suffix(1);
+  if (tok.empty()) return false;
+
+  auto parse_uint = [](std::string_view sv, int& val) -> bool {
+    if (sv.empty()) return false;
+    int v = 0;
+    for (char ch : sv) {
+      if (ch < '0' || ch > '9') return false;
+      if (v > 100000000) return false;
+      v = v * 10 + (ch - '0');
+    }
+    val = v;
+    return v > 0;
+  };
+
+  auto split_colon_num = [&](std::string_view& base, int& num) -> bool {
+    const size_t colon = base.rfind(':');
+    if (colon == std::string_view::npos || colon <= 1) return false;
+    int parsed = 0;
+    if (!parse_uint(base.substr(colon + 1), parsed)) return false;
+    base = base.substr(0, colon);
+    num = parsed;
+    return true;
+  };
+
+  int first_num = 0;
+  int second_num = 0;
+  if (split_colon_num(tok, first_num)) {
+    if (split_colon_num(tok, second_num)) {
+      line_out = second_num;
+      col_out = first_num;
+    } else {
+      line_out = first_num;
+    }
+  }
+  path_out.assign(tok);
+  return !path_out.empty();
+}
+
 void Terminal::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
   sync_theme(t);

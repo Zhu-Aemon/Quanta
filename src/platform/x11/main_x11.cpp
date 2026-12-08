@@ -998,11 +998,13 @@ int main(int argc, char** argv) {
           dirty = true;
         }
         if (app.ws->term_wants_start(i, dir)) {
-          sh.start(dir);
+          sh.start(dir, app.ws->term_cols(i), app.ws->term_rows(i));
           app.ws->term_set_running(i, sh.running());
           dirty = true;
         }
         if (sh.running()) {
+          int cols = 0, rows = 0;
+          if (app.ws->term_take_resize(i, cols, rows)) sh.resize(cols, rows);
           const std::string out = sh.read();
           if (!out.empty()) {
             app.ws->term_feed(i, out);

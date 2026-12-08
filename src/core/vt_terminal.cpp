@@ -253,24 +253,21 @@ struct VtTerminal::Impl {
     return GhosttyString{reinterpret_cast<const uint8_t*>(kVer), sizeof(kVer) - 1};
   }
 
-  static void on_clipboard_write(GhosttyTerminal, void* ud, GhosttyClipboardLocation loc,
-                                 const GhosttyClipboardContent* contents, size_t count,
-                                 GhosttyClipboardWrite* write_req) {
+  static void on_clipboard_write(GhosttyTerminal, void* ud, const GhosttyClipboardWrite* write_req) {
     auto* self = static_cast<Impl*>(ud);
-    if (!self) return;
-    if (loc == GHOSTTY_CLIPBOARD_LOCATION_STANDARD && contents) {
-      for (size_t i = 0; i < count; ++i) {
-        const std::string_view mime(reinterpret_cast<const char*>(contents[i].mime.ptr),
-                                    contents[i].mime.len);
+    if (!self || !write_req) return;
+    if (write_req->location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD && write_req->contents) {
+      for (size_t i = 0; i < write_req->contents_len; ++i) {
+        const auto& c = write_req->contents[i];
+        const std::string_view mime(reinterpret_cast<const char*>(c.mime.ptr), c.mime.len);
         if (mime == "text/plain" || mime == "text/plain;charset=utf-8") {
-          self->clipboard_write.assign(reinterpret_cast<const char*>(contents[i].data.ptr),
-                                       contents[i].data.len);
+          self->clipboard_write.assign(reinterpret_cast<const char*>(c.data.ptr), c.data.len);
           self->has_clipboard_write = true;
           break;
         }
       }
     }
-    if (write_req && write_req->reply) {
+    if (write_req->reply) {
       GhosttyClipboardWriteReply reply = GHOSTTY_INIT_SIZED(GhosttyClipboardWriteReply);
       reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
       reply.remember = false;
@@ -303,25 +300,35 @@ VtTerminal::VtTerminal(int cols, int rows, size_t max_scrollback_bytes)
     return;
   }
 
+  GhosttyTerminalWritePtyFn cb_write_pty = &Impl::on_write_pty;
+  GhosttyTerminalBellFn cb_bell = &Impl::on_bell;
+  GhosttyTerminalTitleChangedFn cb_title = &Impl::on_title_changed;
+  GhosttyTerminalPwdChangedFn cb_pwd = &Impl::on_pwd_changed;
+  GhosttyTerminalColorSchemeFn cb_color_scheme = &Impl::on_color_scheme;
+  GhosttyTerminalDeviceAttributesFn cb_da = &Impl::on_device_attrs;
+  GhosttyTerminalSizeFn cb_size = &Impl::on_size;
+  GhosttyTerminalXtversionFn cb_xtversion = &Impl::on_xtversion;
+  GhosttyTerminalClipboardWriteFn cb_clipboard_write = &Impl::on_clipboard_write;
+
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_USERDATA, impl_.get());
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
-                       reinterpret_cast<const void*>(&Impl::on_write_pty));
+                       reinterpret_cast<const void*>(cb_write_pty));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_BELL,
-                       reinterpret_cast<const void*>(&Impl::on_bell));
+                       reinterpret_cast<const void*>(cb_bell));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
-                       reinterpret_cast<const void*>(&Impl::on_title_changed));
+                       reinterpret_cast<const void*>(cb_title));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
-                       reinterpret_cast<const void*>(&Impl::on_pwd_changed));
+                       reinterpret_cast<const void*>(cb_pwd));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME,
-                       reinterpret_cast<const void*>(&Impl::on_color_scheme));
+                       reinterpret_cast<const void*>(cb_color_scheme));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
-                       reinterpret_cast<const void*>(&Impl::on_device_attrs));
+                       reinterpret_cast<const void*>(cb_da));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_SIZE,
-                       reinterpret_cast<const void*>(&Impl::on_size));
+                       reinterpret_cast<const void*>(cb_size));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_XTVERSION,
-                       reinterpret_cast<const void*>(&Impl::on_xtversion));
+                       reinterpret_cast<const void*>(cb_xtversion));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
-                       reinterpret_cast<const void*>(&Impl::on_clipboard_write));
+                       reinterpret_cast<const void*>(cb_clipboard_write));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
                        &max_scrollback_bytes);
 

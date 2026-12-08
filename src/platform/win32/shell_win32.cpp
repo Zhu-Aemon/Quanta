@@ -91,7 +91,9 @@ bool Shell::has_output() const {
   return ::PeekNamedPipe(state_->out_read, nullptr, 0, nullptr, &avail, nullptr) && avail > 0;
 }
 
-bool Shell::start(const std::string& dir) {
+bool Shell::start(const std::string& dir) { return start(dir, 100, 30); }
+
+bool Shell::start(const std::string& dir, int cols, int rows) {
   State& s = *state_;
   stop();
   if (!conpty().available()) return false;
@@ -107,7 +109,9 @@ bool Shell::start(const std::string& dir) {
   }
 
   HPCON hpc = nullptr;
-  if (FAILED(conpty().create(COORD{100, 30}, pty_in_read, pty_out_write, 0, &hpc))) {
+  const COORD pty_sz{static_cast<short>(cols > 1 ? cols : 2),
+                     static_cast<short>(rows > 0 ? rows : 1)};
+  if (FAILED(conpty().create(pty_sz, pty_in_read, pty_out_write, 0, &hpc))) {
     ::CloseHandle(pty_in_read);
     ::CloseHandle(pty_in_write);
     ::CloseHandle(pty_out_read);

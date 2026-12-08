@@ -4792,6 +4792,116 @@ void test_cairo_ui_font_split() {
   cairo_surface_destroy(surface);
 }
 
+void test_terminal_workspace_integration(const fs::path& root) {
+  const fs::path proj = root / "term-ws";
+  const fs::path sub = proj / "sub";
+  fs::create_directories(sub);
+  const fs::path src = proj / "hello.cpp";
+  write_file(src, "line1\nline2\nline3\nline4\nline5_target\n");
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Dark"));
+  MemoryClipboard clipboard;
+  ws.set_clipboard(&clipboard);
+  ws.set_metrics(9, 18, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(proj.string());
+
+  ui::KeyEvent toggle{};
+  toggle.ctrl = true;
+  toggle.code = '`';
+  ws.key(toggle);
+
+  // 1) 动态 PTY 尺寸变更（resize 后 take_resize 返回最新 cols/rows）
+  int cols = 0, rows = 0;
+  check(ws.term_take_resize(0, cols, rows) && cols > 80 && rows >= 5,
+        "Workspace 打开终端后计算正确网格尺寸并上报 take_resize");
+  ws.resize(900, 620);
+  check(ws.term_take_resize(0, cols, rows) && cols < 100,
+        "Workspace 窗口缩放后重新上报最新 PTY 网格尺寸");
+  ws.resize(1280, 860);
+  ws.term_take_resize(0, cols, rows);
+
+  // 2) Escape 透传给终端（不窃取焦点），Bracketed Paste 粘贴
+  ws.term_feed(0, "\x1b[?2004h");
+  ui::KeyEvent esc{};
+  esc.key = ui::Key::Escape;
+  ws.key(esc);
+  std::string out_bytes;
+  check(ws.term_take_input(0, out_bytes) && out_bytes == "\x1b",
+        "Workspace 终端聚焦时 Escape 透传给 TUI 不丢焦点");
+
+  clipboard.value = "a\nb";
+  ui::KeyEvent paste{};
+  paste.ctrl = true;
+  paste.shift = true;
+  paste.code = 'v';
+  ws.key(paste);
+  check(ws.term_take_input(0, out_bytes) && out_bytes == "\x1b[200~a\nb\x1b[201~",
+        "Workspace Ctrl+Shift+V 按 ?2004h 自动包上 Bracketed Paste");
+
+  // 3) OSC 52 剪贴板写入、OSC 0 动态标题、OSC 7 工作目录继承
+  ws.term_feed(0, "\x1b]0;ipython-dev\x07\x1b]7;file://host" + sub.string() +
+                      "\x07\x1b]52;c;b3NjLTUy\x07");
+  check(clipboard.value == "osc-52", "Workspace term_feed 处理 OSC 52 写入系统剪贴板");
+
+  ws.term_new_tab();
+  std::string new_dir;
+  check(ws.term_wants_start(1, new_dir) && fs::path(new_dir) == sub,
+        "Workspace 新开终端标签继承活动终端 OSC 7 工作目录");
+  ws.term_close_tab(1);
+
+  // 4) IME 光标定位跟随终端光标 & 滚轮事件在终端内不滚动编辑器
+  PositionPainter pos_p;
+  ws.draw(pos_p);
+  int ix = 0, iy = 0, ih = 0;
+  check(ws.ime_caret_rect(ix, iy, ih) && iy > 500 && ih == 20,
+        "Workspace 终端聚焦时 ime_caret_rect 跟随终端光标底部");
+
+  ws.term_feed(0, "hello.cpp:5:3 error here\r\n");
+  for (int i = 0; i < 40; ++i) {
+    ws.term_feed(0, "scroll-row-" + std::to_string(i) + "\r\n");
+  }
+  ws.scroll_at(600, 760, -5, false);
+  ws.scroll_at(600, 760, 5, false);
+
+  // 5) Ctrl+Click 终端里 file:line:col 跳转打开源码
+  ws.term_feed(0, "\x1b[2J\x1b[Hhello.cpp:5:3 error here\r\n");
+  ws.draw(pos_p);
+  const auto it = std::find_if(pos_p.entries.begin(), pos_p.entries.end(), [](const auto& e) {
+    return e.text.find("hello.cpp:5:3") != std::string::npos;
+  });
+  check(it != pos_p.entries.end(), "终端绘制包含可点击的 file:line:col 错误行");
+  if (it != pos_p.entries.end()) {
+    ws.mouse_down(it->x + 5, it->baseline - 4, false, false, true);
+    check(ws.title().find("hello.cpp") != std::string::npos,
+          "Ctrl+点击终端里的 file:line:col 打开对应源码文件");
+  }
+
+  // 6) 真实 Cairo 离屏渲染 TUI + Nerd Font + Truecolor + 中文 + 粗斜体 验证图
+  {
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 420);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter painter(cr, 1280, 420, 15);
+    ui::Terminal tui;
+    tui.set_visible(true);
+    tui.set_focused(true);
+    tui.set_show_header(false);
+    tui.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                    painter.ascent());
+    tui.resize({0, 0, 1280, 420});
+    tui.feed("\x1b[1;38;2;122;162;247m╭─ CPU 42% ─ Mem 6.2/32 GiB ─ btop/Quanta ──────────────────────╮\x1b[0m\r\n");
+    tui.feed("\x1b[38;2;158;206;106m\uf07c ~/envs/Quanta\x1b[0m \x1b[38;2;187;154;247m\ue0b0\x1b[0m "
+             "\x1b[3mgit:main\x1b[0m \x1b[1;38;2;247;118;142m中文对齐测试\x1b[0m\r\n");
+    tui.feed("\x1b[48;2;46;52;64m\x1b[38;2;236;239;244m 24-bit Truecolor + Bold + Italic + Nerd Icons \x1b[0m\r\n");
+    tui.draw(painter, ui::resolve_theme("Quanta Dark"));
+    const bool saved = cairo_surface_write_to_png(surf, "build/agent/terminal-tui-verify.png") ==
+                       CAIRO_STATUS_SUCCESS;
+    check(saved, "渲染 libghostty-vt 真彩与 Nerd Font 验证图");
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -4886,6 +4996,7 @@ int main() {
   test_debug_panel_rendering();
   test_font_face_lifecycle_stress();
   test_cairo_ui_font_split();
+  test_terminal_workspace_integration(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

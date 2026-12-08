@@ -15,6 +15,7 @@ class Shell {
   ~Shell();
 
   bool start(const std::string& dir);
+  bool start(const std::string& dir, int cols, int rows);
   void stop();
   bool running() const;
   /// POSIX 是可 poll 的 fd；Windows 没有 fd 概念，返回 -1。

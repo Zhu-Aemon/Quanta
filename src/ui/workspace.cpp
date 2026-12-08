@@ -317,6 +317,7 @@ Workspace::Workspace(const Theme& theme) : theme_(&theme) {
   term_pending_.assign(1, 0);
   term_kill_.assign(1, 0);
   term_ids_.push_back(term_next_id_++);
+  term_start_dirs_.assign(1, "");
   build_menus();
   init_commands();
   // 资源管理器顶部按钮与时间线点击回调必须随工作区一起生效，不能只在单文件 ensure_root 里装。
@@ -850,7 +851,16 @@ void Workspace::draw_term_sidebar(Painter& p, const Theme& t) {
       p.fill_rounded(row, 5, ui_hover(t));
 
     const double base = ry + (row_h - lh_) / 2 + asc_;
-    const std::string name = i == 0 ? "终端" : "终端 " + std::to_string(i + 1);
+    const std::string& vt_title = terms_[static_cast<size_t>(i)]->title();
+    std::string name =
+        vt_title.empty() ? (i == 0 ? "终端" : "终端 " + std::to_string(i + 1)) : vt_title;
+    const double max_name_w = std::max(24.0, row.w - 46);
+    if (p.text_width(name) > max_name_w) {
+      while (!name.empty() && p.text_width(name + "…") > max_name_w) {
+        name.resize(core::prev_codepoint(name, name.size()));
+      }
+      name += "…";
+    }
     p.text(row.x + 8, base, "\uf5c3", is_cur ? t.accent : t.text_tertiary);
     p.text(row.x + 26, base, name,
            is_cur || is_split ? t.text_primary : t.text_secondary);
@@ -3171,17 +3181,27 @@ void Workspace::toggle_term_split() {
 }
 
 void Workspace::term_new_tab() {
+  std::string inherit_dir;
+  if (!terms_.empty()) {
+    const std::string& active_cwd = term().cwd();
+    if (!active_cwd.empty()) {
+      std::error_code ec;
+      if (std::filesystem::is_directory(core::to_path(active_cwd), ec)) inherit_dir = active_cwd;
+    }
+  }
   terms_.push_back(std::make_unique<Terminal>());
   terms_.back()->set_clipboard(clipboard_);
   term_pending_.push_back(1);
   term_kill_.push_back(0);
   term_ids_.push_back(term_next_id_++);
+  term_start_dirs_.push_back(std::move(inherit_dir));
   term_active_ = static_cast<int>(terms_.size()) - 1;
   term_split_ = -1;
   sync_term_views();
   panel_.set_visible(false);
   problems_view_.set_visible(false);
   term_focus_ = true;
+  sync_term_focus();
   layout_views();
 }
 
@@ -3194,10 +3214,12 @@ void Workspace::term_close_tab(int idx) {
     term_pending_[0] = 0;
     term_kill_[0] = 0;
     term_ids_[0] = term_next_id_++;
+    if (!term_start_dirs_.empty()) term_start_dirs_[0].clear();
     term_active_ = 0;
     term_split_ = -1;
     term_focus_right_ = false;
     term_focus_ = false;
+    sync_term_focus();
     layout_views();
     return;
   }
@@ -3206,6 +3228,9 @@ void Workspace::term_close_tab(int idx) {
   term_pending_.erase(term_pending_.begin() + idx);
   term_kill_.erase(term_kill_.begin() + idx);
   term_ids_.erase(term_ids_.begin() + idx);
+  if (idx < static_cast<int>(term_start_dirs_.size())) {
+    term_start_dirs_.erase(term_start_dirs_.begin() + idx);
+  }
   if (term_active_ > idx)
     --term_active_;
   else if (term_active_ >= term_tab_count())
@@ -3219,13 +3244,36 @@ void Workspace::term_close_tab(int idx) {
     term_focus_right_ = false;
   }
   sync_term_views();
+  sync_term_focus();
   layout_views();
+}
+
+void Workspace::sync_term_focus() {
+  const int focus_idx = term_focus_index();
+  for (int i = 0; i < static_cast<int>(terms_.size()); ++i) {
+    terms_[static_cast<size_t>(i)]->set_focused(
+        term_focus_ && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
+  }
+}
+
+void Workspace::term_feed(int idx, std::string_view bytes) {
+  if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
+  auto& tm = *terms_[static_cast<size_t>(idx)];
+  tm.feed(bytes);
+  std::string clip;
+  if (clipboard_ && tm.take_clipboard_write(clip)) clipboard_->set(clip);
 }
 
 bool Workspace::term_wants_start(int idx, std::string& dir) {
   if (idx < 0 || idx >= static_cast<int>(term_pending_.size()) || !term_pending_[static_cast<size_t>(idx)])
     return false;
   term_pending_[static_cast<size_t>(idx)] = 0;
+  if (idx < static_cast<int>(term_start_dirs_.size()) &&
+      !term_start_dirs_[static_cast<size_t>(idx)].empty()) {
+    dir = term_start_dirs_[static_cast<size_t>(idx)];
+    term_start_dirs_[static_cast<size_t>(idx)].clear();
+    return true;
+  }
   dir = root_dir_.empty() ? "." : root_dir_;
   return true;
 }
@@ -3609,6 +3657,7 @@ void Workspace::draw(Painter& p) {
   panel_.set_exit(last_exit_);
   if (!zen_) {
     if (term().visible()) {
+      sync_term_focus();
       for (auto& tm : terms_)
         if (tm->visible()) tm->draw(p, *theme_);
       if (term_split_on()) {
@@ -5017,7 +5066,7 @@ void Workspace::right_click(double x, double y) {
                        }});
     }
     items.push_back({"粘贴", [this] {
-                       if (clipboard_) input_term().text(clipboard_->get());
+                       if (clipboard_) input_term().send_paste(clipboard_->get());
                      }});
     items.push_back({"清屏", [this] {
                        for (auto& tm : terms_)
@@ -5874,13 +5923,9 @@ void Workspace::key(const KeyEvent& ev) {
       input_term().open_search();
       return;
     }
-    if (ev.key == Key::Escape) {
-      term_focus_ = false;
-      return;
-    }
     // 终端里 Ctrl+Shift+V 是粘贴，不能当成控制字符发给 shell
     if (ev.ctrl && ev.shift && ev.code == 'v') {
-      if (clipboard_) input_term().text(clipboard_->get());
+      if (clipboard_) input_term().send_paste(clipboard_->get());
       return;
     }
     // Ctrl+Shift+C 复制终端选区（否则会被当成 Ctrl+C 发给 shell，直接 SIGINT）
@@ -5889,11 +5934,14 @@ void Workspace::key(const KeyEvent& ev) {
       if (!sel.empty() && clipboard_) clipboard_->set(sel);
       return;
     }
-    // Ctrl+S 留给保存，否则会把 XOFF 发给终端，终端当场冻住；
-    // F1~F12 和 Ctrl+P / Ctrl+Shift+P 是全局快捷键，终端聚焦时也照样生效
-    const bool is_fkey = ev.key >= Key::F1 && ev.key <= Key::F12;
+    // Escape 在终端内直接透传给 vim/less/btop；切出终端请用 F6 或点击编辑区。
+    // F1(命令面板) / F6(切焦点) / Ctrl+P / Ctrl+S 仍由工作区拦截；
+    // 在备用屏 TUI（btop/htop/vim）里 F2..F5/F8..F12 也透传给终端。
+    const bool keep_global_f =
+        (ev.key == Key::F1 || ev.key == Key::F6) ||
+        (!input_term().alt_screen() && ev.key >= Key::F1 && ev.key <= Key::F12);
     const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
-    if (!is_fkey && !is_palette && !(ev.ctrl && ev.code == 's')) {
+    if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
       input_term().key(ev);
       return;
     }
@@ -6661,9 +6709,39 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
     if (term_split_on()) term_focus_right_ = x >= term().area().right();
     term_focus_ = true;
+    sync_term_focus();
     if (x >= pbody_hit.x) {
-      term_select_ = term_focus_index();
-      terms_[static_cast<size_t>(term_select_)]->mouse_down(x, y, shift);
+      const int target = term_focus_index();
+      if (ctrl && !shift && !alt) {
+        std::string ref_path;
+        int ref_line = 1;
+        int ref_col = 1;
+        if (terms_[static_cast<size_t>(target)]->link_at(x, y, ref_path, ref_line, ref_col)) {
+          namespace fs = std::filesystem;
+          std::error_code ec;
+          fs::path p = core::to_path(ref_path);
+          if (!p.is_absolute()) {
+            const std::string& tc = terms_[static_cast<size_t>(target)]->cwd();
+            if (!tc.empty()) {
+              fs::path cand = core::to_path(tc) / p;
+              if (fs::is_regular_file(cand, ec)) p = cand;
+            }
+            if (!fs::is_regular_file(p, ec) && !root_dir_.empty()) {
+              fs::path cand = core::to_path(root_dir_) / p;
+              if (fs::is_regular_file(cand, ec)) p = cand;
+            }
+          }
+          if (fs::is_regular_file(p, ec)) {
+            open_path(core::from_path(p));
+            if (Tab* tab = active()) tab->view->goto_position(ref_line - 1, ref_col - 1);
+            term_focus_ = false;
+            sync_term_focus();
+            return;
+          }
+        }
+      }
+      term_select_ = target;
+      terms_[static_cast<size_t>(term_select_)]->mouse_down_ex(x, y, shift, ctrl, alt, 1);
       return;
     }
   }
@@ -7282,6 +7360,15 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
   if (search_view_.visible() && search_view_.focus()) return overlay_caret(search_view_);
   if (problems_view_.visible() && problems_view_.filter_focus())
     return overlay_caret(problems_view_);
+  if (term_focus_ && term().visible() && !zen_) {
+    const Rect cr = input_term().cursor_rect();
+    if (!cr.empty()) {
+      x = static_cast<int>(std::lround(cr.x));
+      y = static_cast<int>(std::lround(cr.bottom()));
+      h = static_cast<int>(std::lround(cr.h));
+      return true;
+    }
+  }
   const Tab* t = active();
   if (!t || zen_) return false;
   double lx = 0, ly = 0, lh = 0;
@@ -7455,6 +7542,13 @@ void Workspace::scroll(double rows, bool horizontal) {
   }
   if (md_.visible()) {
     if (md_.in_scratch(last_x_, last_y_)) md_.scroll(static_cast<int>(rows * lh_));
+    return;
+  }
+  const Rect pbody_sc = panel_body();
+  if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
+    for (auto& tm : terms_) {
+      if (tm->visible() && tm->scroll(last_x_, last_y_, rows, horizontal)) return;
+    }
     return;
   }
   if (horizontal) {

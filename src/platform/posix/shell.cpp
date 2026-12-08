@@ -7,6 +7,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <memory>
@@ -34,11 +35,16 @@ bool Shell::has_output() const {
   return ::poll(&p, 1, 0) > 0;
 }
 
-bool Shell::start(const std::string& dir) {
+bool Shell::start(const std::string& dir) { return start(dir, 100, 30); }
+
+bool Shell::start(const std::string& dir, int cols, int rows) {
   State& s = *state_;
   stop();
+  winsize ws{};
+  ws.ws_col = static_cast<unsigned short>(std::max(2, cols));
+  ws.ws_row = static_cast<unsigned short>(std::max(1, rows));
   int master = -1;
-  const pid_t pid = forkpty(&master, nullptr, nullptr, nullptr);
+  const pid_t pid = forkpty(&master, nullptr, nullptr, &ws);
   if (pid < 0) return false;
   if (pid == 0) {
     // 子进程里只能用 async-signal-safe 的调用
@@ -46,6 +52,7 @@ bool Shell::start(const std::string& dir) {
     // 必须覆盖：从桌面继承来的 TERM 可能为空或是 dumb，那样 ls/git 全都不上色
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 1);
+    setenv("TERM_PROGRAM", "Quanta", 1);
     const char* sh = getenv("SHELL");
     if (sh == nullptr || *sh == '\0') sh = "/bin/bash";
     execl(sh, sh, "-i", static_cast<char*>(nullptr));
@@ -55,7 +62,6 @@ bool Shell::start(const std::string& dir) {
   s.pid = pid;
   const int flags = fcntl(s.fd, F_GETFL, 0);
   if (flags >= 0) fcntl(s.fd, F_SETFL, flags | O_NONBLOCK);
-  resize(100, 30);
   return true;
 }
 
