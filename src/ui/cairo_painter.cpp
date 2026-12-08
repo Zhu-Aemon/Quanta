@@ -28,8 +28,13 @@ constexpr const char* kLatinFamilies[] = {"JetBrainsMono Nerd Font Mono", "Conso
 constexpr const char* kCjkFamilies[] = {"Noto Sans Mono CJK SC", "Microsoft YaHei", "SimHei"};
 constexpr const char* kEmojiFamilies[] = {"Segoe UI Emoji", "Segoe UI Symbol"};
 #else
-constexpr const char* kLatinFamilies[] = {"JetBrainsMono Nerd Font Mono"};
-constexpr const char* kCjkFamilies[] = {"Noto Sans Mono CJK SC"};
+constexpr const char* kLatinFamilies[] = {
+    "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Fira Code",
+    "DejaVu Sans Mono",           "Liberation Mono", "Noto Sans Mono",
+    "monospace"};
+constexpr const char* kCjkFamilies[] = {
+    "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei Mono",
+    "Source Han Sans SC",    "sans-serif"};
 constexpr const char* kEmojiFamilies[] = {"Noto Color Emoji", "Noto Emoji"};
 #endif
 constexpr const char* kIconFamily = "Quanta Icons";
