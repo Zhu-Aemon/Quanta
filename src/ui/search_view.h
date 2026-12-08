@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -69,6 +70,8 @@ class SearchView {
   static constexpr double kInputH = 28;
 
  private:
+  double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
+  double input_h() const { return lh_ <= 21 ? kInputH : std::round(lh_ + 10.0); }
   Rect input_rect() const;
   Rect option_rect(int index) const;
   double row_h() const { return lh_ * 2 + 2; }

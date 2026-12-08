@@ -28,6 +28,7 @@ struct Menu {
 class MenuBar {
  public:
   static constexpr double kHeight = 30;
+  double height() const { return height_; }
 
   void add(Menu m) { menus_.push_back(std::move(m)); }
   /// 命令面板要把所有菜单项摊平成一份命令清单。
@@ -61,6 +62,7 @@ class MenuBar {
   std::vector<Box> titles_;
   std::vector<PopupEntry> popup_entries_;
   Rect popup_;
+  double height_ = kHeight;
   double content_h_ = 0;
   int first_ = 0;       // 第一个可见条目（逐条滚，避免半行被裁掉）
   int max_first_ = 0;

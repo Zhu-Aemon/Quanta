@@ -184,6 +184,7 @@ void EditorView::set_metrics(double advance, double advance_wide, double line_he
   adv_wide_ = advance_wide;
   lh_ = line_height;
   asc_ = ascent;
+  status_h_ = status_visible_ ? default_status_h() : 0;
   if (w_ > 0) layout();
 }
 
@@ -202,9 +203,10 @@ void EditorView::layout() {
   // 折叠箭头单独占一列，行号整体右移，避免箭头和行号贴在一起；折叠关掉时不占空列。
   constexpr double kFoldCol = 14;
   gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0);
-  rows_ = std::max(1, static_cast<int>((h_ - status_h_ - kTopPad) / lh_));
+  const double top_pad = lh_ <= 21 ? kTopPad : 8.0;
+  rows_ = std::max(1, static_cast<int>((h_ - status_h_ - top_pad) / lh_));
   text_x_ = gutter_ + kPadLeft;
-  top_ = kTopPad;
+  top_ = top_pad;
 }
 
 void EditorView::rebuild_segs() const {
@@ -849,7 +851,7 @@ void EditorView::draw(Painter& p) {
   }
 
   // 状态栏（隐藏时清掉各段的命中框）
-  const double sb = editor_h + 17;
+  const double sb = editor_h + (status_h_ - lh_) / 2.0 + asc_;
   ln_rect_ = Rect{};
   indent_rect_ = Rect{};
   enc_rect_ = Rect{};

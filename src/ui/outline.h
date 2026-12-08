@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@ class Outline {
   int mouse_down(double x, double y);
 
  private:
+  double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
   int row_at(double y) const;
 
   Rect area_;

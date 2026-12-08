@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -163,7 +164,13 @@ class EditorView {
   void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
   /// 设置里的“显示行号”和“缩进宽度”。
   void set_show_numbers(bool on) { show_numbers_ = on; }
-  void set_status_visible(bool on) { status_h_ = on ? kStatusHeight : 0; }
+  void set_status_visible(bool on) {
+    status_visible_ = on;
+    status_h_ = on ? default_status_h() : 0;
+  }
+  double default_status_h() const {
+    return lh_ <= 21 ? kStatusHeight : std::round(lh_ + 10.0);
+  }
   double status_h() const { return status_h_; }
   void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
   void set_use_tabs(bool on) { use_tabs_ = on; }
@@ -298,6 +305,7 @@ class EditorView {
   std::vector<int> fold_parent_;  // folds_ 的父链，嵌套折叠用
   std::set<int> breakpoints_;
   bool show_numbers_ = true;
+  bool status_visible_ = true;
   double status_h_ = kStatusHeight;
   bool indent_guides_ = true;
   bool render_ws_ = true;

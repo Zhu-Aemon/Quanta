@@ -47,25 +47,28 @@ void MenuBar::scroll(double rows) {
 
 void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   UiFontScope ui_font(p);
-  p.fill(Rect{0, 0, width, kHeight}, t.panel);
-  p.fill(Rect{0, kHeight - 1, width, 1}, t.hairline);
-
   const double lh = p.line_height();
   const double asc = p.ascent();
+  height_ = lh <= 21.0 ? kHeight : std::round(lh + 14.0);
+  const double pad_x = lh <= 21.0 ? kPadX : std::round(lh * 0.58);
+  const double gap_x = lh <= 21.0 ? 2.0 : 6.0;
   const double entry_h = std::max(kMinEntryH, lh + 10.0);
   const double sep_h = std::max(10.0, std::round(lh * 0.45));
 
+  p.fill(Rect{0, 0, width, height_}, t.panel);
+  p.fill(Rect{0, height_ - 1, width, 1}, t.hairline);
+
   titles_.assign(menus_.size(), Box{});
-  double x = 8;
+  double x = lh <= 21.0 ? 8.0 : 12.0;
   for (size_t i = 0; i < menus_.size(); ++i) {
-    const double w = p.text_width(menus_[i].title) + kPadX * 1.5;
+    const double w = p.text_width(menus_[i].title) + pad_x * 1.5;
     titles_[i] = Box{x, x + w};
     if (open_ == static_cast<int>(i))
-      p.fill_rounded(Rect{x + 2, 3, w - 4, kHeight - 6}, 5, ui_active_row(t));
+      p.fill_rounded(Rect{x + 2, 4, w - 4, height_ - 8}, 6, ui_active_row(t));
     else if (hot_title_ == static_cast<int>(i))
-      p.fill_rounded(Rect{x + 2, 3, w - 4, kHeight - 6}, 5, ui_hover(t));
-    p.text(x + kPadX * 0.75, baseline_in(0, kHeight, lh, asc), menus_[i].title, t.text_primary);
-    x += w + 2;
+      p.fill_rounded(Rect{x + 2, 4, w - 4, height_ - 8}, 6, ui_hover(t));
+    p.text(x + pad_x * 0.75, baseline_in(0, height_, lh, asc), menus_[i].title, t.text_primary);
+    x += w + gap_x;
   }
 
   popup_entries_.clear();
@@ -76,14 +79,14 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   double w = kMinPopupW;
   for (const MenuEntry& e : m.entries) {
     if (e.separator) continue;
-    double ew = kPadX * 3 + p.text_width(e.label);
-    if (!e.accel.empty()) ew += p.text_width(e.accel) + kPadX * 2;
+    double ew = pad_x * 3 + p.text_width(e.label);
+    if (!e.accel.empty()) ew += p.text_width(e.accel) + pad_x * 2;
     w = std::max(w, ew);
   }
   double content_h = kPopupPad * 2;
   for (const MenuEntry& e : m.entries) content_h += e.separator ? sep_h : entry_h;
   content_h_ = content_h;
-  const double py = kHeight + 2;
+  const double py = height_ + 2;
   // 窗口矮时菜单收在窗口内，超出的条目逐条滚，不能把半行画到屏幕外。
   const double available = std::max(entry_h * 2, height - py - 8);
   const int last = static_cast<int>(m.entries.size()) - 1;
@@ -149,7 +152,7 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
 }
 
 void MenuBar::mouse_move(double x, double y) {
-  const int title = y < kHeight ? title_at(x) : -1;
+  const int title = y < height_ ? title_at(x) : -1;
   // 菜单已经打开时，鼠标横着扫过其他标题要直接切过去（VS Code/Windows 菜单的肌肉记忆）。
   // 否则用户得先点空白关掉、再点下一个，手感很硬。
   if (open_ >= 0 && title >= 0 && title != open_) {
@@ -162,7 +165,7 @@ void MenuBar::mouse_move(double x, double y) {
 }
 
 void MenuBar::mouse_down(double x, double y) {
-  if (y < kHeight) {
+  if (y < height_) {
     const int i = title_at(x);
     if (i < 0) {
       close();

@@ -497,6 +497,10 @@ class Workspace {
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
   static constexpr double kBottomTabH = 30;
   static constexpr double kTermListW = 148;
+  double menu_h() const { return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0); }
+  double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
+  double breadcrumb_h() const { return lh_ <= 21 ? 22.0 : std::round(lh_ + 10.0); }
+  double bottom_tab_h() const { return lh_ <= 21 ? kBottomTabH : std::round(lh_ + 14.0); }
   struct BottomTabHit {
     double x;
     double w;
@@ -609,7 +613,10 @@ class Workspace {
   // 默认开启折叠；超大文件例外，见 add_tab/apply_settings_now 的行数阈值。
   bool folds_on_ = true;
   bool activity_hidden_ = false;
-  double status_h() const { return status_hidden_ ? 0.0 : EditorView::kStatusHeight; }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
+  double status_h() const {
+    return status_hidden_ ? 0.0
+                          : (lh_ <= 21 ? EditorView::kStatusHeight : std::round(lh_ + 10.0));
+  }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
   bool term_focus_right_ = false;
   Scm scm_;
   SearchView search_view_;

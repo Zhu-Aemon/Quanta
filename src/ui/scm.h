@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +49,7 @@ class Scm {
   static constexpr double kFooterH = 22;
 
  private:
+  double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
   double row_h() const { return lh_ + 7; }
   Rect commit_rect() const;
 

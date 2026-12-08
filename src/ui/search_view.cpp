@@ -236,7 +236,7 @@ void SearchView::clear_results() {
 }
 
 Rect SearchView::input_rect() const {
-  return Rect{area_.x + 12, area_.y + kHeaderH + 10, std::max(40.0, area_.w - 24), kInputH};
+  return Rect{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24), input_h()};
 }
 
 Rect SearchView::option_rect(int index) const {
@@ -270,10 +270,11 @@ void SearchView::draw(Painter& p, const Theme& t) {
   p.fill(Rect{area_.x, area_.y, area_.w, area_.h}, t.sidebar);
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
 
+  const double hh = header_h();
   const double lh = p.line_height();
   const double asc = p.ascent();
-  p.text(area_.x + 12, area_.y + (kHeaderH - lh) / 2 + asc, "搜索", t.text_primary);
-  p.fill(Rect{area_.x, area_.y + kHeaderH, area_.w, 1}, t.hairline);
+  p.text(area_.x + 12, area_.y + (hh - lh) / 2 + asc, "搜索", t.text_primary);
+  p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
 
   const Rect box = input_rect();
   p.fill_rounded(box, 6, t.elevated);

@@ -41,10 +41,7 @@ using core::shell::quote;
 using core::from_path;
 using core::to_path;
 
-constexpr double kMenuH = MenuBar::kHeight;
 constexpr double kActivityW = 48;
-constexpr double kTabH = 34;
-constexpr double kBreadcrumbH = 22;
 constexpr double kTabPad = 12;
 constexpr double kTabMin = 110;
 constexpr double kTabMax = 240;
@@ -752,7 +749,7 @@ void Workspace::resize(int width, int height) {
   h_ = height;
   layout_views();
   find_.place(Rect{editor_x_, editor_top_, content_w(),
-                   static_cast<double>(h_) - kMenuH - kTabH});
+                   static_cast<double>(h_) - menu_h() - tab_h()});
 }
 
 void Workspace::activate_bottom(int which) {
@@ -874,8 +871,8 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   const double top = box.y;
   const double left = box.x;
   const double width = box.w;
-  p.fill(Rect{left, top, width, kBottomTabH}, t.panel);
-  p.fill(Rect{left, top + kBottomTabH - 1, width, 1}, t.hairline);
+  p.fill(Rect{left, top, width, bottom_tab_h()}, t.panel);
+  p.fill(Rect{left, top + bottom_tab_h() - 1, width, 1}, t.hairline);
 
   // 类 VS Code 底部标签栏：左侧固定 终端 / 输出 / 问题 / 端口 四个面板标签，
   // 多个终端不再横向挤在主标签栏里，而是由右侧列表与工具栏管理。
@@ -887,23 +884,23 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   double x = left + 8;
   for (int i = 0; i < 4; ++i) {
     const double tw = p.text_width(labels[i]) + 24;
-    const Rect pill{x + 2, top + 4, tw - 4, kBottomTabH - 8};
+    const Rect pill{x + 2, top + 4, tw - 4, bottom_tab_h() - 8};
     if (on[i]) {
       p.fill_rounded(pill, 5, t.elevated);
-      p.fill_rounded(Rect{x + 8, top + kBottomTabH - 2, tw - 16, 2}, 1, t.accent);
+      p.fill_rounded(Rect{x + 8, top + bottom_tab_h() - 2, tw - 16, 2}, 1, t.accent);
     } else if (hot_bottom_hit_ == keys[i]) {
       p.fill_rounded(pill, 5, ui_hover(t));
     }
-    p.text(x + 12, top + (kBottomTabH - lh_) / 2 + asc_, labels[i],
+    p.text(x + 12, top + (bottom_tab_h() - lh_) / 2 + asc_, labels[i],
            on[i] ? t.text_primary : t.text_secondary);
     bottom_hits_.push_back({x, tw, keys[i]});
     x += tw + 2;
   }
 
   // 右侧操作按钮：新建终端 / 拆分终端 / 窄屏终端列表 / 最大化 / 收起
-  const double by = top + (kBottomTabH - lh_) / 2 + asc_;
-  const double bw = 24;
-  const double bh = kBottomTabH - 8;
+  const double by = top + (bottom_tab_h() - lh_) / 2 + asc_;
+  const double bh = bottom_tab_h() - 8;
+  const double bw = std::max(24.0, bh);
   const double btop = top + 4;
   double bx = box.right() - 8 - bw;
   const auto draw_btn = [&](int id, std::string_view glyph, bool active_btn) {
@@ -971,8 +968,8 @@ void Workspace::sync_side_visibility() {
 }
 
 void Workspace::layout_views() {
-  const double menu_h = zen_ ? 0.0 : kMenuH;
-  editor_top_ = zen_ ? 0.0 : kMenuH + kTabH + kBreadcrumbH;
+  const double top_menu_h = zen_ ? 0.0 : menu_h();
+  editor_top_ = zen_ ? 0.0 : menu_h() + tab_h() + breadcrumb_h();
   sync_side_visibility();
   // 活动栏默认贴左，侧边栏停靠右侧时一起移到最右
   const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
@@ -1001,9 +998,9 @@ void Workspace::layout_views() {
   if (panel_h_want_ > 0 && panel_h > 0 && !panel_max_)
     panel_h = std::min(panel_h_want_, std::max(120.0, h_ - editor_top_ - 120));
   bottom_h_ = panel_h;
-  const double tab_h = panel_h > 0 ? kBottomTabH : 0.0;
-  const double body_y = h_ - panel_h + tab_h;
-  const double body_h = std::max(0.0, panel_h - tab_h);
+  const double btab_h = panel_h > 0 ? bottom_tab_h() : 0.0;
+  const double body_y = h_ - panel_h + btab_h;
+  const double body_h = std::max(0.0, panel_h - btab_h);
   const int editor_h = std::max(40, static_cast<int>(h_ - editor_top_ - panel_h));
   split_y_ = editor_top_ + editor_h * split_ratio_ - 1;
   // 有了标签栏，面板自己的标题条就是重复信息
@@ -1014,8 +1011,8 @@ void Workspace::layout_views() {
   ports_view_.set_show_header(own_header);
   // 底部停靠时 body_y/body_h 已经算好；右侧停靠时重新按面板矩形摆
   const Rect pbody =
-      panel_right_ ? Rect{content_right_ - panel_w_, editor_top_ + kBottomTabH, panel_w_,
-                          std::max(0.0, h_ - editor_top_ - kBottomTabH)}
+      panel_right_ ? Rect{content_right_ - panel_w_, editor_top_ + bottom_tab_h(), panel_w_,
+                          std::max(0.0, h_ - editor_top_ - bottom_tab_h())}
                    : Rect{editor_x_, body_y, content_right_ - editor_x_, body_h};
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(pbody);
@@ -1038,7 +1035,7 @@ void Workspace::layout_views() {
   problems_view_.resize(pbody);
   ports_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
   ports_view_.resize(pbody);
-  const Rect side_rect{side_left, menu_h, side_w_now, std::max(0.0, h_ - kMenuH)};
+  const Rect side_rect{side_left, top_menu_h, side_w_now, std::max(0.0, h_ - menu_h())};
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.set_width(side_w_now > 0 ? side_w_now : side_w_);
   sidebar_.resize(side_rect);
@@ -1059,14 +1056,14 @@ void Workspace::layout_views() {
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
   ctx_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  ctx_.place(Rect{0, menu_h, static_cast<double>(w_), static_cast<double>(h_) - menu_h});
+  ctx_.place(Rect{0, top_menu_h, static_cast<double>(w_), static_cast<double>(h_) - top_menu_h});
   prompt_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  prompt_.place(Rect{editor_x_, menu_h, content_right_ - editor_x_,
-                     static_cast<double>(h_) - menu_h});
+  prompt_.place(Rect{editor_x_, top_menu_h, content_right_ - editor_x_,
+                     static_cast<double>(h_) - top_menu_h});
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
   find_.set_metrics(adv_, adv_wide_);
-  picker_.place(Rect{editor_x_, menu_h, content_right_ - editor_x_,
-                     static_cast<double>(h_) - menu_h});
+  picker_.place(Rect{editor_x_, top_menu_h, content_right_ - editor_x_,
+                     static_cast<double>(h_) - top_menu_h});
   const int split_top_h = std::max(40, static_cast<int>(split_y_ - editor_top_ - 1));
   const int split_bot_h = std::max(40, editor_h - split_top_h - 2);
   for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -1117,7 +1114,7 @@ void Workspace::toggle_sidebar() {
   sidebar_open_ = !sidebar_open_;
   layout_views();
   find_.place(Rect{editor_x_, editor_top_, content_w(),
-                   static_cast<double>(h_) - kMenuH - kTabH});
+                   static_cast<double>(h_) - menu_h() - tab_h()});
 }
 
 void Workspace::toggle_minimap() {
@@ -1563,7 +1560,7 @@ Rect Workspace::panel_box() const {
 
 Rect Workspace::panel_body() const {
   const Rect box = panel_box();
-  return Rect{box.x, box.y + kBottomTabH, box.w, std::max(0.0, box.h - kBottomTabH)};
+  return Rect{box.x, box.y + bottom_tab_h(), box.w, std::max(0.0, box.h - bottom_tab_h())};
 }
 
 void Workspace::toggle_sidebar_right() {
@@ -2565,7 +2562,7 @@ void Workspace::close_tabs(std::vector<int> idxs) {
   const std::string what =
       dirty.size() == 1 ? "「" + (name.empty() ? std::string("未命名") : name) + "」有改动没保存"
                         : "有 " + std::to_string(dirty.size()) + " 个文件没保存";
-  ctx_.open(editor_x_ + 40, kMenuH + 30,
+  ctx_.open(editor_x_ + 40, menu_h() + 30,
             {{what + "：保存并关闭", [this, idxs] { save_then_close(idxs); }},
              {"不保存，直接关闭", [this, idxs] { do_close_tabs(idxs); }},
              {"取消", [] {}}});
@@ -2755,7 +2752,7 @@ void Workspace::open_folder(const std::string& path) {
   for (const Tab& t : tabs_)
     if (t.doc->dirty()) ++unsaved;
   const std::string what = "有 " + std::to_string(unsaved) + " 个文件未保存";
-  ctx_.open(editor_x_ + 40, kMenuH + 30,
+  ctx_.open(editor_x_ + 40, menu_h() + 30,
             {{what + "：保存全部并打开文件夹",
               [this] {
                 save_all();
@@ -3691,7 +3688,7 @@ void Workspace::draw(Painter& p) {
       }
     }
     bx = std::clamp(bx, editor_x_ + 4, std::max(editor_x_ + 4, w_ - bw - 8));
-    by = std::clamp(by, static_cast<double>(kMenuH) + 4, std::max(kMenuH + 4.0, h_ - bh - 8));
+    by = std::clamp(by, static_cast<double>(menu_h()) + 4, std::max(menu_h() + 4.0, h_ - bh - 8));
     hover_box_ = Rect{bx, by, bw, bh};
     p.fill(hover_box_, theme_->elevated);
     p.frame(hover_box_, theme_->hairline, 1);
@@ -3799,20 +3796,20 @@ void Workspace::welcome_activate(int id) {
 void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
   UiFontScope ui_font(p);
   breadcrumb_hits_.clear();
-  const double top = kMenuH + kTabH;
+  const double top = menu_h() + tab_h();
   const double width = content_w();
-  p.fill(Rect{editor_x_, top, width, kBreadcrumbH}, theme_->window);
+  p.fill(Rect{editor_x_, top, width, breadcrumb_h()}, theme_->window);
   p.fill(Rect{editor_x_, top, width, 1}, theme_->hairline);
   if (!t) return;
   const auto items = breadcrumb_items(t);
-  const double baseline = top + (kBreadcrumbH - lh_) / 2 + asc_;
+  const double baseline = top + (breadcrumb_h() - lh_) / 2 + asc_;
   double x = editor_x_ + 12;
   for (size_t i = 0; i < items.size(); ++i) {
     const bool last = i + 1 == items.size();
     p.text(x, baseline, items[i].first,
            last ? theme_->text_primary : theme_->text_secondary);
     const double tw = p.text_width(items[i].first);
-    breadcrumb_hits_.emplace_back(Rect{x - 4, top, tw + 8, kBreadcrumbH}, items[i].second);
+    breadcrumb_hits_.emplace_back(Rect{x - 4, top, tw + 8, breadcrumb_h()}, items[i].second);
     x += tw;
     if (!last) {
       const double sw = p.text_width("›");
@@ -3831,15 +3828,15 @@ void Workspace::draw_activity(Painter& p) {
   UiFontScope ui_font(p);
   const Theme& t = *theme_;
   const double ax = activity_left();
-  p.fill(Rect{ax, kMenuH, kActivityW, h_ - kMenuH}, t.sidebar);
-  p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, kMenuH, 1, h_ - kMenuH}, t.border);
+  p.fill(Rect{ax, menu_h(), kActivityW, h_ - menu_h()}, t.sidebar);
+  p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, menu_h(), 1, h_ - menu_h()}, t.border);
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
   static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
   constexpr double kIconSize = 22;
   const bool on[4] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
                       debug_panel_.visible()};
   for (int i = 0; i < 4; ++i) {
-    const double y = kMenuH + 8 + i * 46;
+    const double y = menu_h() + 8 + i * 46;
     activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
     const Rect& b = activity_boxes_[i];
     if (i == hot_activity_) p.fill(b, ui_hover(t));
@@ -3990,7 +3987,7 @@ int Workspace::activity_hit(double x, double y) const {
 
 void Workspace::draw_tabs(Painter& p) {
   UiFontScope ui_font(p);
-  p.fill(Rect{editor_x_, kMenuH, content_w(), kTabH}, theme_->panel);
+  p.fill(Rect{editor_x_, menu_h(), content_w(), tab_h()}, theme_->panel);
   p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
 
   const double lh = p.line_height();
@@ -4008,7 +4005,7 @@ void Workspace::draw_tabs(Painter& p) {
   }
   const double actions_w = split_on() ? 72.0 : 40.0;
   const double avail = std::max(0.0, content_w() - actions_w - 36);
-  tab_viewport_ = Rect{editor_x_, kMenuH, avail, kTabH};
+  tab_viewport_ = Rect{editor_x_, menu_h(), avail, tab_h()};
   if (total > avail && !tabs_.empty()) {
     const double share = std::max(46.0, avail / static_cast<double>(tabs_.size()));
     total = 0;
@@ -4044,7 +4041,7 @@ void Workspace::draw_tabs(Painter& p) {
     std::string name = t.doc->name();
     if (name.empty()) name = "未命名";
     const double w = widths[i];
-    t.box = Rect{x, kMenuH, w, kTabH};
+    t.box = Rect{x, menu_h(), w, tab_h()};
     const double right = x + w;
     if (right <= editor_x_ || x >= editor_x_ + avail) {
       t.box = Rect{};
@@ -4054,24 +4051,24 @@ void Workspace::draw_tabs(Painter& p) {
     const bool is_active = static_cast<int>(i) == active_;
     if (is_active) {
       p.fill(t.box, theme_->window);
-      p.fill(Rect{x, kMenuH, w, 2}, theme_->accent);
+      p.fill(Rect{x, menu_h(), w, 2}, theme_->accent);
     } else if (static_cast<int>(i) == hot_tab_) {
       p.fill(t.box, ui_hover(*theme_));
     }
-    if (t.pinned) p.fill(Rect{x + 3, kMenuH + 6, 2, kTabH - 12}, theme_->accent);
+    if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
     const IconStyle icon = icon_for(name);
-    p.text(x + kTabPad, baseline_in(kMenuH, kTabH, lh, asc), icon.glyph, Color::hex(icon.color));
+    p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, Color::hex(icon.color));
     p.save();
-    p.clip(Rect{x + kTabPad + icon_gap, kMenuH,
-                std::max(0.0, right - 28 - (x + kTabPad + icon_gap)), kTabH});
-    p.text(x + kTabPad + icon_gap, baseline_in(kMenuH, kTabH, lh, asc), name,
+    p.clip(Rect{x + kTabPad + icon_gap, menu_h(),
+                std::max(0.0, right - 28 - (x + kTabPad + icon_gap)), tab_h()});
+    p.text(x + kTabPad + icon_gap, baseline_in(menu_h(), tab_h(), lh, asc), name,
            is_active ? theme_->text_primary
                      : (t.preview ? theme_->text_tertiary : theme_->text_secondary));
     p.restore();
     // 脏标记圆点与关闭叉共用右侧单一槽位：平时显示圆点，悬停该槽位时切为关闭叉，避免重叠。
-    const Rect close_box{right - 25, kMenuH + (kTabH - 20) / 2.0, 20, 20};
+    const Rect close_box{right - 25, menu_h() + (tab_h() - 20) / 2.0, 20, 20};
     const bool close_hot = inside(close_box, last_x_, last_y_);
-    const double base_y = baseline_in(kMenuH, kTabH, lh, asc);
+    const double base_y = baseline_in(menu_h(), tab_h(), lh, asc);
     if (close_hot) {
       p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
@@ -4083,29 +4080,32 @@ void Workspace::draw_tabs(Painter& p) {
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_tertiary);
     }
-    p.fill(Rect{right - 1, kMenuH + 8, 1, kTabH - 16}, theme_->hairline);
+    p.fill(Rect{right - 1, menu_h() + 8, 1, tab_h() - 16}, theme_->hairline);
     x = right;
   }
   p.restore();
 
   const double tabs_right = editor_x_ + (total > avail ? avail : total);
-  plus_ = Rect{tabs_right + 6, kMenuH + 5, 24, kTabH - 10};
-  if (hot_tab_ == -2) p.fill(plus_, theme_->hover);
-  p.text(plus_.x + 7, baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
+  const double btn_h = std::max(24.0, tab_h() - 10.0);
+  const double btn_y = menu_h() + (tab_h() - btn_h) / 2.0;
+  plus_ = Rect{tabs_right + 6, btn_y, btn_h, btn_h};
+  if (hot_tab_ == -2) p.fill_rounded(plus_, 5, ui_hover(*theme_));
+  p.text(plus_.x + (plus_.w - p.text_width("+")) / 2.0,
+         baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
 
   // 右上角编辑器动作：拆分 / 关闭分屏。没有图标的话只能靠 Ctrl+\ 猜。
-  const double btn_y = kMenuH + 5;
-  split_btn_ = Rect{content_right_ - 32, btn_y, 24, kTabH - 10};
+  split_btn_ = Rect{content_right_ - 8 - btn_h, btn_y, btn_h, btn_h};
   const bool split_hot = inside(split_btn_, last_x_, last_y_);
   if (split_hot) p.fill(split_btn_, theme_->hover);
   const Color split_color = split_on() ? theme_->accent : theme_->text_secondary;
   p.frame(split_btn_, split_color, 1);
   p.fill({split_btn_.x + split_btn_.w / 2, split_btn_.y + 2, 1, split_btn_.h - 4}, split_color);
   if (split_on()) {
-    close_split_btn_ = Rect{split_btn_.x - 30, btn_y, 24, kTabH - 10};
+    close_split_btn_ = Rect{split_btn_.x - 6 - btn_h, btn_y, btn_h, btn_h};
     if (inside(close_split_btn_, last_x_, last_y_)) p.fill(close_split_btn_, theme_->hover);
     p.frame(close_split_btn_, theme_->text_tertiary, 1);
-    p.text(close_split_btn_.x + 8, baseline_in(close_split_btn_.y, close_split_btn_.h, lh, asc),
+    p.text(close_split_btn_.x + (close_split_btn_.w - p.text_width("×")) / 2.0,
+           baseline_in(close_split_btn_.y, close_split_btn_.h, lh, asc),
            "×", theme_->text_secondary);
   } else {
     close_split_btn_ = Rect{};
@@ -4360,7 +4360,7 @@ void Workspace::show_find(bool replace) {
   }
   find_.open(replace, seed);
   find_.place(Rect{editor_x_, editor_top_, content_w(),
-                   static_cast<double>(h_) - kMenuH - kTabH});
+                   static_cast<double>(h_) - menu_h() - tab_h()});
   refresh_find(true);
 }
 
@@ -4592,7 +4592,7 @@ bool Workspace::poll_search() {
     const bool preserve_case = search_view_.options().preserve_case;
     std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
     if (completion.result.truncated) label += "（已达搜索上限）";
-    ctx_.open(editor_x_ + 40, kMenuH + 30,
+    ctx_.open(editor_x_ + 40, menu_h() + 30,
               {{label, [this, hits, repl, preserve_case] {
                   apply_global_replace(hits, repl, preserve_case);
                 }},
@@ -4994,7 +4994,7 @@ void Workspace::right_click(double x, double y) {
   }
   const Rect ptab_rc = panel_box();
   if (!ptab_rc.empty() && !bottom_hits_.empty() && y >= ptab_rc.y &&
-      y < ptab_rc.y + kBottomTabH && x >= ptab_rc.x && x < ptab_rc.right()) {
+      y < ptab_rc.y + bottom_tab_h() && x >= ptab_rc.x && x < ptab_rc.right()) {
     int which = -1;
     for (const BottomTabHit& hit : bottom_hits_)
       if (x >= hit.x && x < hit.x + hit.w) which = hit.which;
@@ -5032,7 +5032,7 @@ void Workspace::right_click(double x, double y) {
     return;
   }
   // 标签栏右键：关闭 / 关闭其他 / 关闭右侧
-  if (y >= kMenuH && y < editor_top_) {
+  if (y >= menu_h() && y < editor_top_) {
     for (size_t i = 0; i < tabs_.size(); ++i) {
       if (!inside(tab_viewport_, x, y) || !inside(tabs_[i].box, x, y)) continue;
       const int idx = static_cast<int>(i);
@@ -6504,7 +6504,7 @@ void Workspace::text(std::string_view s) {
 // 鼠标落在哪条可拖动分界线上：侧栏竖边（1）或底部面板横边（2）。
 int Workspace::drag_edge_at(double x, double y) const {
   if (zen_) return 0;
-  if (y >= kMenuH && sidebar_open_) {
+  if (y >= menu_h() && sidebar_open_) {
     const bool on_side =
         sidebar_right_ ? (x >= content_right_ - 2 && x <= content_right_ + 6)
                        : (x >= editor_x_ - 6 && x <= editor_x_ + 2 && editor_x_ > 0);
@@ -6618,7 +6618,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     consume_dialog_result();
     return;
   }
-  if (!zen_ && y < kMenuH) {
+  if (!zen_ && y < menu_h()) {
     menu_.mouse_down(x, y);
     if (menu_.open()) {
       sidebar_.mouse_move(-1, -1);
@@ -6638,7 +6638,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   const Rect ptab = panel_box();
-  if (!bottom_hits_.empty() && !ptab.empty() && y >= ptab.y && y < ptab.y + kBottomTabH &&
+  if (!bottom_hits_.empty() && !ptab.empty() && y >= ptab.y && y < ptab.y + bottom_tab_h() &&
       x >= ptab.x && x < ptab.right()) {
     for (const BottomTabHit& hit : bottom_hits_) {
       if (x < hit.x || x >= hit.x + hit.w) continue;
@@ -6766,7 +6766,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
   const double side_max =
       sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
-  const bool in_side = !zen_ && sidebar_open_ && y >= kMenuH && x >= side_min && x < side_max;
+  const bool in_side = !zen_ && sidebar_open_ && y >= menu_h() && x >= side_min && x < side_max;
   if (in_side && search_view_.visible()) {
     const int hit = search_view_.mouse_down(x, y, shift);
     if (hit == -3)
@@ -6777,7 +6777,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   // 点击搜索视图以外后，后续文本必须回到新目标，不能继续留在搜索框。
   if (search_view_.focus()) search_view_.set_focus(false);
-  if (!zen_ && y >= kMenuH && x >= activity_left() && x < activity_left() + kActivityW) {
+  if (!zen_ && y >= menu_h() && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
     if (hit == 4) {
       if (settings_.active())
@@ -6909,7 +6909,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
     return;
   }
-  if (y < kMenuH + kTabH) {
+  if (y < menu_h() + tab_h()) {
     tab_mouse_down(x, y);
     return;
   }
@@ -7120,7 +7120,7 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  if (tab_drag_ >= 0 && y >= kMenuH && y < kMenuH + kTabH) {
+  if (tab_drag_ >= 0 && y >= menu_h() && y < menu_h() + tab_h()) {
     for (size_t i = 0; i < tabs_.size(); ++i) {
       if (static_cast<int>(i) == tab_drag_ || !inside(tab_viewport_, x, y) ||
           !inside(tabs_[i].box, x, y))
@@ -7184,7 +7184,7 @@ void Workspace::mouse_move(double x, double y) {
   outline_.mouse_move(x, y);
   problems_view_.mouse_move(x, y);
   hot_bottom_hit_ = -1;
-  if (!panel_box().empty() && y >= panel_box().y && y < panel_box().y + kBottomTabH &&
+  if (!panel_box().empty() && y >= panel_box().y && y < panel_box().y + bottom_tab_h() &&
       x >= panel_box().x && x < panel_box().right()) {
     for (const BottomTabHit& hit : bottom_hits_) {
       if (x >= hit.x && x < hit.x + hit.w) {
@@ -7201,7 +7201,7 @@ void Workspace::mouse_move(double x, double y) {
     }
   }
   hot_tab_ = -1;
-  if (y >= kMenuH && y < kMenuH + kTabH) {
+  if (y >= menu_h() && y < menu_h() + tab_h()) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
     for (size_t i = 0; i < tabs_.size(); ++i)
       if (inside(tab_viewport_, x, y) && inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
@@ -7233,7 +7233,7 @@ void Workspace::clear_hover() {
 }
 
 void Workspace::middle_click(double x, double y) {
-  if (zen_ || y < kMenuH || y >= editor_top_) return;
+  if (zen_ || y < menu_h() || y >= editor_top_) return;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (!inside(tab_viewport_, x, y) || !inside(tabs_[i].box, x, y)) continue;
     active_ = static_cast<int>(i);
@@ -7468,7 +7468,7 @@ void Workspace::scroll(double rows, bool horizontal) {
   const double side_max =
       sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
   const bool in_side =
-      !zen_ && sidebar_open_ && last_y_ >= kMenuH && last_x_ >= side_min && last_x_ < side_max;
+      !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
   if (in_side && search_view_.visible()) {
     search_view_.scroll(rows);
     return;
@@ -7525,7 +7525,7 @@ void Workspace::request_quit() {
   for (const Tab& t : tabs_)
     if (t.doc->dirty()) ++unsaved;
   const std::string what = "有 " + std::to_string(unsaved) + " 个文件未保存";
-  ctx_.open(editor_x_ + 40, kMenuH + 30,
+  ctx_.open(editor_x_ + 40, menu_h() + 30,
             {{what + "：全部保存并退出",
               [this] {
                 save_all();

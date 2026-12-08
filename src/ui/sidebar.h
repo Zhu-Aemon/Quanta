@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <functional>
 #include <map>
 #include <string>
@@ -114,7 +115,8 @@ class Sidebar {
   /// 文件树可用的底边（时间线从这往下画）。
   double list_bottom() const { return area_.y + area_.h - timeline_h(); }
   /// 文件树第一行的 y：标题栏下沿。
-  double tree_top() const { return area_.y + kHeaderH; }
+  double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
+  double tree_top() const { return area_.y + header_h(); }
   int timeline_row_at(double y) const;
   void clamp_timeline();
   double row_h() const { return lh_ <= 21 ? lh_ + 7 : lh_ + 10; }

@@ -329,7 +329,7 @@ void Sidebar::mouse_move(double x, double y) {
     return;
   }
   hot_action_ = -1;
-  if (y < area_.y + kHeaderH) {
+  if (y < tree_top()) {
     for (int i = 0; i < 4; ++i)
       if (inside(action_boxes_[i], x, y)) hot_action_ = i;
     hot_row_ = -1;
@@ -459,7 +459,7 @@ void Sidebar::jump_to_letter(std::string_view s) {
 bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift, bool dbl) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
-  if (y < area_.y + kHeaderH) {
+  if (y < tree_top()) {
     for (int i = 0; i < 4; ++i) {
       if (!inside(action_boxes_[i], x, y)) continue;
       std::function<void()>* act = &act_new_file_;
@@ -685,14 +685,15 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   p.fill(area_, t.sidebar);
 
   // 顶部对齐标签栏：显示根目录名，视觉上像一个分组标题
-  p.fill(Rect{area_.x, area_.y, area_.w, kHeaderH}, t.sidebar);
-  p.fill(Rect{area_.x, area_.y + kHeaderH - 1, area_.w, 1}, t.hairline);
-  const double hb = area_.y + (kHeaderH - lh_) / 2 + asc_;
+  const double hh = header_h();
+  p.fill(Rect{area_.x, area_.y, area_.w, hh}, t.sidebar);
+  p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
+  const double hb = area_.y + (hh - lh_) / 2 + asc_;
   static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
-  const double bw = 22;
+  const double bw = lh_ <= 21 ? 22.0 : 26.0;
   for (int i = 0; i < 4; ++i) {
     action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 3),
-                            area_.y + (kHeaderH - bw) / 2, bw, bw};
+                            area_.y + (hh - bw) / 2, bw, bw};
     const Rect& b = action_boxes_[i];
     if (i == hot_action_) p.fill_rounded(b, 5, ui_hover(t));
     p.text(b.x + (b.w - p.text_width(kGlyphs[i])) / 2, b.y + (b.h - lh_) / 2 + asc_, kGlyphs[i],
@@ -700,7 +701,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
   }
   const double title_w = area_.w - 24 - 4 * (bw + 3);
   p.save();
-  p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, title_w), kHeaderH});
+  p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, title_w), hh});
   p.text(area_.x + 14, hb, root_.name, t.text_secondary);
   p.restore();
 
