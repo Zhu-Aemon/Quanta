@@ -7,10 +7,10 @@ namespace ui {
 namespace {
 
 constexpr double kPadX = 14;      // 标题与条目的左右内边距
-constexpr double kEntryH = 24;
-constexpr double kSepH = 9;
+constexpr double kEntryH = 26;
+constexpr double kSepH = 10;
 constexpr double kPopupPad = 6;
-constexpr double kMinPopupW = 180;
+constexpr double kMinPopupW = 196;
 
 double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
 
@@ -58,9 +58,9 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
     const double w = p.text_width(menus_[i].title) + kPadX * 2;
     titles_[i] = Box{x, x + w};
     if (open_ == static_cast<int>(i))
-      p.fill(Rect{x, 0, w, kHeight}, t.elevated);
+      p.fill_rounded(Rect{x + 2, 4, w - 4, kHeight - 8}, 5, t.selection);
     else if (hot_title_ == static_cast<int>(i))
-      p.fill(Rect{x, 0, w, kHeight}, t.hover);
+      p.fill_rounded(Rect{x + 2, 4, w - 4, kHeight - 8}, 5, t.selection.with_alpha(0.6));
     p.text(x + kPadX, baseline_in(0, kHeight, lh, asc), menus_[i].title, t.text_primary);
     x += w + 2;
   }
@@ -80,8 +80,9 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   double content_h = kPopupPad * 2;
   for (const MenuEntry& e : m.entries) content_h += e.separator ? kSepH : kEntryH;
   content_h_ = content_h;
+  const double py = kHeight + 2;
   // 窗口矮时菜单收在窗口内，超出的条目逐条滚，不能把半行画到屏幕外。
-  const double available = std::max(kEntryH * 2, height - kHeight - 8);
+  const double available = std::max(kEntryH * 2, height - py - 8);
   const int last = static_cast<int>(m.entries.size()) - 1;
   max_first_ = content_h > available ? std::max(0, last) : 0;
   first_ = std::clamp(first_, 0, max_first_);
@@ -96,17 +97,16 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
     ++page_shown;
   }
   const double h = std::min(content_h, page_h);
-  const double content_bottom = kHeight + h - kPopupPad;
+  const double content_bottom = py + h - kPopupPad;
 
   // 右侧菜单和长快捷键也可能超出窗口；先限宽，再整体向左收。
-  w = std::min(w, std::max(0.0, width - 4));
-  const double px = std::clamp(titles_[static_cast<size_t>(open_)].x0, 0.0,
-                               std::max(0.0, width - w));
-  const double py = kHeight;
+  w = std::min(w, std::max(0.0, width - 8));
+  const double px = std::clamp(titles_[static_cast<size_t>(open_)].x0, 4.0,
+                               std::max(4.0, width - w - 4));
   popup_ = Rect{px, py, w, h};
-  p.fill(Rect{px + 3, py + 4, w, h}, Color::hex(0x000000, 0.28));
-  p.fill(popup_, t.elevated);
-  p.frame(popup_, t.border, 1);
+  draw_soft_shadow(p, popup_, 8);
+  p.fill_rounded(popup_, 8, t.elevated);
+  p.frame_rounded(popup_, 8, t.border, 1);
 
   p.save();
   p.clip(popup_);
@@ -115,33 +115,33 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
     const MenuEntry& e = m.entries[static_cast<size_t>(i)];
     if (y + (e.separator ? kSepH : kEntryH) > content_bottom + 0.5) break;
     if (e.separator) {
-      p.fill(Rect{px + 8, y + kSepH / 2, w - 16, 1}, t.border);
+      p.fill(Rect{px + 12, y + kSepH / 2, w - 24, 1}, t.hairline);
       y += kSepH;
       continue;
     }
-    const Rect r{px + 1, y, w - 2, kEntryH};
+    const Rect r{px + 5, y + 1, w - 10, kEntryH - 2};
     popup_entries_.push_back(PopupEntry{r, static_cast<size_t>(i)});
-    if (hot_entry_ == i && e.enabled) p.fill(r, t.hover);
+    if (hot_entry_ == i && e.enabled) p.fill_rounded(r, 5, t.selection);
     p.text(px + kPadX, baseline_in(y, kEntryH, lh, asc), e.label,
            e.enabled ? t.text_primary : t.text_tertiary);
     if (!e.accel.empty())
       p.text(px + w - kPadX - p.text_width(e.accel), baseline_in(y, kEntryH, lh, asc), e.accel,
-             t.text_tertiary);
+             hot_entry_ == i && e.enabled ? t.text_secondary : t.text_tertiary);
     y += kEntryH;
   }
   p.restore();
 
-  // 还有条目在视口外时，在右侧画一条细滚动条，别让人以为菜单被截断了。
+  // 还有条目在视口外时，在右侧画一条细圆角滚动条，别让人以为菜单被截断了。
   if (content_h > available) {
-    const double track_x = px + w - 4;
-    const double track_y = py + 4;
-    const double track_h = std::max(1.0, h - 8);
+    const double track_x = px + w - 5;
+    const double track_y = py + 6;
+    const double track_h = std::max(1.0, h - 12);
     const double thumb_h = std::max(18.0, track_h * h / content_h);
     const double span = std::max(1.0, track_h - thumb_h);
     const double frac = max_first_ > 0 ? static_cast<double>(first_) / max_first_ : 0.0;
-    p.fill(Rect{track_x, track_y, 2, track_h}, t.text_tertiary.with_alpha(0.12));
-    p.fill(Rect{track_x, track_y + span * frac, 2, thumb_h},
-           t.text_tertiary.with_alpha(0.55));
+    p.fill_rounded(Rect{track_x, track_y, 3, track_h}, 1.5, t.text_tertiary.with_alpha(0.10));
+    p.fill_rounded(Rect{track_x, track_y + span * frac, 3, thumb_h}, 1.5,
+                   t.text_tertiary.with_alpha(0.5));
   }
 }
 

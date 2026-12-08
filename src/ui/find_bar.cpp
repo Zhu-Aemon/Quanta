@@ -173,14 +173,14 @@ void FindBar::draw(Painter& p, const Theme& t) {
   if (!active_) return;
   layout();
 
-  p.fill(Rect{box_.x + 2, box_.y + 3, box_.w, box_.h}, Color::hex(0x000000, 0.28));
-  p.fill(box_, t.elevated);
-  p.frame(box_, t.border, 1);
+  draw_soft_shadow(p, box_, 8);
+  p.fill_rounded(box_, 8, t.elevated);
+  p.frame_rounded(box_, 8, t.border, 1);
 
   const auto field = [&](const Rect& r, const std::string& s, bool focused,
                          std::string_view hint, size_t index) {
-    p.fill(r, t.panel);
-    p.frame(r, focused ? t.accent : t.hairline, 1);
+    p.fill_rounded(r, 5, t.panel);
+    p.frame_rounded(r, 5, focused ? t.accent : t.border.with_alpha(0.75), 1);
     const double base = r.y + (r.h - p.line_height()) / 2 + p.ascent();
     const std::string_view text = s;
     const size_t cursor = std::min(cursors_[index], s.size());
@@ -216,8 +216,8 @@ void FindBar::draw(Painter& p, const Theme& t) {
   if (replace_mode_) field(field_b_, replacement_, focus_ == 1, "替换为", 1);
 
   const auto button = [&](const Rect& r, std::string_view label, bool hot) {
-    p.fill(r, hot ? t.hover : t.panel);
-    p.frame(r, t.hairline, 1);
+    p.fill_rounded(r, 5, hot ? t.selection : t.panel);
+    p.frame_rounded(r, 5, hot ? t.accent : t.border.with_alpha(0.75), 1);
     const double w = p.text_width(label);
     p.text(r.x + (r.w - w) / 2, r.y + (r.h - p.line_height()) / 2 + p.ascent(), label,
            hot ? t.text_primary : t.text_secondary);
