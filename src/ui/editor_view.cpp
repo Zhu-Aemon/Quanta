@@ -515,11 +515,9 @@ void EditorView::draw(Painter& p) {
   p.clip({0, 0, static_cast<double>(w_), static_cast<double>(h_)});
   p.fill({0, 0, static_cast<double>(w_), static_cast<double>(h_)}, t.window);
 
-  // 行号槽与状态栏
+  // 行号槽（状态栏背景延后到正文字段之后再画，避免底部半行或高光压线）
   p.fill({0, 0, gutter_, editor_h}, t.sidebar);
   p.fill({gutter_, 0, 1, editor_h}, t.hairline);
-  if (status_h_ > 0) p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
-  p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
 
   const int total = doc_.line_count();
   const double mm = minimap_width();
@@ -564,7 +562,9 @@ void EditorView::draw(Painter& p) {
   }
   const int cur_seg = visual_index(row_, cur);
 
-  // 第一遍：当前行底色 + 行号
+  // 第一遍：当前行底色 + 行号（裁剪在编辑区高度内，防止末尾半行溢出到状态栏）
+  p.save();
+  p.clip({0, 0, static_cast<double>(w_), editor_h});
   for (int i = 0; i < shown; ++i) {
     const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
     const int r = sg.row;
@@ -589,6 +589,7 @@ void EditorView::draw(Painter& p) {
     if (show_numbers_)
       p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
   }
+  p.restore();
 
   // 光标所在标识符的其他出现处，套个淡框（VS Code 的 occurrencesHighlight，默认开）
   std::string occ_word;
@@ -818,6 +819,8 @@ void EditorView::draw(Painter& p) {
   eol_rect_ = Rect{};
   lang_rect_ = Rect{};
   if (status_h_ > 0) {
+  p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
+  p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
   // 和 VS Code 一样：左侧 Ln/Col，右侧缩进、编码、行尾、语言；分屏变窄时
   // 从右往左丢弃次要段，不能让文件名和 Ln 挤在一起。
   const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +

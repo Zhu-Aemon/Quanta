@@ -8891,8 +8891,9 @@ void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::Ls
 }
 
 void Workspace::draw_lsp_status(Painter& p) {
+  if (status_hidden_ || zen_ || status_h() <= 0) return;
   const Tab* t = active();
-  if (!t) return;
+  if (!t || !t->view) return;
   int errors = 0;
   int warnings = 0;
   for (const EditorView::Mark& m : t->view->marks()) {
@@ -8906,23 +8907,52 @@ void Workspace::draw_lsp_status(Painter& p) {
   const bool down = client && !client->running() && state != lsp_start_state_.end() &&
                     state->second.retry_ms > 0;
   if (errors == 0 && warnings == 0 && !down) return;
-  double x = editor_x_ + 240;
-  // 状态栏属于编辑区底部：面板展开时要跟着上移，否则被面板盖住
-  const double baseline = h_ - bottom_h_ - status_h() + 17;
+
+  double pane_x = editor_x_;
+  double pane_w = content_w();
+  double pane_bottom = h_ - bottom_h_;
+  if (split_on()) {
+    if (split_h_) {
+      if (!focus_right_) pane_bottom = split_y_;
+    } else if (focus_right_) {
+      pane_x = split_x_ + 1;
+      pane_w = std::max(0.0, static_cast<double>(w_) - split_x_ - 1);
+    } else {
+      pane_w = std::max(0.0, split_x_ - editor_x_ - 1);
+    }
+  }
+
+  // 紧跟在 Ln/Col 和 Spaces: N 之后，不能写死偏移量导致压字。
+  const double left_end =
+      std::max(t->view->status_ln_rect().right(), t->view->status_indent_rect().right());
+  double x = pane_x + (left_end > 0 ? left_end + 20.0 : 20.0);
+  double right_limit = pane_w - 14.0;
+  for (const Rect& r : {t->view->status_encoding_rect(), t->view->status_eol_rect(),
+                        t->view->status_lang_rect()}) {
+    if (r.w > 0) right_limit = std::min(right_limit, r.x - 14.0);
+  }
+  const double max_x = pane_x + right_limit;
+  if (x >= max_x) return;
+
+  const double status_y = pane_bottom - status_h();
+  const double baseline = status_y + 17;
+  p.save();
+  p.clip({x, status_y, max_x - x, status_h()});
   if (errors) {
-    const std::string text = "✖ " + std::to_string(errors);
+    const std::string text = "× " + std::to_string(errors);
     p.text(x, baseline, text, theme_->syntax_error);
     x += p.text_width(text) + 14;
   }
-  if (warnings) {
-    const std::string text = "⚠ " + std::to_string(warnings);
+  if (warnings && x < max_x) {
+    const std::string text = "! " + std::to_string(warnings);
     p.text(x, baseline, text, theme_->syntax_type);
     x += p.text_width(text) + 14;
   }
-  if (down) {
+  if (down && x < max_x) {
     const std::string name = client == lsp_py_ ? "pylsp" : "clangd";
     p.text(x, baseline, name + " 未运行 · 命令面板可重启", theme_->syntax_type);
   }
+  p.restore();
 }
 
 }  // namespace ui
