@@ -216,6 +216,7 @@ double now_ms() {
 
 /// 服务器回的路径是绝对路径，标签里存的是用户输入的相对路径，比较前统一。
 std::string absolute_path(const std::string& p) {
+  if (p.empty()) return {};
   std::error_code ec;
   const std::string full = core::from_path(
       std::filesystem::absolute(to_path(p), ec).lexically_normal());
@@ -229,6 +230,7 @@ bool has_non_ascii(const std::string& text) {
 }
 
 bool same_path(const std::string& a, const std::string& b) {
+  if (a.empty() || b.empty()) return a.empty() && b.empty();
   std::string full_a = absolute_path(a);
   std::string full_b = absolute_path(b);
 #ifdef _WIN32
@@ -2345,7 +2347,12 @@ void Workspace::debug_start_or_continue() {
       lsp_dirty_ = true;
       return;
     }
+#ifdef __APPLE__
+    // macOS 默认没有 gdb，Xcode Command Line Tools 自带的 lldb-dap 原生支持 DAP。
+    command = "xcrun lldb-dap";
+#else
     command = std::string(core::shell::kGdb) + " -q --interpreter=dap";
+#endif
   }
 
   if (!cfg_program.empty())
@@ -2356,14 +2363,16 @@ void Workspace::debug_start_or_continue() {
   panel_.append("$ " + command + "\n");
   panel_.append("启动 " + program + "\n\n");
   const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
+#ifndef __APPLE__
   // gdb 18.1 的 DAP 用系统代码页解释 JSON 里的路径，中文/Emoji 路径会直接启动失败；
   // 提前说清楚，比让用户对着 Illegal byte sequence 猜要好。
   if (ext != ".py" && (has_non_ascii(path) || has_non_ascii(program) || has_non_ascii(cwd))) {
     panel_.append("提示：gdb 的 DAP 不支持非 ASCII 路径；若调试无法启动，"
                   "请把工程或可执行文件移到纯 ASCII 路径。\n");
   }
+#endif
   if (!dap_->start(command, cwd)) {
-    panel_.append("启动调试适配器失败，请检查 gdb／debugpy 是否可用\n");
+    panel_.append("启动调试适配器失败，请检查 gdb／lldb-dap／debugpy 是否可用\n");
     debug_stop();
     return;
   }

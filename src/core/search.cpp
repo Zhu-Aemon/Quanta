@@ -187,7 +187,7 @@ size_t find_hit(const std::string& line, const std::string& query,
     std::smatch match;
     auto flags = std::regex_constants::match_default;
     // 子区间不是新行：^ 和词边界必须参考前一个字符，不能每次从头误判。
-    if (from > 0) flags |= std::regex_constants::match_prev_avail;
+    if (from > 0) flags |= std::regex_constants::match_prev_avail | std::regex_constants::match_not_bol;
     if (!std::regex_search(line.cbegin() + static_cast<std::ptrdiff_t>(from), line.cend(), match,
                            *pattern, flags))
       return std::string::npos;

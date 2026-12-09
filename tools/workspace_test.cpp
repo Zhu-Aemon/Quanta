@@ -371,7 +371,7 @@ void test_split_recovery(const fs::path& root) {
   const fs::path second = root / "split-b.cpp";
   write_file(first, "a\n");
   write_file(second, "b\n");
-  const auto split = [&root] {
+  const auto split = [&] {
     ui::KeyEvent event;
     event.ctrl = true;
     event.code = '\\';
@@ -911,6 +911,12 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
 }
 
 void test_workspace_f5_gdb(const fs::path& root) {
+#ifdef __APPLE__
+  if (!std::getenv("QUANTA_TEST_CXX_DAP")) {
+    std::printf("SKIP macOS SSH/CI 非交互会话无 debugserver 权限，设 QUANTA_TEST_CXX_DAP=1 可测 lldb-dap\n");
+    return;
+  }
+#endif
   const fs::path source = root / "workspace-f5.cpp";
   write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
   platform::ProcessHost process;
@@ -1773,6 +1779,12 @@ void test_python_lsp_uses_project_environment(const fs::path& root) {
 }
 
 void test_workspace_conditional_logpoint(const fs::path& root) {
+#ifdef __APPLE__
+  if (!std::getenv("QUANTA_TEST_CXX_DAP")) {
+    std::printf("SKIP macOS 非交互会话跳过条件断点/日志点实机测试\n");
+    return;
+  }
+#endif
   const fs::path source = root / "conditional-log.cpp";
   write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
   struct Result {
@@ -1848,6 +1860,12 @@ void test_workspace_conditional_logpoint(const fs::path& root) {
 }
 
 void test_workspace_step_in_out(const fs::path& root) {
+#ifdef __APPLE__
+  if (!std::getenv("QUANTA_TEST_CXX_DAP")) {
+    std::printf("SKIP macOS 非交互会话跳过步入/步出实机测试\n");
+    return;
+  }
+#endif
   const fs::path source = root / "step-in-out.cpp";
   write_file(source,
              "int increment(int value) {\n"
@@ -1914,6 +1932,12 @@ void test_workspace_step_in_out(const fs::path& root) {
 }
 
 void test_workspace_watch_and_frames(const fs::path& root) {
+#ifdef __APPLE__
+  if (!std::getenv("QUANTA_TEST_CXX_DAP")) {
+    std::printf("SKIP macOS 非交互会话跳过监视与栈帧实机测试\n");
+    return;
+  }
+#endif
   const fs::path source = root / "watch-frames.cpp";
   write_file(source,
              "int increment(int value) {\n"
