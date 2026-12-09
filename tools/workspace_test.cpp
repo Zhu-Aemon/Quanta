@@ -1531,6 +1531,44 @@ void test_launch_json_python_attach(const fs::path& root) {
   fs::remove_all(core::from_path(project), ec);
 }
 
+void test_save_normalization(const fs::path& root) {
+  const fs::path project = root / "save-normalize";
+  std::error_code ec;
+  fs::create_directories(project / ".quanta", ec);
+  const fs::path source = project / "trail.cpp";
+  const std::string raw = "int a = 0;  \nint b = 1;\t";
+  core::write_all(core::from_path(source), raw);
+  core::write_all(core::from_path(project / ".quanta" / "settings.json"),
+                  "{\"trim_trailing_whitespace\":true,\"insert_final_newline\":true}");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  ui::KeyEvent save_key;
+  save_key.ctrl = true;
+  save_key.code = 's';
+  workspace.key(save_key);
+  check(read_file(source) == "int a = 0;\nint b = 1;\n",
+        "保存时删除行尾空格并补最终换行");
+  core::write_all(core::from_path(source), raw);
+  workspace.open_path(core::from_path(source));
+  const fs::path plain_root = root / "save-normalize-plain";
+  fs::create_directories(plain_root, ec);
+  const fs::path plain_source = plain_root / "trail.cpp";
+  core::write_all(core::from_path(plain_source), raw);
+  ui::Workspace plain(ui::Theme{});
+  plain.resize(1280, 860);
+  plain.open_folder(plain_root.string());
+  plain.open_path(core::from_path(plain_source));
+  ui::KeyEvent plain_save;
+  plain_save.ctrl = true;
+  plain_save.code = 's';
+  plain.key(plain_save);
+  check(read_file(plain_source) == raw, "未开启设置时保存不改动空白");
+  fs::remove_all(core::from_path(project), ec);
+  fs::remove_all(core::from_path(plain_root), ec);
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -6377,6 +6415,7 @@ int main() {
   test_workspace_outline_uses_lsp(temp.path);
   test_python_attach_dap(temp.path);
   test_launch_json_python_attach(temp.path);
+  test_save_normalization(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

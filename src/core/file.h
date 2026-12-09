@@ -136,4 +136,28 @@ inline bool write_all(const std::string& utf8_path, std::string_view bytes) {
   return static_cast<bool>(out);
 }
 
+/// 保存前的纯文本规整：删行尾空格/制表符（保留 CRLF）、按需补最终换行。
+inline std::string normalize_save_text(std::string text, bool trim_trailing, bool final_newline) {
+  if (trim_trailing) {
+    std::string out;
+    out.reserve(text.size());
+    size_t begin = 0;
+    while (begin < text.size()) {
+      const size_t newline = text.find('\n', begin);
+      const size_t end = newline == std::string::npos ? text.size() : newline;
+      const bool crlf = end > begin && text[end - 1] == '\r';
+      size_t content_end = crlf ? end - 1 : end;
+      while (content_end > begin && (text[content_end - 1] == ' ' || text[content_end - 1] == '\t'))
+        --content_end;
+      out.append(text, begin, content_end - begin);
+      if (crlf) out.push_back('\r');
+      if (newline != std::string::npos) out.push_back('\n');
+      begin = newline == std::string::npos ? text.size() : newline + 1;
+    }
+    text = std::move(out);
+  }
+  if (final_newline && !text.empty() && text.back() != '\n') text.push_back('\n');
+  return text;
+}
+
 }  // namespace core

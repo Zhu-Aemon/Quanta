@@ -189,6 +189,16 @@ void test_history_snapshots_do_not_collide(const fs::path& dir) {
   check(has_first && has_second, "历史版本内容不会被后一次保存覆盖");
 }
 
+void test_normalize_save_text() {
+  check(core::normalize_save_text("a  \nb\t\nc", true, true) == "a\nb\nc\n",
+        "保存规整：删行尾空格/制表符并补最终换行");
+  check(core::normalize_save_text("a  \r\nb\t\r\n", true, false) == "a\r\nb\r\n",
+        "保存规整：保留 CRLF");
+  check(core::normalize_save_text("a\n", false, true) == "a\n", "保存规整：已有最终换行不重复加");
+  check(core::normalize_save_text("", true, true).empty(), "保存规整：空文件不加换行");
+  check(core::normalize_save_text("a\n\n", true, true) == "a\n\n", "保存规整：保留空行");
+}
+
 void test_search_files(const fs::path& dir) {
   const fs::path root = dir / "search";
   fs::create_directories(root / "node_modules");
@@ -1550,6 +1560,7 @@ int main() {
   test_unicode_filesystem_paths(temp.path);
   test_invalid_utf8_is_sanitized(temp.path);
   test_utf8_bom_roundtrip(temp.path);
+  test_normalize_save_text();
   test_reload_preserves_gbk(temp.path);
   test_failed_encoding_never_overwrites(temp.path);
   test_interrupted_write_preserves_original(temp.path);

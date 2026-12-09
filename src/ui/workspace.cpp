@@ -2946,6 +2946,15 @@ void Workspace::reopen_closed_tab() {
 
 bool Workspace::save_document(Tab& t, const std::string& path) {
   try {
+    if (settings_.trim_trailing_whitespace() || settings_.insert_final_newline()) {
+      const std::string before = t.doc->text();
+      const std::string after = core::normalize_save_text(
+          before, settings_.trim_trailing_whitespace(), settings_.insert_final_newline());
+      if (after != before) {
+        if (t.view) t.view->prepare_edit();
+        t.doc->splice(0, before.size(), after);
+      }
+    }
     if (path.empty())
       t.doc->save();
     else

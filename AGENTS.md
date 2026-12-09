@@ -200,7 +200,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - 撤销栈是整文本快照，按 200 步 + 32MB 裁剪；本地历史写失败会打印 stderr，但不影响保存。
 - 热退出恢复快照在 `.quanta/recovery/<hash>.txt`（settings.json 只存索引）；旧版内嵌格式仍能读。
 - 保存是「写临时文件 → 核对长度 → fsync → 原子替换」；目标是符号链接时写真实目标，
-  保留链接本身。没有实现目录 fsync（Windows 无对应语义）。
+  保留链接本身。没有实现目录 fsync（Windows 无对应语义）。保存前可选删除行尾空白/
+  补最终换行（设置面板「文件与缩进」与 .quanta/settings.json）。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 插件机制刻意未做。
 
