@@ -753,6 +753,10 @@ void Terminal::draw(Painter& p, const Theme& t) {
   vt_.render_frame(true, cur, def_bg_rgb, def_fg_rgb, [&](const core::VtRowView& row) {
     const double ry = y0 + row.viewport_y * lh_;
     if (ry + lh_ < area_.y + header_h_ || ry > area_.bottom()) return;
+    // 相邻行/列共享同一个四舍五入整数边界，避免浮点行高在白底主题上透出 1px 亚像素横线。
+    const double ry0 = std::round(ry);
+    const double ry1 = std::round(y0 + (row.viewport_y + 1) * lh_);
+    const double rh = std::max(1.0, ry1 - ry0);
 
     const Color def_bg = t.panel;
     const Color def_fg = t.text_primary;
@@ -764,7 +768,9 @@ void Terminal::draw(Painter& p, const Theme& t) {
     Color run_bg{};
     auto flush_bg = [&] {
       if (!run_open) return;
-      p.fill(Rect{x0 + run_col * adv_, ry, run_len * adv_, lh_}, run_bg);
+      const double rx0 = std::round(x0 + run_col * adv_);
+      const double rx1 = std::round(x0 + (run_col + run_len) * adv_);
+      p.fill(Rect{rx0, ry0, std::max(0.0, rx1 - rx0), rh}, run_bg);
       run_open = false;
     };
 
@@ -803,7 +809,9 @@ void Terminal::draw(Painter& p, const Theme& t) {
       if (h.viewport_y != row.viewport_y) continue;
       Color hc = h.selected ? t.accent : t.selection;
       hc.a = h.selected ? 0.36 : 0.25;
-      p.fill(Rect{x0 + h.start_x * adv_, ry, (h.end_x - h.start_x + 1) * adv_, lh_}, hc);
+      const double hx0 = std::round(x0 + h.start_x * adv_);
+      const double hx1 = std::round(x0 + (h.end_x + 1) * adv_);
+      p.fill(Rect{hx0, ry0, std::max(0.0, hx1 - hx0), rh}, hc);
     }
 
     // Pass 2 预收集：连续单宽 ASCII 批处理，宽字符/Emoji/Nerd 图标按格精确放置。

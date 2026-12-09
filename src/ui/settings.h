@@ -27,7 +27,7 @@ class Settings {
   void key(const KeyEvent& ev);
   void draw(Painter& p, const Theme& t, double w, double h);
   void mouse_down(double x, double y, double w, double h);
-  void mouse_move(double x, double y);
+  bool mouse_move(double x, double y);
   void scroll(double rows);
 
   /// 从 .quanta/settings.json 读回来的值覆盖当前设置（不触发保存）。

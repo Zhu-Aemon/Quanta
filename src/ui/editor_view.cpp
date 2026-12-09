@@ -177,7 +177,8 @@ std::string_view slice(const std::string& t, size_t begin, size_t end) {
 }
 }  // namespace
 
-EditorView::EditorView(core::Document& doc, const Theme& theme) : doc_(doc), theme_(&theme) {}
+EditorView::EditorView(core::Document& doc, const Theme& theme)
+    : doc_(doc), owned_theme_(theme), theme_(&owned_theme_) {}
 
 void EditorView::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
   adv_ = advance;

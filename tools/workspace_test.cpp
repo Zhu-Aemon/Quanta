@@ -5254,6 +5254,53 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     check(!has_drawn_menu && tab_baseline < 30 && has_cmd,
           "原生菜单模式下隐藏自绘菜单栏且命令面板仍保留全部命令");
   }
+
+  // 6) 浅色主题下终端在浮点行高/纵坐标下也不会在黑底区域之间漏出白底横线；设置页同卡移动不触发重绘
+  {
+    ui::Terminal seam_term;
+    const ui::Theme light = ui::resolve_theme("Quanta Light");
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 220);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter cp(cr, 320, 220, 15);
+    seam_term.set_metrics(cp.advance(), cp.advance_wide(), 21.3, 16.0);
+    seam_term.resize({0, 10.35, 320, 200});
+    seam_term.set_visible(true);
+    seam_term.set_show_header(false);
+    seam_term.feed("\x1b[48;2;0;0;0m"
+                   "                              \r\n"
+                   "                              \r\n"
+                   "                              \r\n"
+                   "                              \r\n"
+                   "                              \x1b[0m");
+    seam_term.draw(cp, light);
+    cairo_surface_flush(surf);
+    const unsigned char* data = cairo_image_surface_get_data(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    int leaked = 0;
+    for (int y = 24; y < 105; ++y) {
+      const uint32_t* row = reinterpret_cast<const uint32_t*>(data + y * stride);
+      for (int x = 20; x < 200; ++x) {
+        const uint32_t px = row[x];
+        if ((px & 0xFFFFFFu) != 0) ++leaked;
+      }
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    check(leaked == 0, "浮点行高下终端纯黑背景相邻行无 1px 白底横线渗漏");
+
+    ui::Workspace ws_set(ui::resolve_theme("Quanta Light"));
+    ws_set.set_metrics(8, 16, 20, 15);
+    ws_set.resize(1280, 860);
+    ws_set.open_path((root / "AuctionDemandCommitment.h").string());
+    ws_set.show_settings();
+    PositionPainter pp_set;
+    ws_set.draw(pp_set);
+    ws_set.mouse_move(640, 220);
+    const bool moved_first = ws_set.take_move_redraw();
+    ws_set.mouse_move(642, 221);
+    const bool moved_same = ws_set.take_move_redraw();
+    check(moved_first && !moved_same, "设置页同一卡片内微移鼠标不触发冗余全窗重绘");
+  }
 }
 
 }  // namespace

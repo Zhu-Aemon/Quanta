@@ -313,7 +313,7 @@ size_t utf16_to_byte(const std::string& line, int character) {
 
 }  // namespace
 
-Workspace::Workspace(const Theme& theme) : theme_(&theme) {
+Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_theme_) {
   load_global_state();  // 跨工作区记忆：上次的目录、最近工作区、最近文件
   terms_.push_back(std::make_unique<Terminal>());
   term_pending_.assign(1, 0);
@@ -1175,8 +1175,8 @@ void Workspace::ensure_root(const std::string& hint) {
 }
 
 void Workspace::set_theme(const Theme& theme) {
-  theme_ = &theme;
-  for (Tab& t : tabs_) t.view->set_theme(theme);
+  owned_theme_ = theme;
+  for (Tab& t : tabs_) t.view->set_theme(owned_theme_);
 }
 
 void Workspace::format_selection() {
@@ -4377,7 +4377,10 @@ void Workspace::tab_mouse_down(double x, double y) {
     } else {
       active_ = static_cast<int>(i);
       tab_drag_ = static_cast<int>(i);
-      if (tabs_[i].is_settings) settings_.open();
+      if (tabs_[i].is_settings)
+        settings_.open();
+      else if (!any_settings_visible())
+        settings_.close();
     }
     layout_views();
     return;
@@ -5201,8 +5204,9 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
 
 void Workspace::right_click(double x, double y) {
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
+  // 右键隔离按当前可见区为准：切走设置标签页时不再拦截正常文件编辑的快捷键/右键。
   if (dialog_.active() || prompt_.active() || picker_.active() ||
-      (settings_.active() && inside(settings_.area(), x, y)) || menu_.open() || diff_.visible() ||
+      (any_settings_visible() && inside(settings_.area(), x, y)) || menu_.open() || diff_.visible() ||
       md_.visible())
     return;
   // 右侧终端列表或底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
@@ -6061,7 +6065,7 @@ void Workspace::key(const KeyEvent& ev) {
   }
   // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
   if (!zen_ && !native_menu_ && ev.alt && !ev.ctrl && !ev.shift && ev.code != 0 &&
-      !find_.active() && !settings_.active() && !dialog_.active() && !picker_.active()) {
+      !find_.active() && !settings_tab_active() && !dialog_.active() && !picker_.active()) {
     int menu_index = -1;
     switch (ev.code) {
       case 'f': menu_index = 0; break;
@@ -6140,23 +6144,24 @@ void Workspace::key(const KeyEvent& ev) {
       return;
     }
   }
-  if (ev.ctrl && ev.shift && !ev.alt && ev.code == '\\' && !picker_.active() && !settings_.active()) {
+  if (ev.ctrl && ev.shift && !ev.alt && ev.code == '\\' && !picker_.active() &&
+      !settings_tab_active()) {
     if (Tab* t = active()) t->view->jump_to_matching_bracket();
     return;
   }
   if (ev.ctrl && ev.shift && !ev.alt && (ev.code == 'h' || ev.code == 'H') && !picker_.active() &&
-      !settings_.active() && !dialog_.active()) {
+      !settings_tab_active() && !dialog_.active()) {
     show_replace_in_files();
     return;
   }
   if (ev.ctrl && !ev.shift && !ev.alt && (ev.code == 't' || ev.code == 'T') &&
-      !picker_.active() && !find_.active() && !settings_.active() && !dialog_.active()) {
+      !picker_.active() && !find_.active() && !settings_tab_active() && !dialog_.active()) {
     show_workspace_symbols();
     return;
   }
   // Shift+Alt+I：选区每行末尾各加一个光标（VS Code 默认）
   if (ev.alt && ev.shift && !ev.ctrl && (ev.code == 'i' || ev.code == 'I') && !picker_.active() &&
-      !find_.active() && !settings_.active() && !dialog_.active() && !term_focus_) {
+      !find_.active() && !settings_tab_active() && !dialog_.active() && !term_focus_) {
     if (Tab* t = active()) t->view->add_cursor_to_line_ends();
     return;
   }
@@ -7288,8 +7293,7 @@ void Workspace::mouse_move(double x, double y) {
                         tab_drag_ >= 0 || term_select_ >= 0 || dragging_ ||
                         !tree_drag_path_.empty();
   const bool any_overlay = prompt_.active() || picker_.active() || find_.active() ||
-                           dialog_.active() || menu_.open() || ctx_.active() ||
-                           any_settings_visible() || tabs_.empty() ||
+                           dialog_.active() || menu_.open() || ctx_.active() || tabs_.empty() ||
                            (search_view_.visible() && search_view_.focus()) ||
                            (problems_view_.visible() && problems_view_.filter_focus());
   move_redraw_ = false;
@@ -7441,7 +7445,7 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (any_settings_visible()) {
-    settings_.mouse_move(x, y);
+    const bool settings_hot_changed = settings_.mouse_move(x, y);
     if (inside(settings_.area(), x, y)) {
       sidebar_.mouse_move(-1, -1);
       if (search_view_.visible()) search_view_.mouse_move(-1, -1);
@@ -7450,9 +7454,11 @@ void Workspace::mouse_move(double x, double y) {
       outline_.mouse_move(-1, -1);
       problems_view_.mouse_move(-1, -1);
       hot_tab_ = -1;
-      move_redraw_ = true;
+      move_redraw_ = settings_hot_changed || prev_hover || prev_hot_tab != -1 ||
+                     prev_hot_act != hot_activity_ || cur != prev_cur;
       return;
     }
+    if (settings_hot_changed) move_redraw_ = true;
   }
   if (!tree_drag_path_.empty() && !tree_drag_ &&
       (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))

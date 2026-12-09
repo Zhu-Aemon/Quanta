@@ -93,13 +93,15 @@ void Settings::scroll(double rows) {
   scroll_ = std::clamp(scroll_ + rows * 36.0, 0.0, std::max(0.0, max_scroll_));
 }
 
-void Settings::mouse_move(double x, double y) {
+bool Settings::mouse_move(double x, double y) {
+  const int prev_hot = hot_;
+  const bool prev_close = hot_close_;
   hot_ = -1;
   hot_close_ = false;
-  if (!active_) return;
+  if (!active_) return hot_ != prev_hot || hot_close_ != prev_close;
   if (inside(close_box_, x, y)) {
     hot_close_ = true;
-    return;
+    return hot_ != prev_hot || hot_close_ != prev_close;
   }
   for (int i = 0; i < kItems; ++i) {
     if (inside(row_boxes_[i], x, y)) {
@@ -107,6 +109,7 @@ void Settings::mouse_move(double x, double y) {
       break;
     }
   }
+  return hot_ != prev_hot || hot_close_ != prev_close;
 }
 
 void Settings::mouse_down(double x, double y, double w, double h) {

@@ -619,6 +619,7 @@ class Workspace {
   void on_lsp_rename(int id, core::Json edit);
   core::LspPosition document_position() const;
 
+  Theme owned_theme_;
   const Theme* theme_;
   Clipboard* clipboard_ = nullptr;
   MenuBar menu_;

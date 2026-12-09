@@ -39,7 +39,7 @@ class EditorView {
   bool offset_at_point(double x, double y, size_t& offset) const;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
-  void set_theme(const Theme& theme) { theme_ = &theme; }
+  void set_theme(const Theme& theme) { owned_theme_ = theme; }
   /// 手动指定语言（状态栏切换语言模式用）；不调用就按扩展名猜。
   void set_lang(core::Lang lang);
   core::Lang lang() const { return lang_set_ ? lang_ : core::lang_of(doc_.path()); }
@@ -295,6 +295,7 @@ class EditorView {
   size_t column_at(int row, double x) const;
   size_t offset_at(size_t begin, size_t end, double x) const;
   core::Document& doc_;
+  Theme owned_theme_;
   const Theme* theme_;
 
   int w_ = 0;

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <clocale>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -134,6 +135,9 @@ struct MacApp {
   std::atomic<bool> stop_poller{false};
   std::mutex fd_mu;
   std::vector<int> watched_fds;
+  std::mutex poll_mu;
+  std::condition_variable poll_cv;
+  bool pump_scheduled = false;
   std::thread poller;
 };
 
@@ -355,6 +359,11 @@ static void pump_all(MacApp& app) {
   }
 
   update_watched_fds(app);
+  {
+    std::lock_guard<std::mutex> lock(app.poll_mu);
+    app.pump_scheduled = false;
+  }
+  app.poll_cv.notify_one();
 
   if (app.ws->quit()) {
     if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
@@ -883,6 +892,17 @@ static void build_native_macos_menu(MacApp& app) {
 }
 
 int main(int argc, char** argv) {
+  // 从 Finder/Dock 启动的 .app 不会继承终端的 LANG 与 Homebrew PATH，补齐默认 UTF-8 与工具链路径。
+  if (const char* lang = std::getenv("LANG"); !lang || !*lang) setenv("LANG", "en_US.UTF-8", 1);
+  if (const char* path = std::getenv("PATH")) {
+    const std::string p(path);
+    if (p.find("/opt/homebrew/bin") == std::string::npos) {
+      const std::string next = "/opt/homebrew/bin:/usr/local/bin:" + p;
+      setenv("PATH", next.c_str(), 1);
+    }
+  } else {
+    setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", 1);
+  }
   std::setlocale(LC_ALL, "");
   const platform::CliArgs cli = platform::parse_cli_args(argc, argv, QUANTA_VERSION);
   if (cli.exited) return cli.exit_code;
@@ -998,9 +1018,15 @@ int main(int argc, char** argv) {
     make_device(app, kDefaultW, kDefaultH, app.window.backingScaleFactor);
     render_frame(app);
 
-    // 后台 poll 线程：子进程/终端有输出即刻 dispatch 回主线程刷新，空闲时零 CPU 消耗。
+    // 后台 poll 线程：等主线程真正消费完上一轮输出后再继续 poll，避免 btop/clangd 持续输出
+    // 时向 dispatch_get_main_queue() 无限灌入积压块把主线程与点击事件卡死。
     app.poller = std::thread([&app] {
       while (!app.stop_poller.load()) {
+        {
+          std::unique_lock<std::mutex> lock(app.poll_mu);
+          app.poll_cv.wait(lock, [&] { return !app.pump_scheduled || app.stop_poller.load(); });
+        }
+        if (app.stop_poller.load()) break;
         std::vector<int> snap;
         {
           std::lock_guard<std::mutex> lock(app.fd_mu);
@@ -1026,9 +1052,13 @@ int main(int argc, char** argv) {
           }
         }
         if (io_ready) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-            if (g_app) pump_all(*g_app);
-          });
+          std::lock_guard<std::mutex> lock(app.poll_mu);
+          if (!app.pump_scheduled && !app.stop_poller.load()) {
+            app.pump_scheduled = true;
+            dispatch_async(dispatch_get_main_queue(), ^{
+              if (g_app) pump_all(*g_app);
+            });
+          }
         }
       }
     });
@@ -1043,6 +1073,7 @@ int main(int argc, char** argv) {
     [timer invalidate];
 
     app.stop_poller.store(true);
+    app.poll_cv.notify_all();
     if (app.wake_pipe[1] >= 0) {
       const char b = 1;
       (void)::write(app.wake_pipe[1], &b, 1);
