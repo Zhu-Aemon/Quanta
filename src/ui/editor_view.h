@@ -49,6 +49,8 @@ class EditorView {
   int row_depth_at(int row) const {
     return row >= 0 && static_cast<size_t>(row) < row_depth_.size() ? row_depth_[row] : 0;
   }
+  /// 当前折叠区间（start,end 行号，end 不含；测试/诊断用）。
+  const std::vector<std::pair<int, int>>& fold_ranges() const { return folds_; }
   /// 大文件编辑后高亮会延后重算；到点后主循环靠这个标志补最后一帧。
   bool needs_highlight() const {
     if (spans_version_ == doc_.version()) return false;
@@ -156,6 +158,9 @@ class EditorView {
   bool minimap_on() const { return minimap_on_; }
   /// 视图菜单里的「代码折叠」开关；默认关闭，打开后行号列才出折叠箭头。
   void set_folds(bool on);
+  /// 用 LSP foldingRange 的结果（start,end 为行号闭区间）覆盖缩进启发式；
+  /// version 必须与当前文档版本一致，编辑后自动退回缩进启发式直到下一次结果。
+  void set_folding_ranges(std::vector<std::pair<int, int>> ranges, unsigned version);
   bool folds_on() const { return folds_on_; }
   void click(double x, double y, bool extend, bool add = false);
   void drag(double x, double y);
@@ -355,6 +360,8 @@ class EditorView {
   int row() const { return row_; }
 
   std::vector<std::pair<int, int>> folds_;
+  std::vector<std::pair<int, int>> lsp_folds_;
+  unsigned lsp_folds_version_ = ~0u;
   std::set<int> folded_;
   size_t folds_version_ = static_cast<size_t>(-1);
 

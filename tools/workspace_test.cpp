@@ -2970,6 +2970,12 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
     doc_symbols = std::move(items);
     have_doc_symbols = true;
   };
+  bool have_folds = false;
+  std::vector<core::LspFoldingRange> folds;
+  client.on_folding_ranges = [&](int, std::vector<core::LspFoldingRange> items) {
+    folds = std::move(items);
+    have_folds = true;
+  };
   client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
     if (!locations.empty()) {
       definition = locations.front();
@@ -3110,6 +3116,20 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
     for (const core::LspCall& call : incoming)
       if (call.item.name == "main") main_calls_it = true;
     check(have_incoming && main_calls_it, "真实 clangd：incomingCalls 里能看到 main 调用 add");
+  }
+  const fs::path fold_source = project / "fold.cpp";
+  const std::string fold_code = "int f() {\n  int a = 1;\n  int b = 2;\n  return a + b;\n}\n";
+  if (core::write_all(core::from_path(fold_source), fold_code)) {
+    client.did_open(core::from_path(fold_source), fold_code);
+    client.folding_ranges(core::from_path(fold_source));
+    for (int i = 0; i < 300 && !have_folds; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    bool fold_function = false;
+    for (const auto& range : folds)
+      if (range.start_line == 0 && range.end_line >= 3) fold_function = true;
+    check(have_folds && fold_function, "真实 clangd：foldingRange 覆盖多行函数");
   }
   client.stop();
   platform::remove_tree(core::from_path(project));

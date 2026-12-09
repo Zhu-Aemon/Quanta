@@ -5598,6 +5598,22 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
   picker_.open("工作区符号（" + std::to_string(items.size()) + "）", std::move(items));
 }
 
+void Workspace::on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange> ranges) {
+  if (!folds_lsp_pending_ || id != folds_lsp_request_) return;
+  folds_lsp_pending_ = false;
+  folds_lsp_request_ = -1;
+  Tab* t = active();
+  if (!t || !t->view->folds_on() || t->doc->version() != folds_lsp_version_) return;
+  std::vector<std::pair<int, int>> folds;
+  folds.reserve(ranges.size());
+  for (const core::LspFoldingRange& range : ranges) {
+    if (range.end_line > range.start_line)
+      folds.push_back({range.start_line, range.end_line + 1});
+  }
+  t->view->set_folding_ranges(std::move(folds), t->doc->version());
+  lsp_dirty_ = true;
+}
+
 void Workspace::on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms) {
   if (!outline_lsp_pending_ || id != outline_lsp_request_) return;
   outline_lsp_pending_ = false;
@@ -10105,6 +10121,9 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_document_symbols = [this](int id, std::vector<core::LspDocumentSymbol> syms) {
       on_lsp_document_symbols(id, std::move(syms));
     };
+    c->on_folding_ranges = [this](int id, std::vector<core::LspFoldingRange> ranges) {
+      on_lsp_folding_ranges(id, std::move(ranges));
+    };
     c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
     c->on_code_action = [this](int id, core::Json actions) {
       on_lsp_code_actions(id, std::move(actions));
@@ -10268,6 +10287,10 @@ bool Workspace::lsp_tick() {
     lsp_synced_version_ = version;
     lsp_observed_version_ = version;
     lsp_change_ms_ = now_ms();
+    folds_lsp_version_ = ~0u;
+    folds_lsp_pending_ = false;
+    folds_lsp_request_ = -1;
+    folds_change_ms_ = 0;
     return repaint;
   }
 
@@ -10304,6 +10327,23 @@ bool Workspace::lsp_tick() {
   if (version != lsp_synced_version_ && now_ms() - lsp_change_ms_ >= 180.0) {
     c->did_change(path, t->doc->text());
     lsp_synced_version_ = version;
+  }
+  // 折叠区间：只在折叠开启、文件已同步后请求；停手 300ms 再发，避免每次按键都问。
+  if (t->view->folds_on() && version == lsp_synced_version_) {
+    if (!folds_lsp_pending_ && version != folds_lsp_version_) {
+      if (folds_change_ms_ == 0) folds_change_ms_ = now_ms();
+      if (now_ms() - folds_change_ms_ >= 300) {
+        folds_lsp_pending_ = true;
+        folds_lsp_request_ = c->folding_ranges(path);
+        folds_lsp_version_ = version;
+        folds_lsp_ms_ = now_ms();
+        folds_change_ms_ = 0;
+      }
+    }
+    if (folds_lsp_pending_ && now_ms() - folds_lsp_ms_ > 10000) {
+      folds_lsp_pending_ = false;
+      folds_lsp_request_ = -1;
+    }
   }
   return repaint;
 }

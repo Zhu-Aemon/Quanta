@@ -1261,6 +1261,29 @@ void test_lsp_document_symbols() {
   raw->alive_ = false;
 }
 
+void test_lsp_folding_ranges() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspFoldingRange> ranges;
+  client.on_folding_ranges = [&](int, std::vector<core::LspFoldingRange> value) {
+    ranges = std::move(value);
+  };
+  check(client.start("mock", "."), "foldingRange 测试启动");
+  client.folding_ranges("a.cpp");
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"startLine":0,"endLine":4,"kind":"region"},{"startLine":2,"endLine":3}]})";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(ranges.size() == 2 && ranges[0].start_line == 0 && ranges[0].end_line == 4 &&
+            ranges[0].kind == "region",
+        "foldingRange 解析 startLine/endLine/kind");
+  check(ranges.size() == 2 && ranges[1].start_line == 2 && ranges[1].end_line == 3,
+        "foldingRange 解析无 kind 区间");
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1563,6 +1586,7 @@ int main() {
   test_lsp_content_type_header();
   test_lsp_code_action_context();
   test_lsp_document_symbols();
+  test_lsp_folding_ranges();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

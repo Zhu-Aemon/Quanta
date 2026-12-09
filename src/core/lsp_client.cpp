@@ -480,6 +480,12 @@ int LspClient::document_symbols(const std::string& path) {
   return send_request("textDocument/documentSymbol", std::move(params));
 }
 
+int LspClient::folding_ranges(const std::string& path) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  return send_request("textDocument/foldingRange", std::move(params));
+}
+
 int LspClient::hover(const std::string& path, LspPosition pos) {
   Json params = Json::object();
   params.set("textDocument", text_document(path));
@@ -793,6 +799,23 @@ void LspClient::handle_response(int id, const Json& result) {
       for (const Json& node : *result.array_items()) walk(node, 0);
     }
     if (on_document_symbols) on_document_symbols(id, std::move(syms));
+    return;
+  }
+
+  if (kind == "textDocument/foldingRange") {
+    std::vector<LspFoldingRange> ranges;
+    if (result.is_array()) {
+      for (const Json& item : *result.array_items()) {
+        LspFoldingRange range;
+        if (const Json* start = item.find("startLine"))
+          range.start_line = static_cast<int>(start->number());
+        if (const Json* end = item.find("endLine"))
+          range.end_line = static_cast<int>(end->number());
+        if (const Json* k = item.find("kind")) range.kind = k->str();
+        ranges.push_back(std::move(range));
+      }
+    }
+    if (on_folding_ranges) on_folding_ranges(id, std::move(ranges));
     return;
   }
 

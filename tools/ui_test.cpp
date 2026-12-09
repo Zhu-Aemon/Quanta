@@ -1458,6 +1458,31 @@ void test_search_view_editing() {
   check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
 }
 
+void test_lsp_folding_ranges_override_indent() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "alpha\n  beta\n  gamma\ndelta\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(800, 600);
+  view.set_folds(true);
+  RecordingPainter painter;
+  view.draw(painter);
+  const auto has_range = [&](int start, int end) {
+    return std::find(view.fold_ranges().begin(), view.fold_ranges().end(),
+                     std::make_pair(start, end)) != view.fold_ranges().end();
+  };
+  view.set_folding_ranges({{0, 3}}, doc.version());
+  view.draw(painter);
+  check(has_range(0, 3), "LSP 折叠区间覆盖缩进启发式");
+  doc.insert(0, "// top\n");
+  view.draw(painter);
+  check(!has_range(0, 3), "文档版本变化后 LSP 折叠区间自动失效");
+  view.set_folding_ranges({{0, 5}}, doc.version());
+  view.draw(painter);
+  check(has_range(0, 5), "新版本 LSP 折叠区间生效");
+}
+
 void test_incremental_highlight_matches_full() {
   const std::string code =
       "#include <vector>\n"
@@ -3011,6 +3036,7 @@ int main() {
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();
   test_block_selection_cjk_visual_columns();
+  test_lsp_folding_ranges_override_indent();
   test_incremental_highlight_matches_full();
   test_zero_length_first_match_still_highlights();
   test_editor_bom_status();

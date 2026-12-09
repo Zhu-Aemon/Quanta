@@ -558,12 +558,33 @@ void EditorView::set_folds(bool on) {
   if (adv_ > 0) layout();
 }
 
+void EditorView::set_folding_ranges(std::vector<std::pair<int, int>> ranges, unsigned version) {
+  if (version != doc_.version()) return;
+  lsp_folds_.clear();
+  lsp_folds_.reserve(ranges.size());
+  for (const auto& [start, end] : ranges) {
+    if (start >= 0 && end > start) lsp_folds_.push_back({start, end});
+  }
+  std::sort(lsp_folds_.begin(), lsp_folds_.end());
+  lsp_folds_version_ = version;
+  folds_version_ = static_cast<size_t>(-1);
+  ++fold_rev_;
+  if (adv_ > 0) layout();
+}
+
 void EditorView::refresh_folds() {
   if (folds_version_ == doc_.version()) return;
   folds_version_ = doc_.version();
   folds_.clear();
   if (!folds_on_) return;  // 折叠关掉时不扫区间，行号列也就没有箭头
   const int total = doc_.line_count();
+  if (lsp_folds_version_ == doc_.version() && !lsp_folds_.empty()) {
+    for (const auto& [start, end] : lsp_folds_) {
+      if (start >= 0 && end > start && start < total) {
+        folds_.push_back({start, std::min(end, total)});
+      }
+    }
+  } else {
   const std::string& text = doc_.text();
   std::vector<int> indent(static_cast<size_t>(total), 0);
   std::vector<char> blank(static_cast<size_t>(total), 1);
@@ -594,6 +615,7 @@ void EditorView::refresh_folds() {
       folds_.push_back({r, end});
     }
     ++r;
+  }
   }
   // 折叠区间是嵌套的，记下每个折叠的父折叠，判断某行是否被藏起来时顺着父链往上找
   fold_parent_.assign(folds_.size(), -1);

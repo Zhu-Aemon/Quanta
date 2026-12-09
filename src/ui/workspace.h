@@ -695,6 +695,12 @@ class Workspace {
   double outline_local_ms_ = 0;
   double outline_lsp_ms_ = 0;
   void on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms);
+  bool folds_lsp_pending_ = false;
+  int folds_lsp_request_ = -1;
+  unsigned folds_lsp_version_ = ~0u;
+  double folds_lsp_ms_ = 0;
+  double folds_change_ms_ = 0;
+  void on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange> ranges);
   std::function<std::string(const std::string&)> git_run_;
   std::function<std::vector<core::PortInfo>()> port_lister_;
   bool term_focus_ = false;
