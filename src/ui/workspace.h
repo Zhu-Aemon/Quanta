@@ -170,6 +170,12 @@ class Workspace {
   void debug_output(const std::string& text);
   void debug_log(const std::string& text);
   bool debugging() const { return debug_active_; }
+  /// 当前标签的光标字节偏移；没有标签返回 0。状态栏/回归测试用。
+  size_t caret_offset();
+  /// 跳到别处之前记下当前位置，Ctrl+Alt+- 回退；导航命令与回归测试共用。
+  void remember_cursor();
+  void cursor_undo();
+  void cursor_redo();
   void repl_tick();
   bool repl_active() const { return repl_on_; }
   int repl_fd() const { return repl_ ? repl_->fd() : -1; }
@@ -428,10 +434,6 @@ class Workspace {
   void apply_open_folder(const std::string& path);
   /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
   void sync_sidebar_roots();
-  /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
-  void remember_cursor();
-  void cursor_undo();
-  void cursor_redo();
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
@@ -767,6 +769,8 @@ class Workspace {
   bool session_focus_right_ = false;
   size_t recovery_sig_ = static_cast<size_t>(-1);
   double recovery_ms_ = 0;
+  /// 用户明确丢弃未保存内容时，写设置要跳过 recovery，避免下次启动复活。
+  bool suppress_recovery_ = false;
   /// 全局记忆（跨工作区，存在 ~/.config/quanta/state.json）
   std::string last_workspace_;
   std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个

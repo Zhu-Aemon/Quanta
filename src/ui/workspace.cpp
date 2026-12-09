@@ -627,7 +627,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"", "", {}, true});
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
-  view.entries.push_back({"端口", "", [this] { toggle_ports(); }});
+  view.entries.push_back({"端口", "Ctrl+Alt+O", [this] { toggle_ports(); }});
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
@@ -1444,12 +1444,14 @@ void Workspace::save_settings() {
   for (const std::string& r : extra_roots_) roots.push(core::Json(r));
   saved.set("roots", std::move(roots));
   core::Json recovery = core::Json::array();
-  for (const Tab& t : tabs_) {
-    if (!t.doc->dirty()) continue;
-    core::Json entry = core::Json::object();
-    entry.set("path", core::Json(absolute_path(t.doc->path())));
-    entry.set("text", core::Json(t.doc->text()));
-    recovery.push(std::move(entry));
+  if (!suppress_recovery_) {
+    for (const Tab& t : tabs_) {
+      if (!t.doc->dirty()) continue;
+      core::Json entry = core::Json::object();
+      entry.set("path", core::Json(absolute_path(t.doc->path())));
+      entry.set("text", core::Json(t.doc->text()));
+      recovery.push(std::move(entry));
+    }
   }
   saved.set("recovery", std::move(recovery));
   core::Json cursors = core::Json::array();
@@ -2676,9 +2678,11 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
   if (idxs.empty()) return;
   std::sort(idxs.begin(), idxs.end());
   idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
+  bool discarded_unsaved = false;
   for (size_t k = idxs.size(); k-- > 0;) {
     const int i = idxs[k];
     if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
+    if (tabs_[static_cast<size_t>(i)].doc->dirty()) discarded_unsaved = true;
     if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
       if (absolute_path(p) == lsp_synced_path_) close_lsp_document();
       closed_paths_.push_back(p);
@@ -2700,6 +2704,8 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
     split_tab_ = -1;
     focus_right_ = false;
   }
+  // 丢弃了未保存的标签：立刻重写会话/快照，别让恢复数据在下一次启动复活它们。
+  if (discarded_unsaved) save_settings();
 }
 
 void Workspace::save_then_close(std::vector<int> idxs) {
@@ -2863,7 +2869,13 @@ void Workspace::open_folder(const std::string& path) {
                 apply_open_folder(pending_open_folder_);
               }},
              {"不保存，直接打开文件夹",
-              [this] { apply_open_folder(pending_open_folder_); }},
+              [this] {
+                // 切换工作区同样视为丢弃：清空旧项目的热退出快照再换根。
+                suppress_recovery_ = true;
+                save_settings();
+                suppress_recovery_ = false;
+                apply_open_folder(pending_open_folder_);
+              }},
              {"取消", [this] { pending_open_folder_.clear(); }}});
 }
 
@@ -6108,6 +6120,10 @@ void Workspace::key(const KeyEvent& ev) {
     toggle_panel_right();
     return;
   }
+  if (ev.ctrl && ev.alt && (ev.code == 'o' || ev.code == 'O')) {
+    toggle_ports();
+    return;
+  }
   if (ev.ctrl && ev.alt && (ev.code == 's' || ev.code == 'S')) {
     toggle_sidebar_right();
     return;
@@ -6228,10 +6244,6 @@ void Workspace::key(const KeyEvent& ev) {
     }
     if (!chord && ev.ctrl && !ev.alt && ev.shift && ev.code == 'y') {
       open_debug_console();
-      return;
-    }
-    if (!chord && ev.ctrl && ev.alt && ev.code == 'p') {
-      toggle_ports();
       return;
     }
     if (!chord && ev.ctrl && !ev.alt && ev.code == 'u') {
@@ -7843,7 +7855,14 @@ void Workspace::request_quit() {
                 save_settings();
                 quit_ = true;
               }},
-             {"不保存，直接退出", [this] { quit_ = true; }},
+             {"不保存，直接退出",
+              [this] {
+                // 用户明确丢弃修改：先写一份空 recovery，下次启动不能把它们复活。
+                suppress_recovery_ = true;
+                save_settings();
+                suppress_recovery_ = false;
+                quit_ = true;
+              }},
              {"取消", [] {}}});
 }
 
@@ -8446,13 +8465,20 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
   lsp_dirty_ = true;
 }
 
-void Workspace::remember_cursor() {
+size_t Workspace::caret_offset() {
   Tab* t = active();
+  return t ? t->view->caret() : 0;
+}
+
+void Workspace::remember_cursor() {  Tab* t = active();
   if (!t) return;
   CursorSpot spot;
   spot.path = absolute_path(t->doc->path());
-  spot.row = t->view->cursor_row();
-  spot.col = t->view->cursor_column();
+  // CursorSpot 存的是字节列（goto_position 的约定）；cursor_column() 是 1 基码点列，
+  // 只给状态栏用。混用会让中文行上的「返回上一位置」永远错位。
+  const size_t off = t->view->caret();
+  spot.row = t->doc->row_of(off);
+  spot.col = off - t->doc->line_begin(spot.row);
   if (!cursor_stack_.empty()) {
     const CursorSpot& last = cursor_stack_.back();
     if (last.path == spot.path && last.row == spot.row && last.col == spot.col) return;
@@ -8466,8 +8492,9 @@ void Workspace::cursor_undo() {
   if (Tab* cur = active()) {
     CursorSpot here;
     here.path = absolute_path(cur->doc->path());
-    here.row = cur->view->cursor_row();
-    here.col = cur->view->cursor_column();
+    const size_t off = cur->view->caret();
+    here.row = cur->doc->row_of(off);
+    here.col = off - cur->doc->line_begin(here.row);
     cursor_fwd_.push_back(std::move(here));
     if (cursor_fwd_.size() > 64) cursor_fwd_.erase(cursor_fwd_.begin());
   }
@@ -8485,8 +8512,9 @@ void Workspace::cursor_redo() {
   if (Tab* cur = active()) {
     CursorSpot here;
     here.path = absolute_path(cur->doc->path());
-    here.row = cur->view->cursor_row();
-    here.col = cur->view->cursor_column();
+    const size_t off = cur->view->caret();
+    here.row = cur->doc->row_of(off);
+    here.col = off - cur->doc->line_begin(here.row);
     cursor_stack_.push_back(std::move(here));
     if (cursor_stack_.size() > 64) cursor_stack_.erase(cursor_stack_.begin());
   }

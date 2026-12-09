@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "core/file.h"
+#include "core/json.h"
 #include "core/paths.h"
 #include "core/shell.h"
 #include "platform/exec.h"
@@ -5025,6 +5026,65 @@ void test_header_source_switch(const fs::path& root) {
         "Alt+O 再切回同名源文件");
 }
 
+void test_quit_discard_clears_recovery(const fs::path& root) {
+  const fs::path project = root / "quit-recovery";
+  const fs::path file = project / "a.txt";
+  write_file(file, "one\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path(file.string());
+  workspace.text("X");
+  workspace.lsp_tick();  // 记录新版本、安排 1 秒后落盘
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  workspace.lsp_tick();  // 真正写 settings.json 的热退出快照
+  const fs::path settings = project / ".quanta" / "settings.json";
+  const auto recovery_count = [&settings] {
+    std::ifstream in(settings);
+    if (!in) return static_cast<size_t>(999);
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    std::string err;
+    const core::Json json = core::Json::parse(text, &err);
+    const core::Json* recovery = json.find("recovery");
+    return recovery && recovery->array_items() ? recovery->array_items()->size()
+                                               : static_cast<size_t>(0);
+  };
+  check(recovery_count() == 1, "脏文档的热退出快照已经落盘");
+  workspace.request_quit();
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  workspace.key(down);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(workspace.quit(), "选择「不保存，直接退出」后程序退出");
+  check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
+}
+
+void test_cursor_history_cjk_column(const fs::path& root) {
+  const fs::path file = root / "cursor-history.txt";
+  write_file(file, "中文 abc\n第二行\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  constexpr size_t kLineEnd = 10;  // 「中文 abc」= 6 + 1 + 3 字节
+  ui::KeyEvent end;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  check(workspace.caret_offset() == kLineEnd, "End 后光标在中文行行尾");
+  workspace.remember_cursor();
+  ui::KeyEvent home;
+  home.key = ui::Key::Home;
+  workspace.key(home);
+  check(workspace.caret_offset() == 0, "Home 回到行首");
+  workspace.cursor_undo();
+  check(workspace.caret_offset() == kLineEnd,
+        "返回上一位置按字节列恢复，中文行不会再错位到行中");
+}
+
 void test_find_debounce_large_file(const fs::path& root) {
   const fs::path file = root / "large-find.txt";
   std::string body;
@@ -5382,6 +5442,8 @@ int main() {
   test_project_build_command(temp.path);
   test_find_replace_after_undo(temp.path);
   test_find_debounce_large_file(temp.path);
+  test_cursor_history_cjk_column(temp.path);
+  test_quit_discard_clears_recovery(temp.path);
   test_ctrl_k_chord_does_not_leak(temp.path);
   test_sidebar_search_escape_returns_to_editor(temp.path);
   test_repl_focus_scoped_to_input(temp.path);

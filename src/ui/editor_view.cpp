@@ -2699,16 +2699,27 @@ std::vector<int> EditorView::sticky_rows() const {
 
 void EditorView::draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t,
                               double offset_x) {
-  if (matches_.empty() || match_len_ == 0) return;
+  // 不能因为「第一个命中长度为 0」就关掉整层高亮：正则 ^ / \b 的首个命中就是零长度，
+  // 后面的正常命中仍必须画出来（零长度本身画成一个小色块）。
+  if (matches_.empty()) return;
   const double origin = text_x_ - offset_x;
   for (size_t i = 0; i < matches_.size(); ++i) {
     const size_t m = matches_[i];
     if (m > le) break;
     const size_t len = (i < match_lens_.size()) ? match_lens_[i] : match_len_;
     const size_t e = m + len;
-    if (e <= lb) continue;
-    const size_t a = std::max(m, lb);
-    const size_t b = std::min(e, le);
+    size_t a = 0;
+    size_t b = 0;
+    if (len == 0) {
+      // 零长度命中（^ / \b / a* ）落在行首时 e == lb，用普通区间判断会被整段跳过。
+      if (m < lb || m > le) continue;
+      a = m;
+      b = m;
+    } else {
+      if (e <= lb) continue;
+      a = std::max(m, lb);
+      b = std::min(e, le);
+    }
     const double x1 = origin + width_between(lb, a);
     const double x2 = origin + width_between(lb, b);
     const double w = std::max(x2 - x1, adv_ * 0.6);

@@ -1457,6 +1457,26 @@ void test_search_view_editing() {
   check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
 }
 
+void test_zero_length_first_match_still_highlights() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "alpha\nbeta\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(800, 600);
+  RecordingPainter before;
+  view.draw(before);
+  std::vector<size_t> starts;
+  std::vector<size_t> lens;
+  view.collect_matches("^", true, false, true, starts, lens);
+  const bool has_zero_length = !lens.empty() && lens.front() == 0;
+  view.set_matches(starts, lens, 0);
+  RecordingPainter after;
+  view.draw(after);
+  check(has_zero_length && after.fills.size() >= before.fills.size() + starts.size(),
+        "首个命中为零长度的正则（^）仍然画出全部命中高亮");
+}
+
 void test_editor_word_delete_cjk() {
   core::Document doc = core::Document::blank();
   doc.insert(0, "# 计算因子权重\nvalue = 1\n");
@@ -2790,6 +2810,7 @@ int main() {
   test_search_view_editing();
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();
+  test_zero_length_first_match_still_highlights();
   test_editor_bom_status();
   test_editor_emoji_cursor_graphemes();
   test_editor_vertical_utf8_boundary();
