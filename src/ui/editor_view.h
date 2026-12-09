@@ -121,8 +121,11 @@ class EditorView {
   void select_all();
 
   void scroll_rows(int rows);
+  /// 精确亚行滚动（触控板/惯性像素增量）：直接推进连续视觉行，不叠加缓动动画防止尾段顿挫。
+  void scroll_precise(double delta_rows);
   void scroll_horizontal(double pixels);
   int scroll_row() const { return scroll_; }
+  double visual_scroll_pos() const { return scroll_animating_ ? draw_scroll_ : scroll_pos_; }
   double horizontal_scroll() const { return scroll_x_; }
   /// 会话恢复专用：直接恢复视口，不再被光标位置强制改写。
   void set_scroll_row(int row);
@@ -381,6 +384,8 @@ class EditorView {
   int preedit_cursor_ = 0;
   bool selecting_ = false;
   int scroll_ = 0;  // 视口顶端的视觉行号（不折行时等于逻辑行号）
+  /// 触控板连续滚动位置（带小数行），离散滚动与光标跳转时同步到 static_cast<double>(scroll_)。
+  double scroll_pos_ = 0;
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
   double draw_scroll_ = 0;
   bool scroll_animating_ = false;

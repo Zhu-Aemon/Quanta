@@ -540,10 +540,11 @@ void EditorView::draw(Painter& p) {
     draw_scroll_ = scroll_anim_from_ + (scroll_anim_to_ - scroll_anim_from_) * ease;
     if (t >= 1.0) {
       draw_scroll_ = scroll_anim_to_;
+      scroll_pos_ = scroll_anim_to_;
       scroll_animating_ = false;
     }
   } else {
-    draw_scroll_ = static_cast<double>(scroll_);
+    draw_scroll_ = scroll_pos_;
   }
   const double pos = std::clamp(draw_scroll_, 0.0, static_cast<double>(std::max(0, total_v - 1)));
   const int top_i = static_cast<int>(std::floor(pos));
@@ -937,7 +938,7 @@ void EditorView::cursor_screen(double& x, double& y) const {
   const int seg = visual_index(row_, off);
   x = text_x_ - (wrap_ ? 0 : scroll_x_) +
       width_between(segs_[static_cast<size_t>(seg)].begin, off);
-  y = top_ + (seg - scroll_) * lh_;
+  y = top_ + (static_cast<double>(seg) - visual_scroll_pos()) * lh_;
 }
 
 bool EditorView::try_expand_snippet(const std::string& ext) {
@@ -1104,7 +1105,7 @@ bool EditorView::caret_view_rect(double& x, double& y, double& h) const {
   const int vi = std::clamp(visual_index(row_, off), 0, static_cast<int>(segs_.size()) - 1);
   const Seg& sg = segs_[static_cast<size_t>(vi)];
   x = text_x_ - (wrap_ ? 0 : scroll_x_) + width_between(sg.begin, std::min(off, sg.end));
-  const double pos = scroll_animating_ ? draw_scroll_ : static_cast<double>(scroll_);
+  const double pos = visual_scroll_pos();
   y = top_ + (static_cast<double>(vi) - pos) * lh_;
   h = lh_;
   return true;
@@ -1126,6 +1127,7 @@ void EditorView::ensure_visible() {
   if (cur < scroll_) scroll_ = cur;
   if (cur >= scroll_ + rows_) scroll_ = cur - rows_ + 1;
   scroll_ = std::clamp(scroll_, 0, max_scroll);
+  scroll_pos_ = static_cast<double>(scroll_);
   if (wrap_) {
     scroll_x_ = 0;
     return;
@@ -1928,7 +1930,8 @@ void EditorView::block_begin() {
 void EditorView::block_extend(double x, double y) {
   if (block_row_ < 0) return;
   rebuild_segs();
-  const int idx = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
+  const double base_pos = visual_scroll_pos();
+  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const int target = segs_[static_cast<size_t>(idx)].row;
   const size_t target_col = column_at(target, x);
@@ -2120,7 +2123,8 @@ void EditorView::restore_view(uint64_t state) {
   rebuild_segs();
   scroll_ = std::clamp(saved.scroll, 0, std::max(0, visual_total() - 1));
   scroll_x_ = std::max(0.0, saved.scroll_x);
-  draw_scroll_ = static_cast<double>(scroll_);
+  scroll_pos_ = static_cast<double>(scroll_);
+  draw_scroll_ = scroll_pos_;
 }
 
 bool EditorView::undo() {
@@ -2228,7 +2232,8 @@ void EditorView::select_all() {
 
 void EditorView::cancel_scroll_animation() {
   scroll_animating_ = false;
-  draw_scroll_ = static_cast<double>(scroll_);
+  scroll_pos_ = static_cast<double>(scroll_);
+  draw_scroll_ = scroll_pos_;
 }
 
 void EditorView::scroll_horizontal(double pixels) {
@@ -2258,18 +2263,29 @@ void EditorView::scroll_rows(int rows) {
     cancel_scroll_animation();
     return;
   }
-  scroll_anim_from_ = scroll_animating_ ? draw_scroll_ : static_cast<double>(old);
+  scroll_anim_from_ = scroll_animating_ ? draw_scroll_ : scroll_pos_;
   scroll_anim_to_ = static_cast<double>(scroll_);
+  scroll_pos_ = scroll_anim_to_;
   // 起步前移 15ms，让首帧立刻迈出 ~40% 位移，避免首帧白画一遍滚动前画面。
   scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(15);
   scroll_animating_ = true;
 }
 
+void EditorView::scroll_precise(double delta_rows) {
+  if (delta_rows == 0.0) return;
+  rebuild_segs();
+  const double max_scroll = static_cast<double>(std::max(0, visual_total() - rows_));
+  const double cur = scroll_animating_ ? draw_scroll_ : scroll_pos_;
+  scroll_pos_ = std::clamp(cur + delta_rows, 0.0, max_scroll);
+  scroll_ = static_cast<int>(std::floor(scroll_pos_));
+  scroll_animating_ = false;
+  draw_scroll_ = scroll_pos_;
+}
+
 void EditorView::set_scroll_row(int row) {
   rebuild_segs();
-  cancel_scroll_animation();
   scroll_ = std::clamp(row, 0, std::max(0, visual_total() - rows_));
-  draw_scroll_ = static_cast<double>(scroll_);
+  cancel_scroll_animation();
 }
 
 bool EditorView::on_scrollbar(double x, double y) const {
@@ -2315,6 +2331,8 @@ void EditorView::scroll_to_frac(double f) {
   const int max_scroll = std::max(0, visual_total() - rows_);
   scroll_ = std::clamp(static_cast<int>(std::lround(std::clamp(f, 0.0, 1.0) * max_scroll)), 0,
                        max_scroll);
+  scroll_pos_ = static_cast<double>(scroll_);
+  draw_scroll_ = scroll_pos_;
 }
 
 size_t EditorView::offset_at(size_t begin, size_t end, double x) const {
@@ -2363,8 +2381,9 @@ void EditorView::click(double x, double y, bool extend, bool add) {
   }
   refresh_folds();
   rebuild_segs();
-  const int idx =
-      std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0, std::max(0, visual_total() - 1));
+  const double base_pos = visual_scroll_pos();
+  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y - top_) / lh_)), 0,
+                             std::max(0, visual_total() - 1));
   const Seg& sg = segs_[static_cast<size_t>(idx)];
   if (x <= 22 && sg.begin == doc_.line_begin(sg.row) && has_fold(sg.row)) {
     toggle_fold(sg.row);

@@ -795,19 +795,10 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
   core::VtRgb def_bg_rgb{};
   core::VtRgb def_fg_rgb{};
 
-  struct TextRun {
-    double x = 0;
-    double baseline = 0;
-    Color fg{};
-    bool bold = false;
-    bool italic = false;
-    uint32_t offset = 0;
-    uint32_t len = 0;
-  };
-  std::vector<TextRun> text_runs;
-  std::string text_pool;
-  text_runs.reserve(128);
-  text_pool.reserve(2048);
+  text_runs_.clear();
+  text_pool_.clear();
+  if (text_runs_.capacity() < 128) text_runs_.reserve(128);
+  if (text_pool_.capacity() < 2048) text_pool_.reserve(2048);
 
   bool has_last_contrast = false;
   Color last_in_fg{};
@@ -913,8 +904,8 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
         uint32_t tr_len = 0;
         auto flush_tr = [&] {
           if (!tr_open) return;
-          text_runs.push_back(TextRun{x0 + tr_col * adv_, ry + asc_, tr_fg, tr_bold, tr_italic,
-                                      tr_off, tr_len});
+          text_runs_.push_back(TextRun{x0 + tr_col * adv_, ry + asc_, tr_fg, tr_bold, tr_italic,
+                                       tr_off, tr_len});
           tr_open = false;
         };
 
@@ -971,7 +962,7 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
           if (is_mergeable_text_cell(c, row.utf8_pool)) {
             if (tr_open && tr_next_col == c.col && same_color(tr_fg, fg) && tr_bold == c.bold &&
                 tr_italic == c.italic) {
-              text_pool.append(cell_utf8);
+              text_pool_.append(cell_utf8);
               tr_len += static_cast<uint32_t>(cell_utf8.size());
               ++tr_next_col;
             } else {
@@ -982,8 +973,8 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
               tr_fg = fg;
               tr_bold = c.bold;
               tr_italic = c.italic;
-              tr_off = static_cast<uint32_t>(text_pool.size());
-              text_pool.append(cell_utf8);
+              tr_off = static_cast<uint32_t>(text_pool_.size());
+              text_pool_.append(cell_utf8);
               tr_len = static_cast<uint32_t>(cell_utf8.size());
             }
           } else {
@@ -1018,20 +1009,20 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
               }
               continue;
             }
-            const uint32_t off = static_cast<uint32_t>(text_pool.size());
-            text_pool.append(cell_utf8);
-            text_runs.push_back(TextRun{cx, ry + asc_, fg, c.bold, c.italic, off,
-                                        static_cast<uint32_t>(cell_utf8.size())});
+            const uint32_t off = static_cast<uint32_t>(text_pool_.size());
+            text_pool_.append(cell_utf8);
+            text_runs_.push_back(TextRun{cx, ry + asc_, fg, c.bold, c.italic, off,
+                                         static_cast<uint32_t>(cell_utf8.size())});
           }
         }
         flush_tr();
       });
 
   // 批量发射文本运行：同样式同一字体批次，避免每格切换 scaled font。
-  if (!text_runs.empty()) {
+  if (!text_runs_.empty()) {
     p.begin_text_batch();
-    for (const TextRun& r : text_runs) {
-      const std::string_view sv(text_pool.data() + r.offset, r.len);
+    for (const TextRun& r : text_runs_) {
+      const std::string_view sv(text_pool_.data() + r.offset, r.len);
       if (r.bold || r.italic) {
         p.text_styled(r.x, r.baseline, sv, r.fg, r.bold, r.italic);
       } else {

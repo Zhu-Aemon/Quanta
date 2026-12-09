@@ -288,6 +288,8 @@ class Workspace {
     settings_.set_smooth_scroll_default(on);
     apply_settings_now();
   }
+  double active_scroll_pos() const;
+  int active_scroll_row() const;
   void term_set_running(int idx, bool v) {
     if (idx >= 0 && idx < static_cast<int>(terms_.size()))
       terms_[static_cast<size_t>(idx)]->set_running(v);
@@ -859,7 +861,7 @@ class Workspace {
     bool is_settings = false;
     unsigned doc_ver = ~0u;
     size_t cursor = 0;
-    int scroll = -1;
+    double scroll = -1.0;
     double hscroll = -1;
     bool wrap = false;
     bool animating = false;
@@ -1003,6 +1005,7 @@ class Workspace {
   double adv_wide_ = 16;
   double lh_ = 20;
   double asc_ = 14;
+  double discrete_scroll_accum_ = 0;
   Rect activity_boxes_[6];
   size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
   struct Toast {

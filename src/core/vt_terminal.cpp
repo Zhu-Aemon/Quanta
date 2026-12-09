@@ -263,7 +263,8 @@ struct VtTerminal::Impl {
     return GhosttyString{reinterpret_cast<const uint8_t*>(kVer), sizeof(kVer) - 1};
   }
 
-  static void on_clipboard_write(GhosttyTerminal, void* ud, const GhosttyClipboardWrite* write_req) {
+  static void on_clipboard_write(GhosttyTerminal, void* ud,
+                                 const GhosttyClipboardWrite* write_req) {
     auto* self = static_cast<Impl*>(ud);
     if (!self || !write_req) return;
     if (write_req->location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD && write_req->contents) {
@@ -1061,16 +1062,16 @@ bool VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
         if (has_styling || ctag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE ||
             ctag == GHOSTTY_CELL_CONTENT_BG_COLOR_RGB) {
           GhosttyColorRgb bg{};
-          if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
-                                                 &bg) == GHOSTTY_SUCCESS) {
+          if (ghostty_render_state_row_cells_get(
+                  cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &bg) == GHOSTTY_SUCCESS) {
             out_c.has_bg = true;
             out_c.bg = to_vt_rgb(bg);
           }
         }
         if (has_styling) {
           GhosttyColorRgb fg{};
-          if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
-                                                 &fg) == GHOSTTY_SUCCESS) {
+          if (ghostty_render_state_row_cells_get(
+                  cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &fg) == GHOSTTY_SUCCESS) {
             out_c.has_fg = true;
             out_c.fg = to_vt_rgb(fg);
           }

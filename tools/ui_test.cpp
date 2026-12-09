@@ -2708,6 +2708,33 @@ void test_diff_view_clip_and_scroll() {
         "DiffView 点击标题栏关闭按钮可退出对比");
 }
 
+void test_editor_precise_fractional_scroll() {
+  std::string text;
+  for (int i = 0; i < 200; ++i) text += "line " + std::to_string(i) + "\n";
+  core::Document doc;
+  doc.insert(0, text);
+  ui::EditorView view(doc, ui::Theme{});
+  view.set_metrics(9.0, 18.0, 20.0, 15.0);
+  view.resize(800, 400);
+  view.set_smooth_scroll(true);
+
+  view.scroll_precise(0.25);
+  view.scroll_precise(0.25);
+  view.scroll_precise(0.25);
+  check(!view.animating() && std::abs(view.visual_scroll_pos() - 0.75) < 1e-6 &&
+            view.scroll_row() == 0,
+        "EditorView::scroll_precise 推进亚行位置而不触发缓动顿挫");
+
+  view.scroll_precise(0.35);
+  check(!view.animating() && std::abs(view.visual_scroll_pos() - 1.1) < 1e-6 &&
+            view.scroll_row() == 1,
+        "EditorView::scroll_precise 跨过整行边界连续更新 scroll_row");
+
+  view.scroll_precise(-5.0);
+  check(std::abs(view.visual_scroll_pos()) < 1e-6 && view.scroll_row() == 0,
+        "EditorView::scroll_precise 向上边界收敛至 0");
+}
+
 }  // namespace
 
 int main() {
@@ -2775,6 +2802,7 @@ int main() {
   test_sidebar_unicode_typeahead();
   test_editor_ime_preedit();
   test_diff_view_clip_and_scroll();
+  test_editor_precise_fractional_scroll();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

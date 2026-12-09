@@ -167,6 +167,17 @@ class Terminal {
   double adv_wide_ = 18;
   double lh_ = 20;
   double asc_ = 15;
+  struct TextRun {
+    double x = 0;
+    double baseline = 0;
+    Color fg{};
+    bool bold = false;
+    bool italic = false;
+    uint32_t offset = 0;
+    uint32_t len = 0;
+  };
+  std::vector<TextRun> text_runs_;
+  std::string text_pool_;
   std::vector<core::VtSearchHighlight> search_highlights_;
 };
 

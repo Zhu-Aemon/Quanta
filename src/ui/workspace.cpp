@@ -3952,7 +3952,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     s.is_settings = t->is_settings;
     s.doc_ver = t->doc->version();
     s.cursor = t->view->cursor_offset();
-    s.scroll = t->view->scroll_row();
+    s.scroll = t->view->visual_scroll_pos();
     s.hscroll = t->view->horizontal_scroll();
     s.wrap = t->view->word_wrap();
     s.animating = t->view->animating();
@@ -7844,29 +7844,66 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal) {
 
 void Workspace::scroll(double rows, bool horizontal) {
   full_repaint_ = true;
+  if (rows == 0) return;
+  const bool in_editor_body =
+      !picker_.active() && !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
+      !prompt_.active() && !dialog_.active() && !(!zen_ && menu_.open()) && !ctx_.active() &&
+      !diff_.visible() && !md_.visible() &&
+      !(!zen_ && term().visible() && !panel_body().empty() && inside(panel_body(), last_x_, last_y_));
+  if (in_editor_body && horizontal) {
+    if (last_x_ < editor_x_ || last_x_ >= content_right_ ||
+        last_y_ < editor_top_ || last_y_ >= work_bottom() - bottom_h_)
+      return;
+    if (Tab* t = active()) t->view->scroll_horizontal(rows * lh_ * 2);
+    return;
+  }
+
+  // 编辑区垂直精准触控板小数增量直接交由 EditorView::scroll_precise 做亚行滚动（不累加取整，避免尾段惯性顿挫）；
+  // 侧栏、列表、终端、Diff 等按整行滚动的控件在这里累计小数直到满 1 行再步进。
+  auto discrete_rows = [&]() -> double {
+    if (std::fabs(rows - std::round(rows)) < 1e-6) {
+      discrete_scroll_accum_ = 0;
+      return rows;
+    }
+    discrete_scroll_accum_ += rows;
+    const int whole = static_cast<int>(discrete_scroll_accum_);
+    if (whole == 0) return 0.0;
+    discrete_scroll_accum_ -= whole;
+    return static_cast<double>(whole);
+  };
+
   if (picker_.active()) {
-    picker_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) picker_.scroll(dr);
     return;
   }
   if (any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) {
-    if (!horizontal && rows != 0) settings_.scroll(rows);
+    if (!horizontal) settings_.scroll(rows);
     return;
   }
   if (prompt_.active()) return;
   if (dialog_.active()) {
-    if (!horizontal && rows != 0) dialog_.scroll(rows);
+    const double dr = discrete_rows();
+    if (!horizontal && dr != 0) dialog_.scroll(dr);
     return;
   }
   if (!zen_ && menu_.open()) {
-    if (menu_.hit(last_x_, last_y_)) menu_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0 && menu_.hit(last_x_, last_y_)) menu_.scroll(dr);
     return;
   }
   if (ctx_.active()) {
-    if (ctx_.hit(last_x_, last_y_)) ctx_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0 && ctx_.hit(last_x_, last_y_)) ctx_.scroll(dr);
     return;
   }
   if (diff_.visible()) {
-    diff_.scroll(rows, horizontal);
+    if (horizontal) {
+      diff_.scroll(rows, true);
+    } else {
+      const double dr = discrete_rows();
+      if (dr != 0) diff_.scroll(dr, false);
+    }
     return;
   }
   if (md_.visible()) {
@@ -7875,16 +7912,11 @@ void Workspace::scroll(double rows, bool horizontal) {
   }
   const Rect pbody_sc = panel_body();
   if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
+    const double dr = horizontal ? rows : discrete_rows();
+    if (dr == 0) return;
     for (auto& tm : terms_) {
-      if (tm->visible() && tm->scroll(last_x_, last_y_, rows, horizontal)) return;
+      if (tm->visible() && tm->scroll(last_x_, last_y_, dr, horizontal)) return;
     }
-    return;
-  }
-  if (horizontal) {
-    if (rows == 0 || last_x_ < editor_x_ || last_x_ >= content_right_ ||
-        last_y_ < editor_top_ || last_y_ >= work_bottom() - bottom_h_)
-      return;
-    if (Tab* t = active()) t->view->scroll_horizontal(rows * lh_ * 2);
     return;
   }
   const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
@@ -7893,37 +7925,48 @@ void Workspace::scroll(double rows, bool horizontal) {
   const bool in_side =
       !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
   if (in_side && search_view_.visible()) {
-    search_view_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) search_view_.scroll(dr);
     return;
   }
   if (in_side && debug_panel_.visible()) {
-    debug_panel_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) debug_panel_.scroll(dr);
     return;
   }
   if (in_side && outline_.visible()) {
-    outline_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) outline_.scroll(dr);
     return;
   }
   if (problems_view_.visible() && last_y_ >= work_bottom() - problems_view_.height() &&
       last_y_ < work_bottom()) {
-    problems_view_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) problems_view_.scroll(dr);
     return;
   }
   if (ports_view_.visible() && last_y_ >= work_bottom() - ports_view_.height() &&
       last_y_ < work_bottom()) {
-    ports_view_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) ports_view_.scroll(dr);
     return;
   }
   if (in_side && scm_.visible()) {
-    scm_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) scm_.scroll(dr);
     return;
   }
   if (in_side && sidebar_.visible()) {
-    sidebar_.scroll(rows);
+    const double dr = discrete_rows();
+    if (dr != 0) sidebar_.scroll(dr);
     return;
   }
-  if (rows == 0) return;
-  if (Tab* t = active()) t->view->scroll_rows(static_cast<int>(rows));
+  if (Tab* t = active()) {
+    if (std::fabs(rows - std::round(rows)) > 1e-6)
+      t->view->scroll_precise(rows);
+    else
+      t->view->scroll_rows(static_cast<int>(rows));
+  }
 }
 
 std::string Workspace::title() const {
@@ -9690,6 +9733,16 @@ void Workspace::draw_lsp_status(Painter& p) {
     p.text(x, baseline, name + " 未运行 · 命令面板可重启", theme_->syntax_type);
   }
   p.restore();
+}
+
+double Workspace::active_scroll_pos() const {
+  const Tab* t = active();
+  return t && t->view ? t->view->visual_scroll_pos() : 0.0;
+}
+
+int Workspace::active_scroll_row() const {
+  const Tab* t = active();
+  return t && t->view ? t->view->scroll_row() : 0;
 }
 
 }  // namespace ui

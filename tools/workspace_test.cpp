@@ -5424,6 +5424,29 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
 #endif
 }
 
+void test_workspace_precise_trackpad_scroll(const fs::path& root) {
+  const fs::path p = root / "trackpad_scroll.txt";
+  std::string content;
+  for (int i = 0; i < 200; ++i) content += "row " + std::to_string(i) + "\n";
+  write_file(p, content);
+
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(9.0, 18.0, 20.0, 15.0);
+  ws.resize(1000, 700);
+  ws.open_path(p.string());
+  ws.set_smooth_scroll_default(true);
+
+  for (int i = 0; i < 5; ++i) ws.scroll_at(500, 350, 0.25, false);
+  check(!ws.animating() && std::abs(ws.active_scroll_pos() - 1.25) < 1e-6 &&
+            ws.active_scroll_row() == 1,
+        "Workspace 触控板亚行惯性滚动直接连续推进而不卡顿或重启动画");
+
+  ws.scroll_at(500, 350, -0.35, false);
+  check(!ws.animating() && std::abs(ws.active_scroll_pos() - 0.90) < 1e-6 &&
+            ws.active_scroll_row() == 0,
+        "Workspace 触控板反向回滚可连续跨行回到 0.90");
+}
+
 }  // namespace
 
 int main() {
@@ -5520,6 +5543,7 @@ int main() {
   test_cairo_ui_font_split();
   test_terminal_workspace_integration(temp.path);
   test_sidebar_hover_isolation_and_bottom_status_bar(temp.path);
+  test_workspace_precise_trackpad_scroll(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }
