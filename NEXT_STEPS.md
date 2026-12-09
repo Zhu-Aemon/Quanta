@@ -127,6 +127,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   项目搜索、快速打开、文件树删除/复制/重命名都已支持；平台层另有 remove_tree/copy_tree。
   超长路径的编译/调试也走已有的 ASCII junction 影子目录（F5 真机回归命中断点/继续/退出）；
   LSP 同样用影子目录当进程 cwd、真实路径当 rootUri/文件 URI（clangd 长路径用例全过）。
+  可执行文件嵌入 longPathAware=true 清单，shell/文件对话框配合系统长路径设置。
   未验证：原生文件对话框在超长路径下的行为。
 - 中文目录下的 gdb 调试已修：通过 %TEMP% 下的 ASCII junction 影子目录编译与运行 gdb，
   栈帧/诊断路径映射回真实文件；真机回归覆盖断点命中/继续/退出，详见基线。

@@ -170,7 +170,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   自动建 ASCII junction 影子目录（mklink 目标可带 `\\?\`），gdb 在短路径里跑；LSP 的
   进程 cwd 用影子目录，initialize rootUri/文件 URI 仍用真实路径（LspClient::start 第三个参数）。
   不要对 `\\?\` 路径用 std::filesystem::directory_iterator/remove_all（libstdc++ 会返回
-  错误内容或死循环）。未验证：原生文件对话框在超长工程路径下的行为。
+  错误内容或死循环）。可执行文件通过 quanta.rc 嵌入 longPathAware=true 清单，shell/文件对话框
+  在系统开启长路径设置后也能处理超长路径。未验证：原生文件对话框在超长工程路径下的行为。
 - LSP 组帧支持 Content-Length 后带 Content-Type 等额外头（pylsp 会带）；真实 clangd /
   pylsp 回归覆盖定义、悬停、引用、补全（缺工具自动 SKIP）。代码操作请求会带
   CodeActionContext.diagnostics（与本行相交的诊断），initialize 声明 CodeAction literal 与
