@@ -12,12 +12,7 @@
 #include "core/text.h"
 #include "ui/embedded_assets.h"
 
-#ifdef _WIN32
-#include <cairo-win32.h>
-#include <windows.h>
-
-#include <vector>
-#else
+#ifndef _WIN32
 #include <cairo-ft.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -158,53 +153,7 @@ int emoji_fallback_cells(std::string_view text) {
   return cells;
 }
 
-#ifdef _WIN32
-void register_win_embedded_fonts() {
-  static bool done = false;
-  if (done) return;
-  done = true;
-  auto add_mem = [](assets::Blob b, const char* label) {
-    if (!b.data || b.size == 0) return false;
-    DWORD count = 0;
-    HANDLE h = ::AddFontMemResourceEx(const_cast<void*>(static_cast<const void*>(b.data)),
-                                      static_cast<DWORD>(b.size), nullptr, &count);
-    if (!h) std::fprintf(stderr, "内嵌字体加载失败：%s\n", label);
-    return h != nullptr;
-  };
-  add_mem(assets::font_quanta_icons(), "QuantaIcons");
-  add_mem(assets::font_allo(), "Allo");
-  add_mem(assets::font_jb_regular(), "JetBrains Mono Regular");
-  add_mem(assets::font_jb_bold(), "JetBrains Mono Bold");
-  add_mem(assets::font_jb_italic(), "JetBrains Mono Italic");
-  add_mem(assets::font_jb_bold_italic(), "JetBrains Mono BoldItalic");
-  add_mem(assets::font_adwaita_mono(), "Adwaita Mono");
-  add_mem(assets::font_nerd_symbols(), "Symbols Nerd Font");
-}
-
-cairo_font_face_t* make_icon_face(double size) {
-  struct Entry {
-    double size;
-    cairo_font_face_t* face;
-  };
-  static std::vector<Entry> cache;
-  register_win_embedded_fonts();
-
-  for (const Entry& e : cache)
-    if (e.size == size) return cairo_font_face_reference(e.face);
-
-  LOGFONTW lf{};
-  lf.lfHeight = -static_cast<LONG>(size * 0.5 + 0.5);  // 负值 = 字符高度
-  lf.lfWeight = FW_NORMAL;
-  lf.lfCharSet = DEFAULT_CHARSET;
-  wcscpy_s(lf.lfFaceName, L"Quanta Icons");
-  HFONT font = ::CreateFontIndirectW(&lf);
-  if (font == nullptr) return nullptr;
-  cairo_font_face_t* face = cairo_win32_font_face_create_for_hfont(font);
-  ::DeleteObject(font);  // cairo 自己引用计数
-  cache.push_back(Entry{size, face});
-  return cairo_font_face_reference(face);
-}
-#else
+#ifndef _WIN32
 struct EmbeddedFaces {
   FT_Library ft = nullptr;
   cairo_font_face_t* quanta_icons = nullptr;
@@ -252,7 +201,6 @@ const EmbeddedFaces& embedded_faces() {
 CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
     : cr_(cr), w_(width), h_(height), font_size_(font_size) {
 #ifdef _WIN32
-  register_win_embedded_fonts();
   const char* latin_name = pick_family(kLatinFamilies);
   const char* ui_latin_name = pick_family(kUiLatinFamilies);
 #else
@@ -311,11 +259,8 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
   adv_ = te.x_advance;
 
 #ifdef _WIN32
-  icon_ = make_icon_face(font_size);
-  if (icon_ == nullptr) {  // 字体缺失：退回普通字体，图标会缺字形但界面还能用
-    cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
+  cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
 #else
   if (ef.quanta_icons) {
     icon_ = cairo_font_face_reference(ef.quanta_icons);
@@ -829,16 +774,8 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
 void CairoPainter::icon(double x, double baseline, std::string_view glyph, double size, Color c) {
   if (glyph.empty()) return;
   cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
-#ifdef _WIN32
-  // GDI font face 的尺寸烘在 LOGFONT 里，改字号要重建一个 face
-  cairo_font_face_t* face = make_icon_face(size);
-  if (face == nullptr) face = icon_;
-  cairo_set_font_face(cr_, face);
-  if (face != icon_) cairo_font_face_destroy(face);
-#else
   cairo_set_font_face(cr_, icon_);
   cairo_set_font_size(cr_, size);
-#endif
   cairo_new_path(cr_);
   cairo_move_to(cr_, x, baseline);
   cairo_show_text(cr_, std::string(glyph).c_str());
@@ -847,15 +784,8 @@ void CairoPainter::icon(double x, double baseline, std::string_view glyph, doubl
 double CairoPainter::icon_width(std::string_view glyph, double size) const {
   if (glyph.empty()) return 0;
   cairo_save(cr_);
-#ifdef _WIN32
-  cairo_font_face_t* face = make_icon_face(size);
-  if (face == nullptr) face = icon_;
-  cairo_set_font_face(cr_, face);
-  if (face != icon_) cairo_font_face_destroy(face);
-#else
   cairo_set_font_face(cr_, icon_);
   cairo_set_font_size(cr_, size);
-#endif
   cairo_text_extents_t te{};
   cairo_text_extents(cr_, std::string(glyph).c_str(), &te);
   cairo_restore(cr_);

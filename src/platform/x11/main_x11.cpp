@@ -9,7 +9,10 @@
 
 #include <poll.h>
 
+#include <algorithm>
+#include <chrono>
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +27,7 @@
 #include <string>
 #include <utility>
 
+#include "core/frame_pacer.h"
 #include "core/shell.h"
 #include "platform/app_host.h"
 #include "platform/exec.h"
@@ -64,6 +68,7 @@ struct App {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
   platform::HostServices svc;
+  core::FramePacer pacer;
   // 文件拖放（XDND）：源窗口把 URI 列表塞进来，我们转成 open_path
   Atom xdnd_aware = 0;
   Atom xdnd_enter = 0;
@@ -264,6 +269,37 @@ void make_device(App& app, int width, int height) {
   app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
                       app.painter->ascent());
   app.ws->resize(width, height);
+  app.pacer.reset();
+}
+
+bool detect_smooth_scroll(Display* dpy) {
+  if (const char* ov = std::getenv("QUANTA_SMOOTH_SCROLL"); ov && *ov) {
+    return std::strcmp(ov, "0") != 0 && std::strcmp(ov, "false") != 0;
+  }
+  if (std::getenv("VNCDESKTOP") || std::getenv("X2GO_SESSION") || std::getenv("NXSESSIONID")) {
+    return false;
+  }
+  const char* disp = dpy ? DisplayString(dpy) : nullptr;
+  const bool remote_tcp =
+      disp && *disp && disp[0] != ':' && std::strncmp(disp, "unix:", 5) != 0;
+  if (remote_tcp) return false;
+  bool has_vnc = false;
+  bool has_dri3 = false;
+  bool has_xwayland = false;
+  if (dpy) {
+    int n_ext = 0;
+    if (char** exts = XListExtensions(dpy, &n_ext)) {
+      for (int i = 0; i < n_ext; ++i) {
+        if (std::strcmp(exts[i], "VNC-EXTENSION") == 0) has_vnc = true;
+        if (std::strcmp(exts[i], "DRI3") == 0) has_dri3 = true;
+        if (std::strcmp(exts[i], "XWAYLAND") == 0) has_xwayland = true;
+      }
+      XFreeExtensionList(exts);
+    }
+  }
+  if (has_vnc) return false;
+  if (std::getenv("SSH_CONNECTION") && !has_dri3 && !has_xwayland) return false;
+  return true;
 }
 
 void blit_backbuffer(App& app, int x = 0, int y = 0, int w = -1, int h = -1) {
@@ -603,6 +639,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "打不开 X display（DISPLAY 未设置？）\n");
     return 1;
   }
+  app.ws->set_smooth_scroll_default(detect_smooth_scroll(app.dpy));
   const int screen = DefaultScreen(app.dpy);
   unsigned long bg_pixel = WhitePixel(app.dpy, screen);
   {
@@ -724,6 +761,7 @@ int main(int argc, char** argv) {
 
   bool running = true;
   bool dirty = true;
+  bool interactive_dirty = false;
   while (running) {
     // 把队列里的 X 事件一次处理完，再轮询子进程，最后统一重绘一次
     if (app.fim) app.fim->pump();
@@ -851,7 +889,10 @@ int main(int argc, char** argv) {
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
-            if (app.ws->take_move_redraw()) dirty = true;
+            if (app.ws->take_move_redraw()) {
+              dirty = true;
+              interactive_dirty = true;
+            }
             break;
           }
           case ClientMessage: {
@@ -935,8 +976,13 @@ int main(int argc, char** argv) {
         running = false;
       }
       if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
-          ev.type != SelectionRequest)
+          ev.type != SelectionRequest) {
         dirty = true;
+        if (ev.type == KeyPress || ev.type == ButtonPress || ev.type == ButtonRelease ||
+            ev.type == ConfigureNotify) {
+          interactive_dirty = true;
+        }
+      }
     }
     if (app.modal_quit) {
       app.modal_quit = false;
@@ -945,18 +991,27 @@ int main(int argc, char** argv) {
       else
         running = false;
       dirty = true;
+      interactive_dirty = true;
     }
     if (!running) break;
 
     if (platform::pump_workspace_runtime(*app.ws, app.svc)) dirty = true;
     if (app.im_dirty) {
       dirty = true;
+      interactive_dirty = true;
       app.im_dirty = false;
     }
 
-    if (dirty && !app.ws->has_render_hold()) {
+    const core::FrameDecision dec = app.pacer.evaluate(
+        dirty, interactive_dirty, app.ws->has_render_hold(), app.ws->animating(),
+        std::chrono::steady_clock::now());
+    if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);
+      app.pacer.mark_presented(std::chrono::steady_clock::now());
+      dirty = false;
+      interactive_dirty = false;
+    } else if (dirty) {
       dirty = false;
     }
     // 这一帧已经落到窗口上，回 sync 计数器告诉窗口管理器可以继续了
@@ -980,7 +1035,7 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
-    int wait_ms = app.ws->animating() ? 16 : (dirty ? 50 : 200);
+    int wait_ms = dec.next_wake_ms >= 0 ? dec.next_wake_ms : 200;
     GPollFD gpfds[16]{};
     gint max_prio = 0;
     int g_added = 0;

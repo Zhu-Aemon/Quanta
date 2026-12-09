@@ -29,6 +29,7 @@ std::string Settings::value_text(int index) const {
     case 4: return wrap_ ? "开" : "关";
     case 5: return auto_save_ ? "开" : "关";
     case 6: return use_tabs_ ? "开" : "关";
+    case 7: return smooth_scroll_ ? "开" : "关";
     default: return {};
   }
 }
@@ -58,6 +59,10 @@ void Settings::cycle(int index, int dir) {
     case 4: wrap_ = !wrap_; break;
     case 5: auto_save_ = !auto_save_; break;
     case 6: use_tabs_ = !use_tabs_; break;
+    case 7:
+      smooth_scroll_ = !smooth_scroll_;
+      smooth_scroll_set_ = true;
+      break;
     default: return;
   }
   changed_ = true;
@@ -167,7 +172,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.clip(body);
 
   static const char* kNames[kItems] = {"主题",     "行号",     "缩进宽度",   "字号",
-                                      "自动换行", "自动保存", "使用 Tab 缩进"};
+                                      "自动换行", "自动保存", "使用 Tab 缩进", "平滑滚动"};
   static const char* kDescs[kItems] = {
       "切换编辑器、侧边栏与高亮主题配色",
       "在编辑器左侧显示行号槽与代码折叠箭头",
@@ -176,9 +181,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "单行超过视口宽度时自动折行显示（Word Wrap，Alt+Z）",
       "停止输入短暂停顿后自动写入磁盘",
       "按 Tab 键插入真实制表符而非空格",
+      "滚轮滚动时平滑补间动画（VNC/远程桌面建议关闭以单帧到位）",
   };
   static const char* kSecTitle[kItems] = {"外观", "编辑器", nullptr, nullptr, nullptr,
-                                          "文件与缩进", nullptr};
+                                          "文件与缩进", nullptr, nullptr};
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -290,8 +296,12 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       p.text(inc_boxes_[i].x + (btn_w - p.text_width("+")) / 2.0, ctrl_base, "+",
              t.text_secondary);
     } else {
-      // 现代 Switch 开关：行号 / 自动换行 / 自动保存 / 使用 Tab 缩进
-      const bool on = (i == 1) ? numbers_ : (i == 4) ? wrap_ : (i == 5) ? auto_save_ : use_tabs_;
+      // 现代 Switch 开关：行号 / 自动换行 / 自动保存 / 使用 Tab 缩进 / 平滑滚动
+      const bool on = (i == 1)   ? numbers_
+                      : (i == 4) ? wrap_
+                      : (i == 5) ? auto_save_
+                      : (i == 6) ? use_tabs_
+                                 : smooth_scroll_;
       const std::string state = value_text(i);
       const double sw = 38.0;
       const double sh = 20.0;
@@ -347,6 +357,12 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("use_tabs")) {
     if (v->is_bool()) use_tabs_ = v->boolean();
   }
+  if (const core::Json* v = j.find("smooth_scroll")) {
+    if (v->is_bool()) {
+      smooth_scroll_ = v->boolean();
+      smooth_scroll_set_ = true;
+    }
+  }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -367,6 +383,7 @@ core::Json Settings::save() const {
   j.set("word_wrap", core::Json(wrap_));
   j.set("auto_save", core::Json(auto_save_));
   j.set("use_tabs", core::Json(use_tabs_));
+  if (smooth_scroll_set_) j.set("smooth_scroll", core::Json(smooth_scroll_));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));

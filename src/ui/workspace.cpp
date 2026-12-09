@@ -1005,6 +1005,7 @@ void Workspace::sync_side_visibility() {
 
 void Workspace::layout_views() {
   full_repaint_ = true;
+  ++layout_gen_;
   const double top_menu_h = zen_ ? 0.0 : menu_h();
   editor_top_ = zen_ ? 0.0 : menu_h() + tab_h() + breadcrumb_h();
   sync_side_visibility();
@@ -1278,6 +1279,7 @@ void Workspace::apply_settings_now() {
     t.view->set_indent_width(settings_.indent());
     t.view->set_use_tabs(settings_.use_tabs());
     t.view->set_word_wrap(settings_.wrap());
+    t.view->set_smooth_scroll(settings_.smooth_scroll());
     t.view->set_minimap(minimap_on_);
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   }
@@ -1710,6 +1712,7 @@ void Workspace::add_tab(core::Document doc, bool preview) {
   t.view->set_indent_width(settings_.indent());
   t.view->set_use_tabs(settings_.use_tabs());
   t.view->set_word_wrap(settings_.wrap());
+  t.view->set_smooth_scroll(settings_.smooth_scroll());
   t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, static_cast<int>(work_bottom() - editor_top_)));
@@ -3925,23 +3928,92 @@ void Workspace::draw(Painter& p) {
       ty += lh_;
     }
   }
+  drawn_state_ = current_drawn_state();
   full_repaint_ = false;
 }
 
-bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
-  const bool can_incremental =
-      !full_repaint_ && !zen_ && term().visible() && !term_split_on() &&
-      !menu_.open() && !ctx_.active() && !picker_.active() && !prompt_.active() &&
-      !find_.active() && !dialog_.active() && !diff_.visible() && !md_.visible() &&
-      !comp_.active && hover_text_.empty() && toasts_.empty() && ime_preedit_.empty() &&
-      !scm_ready_ && !git_diff_ready_;
-  if (!can_incremental) {
-    draw(p);
-    damage_out = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
-    return true;
+Workspace::DrawnState Workspace::current_drawn_state() const {
+  DrawnState s;
+  s.layout_gen = layout_gen_;
+  s.w = w_;
+  s.h = h_;
+  s.active = active_;
+  s.split_tab = split_tab_;
+  s.term_active = term_active_;
+  s.term_split = term_split_;
+  s.sidebar_open = sidebar_open_;
+  s.side_tab = static_cast<int>(side_tab_);
+  s.panel_visible = panel_visible_;
+  s.bottom_tab = (term().visible() ? 1 : 0) | (panel_.visible() ? 2 : 0) |
+                 (problems_view_.visible() ? 4 : 0) | (ports_view_.visible() ? 8 : 0);
+  s.term_visible = term().visible();
+  if (const Tab* t = active()) {
+    s.has_tab = true;
+    s.is_settings = t->is_settings;
+    s.doc_ver = t->doc->version();
+    s.cursor = t->view->cursor_offset();
+    s.scroll = t->view->scroll_row();
+    s.hscroll = t->view->horizontal_scroll();
+    s.wrap = t->view->word_wrap();
+    s.animating = t->view->animating();
   }
-  sync_term_focus();
-  return term().draw_incremental(p, *theme_, damage_out);
+  s.hot_tab = hot_tab_;
+  s.hot_activity = hot_activity_;
+  s.hot_bottom = hot_bottom_hit_;
+  s.overlays_open =
+      menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
+      dialog_.active() || diff_.visible() || md_.visible() || comp_.active ||
+      !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
+      git_diff_ready_;
+  return s;
+}
+
+bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
+  const DrawnState cur = current_drawn_state();
+  const bool can_term_incremental =
+      !full_repaint_ && !zen_ && term().visible() && !term_split_on() && !cur.overlays_open &&
+      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
+      cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
+      cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
+      cur.term_split == drawn_state_.term_split &&
+      cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
+      cur.panel_visible == drawn_state_.panel_visible &&
+      cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
+      cur.has_tab == drawn_state_.has_tab && cur.is_settings == drawn_state_.is_settings &&
+      cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
+      cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
+      cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
+      cur.hot_tab == drawn_state_.hot_tab && cur.hot_activity == drawn_state_.hot_activity &&
+      cur.hot_bottom == drawn_state_.hot_bottom;
+  if (can_term_incremental) {
+    sync_term_focus();
+    return term().draw_incremental(p, *theme_, damage_out);
+  }
+
+  // 仅单编辑器正文滚动时，内存后备画布仍完整同步，但向显示端只提交正文编辑区这一块紧凑矩形，
+  // 减少 VNC/X11 等高往返链路上传的无关像素（侧栏/标签/底栏不重复传输）。
+  const bool only_editor_scrolled =
+      !zen_ && !cur.overlays_open && !drawn_state_.overlays_open &&
+      cur.layout_gen == drawn_state_.layout_gen && cur.w == drawn_state_.w &&
+      cur.h == drawn_state_.h && cur.active == drawn_state_.active && cur.has_tab &&
+      !cur.is_settings && cur.split_tab < 0 && cur.term_split < 0 &&
+      cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
+      cur.panel_visible == drawn_state_.panel_visible &&
+      cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
+      cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
+      cur.wrap == drawn_state_.wrap && cur.hot_tab == drawn_state_.hot_tab &&
+      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom &&
+      (cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
+       cur.animating || drawn_state_.animating);
+
+  draw(p);
+  if (only_editor_scrolled) {
+    const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
+    damage_out = Rect{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
+  } else {
+    damage_out = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
+  }
+  return true;
 }
 
 std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) const {

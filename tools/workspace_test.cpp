@@ -17,7 +17,11 @@
 #include "platform/exec.h"
 #include "platform/file_ops.h"
 #include "platform/process.h"
+#include "platform/shell.h"
 #include "platform/subprocess.h"
+#ifndef _WIN32
+#include <poll.h>
+#endif
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
@@ -5356,6 +5360,61 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     check(dmg.w >= 1279.0 && dmg.h >= 859.0 && ghost_px == 0,
           "向下缩回终端后原面板位置无标题栏或提示符残影");
   }
+
+  // 8) VNC / 远程 X11 默认关闭平滑滚动时：一次滚轮直接到位（animating() == false），
+  //    且 draw_retained() 仅上报编辑区单个紧凑矩形，绝不触发 6 段 35ms 动画瀑布。
+  {
+    const fs::path big = root / "vnc_scroll.cpp";
+    std::string lines;
+    for (int i = 0; i < 200; ++i) lines += "int line_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+    write_file(big, lines);
+    ui::Workspace ws_vnc(ui::resolve_theme("Quanta Light"));
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter cp(cr, 1280, 860, 15);
+    ws_vnc.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ws_vnc.resize(1280, 860);
+    ws_vnc.set_smooth_scroll_default(false);
+    ws_vnc.open_path(big.string());
+    ui::Rect dmg;
+    ws_vnc.draw_retained(cp, dmg);
+    ws_vnc.scroll_at(600, 300, 3, false);
+    const bool anim_off = !ws_vnc.animating();
+    dmg = ui::Rect{};
+    ws_vnc.draw_retained(cp, dmg);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    check(anim_off && dmg.x >= 280.0 && dmg.y >= 80.0 && dmg.w > 800.0 && dmg.w < 1200.0 &&
+              dmg.h > 600.0 && dmg.h < 800.0,
+          "关闭平滑滚动后单次滚轮单帧到位且仅上报单个编辑区脏矩形");
+  }
+
+#ifndef _WIN32
+  // 9) POSIX Shell 后台 I/O 线程完整排空突发输出并保留子进程退出前的末尾字节。
+  {
+    platform::Shell sh;
+    check(sh.start(root.string(), 120, 40), "Shell 后台读线程启动成功");
+    sh.write("awk 'BEGIN{for(i=0;i<1500;i++)print \"BURST_\"i\"_0123456789ABCDEF\"}'; exit\n");
+    std::string collected;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const int pfd = sh.fd();
+      if (pfd >= 0) {
+        pollfd pf{pfd, POLLIN, 0};
+        ::poll(&pf, 1, 20);
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      const std::string chunk = sh.read();
+      if (!chunk.empty()) collected.append(chunk);
+      if (!sh.running() && !sh.has_output()) break;
+    }
+    sh.stop();
+    check(collected.find("BURST_0_0123456789ABCDEF") != std::string::npos &&
+              collected.find("BURST_1499_0123456789ABCDEF") != std::string::npos,
+          "Shell 后台 I/O 线程无丢失排空 1500 行突发输出至退出末尾");
+  }
+#endif
 }
 
 }  // namespace

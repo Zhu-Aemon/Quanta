@@ -283,6 +283,11 @@ class Workspace {
     cpp_dap_command_ = std::move(cmd);
     cpp_dap_warn_non_ascii_ = warn_non_ascii;
   }
+  /// 平台默认平滑滚动（VNC / 远程 X11 默认关闭，避免动画多帧往返撕裂；若用户配置过则尊重用户配置）。
+  void set_smooth_scroll_default(bool on) {
+    settings_.set_smooth_scroll_default(on);
+    apply_settings_now();
+  }
   void term_set_running(int idx, bool v) {
     if (idx >= 0 && idx < static_cast<int>(terms_.size()))
       terms_[static_cast<size_t>(idx)]->set_running(v);
@@ -836,6 +841,34 @@ class Workspace {
   double rename_sent_ms_ = 0;
   int font_px_ = 15;
   bool full_repaint_ = true;
+  uint64_t layout_gen_ = 0;
+  struct DrawnState {
+    uint64_t layout_gen = ~0ull;
+    int w = -1;
+    int h = -1;
+    int active = -2;
+    int split_tab = -2;
+    int term_active = -2;
+    int term_split = -2;
+    bool sidebar_open = false;
+    int side_tab = -1;
+    bool panel_visible = false;
+    int bottom_tab = -1;
+    bool term_visible = false;
+    bool has_tab = false;
+    bool is_settings = false;
+    unsigned doc_ver = ~0u;
+    size_t cursor = 0;
+    int scroll = -1;
+    double hscroll = -1;
+    bool wrap = false;
+    bool animating = false;
+    int hot_tab = -1;
+    int hot_activity = -1;
+    int hot_bottom = -1;
+    bool overlays_open = false;
+  } drawn_state_;
+  DrawnState current_drawn_state() const;
   bool metrics_ready_ = false;
   bool root_set_ = false;
   Picker picker_;

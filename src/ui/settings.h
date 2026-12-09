@@ -47,6 +47,11 @@ class Settings {
   bool wrap() const { return wrap_; }
   bool auto_save() const { return auto_save_; }
   bool use_tabs() const { return use_tabs_; }
+  bool smooth_scroll() const { return smooth_scroll_; }
+  bool has_smooth_scroll_override() const { return smooth_scroll_set_; }
+  void set_smooth_scroll_default(bool on) {
+    if (!smooth_scroll_set_) smooth_scroll_ = on;
+  }
   double sidebar_width() const { return sidebar_w_; }
   void set_sidebar_width(double w) { sidebar_w_ = w; }
   /// 资源管理器里展开过的目录（跨会话记住）。
@@ -60,7 +65,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 7;
+  static constexpr int kItems = 8;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -83,6 +88,8 @@ class Settings {
   bool wrap_ = false;
   bool auto_save_ = false;
   bool use_tabs_ = false;
+  bool smooth_scroll_ = true;
+  bool smooth_scroll_set_ = false;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

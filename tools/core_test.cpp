@@ -10,6 +10,7 @@
 #include "core/dap_client.h"
 #include "core/document.h"
 #include "core/file.h"
+#include "core/frame_pacer.h"
 #include "core/fs_tree.h"
 #include "core/lsp_client.h"
 #include "core/search.h"
@@ -990,6 +991,50 @@ void test_vt_terminal() {
         "VtTerminal 支持选区并提取纯文本");
 }
 
+void test_frame_pacer() {
+  core::FramePacer pacer;
+  const auto t0 = std::chrono::steady_clock::now();
+
+  // 1) 首帧与交互输入 0ms 即时绘制，无 33ms 延迟
+  auto d = pacer.evaluate(true, false, false, false, t0);
+  check(d.draw_now && d.next_wake_ms == -1, "FramePacer 首帧立即出帧");
+  pacer.mark_presented(t0);
+
+  // 2) 33ms 窗口内的被动输出合并延后
+  d = pacer.evaluate(true, false, false, false, t0 + std::chrono::milliseconds(10));
+  check(!d.draw_now && pacer.has_pending() && d.next_wake_ms == 23,
+        "FramePacer 33ms 内被动输出合并并给出准确唤醒时间");
+
+  // 3) 同一时间点来了用户交互输入，立刻破除合并 0ms 响应
+  d = pacer.evaluate(true, true, false, false, t0 + std::chrono::milliseconds(12));
+  check(d.draw_now && !pacer.has_pending(), "FramePacer 用户交互输入 0ms 立即响应");
+  pacer.mark_presented(t0 + std::chrono::milliseconds(12));
+
+  // 4) DEC Mode 2026 锁帧（?2026h）暂缓半帧，?2026l 到来或 50ms 超时后释放
+  const auto t_hold = t0 + std::chrono::milliseconds(60);
+  d = pacer.evaluate(true, false, true, false, t_hold);
+  check(!d.draw_now && pacer.has_pending() && d.next_wake_ms == 50,
+        "FramePacer 在 ?2026h 锁帧期间暂缓半帧");
+  d = pacer.evaluate(false, false, true, false, t_hold + std::chrono::milliseconds(20));
+  check(!d.draw_now && d.next_wake_ms == 30, "FramePacer 锁帧 20ms 时继续等待剩余 30ms");
+  d = pacer.evaluate(false, false, false, false, t_hold + std::chrono::milliseconds(25));
+  check(d.draw_now && !pacer.has_pending(), "FramePacer 收到 ?2026l 后立刻释放合并帧");
+  pacer.mark_presented(t_hold + std::chrono::milliseconds(25));
+
+  const auto t_hold2 = t0 + std::chrono::milliseconds(150);
+  d = pacer.evaluate(true, false, true, false, t_hold2);
+  check(!d.draw_now, "FramePacer 第二次锁帧开始等待");
+  d = pacer.evaluate(false, false, true, false, t_hold2 + std::chrono::milliseconds(55));
+  check(d.draw_now, "FramePacer 锁帧超过 50ms 兜底强制刷出防饿死");
+  pacer.mark_presented(t_hold2 + std::chrono::milliseconds(55));
+
+  // 5) 动画按 16ms 调度，结束后回到空闲等待
+  d = pacer.evaluate(true, false, false, true, t0 + std::chrono::milliseconds(220));
+  check(d.draw_now && d.next_wake_ms == 16, "FramePacer 动画期按 16ms 节拍推进");
+  d = pacer.evaluate(false, false, false, false, t0 + std::chrono::milliseconds(240));
+  check(!d.draw_now && d.next_wake_ms == -1, "FramePacer 空闲后不再主动定时器唤醒");
+}
+
 }  // namespace
 
 int main() {
@@ -1016,6 +1061,7 @@ int main() {
   test_dap_adapter_exit();
   test_lsp_navigation_requests();
   test_vt_terminal();
+  test_frame_pacer();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

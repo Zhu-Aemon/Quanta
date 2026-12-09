@@ -151,6 +151,11 @@ class EditorView {
   /// 视图菜单里的「代码折叠」开关；默认关闭，打开后行号列才出折叠箭头。
   void set_folds(bool on);
   bool folds_on() const { return folds_on_; }
+  void set_smooth_scroll(bool on) {
+    smooth_scroll_ = on;
+    if (!on) cancel_scroll_animation();
+  }
+  bool smooth_scroll() const { return smooth_scroll_; }
   void click(double x, double y, bool extend, bool add = false);
   void drag(double x, double y);
 
@@ -379,6 +384,7 @@ class EditorView {
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
   double draw_scroll_ = 0;
   bool scroll_animating_ = false;
+  bool smooth_scroll_ = true;
   double scroll_anim_from_ = 0;
   double scroll_anim_to_ = 0;
   std::chrono::steady_clock::time_point scroll_anim_start_{};

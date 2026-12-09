@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/frame_pacer.h"
 #include "core/shell.h"
 #include "platform/app_host.h"
 #include "platform/macos/clipboard_macos.h"
@@ -126,13 +127,12 @@ struct MacApp {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardMacOS clipboard;
   platform::HostServices svc;
+  core::FramePacer pacer;
 
   std::string last_title;
   int last_cursor = 0;
   bool dirty = true;
-  bool deferred_render = false;
-  bool coalesce_armed = false;
-  std::chrono::steady_clock::time_point last_render_at{};
+  bool wake_armed = false;
   bool mouse_dragging = false;
   double mouse_x = 0;
   double mouse_y = 0;
@@ -246,6 +246,7 @@ static void make_device(MacApp& app, int width, int height, double scale) {
                         app.io_painters[0]->line_height(), app.io_painters[0]->ascent());
     app.ws->resize(width, height);
   }
+  app.pacer.reset();
 }
 
 static void unite_rect(ui::Rect& dst, const ui::Rect& src) {
@@ -432,7 +433,6 @@ static void render_frame(MacApp& app) {
     IOSurfaceUnlock(app.io_surfs[back_idx], 0, nullptr);
     app.surf_dirty[back_idx] = ui::Rect{};
     app.dirty = false;
-    app.deferred_render = false;
     return;
   }
   cairo_surface_flush(app.io_cairo[back_idx]);
@@ -444,8 +444,7 @@ static void render_frame(MacApp& app) {
   app.has_presented = true;
   sync_title(app);
   app.dirty = false;
-  app.deferred_render = false;
-  app.last_render_at = std::chrono::steady_clock::now();
+  app.pacer.mark_presented(std::chrono::steady_clock::now());
   if (app.view.layer) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -455,6 +454,20 @@ static void render_frame(MacApp& app) {
   } else {
     [app.view setNeedsDisplay:YES];
   }
+}
+
+static void schedule_pacer_wake(MacApp& app, int delay_ms) {
+  if (delay_ms < 0 || app.wake_armed) return;
+  app.wake_armed = true;
+  const int64_t wait_ns = static_cast<int64_t>(std::max(1, delay_ms)) * 1000000LL;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait_ns), dispatch_get_main_queue(), ^{
+    if (!g_app) return;
+    g_app->wake_armed = false;
+    if (g_app->ws && g_app->ws->animating()) g_app->dirty = true;
+    if (g_app->dirty || g_app->pacer.has_pending() || (g_app->ws && g_app->ws->animating())) {
+      pump_all(*g_app, false);
+    }
+  });
 }
 
 static void pump_all(MacApp& app, bool interactive) {
@@ -478,54 +491,17 @@ static void pump_all(MacApp& app, bool interactive) {
     stop_app_loop();
     return;
   }
-  if (!app.dirty && !app.deferred_render) return;
 
-  if (!interactive && app.ws->has_render_hold()) {
-    // DEC Mode 2026 同步更新锁定期：暂不提交半帧，等 ?2026l 到来或 50ms 兜底检查超时。
-    app.deferred_render = true;
+  const core::FrameDecision dec = app.pacer.evaluate(
+      app.dirty, interactive, app.ws->has_render_hold(), app.ws->animating(),
+      std::chrono::steady_clock::now());
+  if (dec.draw_now) {
+    render_frame(app);
+    // render_frame 内可能完成滚动动画最后一步，按绘制后的实际 animating() 决定是否继续定时唤醒。
+    if (app.ws->animating()) schedule_pacer_wake(app, core::FramePacer::kAnimIntervalMs);
+  } else {
     app.dirty = false;
-    if (!app.coalesce_armed) {
-      app.coalesce_armed = true;
-      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * 1000000LL), dispatch_get_main_queue(), ^{
-        if (!g_app) return;
-        g_app->coalesce_armed = false;
-        if (g_app->deferred_render || g_app->dirty) pump_all(*g_app, false);
-      });
-    }
-    return;
-  }
-
-  if (!interactive && !app.ws->animating()) {
-    const auto now = std::chrono::steady_clock::now();
-    const auto elapsed_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - app.last_render_at).count();
-    if (elapsed_ms < 33) {
-      // 被动 PTY/日志输出（如 btop 刷屏）按 ~30fps 合并重绘，用户输入仍保持 0ms 即时响应。
-      app.deferred_render = true;
-      app.dirty = false;
-      if (!app.coalesce_armed) {
-        app.coalesce_armed = true;
-        const int64_t wait_ns = std::max<int64_t>(1, 33 - elapsed_ms) * 1000000LL;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait_ns), dispatch_get_main_queue(), ^{
-          if (!g_app) return;
-          g_app->coalesce_armed = false;
-          if (g_app->deferred_render || g_app->dirty) pump_all(*g_app, false);
-        });
-      }
-      return;
-    }
-  }
-  render_frame(app);
-  if (app.ws->animating() && !app.coalesce_armed) {
-    app.coalesce_armed = true;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * 1000000LL), dispatch_get_main_queue(), ^{
-      if (!g_app) return;
-      g_app->coalesce_armed = false;
-      if (g_app->ws && g_app->ws->animating()) {
-        g_app->dirty = true;
-        pump_all(*g_app, false);
-      }
-    });
+    schedule_pacer_wake(app, dec.next_wake_ms);
   }
 }
 

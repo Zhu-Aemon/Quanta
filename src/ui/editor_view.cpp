@@ -2254,9 +2254,14 @@ void EditorView::scroll_rows(int rows) {
   const int old = scroll_;
   scroll_ = std::clamp(scroll_ + rows, 0, std::max(0, visual_total() - rows_));
   if (scroll_ == old) return;
+  if (!smooth_scroll_) {
+    cancel_scroll_animation();
+    return;
+  }
   scroll_anim_from_ = scroll_animating_ ? draw_scroll_ : static_cast<double>(old);
   scroll_anim_to_ = static_cast<double>(scroll_);
-  scroll_anim_start_ = std::chrono::steady_clock::now();
+  // 起步前移 15ms，让首帧立刻迈出 ~40% 位移，避免首帧白画一遍滚动前画面。
+  scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(15);
   scroll_animating_ = true;
 }
 

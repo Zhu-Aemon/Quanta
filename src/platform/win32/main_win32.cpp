@@ -5,7 +5,9 @@
 
 #include <cairo.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -17,12 +19,14 @@
 #include <string>
 #include <vector>
 
+#include "core/frame_pacer.h"
 #include "core/shell.h"
 #include "platform/app_host.h"
 #include "platform/win32/clipboard_win32.h"
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
 #include "ui/cairo_painter.h"
+#include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -128,10 +132,13 @@ struct App {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardWin32 clipboard;
   platform::HostServices svc;
+  core::FramePacer pacer;
   int width = 0;
   int height = 0;
   bool fullscreen = false;
   bool dirty = true;
+  bool interactive_dirty = false;
+  std::string last_title;
   // 鼠标位置先记下来，主循环每帧只处理最新一次：拖动时消息以 1kHz 到达，
   // 每条都触发重绘（1.9ms/帧）会把界面拖到卡死。
   double mouse_x = -1;
@@ -198,16 +205,47 @@ void make_device(App& app, int width, int height) {
   app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
                       app.painter->ascent());
   app.ws->resize(width, height);
+  app.pacer.reset();
+}
+
+void register_win_embedded_fonts() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  auto add_mem = [](ui::assets::Blob b, const char* label) {
+    if (!b.data || b.size == 0) return;
+    DWORD count = 0;
+    if (!::AddFontMemResourceEx(const_cast<void*>(static_cast<const void*>(b.data)),
+                                static_cast<DWORD>(b.size), nullptr, &count)) {
+      std::fprintf(stderr, "内嵌字体加载失败：%s\n", label);
+    }
+  };
+  add_mem(ui::assets::font_quanta_icons(), "QuantaIcons");
+  add_mem(ui::assets::font_allo(), "Allo");
+  add_mem(ui::assets::font_jb_regular(), "JetBrains Mono Regular");
+  add_mem(ui::assets::font_jb_bold(), "JetBrains Mono Bold");
+  add_mem(ui::assets::font_jb_italic(), "JetBrains Mono Italic");
+  add_mem(ui::assets::font_jb_bold_italic(), "JetBrains Mono BoldItalic");
+  add_mem(ui::assets::font_adwaita_mono(), "Adwaita Mono");
+  add_mem(ui::assets::font_nerd_symbols(), "Symbols Nerd Font");
 }
 
 void render(App& app) {
   if (!app.painter || !app.mem_dc) return;
-  app.ws->draw(*app.painter);
+  ui::Rect dmg;
+  if (!app.ws->draw_retained(*app.painter, dmg) || dmg.empty()) return;
   cairo_surface_flush(app.surface);
-  ::BitBlt(app.dc, 0, 0, app.width, app.height, app.mem_dc, 0, 0, SRCCOPY);
+  const int dx = std::clamp(static_cast<int>(std::floor(dmg.x)), 0, app.width);
+  const int dy = std::clamp(static_cast<int>(std::floor(dmg.y)), 0, app.height);
+  const int dw = std::clamp(static_cast<int>(std::ceil(dmg.right())) - dx, 0, app.width - dx);
+  const int dh = std::clamp(static_cast<int>(std::ceil(dmg.bottom())) - dy, 0, app.height - dy);
+  if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
+  app.pacer.mark_presented(std::chrono::steady_clock::now());
 }
 
 void set_title(App& app, const std::string& text) {
+  if (text == app.last_title) return;
+  app.last_title = text;
   ::SetWindowTextW(app.hwnd, to_wide(text).c_str());
 }
 
@@ -530,6 +568,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.clipboard = platform::ClipboardWin32();
   app.ws->set_clipboard(&app.clipboard);
 
+  register_win_embedded_fonts();
   set_title(app, app.ws->title());
   RECT rc{};
   ::GetClientRect(app.hwnd, &rc);
@@ -543,8 +582,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   constexpr UINT_PTR kTickId = 1;
   ::SetTimer(app.hwnd, kTickId, 33, nullptr);
 
-  constexpr double kFrameMs = 1000.0 / 60.0;
-  auto last_frame = std::chrono::steady_clock::now();
   bool running = true;
   while (running) {
     MSG msg;
@@ -552,6 +589,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
       if (msg.message == WM_QUIT) {
         running = false;
         break;
+      }
+      if (msg.message != WM_TIMER && msg.message != WM_PAINT && msg.message != WM_MOUSEMOVE) {
+        app.interactive_dirty = true;
       }
       ::TranslateMessage(&msg);
       ::DispatchMessageW(&msg);
@@ -562,31 +602,38 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     if (app.mouse_moved) {
       app.mouse_moved = false;
       app.ws->mouse_move(app.mouse_x, app.mouse_y);
-      app.dirty = true;
+      if (app.ws->take_move_redraw()) {
+        app.dirty = true;
+        app.interactive_dirty = true;
+      }
     }
     // 拖选到编辑区边缘外时持续滚屏，不要求鼠标继续移动。
-    if (app.mouse_dragging && app.ws->auto_scroll(app.mouse_x, app.mouse_y)) app.dirty = true;
+    if (app.mouse_dragging && app.ws->auto_scroll(app.mouse_x, app.mouse_y)) {
+      app.dirty = true;
+      app.interactive_dirty = true;
+    }
     if (platform::pump_workspace_runtime(*app.ws, app.svc)) app.dirty = true;
     if (app.ws->quit()) {
       if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
       break;
     }
 
-    if (app.dirty || app.svc.has_activity(*app.ws)) {
+    const bool has_work = app.dirty || app.svc.has_activity(*app.ws);
+    const core::FrameDecision dec =
+        app.pacer.evaluate(has_work, app.interactive_dirty, app.ws->has_render_hold(),
+                           app.ws->animating(), std::chrono::steady_clock::now());
+    if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);
       app.dirty = false;
-      last_frame = std::chrono::steady_clock::now();
+      app.interactive_dirty = false;
+    } else if (has_work) {
+      app.dirty = false;
     }
 
-    // 60fps 上限：拖动时鼠标消息能到 4kHz，逐条重绘等于把 CPU 烧光。
-    const auto spent =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - last_frame).count();
-    if (app.dirty && spent < kFrameMs) {
-      ::MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(kFrameMs - spent), QS_ALLINPUT);
-      continue;
-    }
-    ::MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
+    const DWORD wait_ms =
+        dec.next_wake_ms >= 0 ? static_cast<DWORD>(std::max(1, dec.next_wake_ms)) : 16u;
+    ::MsgWaitForMultipleObjects(0, nullptr, FALSE, wait_ms, QS_ALLINPUT);
   }
 
   ::KillTimer(app.hwnd, kTickId);
