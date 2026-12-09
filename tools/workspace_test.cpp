@@ -6157,6 +6157,13 @@ void test_cairo_ui_font_split() {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
+  // CI 卡死时不要干等 20 分钟：强制退出，日志里能保留最后完成的用例。
+  std::thread([] {
+    std::this_thread::sleep_for(std::chrono::minutes(8));
+    std::fprintf(stderr, "WORKSPACE TEST WATCHDOG: 8 分钟未结束，强制退出\n");
+    std::fflush(stderr);
+    std::_Exit(3);
+  }).detach();
   core::Document::set_replacer(platform::replace_file);
   core::Document::set_syncer(platform::sync_file);
   core::set_dir_lister(platform::list_dir);

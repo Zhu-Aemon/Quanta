@@ -181,10 +181,14 @@ jobs:
           if [ $code -ne 0 ]; then
             echo "工作区自测失败，输出尾部："
             tail -60 workspace-test.log
-            # 把失败用例名写成 annotation，公开日志里也能直接看到是哪一条
+            # 把失败用例名/last 完成用例写成 annotation，公开日志里也能直接看到
             grep -E '^FAIL|FAILURES' workspace-test.log | while IFS= read -r line; do
               echo "::error::$line"
             done
+            last_pass=$(grep '^PASS' workspace-test.log | tail -1 || true)
+            if [ -n "$last_pass" ]; then
+              echo "::error::最后完成用例：$last_pass"
+            fi
           fi
           exit $code
 
