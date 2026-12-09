@@ -5392,8 +5392,15 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
 #ifndef _WIN32
   // 9) POSIX Shell 后台 I/O 线程完整排空突发输出并保留子进程退出前的末尾字节。
   {
+    const char* old_shell = std::getenv("SHELL");
+    const std::string saved_shell = old_shell ? old_shell : "";
+    set_env("SHELL", "/bin/sh");
     platform::Shell sh;
     check(sh.start(root.string(), 120, 40), "Shell 后台读线程启动成功");
+    if (old_shell)
+      set_env("SHELL", saved_shell.c_str());
+    else
+      ::unsetenv("SHELL");
     sh.write("awk 'BEGIN{for(i=0;i<1500;i++)print \"BURST_\"i\"_0123456789ABCDEF\"}'; exit\n");
     std::string collected;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
