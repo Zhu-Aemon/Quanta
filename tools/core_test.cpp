@@ -1193,6 +1193,46 @@ void test_lsp_completion_parsing() {
   raw->alive_ = false;
 }
 
+void test_lsp_content_type_header() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCompletion> items;
+  client.on_completion = [&](int, std::vector<core::LspCompletion> value) {
+    items = std::move(value);
+  };
+  check(client.start("mock", "."), "带 Content-Type 的 LSP 测试启动");
+  client.completion("a.cpp", {0, 0});
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"label":"value"}]})";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) +
+                   "\r\nContent-Type: application/vscode-jsonrpc; charset=utf8\r\n\r\n" + body;
+  client.pump();
+  check(items.size() == 1 && items[0].label == "value",
+        "Content-Length 之后带 Content-Type 头也能正确解析");
+  raw->alive_ = false;
+}
+
+void test_lsp_code_action_context() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  check(client.start("mock", "."), "代码操作 context 测试启动");
+  core::Json range = core::Json::object();
+  core::Json diag = core::Json::object();
+  diag.set("message", core::Json("boom"));
+  diag.set("severity", core::Json(1));
+  core::Json diags = core::Json::array();
+  diags.push(std::move(diag));
+  client.code_action("a.cpp", core::LspRange{{0, 0}, {0, 5}}, std::move(diags));
+  check(raw->outgoing.find("\"diagnostics\":[") != std::string::npos &&
+            raw->outgoing.find("\"boom\"") != std::string::npos,
+        "codeAction 请求携带诊断上下文");
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1618,6 +1658,8 @@ int main() {
   test_lsp_framing_resync();
   test_lsp_call_hierarchy();
   test_lsp_completion_parsing();
+  test_lsp_content_type_header();
+  test_lsp_code_action_context();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   test_vt_terminal();

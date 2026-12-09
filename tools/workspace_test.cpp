@@ -1048,6 +1048,9 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
   bool stopped = false;
   bool terminated = false;
   int stack_line = 0;
+  bool have_value = false;
+  bool have_eval = false;
+  std::string eval_value;
   std::string dap_log;
   dap.on_ready = [&] { workspace.debug_on_ready(); };
   dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
@@ -1059,7 +1062,13 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
     workspace.debug_on_stack(frames);
   };
   dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    for (const auto& var : vars)
+      if (var.name == "value") have_value = true;
     workspace.debug_on_variables(vars);
+  };
+  dap.on_evaluate = [&](const std::string& value) {
+    eval_value = value;
+    have_eval = true;
   };
   dap.on_continued = [&] { workspace.debug_on_continued(); };
   dap.on_terminated = [&] {
@@ -1073,7 +1082,7 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
   };
 
   workspace.open_path(source);
-  workspace.toggle_breakpoint_at(2);
+  workspace.toggle_breakpoint_at(3);
   ui::KeyEvent start;
   start.key = ui::Key::F5;
   workspace.key(start);
@@ -1082,15 +1091,27 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
     dap.pump();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  if (!stopped || stack_line != 2)
+  if (!stopped || stack_line != 3)
     std::printf("DEBUG %s: stopped=%d stack_line=%d log=%s\n", label.c_str(),
                 stopped ? 1 : 0, stack_line, dap_log.c_str());
-  check(stopped && stack_line == 2,
+  check(stopped && stack_line == 3,
         (label + "：F5 命中源码断点（走 ASCII 影子路径）").c_str());
   check(fs::exists(core::io_path(project_dir + "/.quanta/" +
                                  core::shell::exe_name("main"))),
         (label + "：编译出的程序落在真实目录").c_str());
   if (stopped) {
+    for (int i = 0; i < 500 && !have_value; ++i) {
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(have_value, (label + "：停止时能看到局部变量 value").c_str());
+    dap.evaluate("value + 1");
+    for (int i = 0; i < 500 && !have_eval; ++i) {
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(have_eval && eval_value.find("43") != std::string::npos,
+          (label + "：求值 value + 1 得到 43").c_str());
     workspace.debug_start_or_continue();
     for (int i = 0; i < 1500 && !terminated; ++i) {
       workspace.poll_process();
@@ -1294,6 +1315,42 @@ void test_launch_json_comments(const fs::path& root) {
             scripted->outgoing.find("\".cpp\"") != std::string::npos &&
             scripted->outgoing.find("${fileDirname}") == std::string::npos,
         "带注释 launch.json 的程序目录和常用路径变量进入 DAP 启动请求");
+  dap.stop();
+}
+
+void test_launch_env_file(const fs::path& root) {
+  const fs::path project = root / "launch-env";
+  const fs::path source = project / "main.py";
+  write_file(source, "print('env')\n");
+  write_file(project / ".env", "FROM_FILE=file\nSHARED=file\n");
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations": [{
+      "type": "debugpy",
+      "program": "${workspaceFolder}/main.py",
+      "envFile": "${workspaceFolder}/.env",
+      "env": {"EXTRA": "object"}
+    }]
+  })");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::DapClient dap;
+  dap.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  const std::string response =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+  scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+  dap.pump();
+  const std::string& out = scripted->outgoing;
+  check(out.find("\"env\"") != std::string::npos && out.find("FROM_FILE") != std::string::npos &&
+            out.find("SHARED") != std::string::npos && out.find("EXTRA") != std::string::npos &&
+            out.find("\"file\"") != std::string::npos,
+        "launch.json envFile 变量与 env 覆盖进入 DAP 启动请求");
   dap.stop();
 }
 
@@ -1544,6 +1601,7 @@ void test_task_dependencies(const fs::path& root) {
     })");
     RecordingProcessHost process;
     ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
     workspace.set_process_host(&process);
     workspace.open_folder(project.string());
     ui::KeyEvent run;
@@ -1554,13 +1612,218 @@ void test_task_dependencies(const fs::path& root) {
     ui::KeyEvent enter;
     enter.key = ui::Key::Enter;
     workspace.key(enter);
+    // 没注入并行宿主：退化为顺序执行，仍要明确提示。
+    int guard = 0;
+    while (process.commands.size() < 3 && guard++ < 10) {
+      process.exit_code = 0;
+      workspace.poll_process();
+    }
+    const auto ran = [&](const char* text) {
+      return std::any_of(process.commands.begin(), process.commands.end(),
+                         [&](const std::string& command) {
+                           return command.find(text) != std::string::npos;
+                         });
+    };
+    check(process.commands.size() == 3 && ran("a-command") && ran("b-command") &&
+              ran("root-command") && process.commands[0].find("a-command") != std::string::npos &&
+              process.commands[1].find("b-command") != std::string::npos &&
+              process.commands[2].find("root-command") != std::string::npos,
+          "没有并行宿主时 parallel 依赖按声明顺序执行");
     PositionPainter painter;
     workspace.draw(painter);
-    check(process.commands.empty() &&
-              std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
-                return entry.text.find("parallel") != std::string::npos;
-              }),
-          "parallel 多依赖明确报不支持而不是静默改变顺序");
+    check(std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+            return entry.text.find("parallel 依赖改为顺序执行") != std::string::npos;
+          }),
+          "parallel 退化为顺序执行时有明确提示");
+  }
+}
+
+class RecordingHostPool {
+ public:
+  std::unique_ptr<ui::ProcessHost> create() {
+    auto host = std::make_unique<PoolHost>(this);
+    hosts_.push_back(host.get());
+    return host;
+  }
+  void start(const std::string& command) { commands_.push_back(command); }
+  const std::vector<std::string>& commands() const { return commands_; }
+  bool has_command(const std::string& command) const {
+    return std::find(commands_.begin(), commands_.end(), command) != commands_.end();
+  }
+  void poll_all(int exit_code) {
+    for (PoolHost* host : hosts_) {
+      if (host->running()) host->exit_code = exit_code;
+    }
+  }
+
+ private:
+  class PoolHost : public ui::ProcessHost {
+   public:
+    explicit PoolHost(RecordingHostPool* pool) : pool_(pool) {}
+    void start(const std::string& command) override {
+      pool_->start(command);
+      alive_ = true;
+      exit_code = -1;
+    }
+    bool running() const override { return alive_; }
+    std::string take_output() override { return {}; }
+    int poll() override {
+      if (exit_code >= 0) alive_ = false;
+      return exit_code;
+    }
+    void kill() override { alive_ = false; }
+    int fd() const override { return -1; }
+    void write(std::string_view) override {}
+    int exit_code = -1;
+
+   private:
+    RecordingHostPool* pool_ = nullptr;
+    bool alive_ = false;
+  };
+  std::vector<PoolHost*> hosts_;
+  std::vector<std::string> commands_;
+};
+
+void test_task_parallel_execution(const fs::path& root) {
+  const fs::path project = root / "task-parallel";
+  const std::string python(core::shell::kPython);
+  const std::string write_time = "import time;time.sleep(0.7);open('";
+  auto worker = [&](const std::string& file) {
+    return std::string("\"command\":\"") + python + "\",\"args\":[\"-c\",\"" + write_time + file +
+           ".txt','w').write(str(time.time()))\"]";
+  };
+  write_file(project / ".vscode" / "tasks.json",
+             "{\"tasks\":["
+             "{\"label\":\"all\",\"dependsOrder\":\"parallel\",\"dependsOn\":[\"slow-a\",\"slow-b\"],"
+             "\"command\":\"" +
+                 python +
+                 "\",\"args\":[\"-c\",\"open('done.txt','w').write('R')\"]},"
+                 "{\"label\":\"slow-a\"," +
+                 worker("a") +
+                 "},"
+                 "{\"label\":\"slow-b\"," +
+                 worker("b") + "}]}");
+  platform::ProcessHost process;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.process_host_factory = [] {
+    return std::unique_ptr<ui::ProcessHost>(new platform::ProcessHost());
+  };
+  workspace.open_folder(project.string());
+  ui::KeyEvent run;
+  run.ctrl = true;
+  run.shift = true;
+  run.code = 'b';
+  workspace.key(run);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  for (int i = 0; i < 1500; ++i) {
+    workspace.poll_process();
+    if (!workspace.process_running() && fs::exists(project / "done.txt")) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  workspace.poll_process();
+  const std::string a = read_file(project / "a.txt");
+  const std::string b = read_file(project / "b.txt");
+  check(!a.empty() && !b.empty(), "并行依赖都执行完成");
+  double ta = 0;
+  double tb = 0;
+  try {
+    ta = std::stod(a);
+    tb = std::stod(b);
+  } catch (const std::exception&) {
+  }
+  check(ta > 0 && tb > 0 && std::abs(ta - tb) < 0.5,
+        "两个依赖确实同时启动（完成时间差 < 0.5s）");
+  check(read_file(project / "done.txt") == "R", "并行依赖全部成功后才执行主任务");
+
+  // 任一依赖失败：主任务不能启动，面板给出失败信息。
+  write_file(project / ".vscode" / "tasks.json", R"({
+    "tasks":[
+      {"label":"all","dependsOrder":"parallel","dependsOn":["ok","bad"],
+       "command":"root-command"},
+      {"label":"ok","command":"ok-command"},
+      {"label":"bad","command":"bad-command"}
+    ]
+  })");
+  RecordingHostPool pool;
+  ui::Workspace failing(ui::Theme{});
+  failing.set_process_host(&process);
+  failing.process_host_factory = [&pool] { return pool.create(); };
+  failing.open_folder(project.string());
+  failing.key(run);
+  failing.key(enter);
+  // 两个依赖都以 1 退出：并行组失败，主任务不应启动。
+  pool.poll_all(1);
+  for (int i = 0; i < 20; ++i) failing.poll_process();
+  check(pool.commands().size() == 2 && !pool.has_command("root-command"),
+        "并行依赖失败时主任务不启动");
+}
+
+
+void test_task_inputs_and_env_file(const fs::path& root) {
+  const fs::path project = root / "task-inputs";
+  write_file(project / ".env", "# envFile 注释\nFROM_FILE=file\nSHARED=file\n");
+  write_file(project / ".vscode" / "tasks.json", R"({
+    "version": "2.0.0",
+    "inputs": [
+      {"id": "target", "type": "promptString", "description": "输入目标名"},
+      {"id": "mode", "type": "pickString", "description": "选择模式", "options": ["one", "two"]}
+    ],
+    "tasks": [
+      {"label": "ask", "command": "echo", "args": ["${input:target}"],
+       "options": {"envFile": "${workspaceFolder}/.env", "env": {"EXTRA": "object"}}},
+      {"label": "pick", "command": "echo", "args": ["${input:mode}"]}
+    ]
+  })");
+  {
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);  // 选第一个任务 ask，弹出 promptString
+    workspace.text("chosen");
+    workspace.key(enter);
+    const std::string command = process.commands.empty() ? std::string() : process.commands[0];
+    check(command.find("chosen") != std::string::npos, "promptString 输入值替换 ${input:target}");
+    check(command.find("FROM_FILE") != std::string::npos &&
+              command.find("SHARED") != std::string::npos,
+          "任务 options.envFile 的变量进入命令环境");
+    check(command.find("EXTRA") != std::string::npos, "options.env 覆盖/追加环境变量");
+  }
+  {
+    // 只留 pick 任务，保证 Enter 直接选中它。
+    write_file(project / ".vscode" / "tasks.json", R"({
+      "version": "2.0.0",
+      "inputs": [{"id": "mode", "type": "pickString", "description": "选择模式",
+                  "options": ["one", "two"]}],
+      "tasks": [{"label": "pick", "command": "echo", "args": ["${input:mode}"]}]
+    })");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);  // 选任务 pick，打开 pickString
+    workspace.key(enter);  // 选中第一项 one
+    const std::string command = process.commands.empty() ? std::string() : process.commands[0];
+    check(command.find("one") != std::string::npos, "pickString 选项替换 ${input:mode}");
   }
 }
 
@@ -1871,6 +2134,10 @@ void test_python_debugpy_integration(const fs::path& root) {
   bool stopped = false;
   bool continued = false;
   bool terminated = false;
+  bool have_vars = false;
+  bool have_eval = false;
+  bool eval_requested = false;
+  std::string eval_value;
   std::string output;
   dap.on_ready = [&] { workspace.debug_on_ready(); };
   dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
@@ -1878,7 +2145,17 @@ void test_python_debugpy_integration(const fs::path& root) {
     workspace.debug_on_stopped(reason);
   };
   dap.on_stack = [&](const std::vector<core::DapFrame>& frames) { workspace.debug_on_stack(frames); };
-  dap.on_variables = [&](const std::vector<core::DapVar>& vars) { workspace.debug_on_variables(vars); };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    bool has_value = false;
+    for (const auto& var : vars)
+      if (var.name == "value") has_value = true;
+    have_vars = has_value;
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_evaluate = [&](const std::string& value) {
+    eval_value = value;
+    have_eval = true;
+  };
   dap.on_continued = [&] { workspace.debug_on_continued(); };
   dap.on_terminated = [&] {
     terminated = true;
@@ -1898,6 +2175,18 @@ void test_python_debugpy_integration(const fs::path& root) {
   for (int i = 0; i < 2000 && !terminated; ++i) {
     dap.pump();
     if (stopped && !continued) {
+      if (!have_vars) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
+      if (!eval_requested) {
+        eval_requested = true;
+        dap.evaluate("value + 10");
+      }
+      if (!have_eval) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
       continued = true;
       workspace.debug_start_or_continue();
     }
@@ -1913,6 +2202,9 @@ void test_python_debugpy_integration(const fs::path& root) {
           entry.text.find("启动") != std::string::npos || entry.text.find("路径") != std::string::npos)
         std::fprintf(stderr, "     面板=[%s]\n", entry.text.c_str());
   }
+  check(have_vars, "真实 debugpy：停止时能看到局部变量 value");
+  check(have_eval && eval_value.find("11") != std::string::npos,
+        "真实 debugpy：求值 value + 10 得到 11");
   check(stopped && continued && terminated && output.find("2") != std::string::npos,
         "真实 debugpy 命中 Python 断点、继续并输出后正常退出");
   dap.stop();
@@ -2655,9 +2947,6 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
     }
     if (!have_definition) std::this_thread::sleep_for(std::chrono::milliseconds(200));
   }
-  if (!have_definition)
-    std::printf("DEBUG clangd definition: have=%d path=%s line=%d\n", have_definition ? 1 : 0,
-                definition.path.c_str(), definition.range.start.line);
   check(have_definition && fs::path(definition.path).filename() == "main.cpp" &&
             definition.range.start.line == 0,
         "真实 clangd：跳转到 add 的定义");
@@ -5504,6 +5793,94 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
 }
 
+void test_real_pylsp_symbols(const fs::path& root) {
+  const char* configured = std::getenv("QUANTA_TEST_PYLSP");
+  const std::string pylsp(configured && *configured ? configured : "pylsp");
+  if (!tool_available(pylsp)) {
+    std::printf("SKIP 未安装 pylsp，跳过真实 Python LSP 回归\n");
+    return;
+  }
+  const fs::path project = root / "real-pylsp";
+  const fs::path source = project / "main.py";
+  const std::string code =
+      "def add(a, b):\n"
+      "    return a + b\n"
+      "\n"
+      "value = add(1, 2)\n"
+      "print(value)\n";
+  std::error_code project_ec;
+  fs::create_directories(core::io_path(core::from_path(project)), project_ec);
+  check(!project_ec && core::write_all(core::from_path(source), code),
+        "真实 pylsp 用例源码写入");
+  if (project_ec) return;
+  const std::string first = code.substr(0, code.find('\n'));
+  const size_t def_col = first.find("add(");
+  const std::string call_text = "value = add(1, 2)";
+  const size_t add_col = call_text.find("add(") + 1;
+
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  bool have_definition = false;
+  core::LspLocation definition;
+  bool have_hover = false;
+  std::string hover;
+  bool have_references = false;
+  std::vector<core::LspLocation> references;
+  bool have_completion = false;
+  std::vector<core::LspCompletion> completions;
+  client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
+    if (!locations.empty()) definition = locations.front();
+    have_definition = !locations.empty();
+  };
+  client.on_hover = [&](int, std::string value) {
+    hover = std::move(value);
+    have_hover = true;
+  };
+  client.on_references = [&](int, std::vector<core::LspLocation> value) {
+    references = std::move(value);
+    have_references = true;
+  };
+  client.on_completion = [&](int, std::vector<core::LspCompletion> value) {
+    completions = std::move(value);
+    have_completion = true;
+  };
+  if (!client.start(core::shell::quote(pylsp), core::from_path(project))) {
+    check(false, "真实 pylsp 启动失败");
+    platform::remove_tree(core::from_path(project));
+    return;
+  }
+  client.did_open(core::from_path(source), code);
+  // pylsp 初始化比较慢：先空转一会儿，让 initialize/initialized/didOpen 走完。
+  for (int i = 0; i < 150; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const int call_line = 3;
+  const int value_line = 4;
+  client.definition(core::from_path(source),
+                    core::LspPosition{call_line, static_cast<int>(add_col)});
+  client.hover(core::from_path(source), core::LspPosition{0, static_cast<int>(def_col + 1)});
+  client.references(core::from_path(source), core::LspPosition{0, static_cast<int>(def_col + 1)});
+  client.completion(core::from_path(source), core::LspPosition{value_line, 9});
+  for (int i = 0; i < 500 && !(have_definition && have_hover && have_references && have_completion);
+       ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_definition && definition.range.start.line == 0,
+        "真实 pylsp：跳转到 add 的定义");
+  check(have_hover && hover.find("add") != std::string::npos,
+        "真实 pylsp：悬停显示 add 的签名");
+  check(have_references && references.size() >= 2,
+        "真实 pylsp：引用包含定义与调用点");
+  bool has_value = false;
+  for (const auto& item : completions)
+    if (item.label == "value") has_value = true;
+  check(have_completion && has_value, "真实 pylsp：补全列表包含局部变量 value");
+  client.stop();
+  platform::remove_tree(core::from_path(project));
+}
+
 void test_long_path_tree_listing(const fs::path& root) {
   std::error_code ec;
   const std::string long_dir = core::from_path(root) + "/" + std::string(240, 'M');
@@ -6545,10 +6922,13 @@ int main() {
   test_workspace_long_path_debug(temp.path);
   test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
+  test_launch_env_file(temp.path);
   test_launch_language_selection(temp.path);
   test_launch_unicode_workspace_path(temp.path);
   test_prelaunch_task(temp.path);
   test_task_dependencies(temp.path);
+  test_task_parallel_execution(temp.path);
+  test_task_inputs_and_env_file(temp.path);
   test_invalid_launch_json(temp.path);
   test_task_working_directory(temp.path);
   test_process_lifecycle(temp.path);
@@ -6569,6 +6949,7 @@ int main() {
   test_lsp_manual_restart(temp.path);
   test_real_clangd_symbols_and_call_hierarchy(temp.path, "real-clangd");
   test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
+  test_real_pylsp_symbols(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

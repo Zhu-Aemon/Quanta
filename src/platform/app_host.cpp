@@ -126,6 +126,9 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   ws.copy_tree = [](const std::string& source, const std::string& target) {
     return copy_tree(source, target);
   };
+  ws.process_host_factory = [] {
+    return std::unique_ptr<ui::ProcessHost>(new ProcessHost());
+  };
 
   ws.set_port_lister([] { return list_listen_ports(); });
   ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });

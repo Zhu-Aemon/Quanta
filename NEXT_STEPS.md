@@ -41,6 +41,10 @@
   （prepare + incoming）都对真实 clangd 23 验证；CI 的 Windows job 安装 clang-tools-extra，
   缺 clangd 时测试打印 SKIP。补全解析同时修正：clangd 的 label 前导空格不能带进插入文本，
   并支持只给 textEdit.newText 的服务器。
+- 真实 pylsp（Python LSP）回归：定义/悬停/引用/补全全过。顺带修了组帧兼容性：
+  服务器在 Content-Length 后带 Content-Type 等额外头（pylsp 就是）时不再被判非法长度。
+- 代码操作请求现在带 CodeActionContext.diagnostics（只取与本行相交的诊断），
+  clangd 的快速修复不再缺上下文。
 - 恢复快照改为独立文件 `.quanta/recovery/<hash>.txt`：settings.json 不再内嵌脏文档全文；
   旧格式（内嵌 text）仍可读取，保存/丢弃后自动清理过期快照。
 - 真实 clang-format 回归：Ctrl+Shift+I 走完整「临时文件 → clang-format -i → 读回 → 写回文档 →
@@ -53,7 +57,8 @@
   exited+terminated 只结束一次；Windows 适配器放进 Job Object，停止时整棵进程树一起退出。
 - Windows 非 ASCII 路径：单文件编译/运行/F5 调试会在 %TEMP% 下建 ASCII junction 影子目录，
   用相对路径编译并让 gdb 在影子目录里跑；栈帧/诊断路径映射回真实文件。GitHub runner 与
-  中文目录都验证过（GDB DAP 断点、继续、正常退出）。
+  中文目录都验证过（GDB DAP 断点、继续、正常退出）。中文/超长路径的真实 gdb 用例还会检查
+  局部变量 `value` 与求值 `value + 1 == 43`；真实 debugpy 用例检查局部变量与 `value + 10 == 11`。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
   含 `**`、`!` 重新包含和目录专属规则）；替换支持保留大小写（侧栏 AB 开关、命令、查找栏 Alt+P）。
 - 调试适配器异常退出（崩溃、被外部杀掉）会被检测：栈/变量/断点高亮复位，提示可重新 F5，
@@ -123,7 +128,9 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 
 ### 1. 高级启动配置与任务兼容性
 
-- 评估并实现 `dependsOrder: parallel`、compound 调试、`inputs`、`envFile` 和 attach 场景。
+- `dependsOrder: parallel`、task `inputs`（promptString/pickString）、tasks/launch 的 `envFile`
+  已支持（parallel 只限顶层且依赖图不共享；没有并行宿主时顺序执行并提示）。
+  剩余：compound 调试、attach。
 - 每项都要有真实进程或适配器测试；不支持的字段必须明确提示，不能静默忽略。
 - 增加更多 C++ 调试器配置和 Python 远程/附加场景的实际验收。
 

@@ -122,7 +122,8 @@ class LspClient {
   /// 重命名符号；结果是一份 WorkspaceEdit。
   int rename(const std::string& path, LspPosition pos, const std::string& new_name);
   /// 代码操作（Quick Fix / 重构）；范围一般给光标所在整行，服务器按范围里的诊断回动作。
-  int code_action(const std::string& path, LspRange range);
+  /// diagnostics 是 LSP 的 CodeActionContext.diagnostics，clangd 的 quickfix 依赖它。
+  int code_action(const std::string& path, LspRange range, Json diagnostics = Json::array());
   /// 执行服务器给的命令（clangd 的重构以命令形式返回，结果才是 WorkspaceEdit）。
   int execute_command(const Json& command);
   /// 调用层级：先 prepare 拿到光标处的符号，再查它被谁调用 / 它调用了谁。
