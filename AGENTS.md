@@ -170,6 +170,9 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   自动建 ASCII junction 影子目录（mklink 目标可带 `\\?\`），gdb 在短路径里跑。
   不要对 `\\?\` 路径用 std::filesystem::directory_iterator/remove_all（libstdc++ 会返回
   错误内容或死循环）。未验证：原生对话框/LSP 在超长工程路径下的行为。
+- 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
+  变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
+  atomic 标志，不能在里面碰 UI。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
   查找高亮按命中表二分到可见行。语法高亮仍是全量重扫，是剩余的主要性能瓶颈；

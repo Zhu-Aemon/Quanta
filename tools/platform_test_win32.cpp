@@ -16,6 +16,7 @@
 #include "core/shell.h"
 #include "platform/encoding.h"
 #include "platform/file_ops.h"
+#include "platform/watch.h"
 #include "platform/path_alias.h"
 #include "platform/exec.h"
 #include "platform/ports.h"
@@ -212,6 +213,32 @@ void test_long_path_list_and_remove() {
   check(!fs::exists(core::io_path(long_dir), ec), "remove_tree 之后目录不存在");
   // 不能用 remove_all：路径里只要还有超长项，libstdc++ 就可能卡死。
   fs::remove(base, ec);
+}
+
+void test_directory_watcher() {
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path() / "quanta-watch-test";
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  platform::DirectoryWatcher watcher;
+  std::atomic<int> events{0};
+  const bool started = watcher.start(core::from_path(dir), [&] { ++events; });
+  check(started, "目录监听可以启动");
+  if (!started) return;
+  check(watcher.running(), "目录监听线程在运行");
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // 等 ReadDirectoryChangesW 挂上
+  check(core::write_all(core::from_path(dir / "a.txt"), "x"), "监听测试写文件");
+  for (int i = 0; i < 100 && events.load() == 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  check(events.load() > 0, "新建文件会触发目录监听");
+  const int before = events.load();
+  check(core::write_all(core::from_path(dir / "a.txt"), "yy"), "监听测试改文件");
+  for (int i = 0; i < 100 && events.load() == before; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  check(events.load() > before, "修改文件会触发目录监听");
+  watcher.stop();
+  check(!watcher.running(), "stop 之后监听线程退出");
+  platform::remove_tree(core::from_path(dir));
 }
 
 void test_sync_file() {
@@ -717,6 +744,7 @@ int main() {
   test_ascii_alias_dir();
   test_sync_file();
   test_long_path_list_and_remove();
+  test_directory_watcher();
   test_conpty();
   test_ports();
   test_gdb_dap();

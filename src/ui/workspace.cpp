@@ -4141,6 +4141,8 @@ void Workspace::notify(std::string text) {
   if (toasts_.size() > 3) toasts_.erase(toasts_.begin());
 }
 
+void Workspace::force_disk_refresh() { disk_check_ms_ = 0; }
+
 bool Workspace::disk_tick() {
   const double now = now_ms();
   if (now - disk_check_ms_ < 2000) return false;

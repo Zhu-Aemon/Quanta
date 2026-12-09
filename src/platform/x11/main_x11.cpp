@@ -1,5 +1,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+
+#include <atomic>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/sync.h>
@@ -29,6 +31,7 @@
 #include "core/file.h"
 #include "core/lsp_client.h"
 #include "platform/file_ops.h"
+#include "platform/watch.h"
 #include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
 #include "platform/ports.h"
@@ -69,6 +72,10 @@ struct App {
   int last_cursor = -1;
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
+  // 目录监听：有变化就尽早刷新，轮询仍保留作为兜底（POSIX 侧暂无实现）。
+  platform::DirectoryWatcher watcher;
+  std::string watched_roots_key;
+  std::atomic<bool> fs_changed{false};
   platform::ClipboardX11 clipboard;
   platform::ProcessHost proc;
   platform::ProcessHost repl;
@@ -1050,6 +1057,23 @@ int main(int argc, char** argv) {
     if (app.ws->ports_tick()) dirty = true;
     if (app.ws->hover_tick()) dirty = true;
     if (app.ws->toast_tick()) dirty = true;
+    // 目录监听（POSIX 暂为 no-op）：根目录一变就重启 watcher；
+    // 通知到了就绕过 2s 节流立刻检查，失败时仍靠磁盘轮询。
+    {
+      const std::vector<std::string> roots = app.ws->workspace_roots();
+      std::string key;
+      for (const std::string& root : roots) {
+        key += root;
+        key.push_back('\n');
+      }
+      if (key != app.watched_roots_key) {
+        app.watcher.stop();
+        app.watched_roots_key = key;
+        if (roots.size() == 1)
+          app.watcher.start(roots.front(), [&app] { app.fs_changed.store(true); });
+      }
+    }
+    if (app.fs_changed.exchange(false)) app.ws->force_disk_refresh();
     if (app.ws->disk_tick()) dirty = true;
     if (app.ws->poll_search()) dirty = true;
     if (app.im_dirty) {

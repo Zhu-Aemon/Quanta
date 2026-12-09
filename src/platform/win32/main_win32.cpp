@@ -1,4 +1,6 @@
 #include <windows.h>
+
+#include <atomic>
 #include <windowsx.h>
 #include <imm.h>
 #include <shobjidl.h>
@@ -26,6 +28,7 @@
 #include "platform/exec.h"
 #include "platform/path_alias.h"
 #include "platform/file_ops.h"
+#include "platform/watch.h"
 #include "platform/ports.h"
 #include "platform/process.h"
 #include "platform/shell.h"
@@ -138,6 +141,10 @@ struct App {
   cairo_t* cr = nullptr;
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
+  // 目录监听：有变化就尽早刷新，轮询仍保留作为兜底（监听失败/网络盘）。
+  platform::DirectoryWatcher watcher;
+  std::string watched_roots_key;
+  std::atomic<bool> fs_changed{false};
   platform::ClipboardWin32 clipboard;
   platform::ProcessHost proc;
   platform::ProcessHost repl;
@@ -382,6 +389,22 @@ void pump_services(App& app) {
   if (app.ws->ports_tick()) app.dirty = true;
   if (app.ws->hover_tick()) app.dirty = true;
   if (app.ws->toast_tick()) app.dirty = true;
+  // 目录监听：根目录一变就重启 watcher；通知到了就绕过 2s 节流立刻检查。
+  {
+    const std::vector<std::string> roots = app.ws->workspace_roots();
+    std::string key;
+    for (const std::string& root : roots) {
+      key += root;
+      key.push_back('\n');
+    }
+    if (key != app.watched_roots_key) {
+      app.watcher.stop();
+      app.watched_roots_key = key;
+      if (roots.size() == 1)
+        app.watcher.start(roots.front(), [&app] { app.fs_changed.store(true); });
+    }
+  }
+  if (app.fs_changed.exchange(false)) app.ws->force_disk_refresh();
   if (app.ws->disk_tick()) app.dirty = true;
   if (app.ws->poll_process()) app.dirty = true;
   if (app.ws->poll_search()) app.dirty = true;

@@ -3338,6 +3338,19 @@ void test_disk_reload_safety(const fs::path& root) {
     check(read_file(deleted) == "local before delete\noriginal\n",
           "外部删除后保存可用未丢失内容重建文件");
   }
+
+  const fs::path forced = root / "disk-forced.txt";
+  write_file(forced, "one\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(forced.string());
+    workspace.disk_tick();
+    check(!workspace.disk_tick(), "2s 内第二次 disk_tick 被节流");
+    write_external(forced, "two\n");
+    workspace.force_disk_refresh();
+    check(workspace.disk_tick(), "目录监听触发后强制刷新绕过 2s 节流");
+    check(read_file(forced) == "two\n", "强制刷新后载入磁盘新内容");
+  }
 }
 
 void test_scm_workspace_generation(const fs::path& root) {

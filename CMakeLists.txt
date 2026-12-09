@@ -103,6 +103,7 @@ if(WIN32)
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
     src/platform/win32/path_alias.cpp
+    src/platform/win32/watch.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/win32/main_win32.cpp
@@ -136,6 +137,7 @@ else()
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
     src/platform/posix/path_alias.cpp
+    src/platform/posix/watch.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp)
@@ -220,9 +222,10 @@ if(QUANTA_BUILD_TESTS AND WIN32)
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
     src/platform/win32/path_alias.cpp
+    src/platform/win32/watch.cpp
     src/platform/win32/dialogs.cpp)
   target_include_directories(quanta_platform_test PRIVATE src)
-  target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid)
+  target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid Threads::Threads)
   target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
@@ -238,7 +241,8 @@ if(QUANTA_BUILD_TESTS)
       src/platform/win32/ports.cpp
       src/platform/win32/encoding.cpp
       src/platform/win32/file_ops.cpp
-      src/platform/win32/path_alias.cpp)
+      src/platform/win32/path_alias.cpp
+      src/platform/win32/watch.cpp)
   else()
     set(QUANTA_TEST_PLATFORM_SOURCES ${QUANTA_POSIX_SOURCES})
   endif()
