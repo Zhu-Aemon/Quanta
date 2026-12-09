@@ -1004,6 +1004,7 @@ void Workspace::sync_side_visibility() {
 }
 
 void Workspace::layout_views() {
+  full_repaint_ = true;
   const double top_menu_h = zen_ ? 0.0 : menu_h();
   editor_top_ = zen_ ? 0.0 : menu_h() + tab_h() + breadcrumb_h();
   sync_side_visibility();
@@ -7321,6 +7322,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
 }
 
 void Workspace::mouse_move(double x, double y) {
+  [&] {
   const int prev_cur = last_cursor_;
   const int prev_hot_tab = hot_tab_;
   const int prev_hot_act = hot_activity_;
@@ -7541,6 +7543,8 @@ void Workspace::mouse_move(double x, double y) {
                  hot_tab_ != prev_hot_tab || hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
                  y >= work_bottom() - bottom_h_ || split_on();
+  }();
+  if (move_redraw_) full_repaint_ = true;
 }
 
 void Workspace::clear_hover() {
@@ -7767,6 +7771,7 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal) {
 }
 
 void Workspace::scroll(double rows, bool horizontal) {
+  full_repaint_ = true;
   if (picker_.active()) {
     picker_.scroll(rows);
     return;

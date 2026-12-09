@@ -5301,6 +5301,61 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     const bool moved_same = ws_set.take_move_redraw();
     check(moved_first && !moved_same, "设置页同一卡片内微移鼠标不触发冗余全窗重绘");
   }
+
+  // 7) 拖动终端上边界调整高度时（不经过 take_move_redraw 的 mouseDragged 路径）也必须触发全窗重绘，
+  //    不能只做终端增量重绘而把旧「终端 输出 问题 端口」标题栏与提示符残影留在背景上。
+  {
+    const ui::Theme light = ui::resolve_theme("Quanta Light");
+    ui::Workspace ws_drag(light);
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter cp(cr, 1280, 860, 15);
+    ws_drag.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ws_drag.resize(1280, 860);
+    ws_drag.new_blank();
+    ws_drag.toggle_terminal();
+    ui::Rect dmg;
+    ws_drag.draw_retained(cp, dmg);
+    ws_drag.term_feed(0, "~/softwares/Quanta> btop\r\n");
+    ws_drag.draw_retained(cp, dmg);
+    check(!ws_drag.needs_full_repaint(), "终端增量绘制前进入稳态增量模式");
+
+    // 抓取终端面板上边界（860 - 26 状态栏 - 220 默认面板高 = 614）向上连拖四步。
+    const double start_y = 860.0 - 26.0 - 220.0;
+    ws_drag.mouse_down(500, start_y, false);
+    bool all_full_up = true;
+    for (int step = 1; step <= 4; ++step) {
+      ws_drag.mouse_move(500, start_y - step * 40.0);
+      dmg = ui::Rect{};
+      ws_drag.draw_retained(cp, dmg);
+      if (dmg.w < 1279.0 || dmg.h < 859.0) all_full_up = false;
+    }
+    ws_drag.mouse_up(500, start_y - 160.0);
+    ws_drag.draw_retained(cp, dmg);
+    check(all_full_up, "向上拖动终端分割线每帧都触发完整重绘不留残影");
+
+    // 再拖回下方，确认刚露出的工作区区域（原终端标题栏与首行位置 y=462..510）被干净擦除。
+    ws_drag.mouse_down(500, start_y - 160.0, false);
+    ws_drag.mouse_move(500, start_y);
+    dmg = ui::Rect{};
+    ws_drag.draw_retained(cp, dmg);
+    ws_drag.mouse_up(500, start_y);
+    cairo_surface_flush(surf);
+    const unsigned char* data = cairo_image_surface_get_data(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    const uint32_t bg_px = reinterpret_cast<const uint32_t*>(data + 465 * stride)[400];
+    int ghost_px = 0;
+    for (int y = 460; y <= 505; ++y) {
+      const uint32_t* row = reinterpret_cast<const uint32_t*>(data + y * stride);
+      for (int x = 400; x <= 900; ++x) {
+        if (row[x] != bg_px) ++ghost_px;
+      }
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    check(dmg.w >= 1279.0 && dmg.h >= 859.0 && ghost_px == 0,
+          "向下缩回终端后原面板位置无标题栏或提示符残影");
+  }
 }
 
 }  // namespace
