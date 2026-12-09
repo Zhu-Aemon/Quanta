@@ -167,33 +167,29 @@ std::vector<std::string> list_search_files(const std::vector<std::string>& roots
     std::error_code root_ec;
     const std::filesystem::path root_abs = std::filesystem::absolute(to_path(root), root_ec);
     const std::filesystem::path base = root_ec ? to_path(root) : root_abs;
-    fs::recursive_directory_iterator it(to_path(root), fs::directory_options::skip_permission_denied,
-                                        ec),
-        end;
     size_t left = budget;
-    for (; it != end && left > 0; it.increment(ec)) {
+    // 自己 BFS：目录枚举走平台注入实现，Windows 长路径/\\?\ 也能递归。
+    std::vector<std::string> pending{root};
+    while (!pending.empty() && left > 0) {
       if (cancelled && cancelled()) break;
-      if (ec) {
-        ec.clear();
-        continue;
+      const std::string dir = std::move(pending.back());
+      pending.pop_back();
+      for (const core::DirEntry& entry : core::list_dir(dir)) {
+        if (cancelled && cancelled()) break;
+        const std::string child = core::join_path(dir, entry.name);
+        const std::string rel = relative_name(to_path(child), base);
+        if (entry.dir) {
+          if (kSkip.count(entry.name) != 0 || path_excluded(rel, true, excludes)) continue;
+          pending.push_back(child);
+          continue;
+        }
+        if (path_excluded(rel, false, excludes)) continue;
+        // 包含规则只过滤文件，不剪枝目录：命中的文件可能在任意深度的子目录里。
+        if (!path_included(rel, includes)) continue;
+        out.push_back(child);
+        --left;
       }
-      const fs::directory_entry& entry = *it;
-      if (entry.is_directory(ec)) {
-        const std::string rel = relative_name(entry.path(), base);
-        if (kSkip.count(from_path(entry.path().filename())) != 0 ||
-            path_excluded(rel, true, excludes))
-          it.disable_recursion_pending();
-        continue;
-      }
-      if (!entry.is_regular_file(ec)) continue;
-      const std::string rel_name = relative_name(entry.path(), base);
-      if (path_excluded(rel_name, false, excludes)) continue;
-      // 包含规则只过滤文件，不剪枝目录：命中的文件可能在任意深度的子目录里。
-      if (!path_included(rel_name, includes)) continue;
-      out.push_back(from_path(entry.path()));
-      --left;
     }
-    ec.clear();
   }
   std::sort(out.begin(), out.end());
   return out;
@@ -406,7 +402,8 @@ SearchResult search_files(const std::vector<std::string>& paths, const std::stri
       memory.str(document->second->text);
       input = &memory;
     } else {
-      file.open(to_path(path), std::ios::binary);
+      // 长路径要走 io_path（\\?\），否则 Windows 上打不开。
+      file.open(io_path(path), std::ios::binary);
       if (!file) continue;
       char probe[1024];
       file.read(probe, sizeof(probe));

@@ -20,7 +20,7 @@ constexpr size_t kUndoBytes = 32u * 1024u * 1024u;
 constexpr size_t kHistoryLimit = 20;
 
 std::string read_file(const std::string& path) {
-  std::ifstream in(to_path(path), std::ios::binary);
+  std::ifstream in(io_path(path), std::ios::binary);
   if (!in) throw std::runtime_error("打不开文件: " + path);
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -29,7 +29,7 @@ std::string read_file(const std::string& path) {
 
 std::filesystem::file_time_type mtime_of(const std::string& path) {
   std::error_code ec;
-  return std::filesystem::last_write_time(to_path(path), ec);
+  return std::filesystem::last_write_time(io_path(path), ec);
 }
 
 Document::Writer g_writer;
@@ -37,7 +37,7 @@ Document::Replacer g_replacer;
 Document::Syncer g_syncer;
 
 void write_direct(const std::string& path, const std::string& text) {
-  std::ofstream out(to_path(path), std::ios::binary | std::ios::trunc);
+  std::ofstream out(io_path(path), std::ios::binary | std::ios::trunc);
   if (!out) throw std::runtime_error("写不了文件: " + path);
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
   out.flush();
@@ -58,21 +58,21 @@ void commit_file(const std::string& temp, const std::string& path) {
     return;
   }
   std::error_code ec;
-  fs::rename(to_path(temp), to_path(path), ec);
+  fs::rename(io_path(temp), io_path(path), ec);
   if (!ec) return;
-  if (!fs::exists(to_path(path))) throw std::runtime_error("替换文件失败: " + path);
+  if (!fs::exists(io_path(path))) throw std::runtime_error("替换文件失败: " + path);
 
   // Windows 的标准 rename 不覆盖已有文件；备份回滚也比截断正式文件安全。
   const std::string backup = sidecar_path(path, "backup");
-  fs::rename(to_path(path), to_path(backup), ec);
+  fs::rename(io_path(path), io_path(backup), ec);
   if (ec) throw std::runtime_error("备份原文件失败: " + path);
-  fs::rename(to_path(temp), to_path(path), ec);
+  fs::rename(io_path(temp), io_path(path), ec);
   if (!ec) {
-    fs::remove(to_path(backup), ec);
+    fs::remove(io_path(backup), ec);
     return;
   }
   std::error_code restore_ec;
-  fs::rename(to_path(backup), to_path(path), restore_ec);
+  fs::rename(io_path(backup), io_path(path), restore_ec);
   if (restore_ec)
     throw std::runtime_error("替换失败，原文件备份保留在: " + backup);
   throw std::runtime_error("替换文件失败，已恢复原文件: " + path);
@@ -81,11 +81,11 @@ void commit_file(const std::string& temp, const std::string& path) {
 void write_file(const std::string& path, const std::string& text) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  const bool exists = fs::exists(to_path(path), ec);
+  const bool exists = fs::exists(io_path(path), ec);
   if (ec) throw std::runtime_error("检查文件失败: " + path);
   fs::perms permissions = fs::perms::unknown;
   if (exists) {
-    permissions = fs::status(to_path(path), ec).permissions();
+    permissions = fs::status(io_path(path), ec).permissions();
     if (ec) throw std::runtime_error("读取文件权限失败: " + path);
     const fs::perms writable = fs::perms::owner_write | fs::perms::group_write |
                                fs::perms::others_write;
@@ -97,8 +97,8 @@ void write_file(const std::string& path, const std::string& text) {
   std::string target = path;
   if (exists) {
     std::error_code link_ec;
-    if (fs::is_symlink(to_path(path), link_ec) && !link_ec) {
-      const auto resolved = fs::canonical(to_path(path), link_ec);
+    if (fs::is_symlink(io_path(path), link_ec) && !link_ec) {
+      const auto resolved = fs::canonical(io_path(path), link_ec);
       if (!link_ec) target = from_path(resolved);
     }
   }
@@ -110,17 +110,17 @@ void write_file(const std::string& path, const std::string& text) {
     else
       write_direct(temp, text);
     // 写入被截断/磁盘满时 ofstream 不一定报错：提交前核对实际长度。
-    const auto written = fs::file_size(to_path(temp), ec);
+    const auto written = fs::file_size(io_path(temp), ec);
     if (ec || written != text.size())
       throw std::runtime_error("写入长度不一致，已放弃保存: " + path);
     if (g_syncer) g_syncer(temp);
     if (exists) {
-      fs::permissions(to_path(temp), permissions, fs::perm_options::replace, ec);
+      fs::permissions(io_path(temp), permissions, fs::perm_options::replace, ec);
       if (ec) throw std::runtime_error("保留文件权限失败: " + path);
     }
     commit_file(temp, target);
   } catch (...) {
-    fs::remove(to_path(temp), ec);
+    fs::remove(io_path(temp), ec);
     throw;
   }
 }
@@ -612,7 +612,7 @@ void Document::snapshot() {
   bool saved = false;
   for (int suffix = 0; suffix < 64 && !saved; ++suffix) {
     const std::string name = stamp + (suffix == 0 ? "" : "-" + std::to_string(suffix)) + ".txt";
-    const std::filesystem::path target = to_path(history_dir_) / name;
+    const std::filesystem::path target = io_path(history_dir_) / name;
     if (std::filesystem::exists(target, ec)) {
       ec.clear();
       continue;
@@ -624,8 +624,8 @@ void Document::snapshot() {
     std::fprintf(stderr, "本地历史快照写入失败，已跳过本次: %s\n", path_.c_str());
   }
   std::vector<std::filesystem::path> files;
-  for (const auto& entry : std::filesystem::directory_iterator(history_dir_, ec)) {
-    if (entry.is_regular_file(ec)) files.push_back(entry.path());
+  for (const DirEntry& entry : list_dir(history_dir_)) {
+    if (!entry.dir) files.push_back(io_path(join_path(history_dir_, entry.name)));
   }
   if (files.size() <= kHistoryLimit) return;
   std::sort(files.begin(), files.end());
@@ -658,14 +658,14 @@ void Document::save_as(const std::string& path) {
 bool Document::disk_changed() const {
   if (path_.empty() || read_only_) return false;
   std::error_code ec;
-  if (!std::filesystem::exists(to_path(path_), ec)) return false;
+  if (!std::filesystem::exists(io_path(path_), ec)) return false;
   return mtime_of(path_) != mtime_;
 }
 
 bool Document::disk_missing() const {
   if (path_.empty() || read_only_) return false;
   std::error_code ec;
-  const bool exists = std::filesystem::exists(to_path(path_), ec);
+  const bool exists = std::filesystem::exists(io_path(path_), ec);
   return !ec && !exists;
 }
 

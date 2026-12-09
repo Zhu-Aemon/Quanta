@@ -613,6 +613,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   });
   core::Document::set_replacer(platform::replace_file);
   core::Document::set_syncer(platform::sync_file);
+  core::set_dir_lister(platform::list_dir);
   app.ws = std::make_unique<ui::Workspace>(theme);
   profile("工作区对象初始化");
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
@@ -722,6 +723,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   };
   app.ws->ascii_alias_factory = [](const std::string& dir) {
     return platform::ascii_alias_dir(dir);
+  };
+  app.ws->remove_tree = [](const std::string& path) {
+    return platform::remove_tree(path);
+  };
+  app.ws->copy_tree = [](const std::string& source, const std::string& target) {
+    return platform::copy_tree(source, target);
   };
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);

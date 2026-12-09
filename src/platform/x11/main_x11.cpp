@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "core/document.h"
+#include "core/file.h"
 #include "core/lsp_client.h"
 #include "platform/file_ops.h"
 #include "platform/linux/dialogs.h"
@@ -440,6 +441,7 @@ int main(int argc, char** argv) {
   });
   core::Document::set_replacer(platform::replace_file);
   core::Document::set_syncer(platform::sync_file);
+  core::set_dir_lister(platform::list_dir);
   app.ws = std::make_unique<ui::Workspace>(theme);
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
   app.ws->on_fullscreen = [&app] {
@@ -703,6 +705,12 @@ int main(int argc, char** argv) {
   };
   app.ws->ascii_alias_factory = [](const std::string& dir) {
     return platform::ascii_alias_dir(dir);
+  };
+  app.ws->remove_tree = [](const std::string& path) {
+    return platform::remove_tree(path);
+  };
+  app.ws->copy_tree = [](const std::string& source, const std::string& target) {
+    return platform::copy_tree(source, target);
   };
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);

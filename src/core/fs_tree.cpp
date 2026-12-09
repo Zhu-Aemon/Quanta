@@ -31,27 +31,20 @@ void fs_load(FsNode& node) {
   if (!node.dir || node.loaded) return;
   node.loaded = true;
 
-  std::error_code ec;
-  std::filesystem::directory_iterator it(to_path(node.path), ec);
-  if (ec) return;  // 读不了就当空目录，右键菜单可以去别处
-  const std::filesystem::directory_iterator end;
-
   std::vector<FsNode> dirs;
   std::vector<FsNode> files;
-  for (; it != end; it.increment(ec)) {
-    if (ec) break;
-    const std::string name = from_path(it->path().filename());
+  // 目录枚举由平台注入（Windows 用 FindFirstFileW，\\?\ 长路径也能读）；
+  // 不再用 std::filesystem::directory_iterator——libstdc++ 对 \\?\ 路径会返回错误内容。
+  for (const DirEntry& entry : list_dir(node.path)) {
+    const std::string& name = entry.name;
     // 只按 kIgnoreDirs 过滤目录；.gitignore/.vscode 这类点文件照 VS Code 一样显示
     if (name.empty()) continue;
-    std::error_code ec2;
-    const bool is_dir = it->is_directory(ec2);
-    if (ec2) continue;
-    if (is_dir && kIgnoreDirs.count(name) != 0) continue;
+    if (entry.dir && kIgnoreDirs.count(name) != 0) continue;
     FsNode child;
     child.name = name;
-    child.path = from_path(it->path());
-    child.dir = is_dir;
-    (is_dir ? dirs : files).push_back(std::move(child));
+    child.path = from_path(to_path(node.path) / to_path(name));
+    child.dir = entry.dir;
+    (entry.dir ? dirs : files).push_back(std::move(child));
   }
   std::sort(dirs.begin(), dirs.end(), by_name);
   std::sort(files.begin(), files.end(), by_name);
@@ -61,16 +54,16 @@ void fs_load(FsNode& node) {
 }
 
 FsNode fs_root(const std::string& path) {
+  namespace fs = std::filesystem;
   std::error_code ec;
-  std::filesystem::path p = path.empty() ? std::filesystem::current_path(ec) : to_path(path);
-  if (!path.empty()) p = std::filesystem::absolute(p, ec);
-  if (ec || p.empty()) p = std::filesystem::current_path(ec);
-  std::error_code ec2;
-  if (!std::filesystem::is_directory(p, ec2)) p = p.parent_path();
-  if (p.empty() || p == p.root_path()) p = std::filesystem::current_path(ec2);
+  fs::path p = path.empty() ? fs::current_path(ec) : fs::absolute(to_path(path), ec);
+  if (ec || p.empty()) p = fs::current_path(ec);
+  p = p.lexically_normal();
+  std::error_code dir_ec;
+  if (!fs::is_directory(io_path(from_path(p)), dir_ec)) p = p.parent_path();
+  if (p.empty() || p == p.root_path()) p = fs::current_path(ec);
 
   FsNode root;
-  p = p.lexically_normal();
   if (p.filename().empty() && p != p.root_path()) p = p.parent_path();
   root.path = from_path(p);
   root.name = from_path(p.filename());

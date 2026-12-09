@@ -588,19 +588,14 @@ std::map<std::string, std::string> Sidebar::directory_snapshot() const {
   const auto walk = [&](const core::FsNode& n, auto&& self) -> void {
     if (!n.dir || !n.loaded) return;
     if (!n.path.empty()) {
-      std::error_code ec;
-      std::filesystem::directory_iterator it(core::to_path(n.path), ec);
-      const std::filesystem::directory_iterator end;
       std::vector<std::string> entries;
-      for (; !ec && it != end; it.increment(ec)) {
-        const std::string name = core::from_path(it->path().filename());
-        std::error_code type_ec;
-        const bool dir = it->is_directory(type_ec);
-        if (name.empty() || type_ec) continue;
-        entries.push_back(std::string(dir ? "D:" : "F:") + name);
+      // 目录枚举走平台注入实现（Windows 长路径安全）；按名字+类型做快照。
+      for (const core::DirEntry& entry : core::list_dir(n.path)) {
+        if (entry.name.empty()) continue;
+        entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
       }
       std::sort(entries.begin(), entries.end());
-      std::string signature = ec ? "!" : "";
+      std::string signature;
       for (const std::string& entry : entries)
         signature += std::to_string(entry.size()) + ":" + entry;
       out[n.path] = std::move(signature);
@@ -670,7 +665,7 @@ void Sidebar::reload() {
   anchor_row_ = row_for(anchor_path);
   selected_.erase(std::remove_if(selected_.begin(), selected_.end(), [](const std::string& path) {
                     std::error_code ec;
-                    const bool exists = std::filesystem::exists(core::to_path(path), ec);
+                    const bool exists = std::filesystem::exists(core::io_path(path), ec);
                     return !ec && !exists;
                   }),
                   selected_.end());

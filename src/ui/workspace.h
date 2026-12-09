@@ -211,6 +211,10 @@ class Workspace {
   std::function<bool(const std::string&)> tool_checker;
   /// 为非 ASCII 目录创建纯 ASCII 影子路径（Windows junction）；由平台入口注入。
   std::function<std::string(const std::string&)> ascii_alias_factory;
+  /// 递归删除文件/目录（长路径安全）；未注入时退回 std::filesystem。
+  std::function<bool(const std::string&)> remove_tree;
+  /// 递归复制文件/目录（长路径安全）；未注入时退回 std::filesystem。
+  std::function<bool(const std::string&, const std::string&)> copy_tree;
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();

@@ -5274,6 +5274,24 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
 }
 
+void test_long_path_tree_listing(const fs::path& root) {
+  std::error_code ec;
+  const std::string long_dir = core::from_path(root) + "/" + std::string(240, 'M');
+  fs::create_directories(core::io_path(long_dir), ec);
+  check(!ec, "长路径目录可创建（文件树场景）");
+  if (ec) {
+    platform::remove_tree(long_dir);
+    return;
+  }
+  check(core::write_all(long_dir + "/child.txt", "x"), "长路径目录里能写文件");
+  const core::FsNode node = core::fs_root(long_dir);
+  bool found = false;
+  for (const core::FsNode& child : node.children)
+    if (child.name == "child.txt" && !child.dir) found = true;
+  check(found, "文件树能列出超长路径目录内容");
+  check(platform::remove_tree(long_dir), "remove_tree 能清理长路径目录");
+}
+
 void test_cursor_history_cjk_column(const fs::path& root) {
   const fs::path file = root / "cursor-history.txt";
   write_file(file, "中文 abc\n第二行\n");
@@ -5554,8 +5572,10 @@ void test_cairo_ui_font_split() {
 }  // namespace
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
   core::Document::set_replacer(platform::replace_file);
   core::Document::set_syncer(platform::sync_file);
+  core::set_dir_lister(platform::list_dir);
   // 截图输出目录：不同机器构建目录可能叫 build 或 build/agent，测试自己保证存在。
   {
     std::error_code ec;
@@ -5657,6 +5677,7 @@ int main() {
   test_find_replace_after_undo(temp.path);
   test_find_debounce_large_file(temp.path);
   test_cursor_history_cjk_column(temp.path);
+  test_long_path_tree_listing(temp.path);
   test_quit_discard_clears_recovery(temp.path);
   test_ctrl_k_chord_does_not_leak(temp.path);
   test_sidebar_search_escape_returns_to_editor(temp.path);
