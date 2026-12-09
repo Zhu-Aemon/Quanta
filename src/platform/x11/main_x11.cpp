@@ -4,10 +4,10 @@
 #include <X11/cursorfont.h>
 #include <X11/extensions/sync.h>
 #include <X11/keysym.h>
-#include <cairo-xlib.h>
 #include <glib.h>
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -17,25 +17,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-#include <filesystem>
-#include <fstream>
-#include <unistd.h>
-#include <iterator>
 #include <memory>
-#include <map>
-#include <vector>
 #include <string>
-#include <utility>
+#include <vector>
 
 #include "core/frame_pacer.h"
 #include "core/shell.h"
 #include "platform/app_host.h"
-#include "platform/exec.h"
 #include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
 #include "platform/x11/clipboard_x11.h"
-#include "ui/cairo_painter.h"
-#include "ui/embedded_assets.h"
+#include "platform/x11/x11_surface.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -58,13 +50,8 @@ struct App {
   XSyncCounter sync_counter = 0;
   XSyncValue sync_value = {};
   bool sync_pending = false;
-  Pixmap back_pix = 0;
-  XImage* ximg = nullptr;
-  GC blit_gc = nullptr;
-  cairo_surface_t* surface = nullptr;
-  cairo_t* cr = nullptr;
+  platform::X11SurfacePresenter surf;
   int last_cursor = -1;
-  std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
   platform::HostServices svc;
@@ -87,8 +74,6 @@ struct App {
   XIC ic = nullptr;
   // XOpenIM 找不到 XIM 服务器会阻塞到超时，只允许在焦点变化时重试一次。
   bool xim_retried = false;
-  int width = 0;
-  int height = 0;
   int win_root_x = 0;
   int win_root_y = 0;
   bool win_root_valid = false;
@@ -148,30 +133,6 @@ std::vector<std::string> drop_uri_paths(const std::string& text) {
   return out;
 }
 
-void teardown_device(App& app) {
-  if (app.cr) {
-    cairo_destroy(app.cr);
-    app.cr = nullptr;
-  }
-  if (app.ximg) {
-    // 像素缓冲归 Cairo image surface 所有，释放 XImage 前必须置空 data。
-    app.ximg->data = nullptr;
-    XDestroyImage(app.ximg);
-    app.ximg = nullptr;
-  }
-  if (app.surface) {
-    cairo_surface_destroy(app.surface);
-    app.surface = nullptr;
-  }
-  if (app.back_pix && app.dpy) {
-    XFreePixmap(app.dpy, app.back_pix);
-    app.back_pix = 0;
-  }
-  app.painter.reset();
-}
-
-bool has_backbuffer(const App& app) { return app.ximg != nullptr || app.back_pix != 0; }
-
 void set_title(App& app, const std::string& text) {
   if (text == app.last_title) return;
   app.last_title = text;
@@ -182,141 +143,9 @@ void set_title(App& app, const std::string& text) {
   XStoreName(app.dpy, app.win, text.c_str());
 }
 
-void set_window_icon(Display* dpy, Window win) {
-  std::vector<unsigned long> net_icon;
-  auto append_png = [&](ui::assets::Blob blob) {
-    if (!blob.data || blob.size == 0) return;
-    struct Cursor {
-      const unsigned char* data;
-      size_t size;
-      size_t pos;
-    } cur{blob.data, blob.size, 0};
-    auto reader = [](void* closure, unsigned char* out, unsigned int length) -> cairo_status_t {
-      auto* c = static_cast<Cursor*>(closure);
-      if (c->pos + length > c->size) return CAIRO_STATUS_READ_ERROR;
-      std::memcpy(out, c->data + c->pos, length);
-      c->pos += length;
-      return CAIRO_STATUS_SUCCESS;
-    };
-    cairo_surface_t* surf = cairo_image_surface_create_from_png_stream(reader, &cur);
-    if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS &&
-        cairo_image_surface_get_format(surf) == CAIRO_FORMAT_ARGB32) {
-      cairo_surface_flush(surf);
-      const int w = cairo_image_surface_get_width(surf);
-      const int h = cairo_image_surface_get_height(surf);
-      const int stride = cairo_image_surface_get_stride(surf);
-      const unsigned char* px = cairo_image_surface_get_data(surf);
-      net_icon.push_back(static_cast<unsigned long>(w));
-      net_icon.push_back(static_cast<unsigned long>(h));
-      for (int y = 0; y < h; ++y) {
-        const uint32_t* row = reinterpret_cast<const uint32_t*>(px + y * stride);
-        for (int x = 0; x < w; ++x) {
-          const uint32_t p = row[x];
-          const uint32_t a = (p >> 24) & 0xFFu;
-          uint32_t argb = p;
-          if (a > 0 && a < 255) {
-            const uint32_t r = std::min(255u, (((p >> 16) & 0xFFu) * 255u) / a);
-            const uint32_t g = std::min(255u, (((p >> 8) & 0xFFu) * 255u) / a);
-            const uint32_t b = std::min(255u, ((p & 0xFFu) * 255u) / a);
-            argb = (a << 24) | (r << 16) | (g << 8) | b;
-          }
-          net_icon.push_back(static_cast<unsigned long>(argb));
-        }
-      }
-    }
-    cairo_surface_destroy(surf);
-  };
-  append_png(ui::assets::icon_logo_32());
-  append_png(ui::assets::icon_logo_64());
-  if (!net_icon.empty()) {
-    Atom prop = XInternAtom(dpy, "_NET_WM_ICON", False);
-    XChangeProperty(dpy, win, prop, XA_CARDINAL, 32, PropModeReplace,
-                    reinterpret_cast<const unsigned char*>(net_icon.data()),
-                    static_cast<int>(net_icon.size()));
-  }
-}
-
 void make_device(App& app, int width, int height) {
-  width = std::max(1, width);
-  height = std::max(1, height);
-  teardown_device(app);
-  const int screen = DefaultScreen(app.dpy);
-  if (!app.blit_gc) app.blit_gc = XCreateGC(app.dpy, app.win, 0, nullptr);
-  Visual* vis = DefaultVisual(app.dpy, screen);
-  const int depth = DefaultDepth(app.dpy, screen);
-  if ((depth == 24 || depth == 32) && ImageByteOrder(app.dpy) == LSBFirst &&
-      vis->red_mask == 0xFF0000 && vis->green_mask == 0xFF00 && vis->blue_mask == 0xFF) {
-    // 纯 CPU 客户区内存光栅 + 整帧一次 XPutImage：避免无 GPU 服务器上每帧上千次 XRender IPC 往返卡顿。
-    app.surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
-    app.ximg = XCreateImage(app.dpy, vis, static_cast<unsigned>(depth), ZPixmap, 0,
-                            reinterpret_cast<char*>(cairo_image_surface_get_data(app.surface)),
-                            static_cast<unsigned>(width), static_cast<unsigned>(height), 32,
-                            cairo_image_surface_get_stride(app.surface));
-  }
-  if (!app.ximg) {
-    if (app.surface) {
-      cairo_surface_destroy(app.surface);
-      app.surface = nullptr;
-    }
-    app.back_pix = XCreatePixmap(app.dpy, app.win, static_cast<unsigned>(width),
-                                 static_cast<unsigned>(height), static_cast<unsigned>(depth));
-    app.surface = cairo_xlib_surface_create(app.dpy, app.back_pix, vis, width, height);
-  }
-  app.cr = cairo_create(app.surface);
-  app.width = width;
-  app.height = height;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px());
-  app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
-                      app.painter->ascent());
-  app.ws->resize(width, height);
+  app.surf.make_device(app.dpy, app.win, *app.ws, width, height);
   app.pacer.reset();
-}
-
-bool detect_smooth_scroll(Display* dpy) {
-  if (const char* ov = std::getenv("QUANTA_SMOOTH_SCROLL"); ov && *ov) {
-    return std::strcmp(ov, "0") != 0 && std::strcmp(ov, "false") != 0;
-  }
-  if (std::getenv("VNCDESKTOP") || std::getenv("X2GO_SESSION") || std::getenv("NXSESSIONID")) {
-    return false;
-  }
-  const char* disp = dpy ? DisplayString(dpy) : nullptr;
-  const bool remote_tcp =
-      disp && *disp && disp[0] != ':' && std::strncmp(disp, "unix:", 5) != 0;
-  if (remote_tcp) return false;
-  bool has_vnc = false;
-  bool has_dri3 = false;
-  bool has_xwayland = false;
-  if (dpy) {
-    int n_ext = 0;
-    if (char** exts = XListExtensions(dpy, &n_ext)) {
-      for (int i = 0; i < n_ext; ++i) {
-        if (std::strcmp(exts[i], "VNC-EXTENSION") == 0) has_vnc = true;
-        if (std::strcmp(exts[i], "DRI3") == 0) has_dri3 = true;
-        if (std::strcmp(exts[i], "XWAYLAND") == 0) has_xwayland = true;
-      }
-      XFreeExtensionList(exts);
-    }
-  }
-  if (has_vnc) return false;
-  if (std::getenv("SSH_CONNECTION") && !has_dri3 && !has_xwayland) return false;
-  return true;
-}
-
-void blit_backbuffer(App& app, int x = 0, int y = 0, int w = -1, int h = -1) {
-  if (!app.dpy || !app.win || !app.blit_gc) return;
-  const int bx = std::clamp(x, 0, app.width);
-  const int by = std::clamp(y, 0, app.height);
-  const int bw = std::clamp(w < 0 ? app.width : w, 0, app.width - bx);
-  const int bh = std::clamp(h < 0 ? app.height : h, 0, app.height - by);
-  if (bw <= 0 || bh <= 0) return;
-  if (app.ximg) {
-    XPutImage(app.dpy, app.win, app.blit_gc, app.ximg, bx, by, bx, by,
-              static_cast<unsigned>(bw), static_cast<unsigned>(bh));
-  } else if (app.back_pix) {
-    XCopyArea(app.dpy, app.back_pix, app.win, app.blit_gc, bx, by,
-              static_cast<unsigned>(bw), static_cast<unsigned>(bh), bx, by);
-  }
-  XFlush(app.dpy);
 }
 
 void update_ime_rect(App& app) {
@@ -335,18 +164,7 @@ void update_ime_rect(App& app) {
 }
 
 void render(App& app) {
-  if (!app.painter || !has_backbuffer(app) || !app.blit_gc) return;
-  ui::Rect dmg;
-  if (!app.ws->draw_retained(*app.painter, dmg) || dmg.empty()) {
-    update_ime_rect(app);
-    return;
-  }
-  cairo_surface_flush(app.surface);
-  const int dx = static_cast<int>(std::floor(dmg.x));
-  const int dy = static_cast<int>(std::floor(dmg.y));
-  const int dw = static_cast<int>(std::ceil(dmg.right())) - dx;
-  const int dh = static_cast<int>(std::ceil(dmg.bottom())) - dy;
-  blit_backbuffer(app, dx, dy, dw, dh);
+  if (app.ws) app.surf.render(*app.ws);
   update_ime_rect(app);
 }
 
@@ -506,7 +324,7 @@ int main(int argc, char** argv) {
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
-  app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
+  app.ws->on_zoom = [&app] { make_device(app, app.surf.width(), app.surf.height()); };
   app.ws->on_fullscreen = [&app] {
     if (!app.dpy || !app.win) return;
     const bool on = !app.fullscreen;
@@ -545,16 +363,18 @@ int main(int argc, char** argv) {
       switch (ev.type) {
         case Expose:
           if (ev.xexpose.count == 0) {
-            if (has_backbuffer(app) && !modal_dirty)
-              blit_backbuffer(app);
+            if (app.surf.has_backbuffer() && !modal_dirty)
+              app.surf.blit();
             else {
-              if (!has_backbuffer(app)) make_device(app, app.width, app.height);
+              if (!app.surf.has_backbuffer())
+                make_device(app, app.surf.width(), app.surf.height());
               modal_dirty = true;
             }
           }
           break;
         case ConfigureNotify:
-          if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
+          if (ev.xconfigure.width != app.surf.width() ||
+              ev.xconfigure.height != app.surf.height()) {
             make_device(app, ev.xconfigure.width, ev.xconfigure.height);
             modal_dirty = true;
           }
@@ -639,7 +459,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "打不开 X display（DISPLAY 未设置？）\n");
     return 1;
   }
-  app.ws->set_smooth_scroll_default(detect_smooth_scroll(app.dpy));
+  app.ws->set_smooth_scroll_default(platform::detect_x11_smooth_scroll(app.dpy));
   const int screen = DefaultScreen(app.dpy);
   unsigned long bg_pixel = WhitePixel(app.dpy, screen);
   {
@@ -663,7 +483,7 @@ int main(int argc, char** argv) {
     ch.res_name = name;
     ch.res_class = cls;
     XSetClassHint(app.dpy, app.win, &ch);
-    set_window_icon(app.dpy, app.win);
+    platform::set_x11_window_icon(app.dpy, app.win);
   }
   XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | KeyReleaseMask |
                                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
@@ -778,16 +598,18 @@ int main(int argc, char** argv) {
         switch (ev.type) {
           case Expose:
             if (ev.xexpose.count == 0) {
-              if (has_backbuffer(app) && !dirty)
-                blit_backbuffer(app);
+              if (app.surf.has_backbuffer() && !dirty)
+                app.surf.blit();
               else {
-                if (!has_backbuffer(app)) make_device(app, app.width, app.height);
+                if (!app.surf.has_backbuffer())
+                  make_device(app, app.surf.width(), app.surf.height());
                 dirty = true;
               }
             }
             break;
           case ConfigureNotify:
-            if (ev.xconfigure.width != app.width || ev.xconfigure.height != app.height) {
+            if (ev.xconfigure.width != app.surf.width() ||
+                ev.xconfigure.height != app.surf.height()) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
               // 窗口放大后只重建 surface 不重画，屏幕上就是「左上角一块界面 + 其余全白」，
               // 点哪里都不变，看起来就是卡死。
@@ -1083,8 +905,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  teardown_device(app);
-  if (app.blit_gc) XFreeGC(app.dpy, app.blit_gc);
+  app.surf.teardown_device();
+  app.surf.release_gc();
   if (app.ic) XDestroyIC(app.ic);
   if (app.im) XCloseIM(app.im);
   XDestroyWindow(app.dpy, app.win);

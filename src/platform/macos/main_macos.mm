@@ -1,9 +1,5 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
-#import <CoreGraphics/CoreGraphics.h>
-#import <IOSurface/IOSurface.h>
-#import <QuartzCore/QuartzCore.h>
-#include <cairo.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -19,20 +15,18 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include "core/frame_pacer.h"
-#include "core/shell.h"
 #include "platform/app_host.h"
 #include "platform/macos/clipboard_macos.h"
 #include "platform/macos/dialogs.h"
-#include "ui/cairo_painter.h"
+#include "platform/macos/macos_menu.h"
+#include "platform/macos/macos_surface.h"
 #include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
@@ -98,33 +92,19 @@ char code_from_event(NSEvent* event) {
 
 }  // namespace
 
-@class QuantaView;
-@class QuantaWindowDelegate;
-@class QuantaMenuTarget;
+@interface QuantaView : NSView <NSTextInputClient>
+@end
+
+@interface QuantaWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@end
 
 struct MacApp {
   NSWindow* window = nil;
   QuantaView* view = nil;
   QuantaWindowDelegate* win_delegate = nil;
-  QuantaMenuTarget* menu_target = nil;
+  id menu_target = nil;
 
-  static constexpr int kMaxSurfs = 4;
-  IOSurfaceRef io_surfs[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
-  void* io_base[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
-  int io_stride[kMaxSurfs]{0, 0, 0, 0};
-  cairo_surface_t* io_cairo[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
-  cairo_t* io_cr[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
-  std::unique_ptr<ui::CairoPainter> io_painters[kMaxSurfs];
-  ui::Rect surf_dirty[kMaxSurfs]{};
-  int front_idx = 0;
-  bool has_presented = false;
-  int width = 0;
-  int height = 0;
-  int px_width = 0;
-  int px_height = 0;
-  double scale = 1.0;
-  int painter_font_px = 0;
-
+  platform::MacSurfacePresenter surface;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardMacOS clipboard;
   platform::HostServices svc;
@@ -137,8 +117,6 @@ struct MacApp {
   bool mouse_dragging = false;
   double mouse_x = 0;
   double mouse_y = 0;
-  double scroll_accum_y = 0;
-  double scroll_accum_x = 0;
   std::string marked_text;
 
   // 后台管道轮询线程：任何 PTY / LSP / DAP / 构建输出到达时立刻唤醒主线程。
@@ -153,150 +131,6 @@ struct MacApp {
 };
 
 static MacApp* g_app = nullptr;
-
-static void teardown_surfaces(MacApp& app) {
-  for (int i = 0; i < MacApp::kMaxSurfs; ++i) app.io_painters[i].reset();
-  for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
-    if (app.io_cr[i]) {
-      cairo_destroy(app.io_cr[i]);
-      app.io_cr[i] = nullptr;
-    }
-    if (app.io_cairo[i]) {
-      cairo_surface_destroy(app.io_cairo[i]);
-      app.io_cairo[i] = nullptr;
-    }
-    if (app.io_surfs[i]) {
-      CFRelease(app.io_surfs[i]);
-      app.io_surfs[i] = nullptr;
-    }
-    app.io_base[i] = nullptr;
-    app.io_stride[i] = 0;
-    app.surf_dirty[i] = ui::Rect{};
-  }
-  app.front_idx = 0;
-  app.has_presented = false;
-}
-
-static void teardown_device(MacApp& app) {
-  if (app.view) {
-    NSView* v = reinterpret_cast<NSView*>(app.view);
-    if (v.layer) {
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      v.layer.contents = nil;
-      [CATransaction commit];
-      [CATransaction flush];
-    }
-  }
-  teardown_surfaces(app);
-}
-
-static bool init_surface_slot(MacApp& app, int i) {
-  if (i < 0 || i >= MacApp::kMaxSurfs) return false;
-  if (app.io_surfs[i]) return true;
-  const int pw = app.px_width;
-  const int ph = app.px_height;
-  if (pw <= 0 || ph <= 0) return false;
-  CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  CFDataRef icc = srgb ? CGColorSpaceCopyICCData(srgb) : nullptr;
-  const int bytes_per_row = ((pw * 4 + 63) / 64) * 64;
-  NSDictionary* props = @{
-    (id)kIOSurfaceWidth : @(pw),
-    (id)kIOSurfaceHeight : @(ph),
-    (id)kIOSurfaceBytesPerElement : @4,
-    (id)kIOSurfaceBytesPerRow : @(bytes_per_row),
-    (id)kIOSurfaceAllocSize : @(static_cast<size_t>(bytes_per_row) * static_cast<size_t>(ph)),
-    (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
-  };
-  app.io_surfs[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-  if (!app.io_surfs[i]) {
-    if (icc) CFRelease(icc);
-    if (srgb) CGColorSpaceRelease(srgb);
-    return false;
-  }
-  if (icc) IOSurfaceSetValue(app.io_surfs[i], CFSTR("IOSurfaceColorSpace"), icc);
-  if (icc) CFRelease(icc);
-  if (srgb) CGColorSpaceRelease(srgb);
-  IOSurfaceLock(app.io_surfs[i], 0, nullptr);
-  app.io_base[i] = IOSurfaceGetBaseAddress(app.io_surfs[i]);
-  app.io_stride[i] = static_cast<int>(IOSurfaceGetBytesPerRow(app.io_surfs[i]));
-  IOSurfaceUnlock(app.io_surfs[i], 0, nullptr);
-  app.io_cairo[i] = cairo_image_surface_create_for_data(
-      static_cast<unsigned char*>(app.io_base[i]), CAIRO_FORMAT_ARGB32, pw, ph, app.io_stride[i]);
-  cairo_surface_set_device_scale(app.io_cairo[i], app.scale, app.scale);
-  app.io_cr[i] = cairo_create(app.io_cairo[i]);
-  app.io_painters[i] =
-      std::make_unique<ui::CairoPainter>(app.io_cr[i], app.width, app.height, app.painter_font_px);
-  app.surf_dirty[i] = ui::Rect{0, 0, static_cast<double>(app.width), static_cast<double>(app.height)};
-  return true;
-}
-
-static void make_device(MacApp& app, int width, int height, double scale) {
-  width = std::max(1, width);
-  height = std::max(1, height);
-  scale = std::max(1.0, scale);
-  const int pw = std::max(1, static_cast<int>(std::lround(width * scale)));
-  const int ph = std::max(1, static_cast<int>(std::lround(height * scale)));
-  const int want_px = app.ws ? app.ws->font_px() : kFontPx;
-  if (app.io_surfs[0] && app.io_surfs[1] && app.width == width && app.height == height &&
-      app.px_width == pw && app.px_height == ph && app.painter_font_px == want_px) {
-    return;
-  }
-  // 缩放字体或改窗口大小时保留旧 layer.contents 直至新帧提交，不在中间刷出空白帧。
-  teardown_surfaces(app);
-  app.width = width;
-  app.height = height;
-  app.px_width = pw;
-  app.px_height = ph;
-  app.scale = scale;
-  app.painter_font_px = want_px;
-  if (!init_surface_slot(app, 0) || !init_surface_slot(app, 1)) {
-    teardown_surfaces(app);
-    return;
-  }
-  if (app.ws && app.io_painters[0]) {
-    app.ws->set_metrics(app.io_painters[0]->advance(), app.io_painters[0]->advance_wide(),
-                        app.io_painters[0]->line_height(), app.io_painters[0]->ascent());
-    app.ws->resize(width, height);
-  }
-  app.pacer.reset();
-}
-
-static void unite_rect(ui::Rect& dst, const ui::Rect& src) {
-  if (src.empty()) return;
-  if (dst.empty()) {
-    dst = src;
-    return;
-  }
-  const double nx0 = std::min(dst.x, src.x);
-  const double ny0 = std::min(dst.y, src.y);
-  const double nx1 = std::max(dst.right(), src.right());
-  const double ny1 = std::max(dst.bottom(), src.bottom());
-  dst = ui::Rect{nx0, ny0, nx1 - nx0, ny1 - ny0};
-}
-
-static void copy_iosurface_rect(MacApp& app, int src_idx, int dst_idx, const ui::Rect& r) {
-  if (r.empty() || !app.io_surfs[src_idx] || !app.io_surfs[dst_idx]) return;
-  const int x0 = std::clamp(static_cast<int>(std::floor(r.x * app.scale)), 0, app.px_width);
-  const int y0 = std::clamp(static_cast<int>(std::floor(r.y * app.scale)), 0, app.px_height);
-  const int x1 = std::clamp(static_cast<int>(std::ceil(r.right() * app.scale)), 0, app.px_width);
-  const int y1 = std::clamp(static_cast<int>(std::ceil(r.bottom() * app.scale)), 0, app.px_height);
-  if (x1 <= x0 || y1 <= y0) return;
-  IOSurfaceLock(app.io_surfs[src_idx], kIOSurfaceLockReadOnly, nullptr);
-  const auto* src = static_cast<const unsigned char*>(IOSurfaceGetBaseAddress(app.io_surfs[src_idx]));
-  auto* dst = static_cast<unsigned char*>(app.io_base[dst_idx]);
-  const int s_stride = static_cast<int>(IOSurfaceGetBytesPerRow(app.io_surfs[src_idx]));
-  const int d_stride = app.io_stride[dst_idx];
-  const size_t row_bytes = static_cast<size_t>(x1 - x0) * 4;
-  const size_t x_off = static_cast<size_t>(x0) * 4;
-  if (src && dst) {
-    for (int y = y0; y < y1; ++y) {
-      std::memcpy(dst + static_cast<size_t>(y) * d_stride + x_off,
-                  src + static_cast<size_t>(y) * s_stride + x_off, row_bytes);
-    }
-  }
-  IOSurfaceUnlock(app.io_surfs[src_idx], kIOSurfaceLockReadOnly, nullptr);
-}
 
 static void sync_title(MacApp& app) {
   if (!app.window || !app.ws) return;
@@ -331,27 +165,6 @@ static void update_watched_fds(MacApp& app) {
   }
 }
 
-static void render_frame(MacApp& app);
-static void pump_all(MacApp& app, bool interactive = false);
-
-@interface QuantaView : NSView <NSTextInputClient>
-@end
-
-@interface QuantaWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
-@end
-
-@implementation QuantaWindowDelegate
-- (BOOL)windowShouldClose:(NSWindow*)sender {
-  if (!g_app || !g_app->ws) return YES;
-  if (g_app->ws->dirty()) {
-    g_app->ws->request_quit();
-    g_app->dirty = true;
-    render_frame(*g_app);
-    return NO;
-  }
-  return YES;
-}
-
 static void stop_app_loop() {
   [NSApp stop:nil];
   // NSApp stop: 需要再投递一个空事件才会立刻从 nextEventMatchingMask 醒来并退出 run。
@@ -367,133 +180,8 @@ static void stop_app_loop() {
   [NSApp postEvent:wakeup atStart:YES];
 }
 
-- (void)windowWillClose:(NSNotification*)notification {
-  stop_app_loop();
-}
-
-- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
-  if (g_app && g_app->ws && g_app->ws->dirty()) {
-    g_app->ws->request_quit();
-    g_app->dirty = true;
-    render_frame(*g_app);
-    return NSTerminateCancel;
-  }
-  stop_app_loop();
-  return NSTerminateCancel;
-}
-
-- (void)application:(NSApplication*)sender openFiles:(NSArray<NSString*>*)filenames {
-  if (!g_app || !g_app->ws) {
-    [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
-    return;
-  }
-  for (NSString* p in filenames) {
-    const char* utf8 = [p UTF8String];
-    if (utf8 && *utf8) g_app->ws->open_path(utf8);
-  }
-  g_app->dirty = true;
-  pump_all(*g_app);
-  [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
-}
-
-- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)flag {
-  if (g_app && g_app->window) [g_app->window makeKeyAndOrderFront:nil];
-  return YES;
-}
-
-- (void)windowDidResize:(NSNotification*)notification {
-  if (!g_app || !g_app->view) return;
-  const NSRect bounds = g_app->view.bounds;
-  const double scale = g_app->window ? g_app->window.backingScaleFactor : 1.0;
-  make_device(*g_app, static_cast<int>(bounds.size.width),
-              static_cast<int>(bounds.size.height), scale);
-  g_app->dirty = true;
-  render_frame(*g_app);
-}
-
-- (void)windowDidChangeBackingProperties:(NSNotification*)notification {
-  if (!g_app || !g_app->view) return;
-  const NSRect bounds = g_app->view.bounds;
-  const double scale = g_app->window ? g_app->window.backingScaleFactor : 1.0;
-  make_device(*g_app, static_cast<int>(bounds.size.width),
-              static_cast<int>(bounds.size.height), scale);
-  g_app->dirty = true;
-  render_frame(*g_app);
-}
-@end
-
-static void schedule_pacer_wake(MacApp& app, int delay_ms);
-
-static void render_frame(MacApp& app) {
-  if (!app.ws || !app.view) return;
-  const NSRect bounds = app.view.bounds;
-  const double scale = app.window ? app.window.backingScaleFactor : 1.0;
-  make_device(app, static_cast<int>(bounds.size.width), static_cast<int>(bounds.size.height),
-              scale);
-
-  // 绝不覆盖 WindowServer 正在合成/扫描的 IOSurface：只选 IOSurfaceIsInUse == false 的空闲槽位，
-  // 必要时按需懒分配最多第 3/4 个槽位（解决 60–120Hz 滚动时双缓冲竞态造成的整窗闪烁）。
-  int back_idx = -1;
-  for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
-    if (i != app.front_idx && app.io_surfs[i] && !IOSurfaceIsInUse(app.io_surfs[i])) {
-      back_idx = i;
-      break;
-    }
-  }
-  if (back_idx < 0) {
-    for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
-      if (!app.io_surfs[i] && init_surface_slot(app, i)) {
-        back_idx = i;
-        break;
-      }
-    }
-  }
-  if (back_idx < 0) {
-    app.dirty = true;
-    schedule_pacer_wake(app, 4);
-    return;
-  }
-  if (!app.io_surfs[back_idx] || !app.io_painters[back_idx] || !app.io_cairo[back_idx]) return;
-
-  IOSurfaceLock(app.io_surfs[back_idx], 0, nullptr);
-  app.io_base[back_idx] = IOSurfaceGetBaseAddress(app.io_surfs[back_idx]);
-
-  if (app.ws->needs_full_repaint() || !app.has_presented) {
-    app.ws->invalidate_all();
-  } else if (!app.surf_dirty[back_idx].empty()) {
-    copy_iosurface_rect(app, app.front_idx, back_idx, app.surf_dirty[back_idx]);
-  }
-
-  ui::Rect dmg;
-  const bool drew = app.ws->draw_retained(*app.io_painters[back_idx], dmg);
-  if (!drew || dmg.empty()) {
-    IOSurfaceUnlock(app.io_surfs[back_idx], 0, nullptr);
-    app.surf_dirty[back_idx] = ui::Rect{};
-    app.dirty = false;
-    return;
-  }
-  cairo_surface_flush(app.io_cairo[back_idx]);
-  IOSurfaceUnlock(app.io_surfs[back_idx], 0, nullptr);
-
-  app.surf_dirty[back_idx] = ui::Rect{};
-  for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
-    if (i != back_idx && app.io_surfs[i]) unite_rect(app.surf_dirty[i], dmg);
-  }
-  app.front_idx = back_idx;
-  app.has_presented = true;
-  sync_title(app);
-  app.dirty = false;
-  app.pacer.mark_presented(std::chrono::steady_clock::now());
-  if (app.view.layer) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    app.view.layer.contentsScale = app.scale;
-    app.view.layer.contents = (__bridge id)app.io_surfs[back_idx];
-    [CATransaction commit];
-  } else {
-    [app.view setNeedsDisplay:YES];
-  }
-}
+static void render_frame(MacApp& app);
+static void pump_all(MacApp& app, bool interactive = false);
 
 static void schedule_pacer_wake(MacApp& app, int delay_ms) {
   if (delay_ms < 0 || app.wake_armed) return;
@@ -507,6 +195,22 @@ static void schedule_pacer_wake(MacApp& app, int delay_ms) {
       pump_all(*g_app, false);
     }
   });
+}
+
+static void render_frame(MacApp& app) {
+  if (!app.ws || !app.view) return;
+  const double scale = app.window ? app.window.backingScaleFactor : 1.0;
+  bool presented = false;
+  if (!app.surface.render_and_present(app.view, *app.ws, scale, presented)) {
+    app.dirty = true;
+    schedule_pacer_wake(app, 4);
+    return;
+  }
+  app.dirty = false;
+  if (presented) {
+    sync_title(app);
+    app.pacer.mark_presented(std::chrono::steady_clock::now());
+  }
 }
 
 static void pump_all(MacApp& app, bool interactive) {
@@ -536,7 +240,6 @@ static void pump_all(MacApp& app, bool interactive) {
       std::chrono::steady_clock::now());
   if (dec.draw_now) {
     render_frame(app);
-    // render_frame 内可能完成滚动动画最后一步，按绘制后的实际 animating() 决定是否继续定时唤醒。
     if (app.ws->animating()) schedule_pacer_wake(app, core::FramePacer::kAnimIntervalMs);
   } else {
     app.dirty = false;
@@ -559,23 +262,40 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   out.alt = phys_alt;
 
   if (app.ws->term_focused()) {
+    // 终端模式下物理 Ctrl+键直接送 PTY（如 Ctrl+C），Cmd+C/V/X/F/A 等则映射给编辑器快捷键。
     if (phys_cmd) {
-      // macOS 终端内 Cmd+C/V 映射为复制选区/粘贴（Ctrl+Shift+C/V），Cmd+其余键作为工作区快捷键；
-      // 物理 Control 键原样作为终端 Ctrl（例如 Ctrl+C 发 0x03 SIGINT）。
       out.ctrl = true;
-      if (out.code == 'c' || out.code == 'v') out.shift = true;
-    } else {
-      out.ctrl = phys_ctrl;
+    } else if (phys_ctrl) {
+      out.ctrl = true;
     }
   } else {
-    out.ctrl = phys_ctrl || phys_cmd;
+    out.ctrl = phys_cmd || phys_ctrl;
   }
 
-  if (out.key == ui::Key::Unknown && out.code == 0 && !phys_ctrl && !phys_cmd) return false;
-  if (!allow_ime_bypass && out.key == ui::Key::Unknown && !out.ctrl && !out.alt) return false;
+  if (allow_ime_bypass && app.ws->term_focused() && phys_ctrl && !phys_cmd && out.code >= 'a' &&
+      out.code <= 'z') {
+    const char ch = static_cast<char>(out.code - 'a' + 1);
+    app.ws->text(std::string_view(&ch, 1));
+    app.dirty = true;
+    pump_all(app, true);
+    return true;
+  }
 
+  if (out.key == ui::Key::Unknown && out.code == 0) return false;
   app.ws->key(out);
+  const bool eaten = app.ws->take_key_eaten();
+  if (!eaten && !out.ctrl && !phys_cmd && !phys_alt) {
+    NSString* chars = [event characters];
+    if (chars && chars.length > 0) {
+      const unichar uc = [chars characterAtIndex:0];
+      if (uc >= 0x20 && uc != 0x7F) {
+        const char* utf8 = [chars UTF8String];
+        if (utf8 && *utf8) app.ws->text(utf8);
+      }
+    }
+  }
   if (app.ws->quit()) {
+    if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
     stop_app_loop();
     return true;
   }
@@ -583,6 +303,70 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   pump_all(app, true);
   return true;
 }
+
+@implementation QuantaWindowDelegate
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+  if (!g_app || !g_app->ws) return YES;
+  if (g_app->ws->dirty()) {
+    g_app->ws->request_quit();
+    g_app->dirty = true;
+    render_frame(*g_app);
+    return NO;
+  }
+  return YES;
+}
+
+- (void)windowWillClose:(NSNotification*)notification {
+  stop_app_loop();
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+  if (g_app && g_app->ws && g_app->ws->dirty()) {
+    g_app->ws->request_quit();
+    g_app->dirty = true;
+    render_frame(*g_app);
+    return NSTerminateCancel;
+  }
+  stop_app_loop();
+  return NSTerminateCancel;
+}
+
+- (void)application:(NSApplication*)sender openFiles:(NSArray<NSString*>*)filenames {
+  if (!g_app || !g_app->ws) {
+    [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+    return;
+  }
+  for (NSString* p in filenames) {
+    const char* utf8 = [p UTF8String];
+    if (utf8 && *utf8) g_app->ws->open_path(utf8);
+  }
+  g_app->dirty = true;
+  pump_all(*g_app, true);
+  [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)flag {
+  if (g_app && g_app->window) [g_app->window makeKeyAndOrderFront:nil];
+  return YES;
+}
+
+- (void)windowDidResize:(NSNotification*)notification {
+  if (!g_app || !g_app->view) return;
+  const NSRect bounds = g_app->view.bounds;
+  const double scale = g_app->window ? g_app->window.backingScaleFactor : 1.0;
+  bool recreated = false;
+  g_app->surface.ensure_device(g_app->view, g_app->ws.get(),
+                               static_cast<int>(bounds.size.width),
+                               static_cast<int>(bounds.size.height), scale, recreated);
+  if (recreated) g_app->pacer.reset();
+  g_app->dirty = true;
+  render_frame(*g_app);
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification*)notification {
+  [self windowDidResize:notification];
+}
+@end
 
 @implementation QuantaView {
   NSTrackingArea* tracking_area_;
@@ -684,23 +468,16 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   const NSEventModifierFlags flags = [event modifierFlags];
   const double dy = [event scrollingDeltaY];
   const double dx = [event scrollingDeltaX];
-  // macOS 上按住 Cmd+触控板滑动不应劫持为字体缩放（Cmd+Tab/Cmd+W 顺手轻触极易误缩），
-  // 缩放统一走 Cmd+= / Cmd+- / Cmd+0。
+  // 触控板精准滚动与惯性（momentumPhase）直接转成连续亚行偏移，不走整数行累加器也
+  // 不叠加 90ms 缓动，消除松手后尾段像素攒够一行才跳动造成的 stutter。
   if ([event hasPreciseScrollingDeltas]) {
-    auto* cur_p = g_app->io_painters[g_app->front_idx].get();
-    const double lh = cur_p ? std::max(12.0, cur_p->line_height()) : 20.0;
-    g_app->scroll_accum_y += -dy;
-    g_app->scroll_accum_x += -dx;
-    const int ry = static_cast<int>(g_app->scroll_accum_y / lh);
-    const int rx = static_cast<int>(g_app->scroll_accum_x / lh);
-    if (ry != 0) {
-      g_app->scroll_accum_y -= ry * lh;
-      g_app->ws->scroll_at(p.x, p.y, ry, (flags & NSEventModifierFlagShift) != 0);
+    const double lh = g_app->surface.current_line_height();
+    if (std::abs(dy) > 1e-4) {
+      g_app->ws->scroll_at(p.x, p.y, -dy / lh, (flags & NSEventModifierFlagShift) != 0);
       g_app->dirty = true;
     }
-    if (rx != 0) {
-      g_app->scroll_accum_x -= rx * lh;
-      g_app->ws->scroll_at(p.x, p.y, rx, true);
+    if (std::abs(dx) > 1e-4) {
+      g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true);
       g_app->dirty = true;
     }
   } else {
@@ -745,7 +522,6 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     dispatch_key_to_workspace(*g_app, event, true);
     return;
   }
-  // 先走单键快捷键映射；未被吃掉的普通按键交由 NSTextInputClient 完成输入法与文本提交。
   ui::KeyEvent probe;
   probe.code = code_from_event(event);
   probe.shift = (flags & NSEventModifierFlagShift) != 0;
@@ -833,7 +609,8 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   if (!g_app || !g_app->ws || !g_app->window) return NSZeroRect;
   int x = 0, y = 0, h = 20;
   if (!g_app->ws->ime_caret_rect(x, y, h)) return NSZeroRect;
-  const NSRect view_rc = NSMakeRect(x, std::max(0.0, self.bounds.size.height - y), 1, std::max(1, h));
+  const NSRect view_rc =
+      NSMakeRect(x, std::max(0.0, self.bounds.size.height - y), 1, std::max(1, h));
   const NSRect win_rc = [self convertRect:view_rc toView:nil];
   return [g_app->window convertRectToScreen:win_rc];
 }
@@ -873,29 +650,6 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 }
 @end
 
-@interface QuantaMenuTarget : NSObject {
-  std::vector<std::function<void()>> actions_;
-}
-- (NSInteger)registerAction:(std::function<void()>)fn;
-- (void)invoke:(NSMenuItem*)sender;
-@end
-
-@implementation QuantaMenuTarget
-- (NSInteger)registerAction:(std::function<void()>)fn {
-  const NSInteger idx = static_cast<NSInteger>(actions_.size());
-  actions_.push_back(std::move(fn));
-  return idx;
-}
-
-- (void)invoke:(NSMenuItem*)sender {
-  const NSInteger idx = [sender tag];
-  if (idx < 0 || static_cast<size_t>(idx) >= actions_.size() || !g_app || !g_app->ws) return;
-  actions_[static_cast<size_t>(idx)]();
-  g_app->dirty = true;
-  pump_all(*g_app, true);
-}
-@end
-
 @interface QuantaApplication : NSApplication
 @end
 
@@ -906,8 +660,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     const NSEventModifierFlags mods =
         [event modifierFlags] & NSEventModifierFlagDeviceIndependentFlagsMask;
     const unsigned short kc = [event keyCode];
-    // Cmd+M 在非终端聚焦时保留 macOS 最小化窗口习惯；其余 Cmd+热键由编辑器统一调度，
-    // 防止 NSMenuItem 的 keyEquivalent 抢走终端复制/粘贴、两段式快捷键或用户自定义按键。
+    // Cmd+M 在非终端聚焦时保留 macOS 最小化窗口习惯；其余 Cmd+热键由编辑器统一调度。
     if (kc == kVK_ANSI_M && (mods & ~NSEventModifierFlagCommand) == 0 && g_app->ws &&
         !g_app->ws->term_focused()) {
       [super sendEvent:event];
@@ -919,136 +672,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 }
 @end
 
-static void accel_to_macos(const std::string& accel, NSString** eq_out,
-                           NSEventModifierFlags* mask_out) {
-  *eq_out = @"";
-  *mask_out = 0;
-  if (accel.empty() || accel.find(' ') != std::string::npos) return;
-  NSEventModifierFlags mask = 0;
-  std::string token;
-  std::vector<std::string> parts;
-  for (size_t i = 0; i <= accel.size(); ++i) {
-    if (i == accel.size() || accel[i] == '+') {
-      if (!token.empty()) parts.push_back(token);
-      token.clear();
-    } else {
-      token.push_back(accel[i]);
-    }
-  }
-  if (parts.empty()) return;
-  for (size_t i = 0; i + 1 < parts.size(); ++i) {
-    const std::string& m = parts[i];
-    if (m == "Ctrl" || m == "Cmd") mask |= NSEventModifierFlagCommand;
-    else if (m == "Shift") mask |= NSEventModifierFlagShift;
-    else if (m == "Alt") mask |= NSEventModifierFlagOption;
-    else return;
-  }
-  if (mask == 0) return;
-  const std::string& key = parts.back();
-  if (key.size() == 1) {
-    unsigned char ch = static_cast<unsigned char>(key[0]);
-    if (ch >= 'A' && ch <= 'Z') ch = static_cast<unsigned char>(ch - 'A' + 'a');
-    char buf[2] = {static_cast<char>(ch), '\0'};
-    *eq_out = [NSString stringWithUTF8String:buf];
-    *mask_out = mask;
-  }
-}
-
-static void build_native_macos_menu(MacApp& app) {
-  if (!app.ws) return;
-  app.menu_target = [[QuantaMenuTarget alloc] init];
-  NSMenu* main_menu = [[NSMenu alloc] init];
-
-  auto add_action = [&](NSMenu* target_menu, NSString* title, NSString* eq,
-                        NSEventModifierFlags mask, std::function<void()> fn) {
-    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title
-                                                 action:@selector(invoke:)
-                                          keyEquivalent:eq];
-    [item setKeyEquivalentModifierMask:mask];
-    [item setTarget:app.menu_target];
-    [item setTag:[app.menu_target registerAction:std::move(fn)]];
-    [target_menu addItem:item];
-    [item release];
-  };
-
-  // 第一个应用菜单（Quanta）：收纳关于、偏好设置、隐藏与退出，符合 macOS 菜单规范。
-  NSMenuItem* app_item = [[NSMenuItem alloc] init];
-  NSMenu* app_menu = [[NSMenu alloc] initWithTitle:@"Quanta"];
-  add_action(app_menu, @"关于 Quanta", @"", 0, [&app] { app.ws->show_about(); });
-  [app_menu addItem:[NSMenuItem separatorItem]];
-  add_action(app_menu, @"设置…", @",", NSEventModifierFlagCommand,
-             [&app] { app.ws->show_settings(); });
-  [app_menu addItem:[NSMenuItem separatorItem]];
-  NSMenuItem* hide_item = [[NSMenuItem alloc] initWithTitle:@"隐藏 Quanta"
-                                                     action:@selector(hide:)
-                                              keyEquivalent:@"h"];
-  [app_menu addItem:hide_item];
-  [hide_item release];
-  NSMenuItem* hide_others = [[NSMenuItem alloc] initWithTitle:@"隐藏其他"
-                                                       action:@selector(hideOtherApplications:)
-                                                keyEquivalent:@"h"];
-  [hide_others setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
-  [app_menu addItem:hide_others];
-  [hide_others release];
-  NSMenuItem* show_all = [[NSMenuItem alloc] initWithTitle:@"全部显示"
-                                                    action:@selector(unhideAllApplications:)
-                                             keyEquivalent:@""];
-  [app_menu addItem:show_all];
-  [show_all release];
-  [app_menu addItem:[NSMenuItem separatorItem]];
-  add_action(app_menu, @"退出 Quanta", @"q", NSEventModifierFlagCommand,
-             [&app] { app.ws->request_quit(); });
-  [app_item setSubmenu:app_menu];
-  [main_menu addItem:app_item];
-  [app_menu release];
-  [app_item release];
-
-  for (const ui::Menu& m : app.ws->menus()) {
-    NSString* top_title = [NSString stringWithUTF8String:m.title.c_str()];
-    if (!top_title) continue;
-    NSMenuItem* top_item = [[NSMenuItem alloc] init];
-    NSMenu* sub = [[NSMenu alloc] initWithTitle:top_title];
-    for (const ui::MenuEntry& e : m.entries) {
-      if (e.separator) {
-        [sub addItem:[NSMenuItem separatorItem]];
-        continue;
-      }
-      // 「退出」与「关于」已移入应用主菜单 Quanta 下，避免在文件/帮助里重复。
-      if ((m.title == "文件" && e.label == "退出") || (m.title == "帮助" && e.label == "关于")) {
-        continue;
-      }
-      NSString* label = [NSString stringWithUTF8String:e.label.c_str()];
-      if (!label) continue;
-      NSString* eq = @"";
-      NSEventModifierFlags mask = 0;
-      accel_to_macos(e.accel, &eq, &mask);
-      if (eq.length == 0 && !e.accel.empty()) {
-        std::string hint = e.accel;
-        for (size_t pos = 0; (pos = hint.find("Ctrl+", pos)) != std::string::npos;) {
-          hint.replace(pos, 5, "⌘");
-          pos += 3;
-        }
-        NSString* h = [NSString stringWithUTF8String:hint.c_str()];
-        if (h) label = [NSString stringWithFormat:@"%@  (%@)", label, h];
-      }
-      add_action(sub, label, eq, mask, e.run);
-    }
-    // 清理因跳过条目而残留在末尾的分隔线。
-    while (sub.numberOfItems > 0 && [[sub itemAtIndex:sub.numberOfItems - 1] isSeparatorItem]) {
-      [sub removeItemAtIndex:sub.numberOfItems - 1];
-    }
-    [top_item setSubmenu:sub];
-    [main_menu addItem:top_item];
-    [sub release];
-    [top_item release];
-  }
-
-  [NSApp setMainMenu:main_menu];
-  [main_menu release];
-}
-
 int main(int argc, char** argv) {
-  // 从 Finder/Dock 启动的 .app 不会继承终端的 LANG 与 Homebrew PATH，补齐默认 UTF-8 与工具链路径。
   if (const char* lang = std::getenv("LANG"); !lang || !*lang) setenv("LANG", "en_US.UTF-8", 1);
   if (const char* path = std::getenv("PATH")) {
     const std::string p(path);
@@ -1085,7 +709,10 @@ int main(int argc, char** argv) {
     app.ws->on_zoom = [&app] {
       const NSRect b = app.view ? app.view.bounds : NSMakeRect(0, 0, kDefaultW, kDefaultH);
       const double sc = app.window ? app.window.backingScaleFactor : 1.0;
-      make_device(app, static_cast<int>(b.size.width), static_cast<int>(b.size.height), sc);
+      bool recreated = false;
+      app.surface.ensure_device(app.view, app.ws.get(), static_cast<int>(b.size.width),
+                                static_cast<int>(b.size.height), sc, recreated);
+      if (recreated) app.pacer.reset();
     };
     app.ws->on_fullscreen = [&app] {
       if (app.window) [app.window toggleFullScreen:nil];
@@ -1123,9 +750,11 @@ int main(int argc, char** argv) {
 
     [QuantaApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    build_native_macos_menu(app);
+    app.menu_target = platform::build_native_macos_menu(*app.ws, [&app] {
+      app.dirty = true;
+      pump_all(app, true);
+    });
 
-    // 仅在直接运行裸二进制（非 .app 包）时用内嵌图设置图标；.app 包保留 Quanta.icns 高清多分辨率图标。
     if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIconFile"]) {
       const ui::assets::Blob logo = ui::assets::icon_logo_64();
       if (logo.data && logo.size > 0) {
@@ -1182,11 +811,11 @@ int main(int argc, char** argv) {
     [app.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
-    make_device(app, kDefaultW, kDefaultH, app.window.backingScaleFactor);
+    bool recreated = false;
+    app.surface.ensure_device(app.view, app.ws.get(), kDefaultW, kDefaultH,
+                              app.window.backingScaleFactor, recreated);
     render_frame(app);
 
-    // 后台 poll 线程：等主线程真正消费完上一轮输出后再继续 poll，避免 btop/clangd 持续输出
-    // 时向 dispatch_get_main_queue() 无限灌入积压块把主线程与点击事件卡死。
     app.poller = std::thread([&app] {
       while (!app.stop_poller.load()) {
         {
@@ -1230,7 +859,6 @@ int main(int argc, char** argv) {
       }
     });
 
-    // 150ms 兜底定时器：推进光标悬停/自动保存/LSP 防抖/Toast 等纯时间状态，同时省电。
     NSTimer* timer = [NSTimer scheduledTimerWithTimeInterval:0.15
                                                      repeats:YES
                                                        block:^(NSTimer*) {
@@ -1248,7 +876,11 @@ int main(int argc, char** argv) {
     if (app.poller.joinable()) app.poller.join();
     if (app.wake_pipe[0] >= 0) ::close(app.wake_pipe[0]);
     if (app.wake_pipe[1] >= 0) ::close(app.wake_pipe[1]);
-    teardown_device(app);
+    app.surface.teardown_device(app.view);
+    if (app.menu_target) {
+      [app.menu_target release];
+      app.menu_target = nil;
+    }
     g_app = nullptr;
   }
   return 0;

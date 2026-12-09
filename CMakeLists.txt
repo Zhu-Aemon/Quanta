@@ -182,6 +182,8 @@ elseif(APPLE)
     ${QUANTA_CORE_SOURCES}
     ${QUANTA_UI_SOURCES}
     ${QUANTA_POSIX_SOURCES}
+    src/platform/macos/macos_surface.mm
+    src/platform/macos/macos_menu.mm
     src/platform/macos/main_macos.mm)
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
   add_custom_target(quanta_app
@@ -223,6 +225,7 @@ else()
     ${QUANTA_CORE_SOURCES}
     ${QUANTA_UI_SOURCES}
     ${QUANTA_POSIX_SOURCES}
+    src/platform/x11/x11_surface.cpp
     src/platform/x11/main_x11.cpp)
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
