@@ -5315,6 +5315,17 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   check(workspace.tab_count() == 2 && workspace.active_tab_index() == 1 && !workspace.dirty(),
         "对比差异以独立标签页打开且不产生脏标记");
 
+  bool save_dialog_called = false;
+  workspace.pick_save_file = [&](const std::string&) {
+    save_dialog_called = true;
+    return std::string();
+  };
+  ui::KeyEvent save_ev;
+  save_ev.ctrl = true;
+  save_ev.code = 's';
+  workspace.key(save_ev);
+  check(!save_dialog_called, "在 Diff 虚拟标签页按 Ctrl+S 不会误触发另存为对话框");
+
   // 分屏后左侧保留 left.cpp，右侧或当前显示 Diff 标签页，鼠标悬停哪一侧就独立亚行滚动哪一侧。
   ui::KeyEvent split;
   split.ctrl = true;

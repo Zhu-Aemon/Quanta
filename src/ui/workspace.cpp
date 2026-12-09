@@ -375,14 +375,15 @@ void Workspace::right_click(double x, double y) {
                          toggle_split();
                        }});
       items.push_back({"在侧边打开", [this, idx] { open_to_side(idx); }});
-      items.push_back({"在文件树中定位", [this, idx] {
-                         if (idx < static_cast<int>(tabs_.size())) {
-                           sidebar_.set_visible(true);
-                           layout_views();
-                           sidebar_.reveal(absolute_path(tabs_[static_cast<size_t>(idx)].doc->path()));
-                         }
-                       }});
-      if (!tabs_[i].doc->path().empty())
+      if (!tabs_[i].is_virtual() && !tabs_[i].doc->path().empty()) {
+        items.push_back({"在文件树中定位", [this, idx] {
+                           if (idx < static_cast<int>(tabs_.size())) {
+                             sidebar_.set_visible(true);
+                             layout_views();
+                             const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
+                             sidebar_.reveal(absolute_path(p));
+                           }
+                         }});
         items.push_back({"在文件管理器中显示", [this, idx] {
                            if (idx >= static_cast<int>(tabs_.size())) return;
                            const std::string path =
@@ -390,10 +391,12 @@ void Workspace::right_click(double x, double y) {
                            if (open_externally)
                              open_externally(core::from_path(to_path(path).parent_path()));
                          }});
-      if (!tabs_[i].doc->path().empty())
         items.push_back({"复制路径", [this, idx] {
-                           if (clipboard_) clipboard_->set(absolute_path(tabs_[static_cast<size_t>(idx)].doc->path()));
+                           if (idx >= static_cast<int>(tabs_.size()) || !clipboard_) return;
+                           const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
+                           clipboard_->set(absolute_path(p));
                          }});
+      }
       ctx_.open(x, y, std::move(items));
       return;
     }
@@ -1066,13 +1069,14 @@ void Workspace::key(const KeyEvent& raw_ev) {
         return;
       case 'n': new_blank(); return;
       case 'i':
-        if (ev.shift) format_document();
+        if (ev.shift)
+          if (Tab* t = active(); t && !t->is_virtual()) format_document();
         return;
       case 'm':
         if (ev.shift) toggle_problems();
         return;
       case '.':
-        show_code_actions();
+        if (Tab* t = active(); t && !t->is_virtual()) show_code_actions();
         return;
       case '=': zoom(1); return;
       case '-':
@@ -1114,10 +1118,10 @@ void Workspace::key(const KeyEvent& raw_ev) {
           toggle_debug_panel();
           return;
         }
-        if (Tab* t = active()) t->view->select_next_occurrence();
+        if (Tab* t = active(); t && !t->is_virtual()) t->view->select_next_occurrence();
         return;
       case '[':
-        if (Tab* t = active()) {
+        if (Tab* t = active(); t && !t->is_virtual()) {
           if (ev.shift)
             t->view->fold_current(false);
           else
@@ -1125,7 +1129,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
         }
         return;
       case ']':
-        if (Tab* t = active()) {
+        if (Tab* t = active(); t && !t->is_virtual()) {
           if (ev.shift)
             t->view->fold_current(true);
           else
@@ -1134,7 +1138,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
         return;
       case '\\':
         if (ev.shift) {
-          if (Tab* t = active()) t->view->goto_matching_bracket();
+          if (Tab* t = active(); t && !t->is_virtual()) t->view->goto_matching_bracket();
         } else {
           toggle_split();
         }
@@ -1146,10 +1150,12 @@ void Workspace::key(const KeyEvent& raw_ev) {
           toggle_terminal();
         return;
       case ' ':
-        if (ev.shift)
-          request_signature();  // Ctrl+Shift+Space：手动要一次参数提示
-        else
-          request_completion(true);
+        if (Tab* t = active(); t && !t->is_virtual()) {
+          if (ev.shift)
+            request_signature();  // Ctrl+Shift+Space：手动要一次参数提示
+          else
+            request_completion(true);
+        }
         return;
       case 'c':
         if (term_focus_ && term().visible() && input_term().has_selection()) {

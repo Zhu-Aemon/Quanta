@@ -10,7 +10,8 @@ struct ScrollModel {
   double pos = 0.0;
 
   static double max_scroll(int total_items, double visible_rows) {
-    return std::max(0.0, static_cast<double>(total_items) - std::max(1.0, std::floor(visible_rows)));
+    const double vis = std::max(1.0, std::floor(visible_rows));
+    return std::max(0.0, static_cast<double>(total_items) - vis);
   }
 
   void clamp(int total_items, double visible_rows) {

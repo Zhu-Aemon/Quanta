@@ -1404,12 +1404,20 @@ void Workspace::save_then_close(std::vector<int> idxs) {
 void Workspace::next_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ + 1) % static_cast<int>(tabs_.size());
+  if (active() && active()->is_settings)
+    settings_.open();
+  else if (!any_settings_visible())
+    settings_.close();
 }
 
 
 void Workspace::prev_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ - 1 + static_cast<int>(tabs_.size())) % static_cast<int>(tabs_.size());
+  if (active() && active()->is_settings)
+    settings_.open();
+  else if (!any_settings_visible())
+    settings_.close();
 }
 
 
@@ -1448,7 +1456,7 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
 
 void Workspace::save_active() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   if (t->doc->path().empty()) {
     show_save_dialog();
     return;
