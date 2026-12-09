@@ -437,6 +437,8 @@ void Workspace::init_commands() {
       {"go.references", [this] { find_references(); }},
       {"go.callHierarchy", [this] { show_call_hierarchy(); }},
       {"go.typeHierarchy", [this] { show_type_hierarchy(); }},
+      {"go.fileSymbols", [this] { show_symbols(); }},
+      {"go.workspaceSymbols", [this] { workspace_symbols(); }},
       {"view.commandPalette", [this] { show_commands(); }},
       {"view.theme", [this] { pick_theme(); }},
       {"view.sidebar", [this] { toggle_sidebar(); }},
@@ -5267,6 +5269,7 @@ void Workspace::search_worker() {
   while (true) {
     search_cv_.wait(lock, [this] { return search_stop_ || search_request_.has_value(); });
     if (search_stop_) return;
+    if (!search_request_.has_value()) continue;
     SearchRequest request = std::move(search_request_.value());
     search_request_.reset();
     lock.unlock();
@@ -5705,7 +5708,8 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
     notify("没有匹配的工作区符号");
     return;
   }
-  picker_.open("工作区符号（" + std::to_string(items.size()) + "）", std::move(items));
+  const std::string title = "工作区符号（" + std::to_string(items.size()) + "）";
+  picker_.open(title, std::move(items));
 }
 
 void Workspace::on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange> ranges) {
@@ -9594,7 +9598,8 @@ void Workspace::show_locations(const std::string& title,
     item.run = [this, loc] { goto_location(loc); };
     items.push_back(std::move(item));
   }
-  picker_.open(title + "（" + std::to_string(items.size()) + "）", std::move(items));
+  const std::string picker_title = title + "（" + std::to_string(items.size()) + "）";
+  picker_.open(picker_title, std::move(items));
   lsp_dirty_ = true;
 }
 
@@ -9742,8 +9747,9 @@ void Workspace::on_lsp_calls(int id, std::vector<core::LspCall> calls) {
     item.run = [this, loc] { goto_location(loc); };
     items.push_back(std::move(item));
   }
-  picker_.open((incoming ? "调用者（" : "被调用（") + std::to_string(items.size()) + "）",
-               std::move(items));
+  const std::string title = (incoming ? "调用者（" : "被调用（") + std::to_string(items.size()) +
+                          "）";
+  picker_.open(title, std::move(items));
   lsp_dirty_ = true;
 }
 
@@ -9836,8 +9842,9 @@ void Workspace::on_lsp_types(int id, std::vector<core::LspCallItem> items) {
     pick.run = [this, loc] { goto_location(loc); };
     list.push_back(std::move(pick));
   }
-  picker_.open((super ? "父类型（" : "子类型（") + std::to_string(list.size()) + "）",
-               std::move(list));
+  const std::string title = (super ? "父类型（" : "子类型（") + std::to_string(list.size()) +
+                        "）";
+  picker_.open(title, std::move(list));
   lsp_dirty_ = true;
 }
 
