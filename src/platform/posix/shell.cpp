@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <poll.h>
@@ -93,11 +94,14 @@ std::string Shell::read(int max) {
   std::string out;
   std::vector<char> buf(8192);
   int total = 0;
+  ssize_t last_n = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
   while (total < max) {
     const ssize_t n = ::read(s.fd, buf.data(), buf.size());
     if (n > 0) {
       out.append(buf.data(), static_cast<size_t>(n));
       total += static_cast<int>(n);
+      last_n = n;
       continue;
     }
     if (n == 0) {
@@ -106,7 +110,19 @@ std::string Shell::read(int max) {
       s.fd = -1;
       break;
     }
-    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+    if (errno == EINTR) continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      // macOS/BSD 的 PTY 内核缓冲只有 1024B（TTYHOG），大帧（如 btop 35KB）会分片卡在内核里等读走再写下一片；
+      // 只有上次确实读到半满以上（>=512B，排除单键回显）且未超时才等 1ms 让对端把同一帧吐完。
+      if (last_n >= 512 && total < max && std::chrono::steady_clock::now() < deadline) {
+        pollfd p{s.fd, POLLIN, 0};
+        if (::poll(&p, 1, 1) > 0 && (p.revents & POLLIN)) {
+          last_n = 0;
+          continue;
+        }
+      }
+      break;
+    }
     break;
   }
   return out;

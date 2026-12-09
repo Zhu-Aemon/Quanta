@@ -420,9 +420,7 @@ static void render_frame(MacApp& app) {
   IOSurfaceLock(app.io_surfs[back_idx], 0, nullptr);
   app.io_base[back_idx] = IOSurfaceGetBaseAddress(app.io_surfs[back_idx]);
 
-  const bool back_needs_full =
-      app.surf_dirty[back_idx].w >= app.width - 1 && app.surf_dirty[back_idx].h >= app.height - 1;
-  if (app.ws->needs_full_repaint() || !app.has_presented || back_needs_full) {
+  if (app.ws->needs_full_repaint() || !app.has_presented) {
     app.ws->invalidate_all();
   } else if (!app.surf_dirty[back_idx].empty()) {
     copy_iosurface_rect(app, app.front_idx, back_idx, app.surf_dirty[back_idx]);
@@ -1209,8 +1207,6 @@ int main(int argc, char** argv) {
           }
         }
         if (io_ready) {
-          // 稍等 3ms 让 btop/vim 等 TUI 分片写入合批成同一帧，避免单帧触发十余次全屏重绘。
-          std::this_thread::sleep_for(std::chrono::milliseconds(3));
           std::lock_guard<std::mutex> lock(app.poll_mu);
           if (!app.pump_scheduled && !app.stop_poller.load()) {
             app.pump_scheduled = true;
