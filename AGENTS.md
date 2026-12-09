@@ -182,7 +182,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   Python attach 已支持：运行 > 附加到 Python 调试端口…（host:port），连 debugpy.listen 暴露的
   DAP 端口，断点/变量/求值可用；launch.json 的 `request: attach` + `connect.port` 同样走 attach。
   「选择调试配置…」可从 launch.json 多个配置里挑一个，后续 F5 优先用它。
-  gdb 的 DAP 不支持 attach，compound 调试未做。
+  gdb 的 DAP 没有 attach 请求；gdb -p 需要 SeDebugPrivilege，普通权限实测 Access denied，
+  因此 C++ attach 暂不可用；compound 调试未做。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
   变化后立即触发 disk_tick；POSIX 用 inotify 递归监听（新目录自动挂载），CI 的
   quanta_posix_test 覆盖监听回调。监听线程回调只置
