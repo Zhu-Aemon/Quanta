@@ -142,6 +142,7 @@ if(WIN32)
     src/platform/win32/file_ops.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
+    src/platform/app_host.cpp
     src/platform/win32/main_win32.cpp
   )
   list(APPEND QUANTA_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 jpeg webp)
@@ -172,6 +173,7 @@ elseif(APPLE)
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/app_host.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm)
 
@@ -181,6 +183,11 @@ elseif(APPLE)
     ${QUANTA_POSIX_SOURCES}
     src/platform/macos/main_macos.mm)
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  add_custom_target(quanta_app
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_macos_app.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${QUANTA_VERSION}"
+    DEPENDS quanta
+    COMMENT "打包 macOS Quanta.app")
 else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
   pkg_check_modules(Xext REQUIRED IMPORTED_TARGET xext)
@@ -206,6 +213,7 @@ else()
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/app_host.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp)

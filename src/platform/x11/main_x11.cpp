@@ -24,17 +24,11 @@
 #include <string>
 #include <utility>
 
-#include "core/document.h"
-#include "core/lsp_client.h"
-#include "platform/file_ops.h"
+#include "core/shell.h"
+#include "platform/app_host.h"
+#include "platform/exec.h"
 #include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
-#include "platform/ports.h"
-#include "platform/process.h"
-#include "platform/exec.h"
-#include "platform/shell.h"
-#include "platform/encoding.h"
-#include "platform/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
 #include "ui/embedded_assets.h"
@@ -68,14 +62,7 @@ struct App {
   std::unique_ptr<ui::CairoPainter> painter;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
-  platform::ProcessHost proc;
-  platform::ProcessHost repl;
-  std::map<int, std::unique_ptr<platform::Shell>> shells;  // 终端标签 id → shell
-  platform::Subprocess lsp_cpp_transport;
-  platform::Subprocess lsp_py_transport;
-  core::DapClient dap;
-  core::LspClient lsp_cpp;
-  core::LspClient lsp_py;
+  platform::HostServices svc;
   // 文件拖放（XDND）：源窗口把 URI 列表塞进来，我们转成 open_path
   Atom xdnd_aware = 0;
   Atom xdnd_enter = 0;
@@ -287,32 +274,6 @@ void render(App& app) {
 }
 
 /// 用同一套绘制代码离屏渲一张 PNG，用于在没有窗口的场合验证外观。
-int render_png(const ui::Theme& theme, const std::vector<std::string>& files,
-               const std::string& out, int width, int height) {
-  cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-  cairo_t* cr = cairo_create(img);
-  {
-    ui::CairoPainter painter(cr, width, height, kFontPx);
-    ui::Workspace ws(theme);
-    ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(), painter.ascent());
-    ws.resize(width, height);
-    if (files.empty())
-      ws.new_blank();
-    else
-      ws.open_arguments(files);
-    ws.draw(painter);
-  }
-  const cairo_status_t st = cairo_surface_write_to_png(img, out.c_str());
-  cairo_destroy(cr);
-  cairo_surface_destroy(img);
-  if (st != CAIRO_STATUS_SUCCESS) {
-    std::fprintf(stderr, "写 PNG 失败: %s\n", cairo_status_to_string(st));
-    return 1;
-  }
-  std::printf("已写出 %s\n", out.c_str());
-  return 0;
-}
-
 char code_from_keysym(KeySym sym) {
   if (sym >= XK_a && sym <= XK_z) return static_cast<char>(sym);
   if (sym >= XK_A && sym <= XK_Z) return static_cast<char>(sym - XK_A + 'a');
@@ -451,42 +412,23 @@ void locate_assets() {
 
 int main(int argc, char** argv) {
   locate_assets();
-  std::vector<std::string> files;
-  std::string png;
-  std::string theme_name;  // --theme/--light/--dark 指定的初始主题
-  for (int i = 1; i < argc; ++i) {
-    const std::string a = argv[i];
-    if (a == "--png" && i + 1 < argc) {
-      png = argv[++i];
-    } else if (a == "--theme" && i + 1 < argc) {
-      theme_name = argv[++i];
-    } else if (a == "--light") {
-      theme_name = "Quanta Light";
-    } else if (a == "--dark") {
-      theme_name = "Quanta Dark";
-    } else if (a.rfind("--", 0) == 0) {
-      std::fprintf(stderr, "未知参数: %s\n用法: quanta [--theme 主题名] [--png 输出.png] [文件…]\n", a.c_str());
-      return 2;
-    } else {
-      files.push_back(a);
-    }
-  }
+  const platform::CliArgs cli = platform::parse_cli_args(argc, argv, QUANTA_VERSION);
+  if (cli.exited) return cli.exit_code;
 
   // 首帧按 --theme（缺省亮色）画；打开工作区后 apply_settings 会切到配置文件里的主题
-  const ui::Theme& theme = ui::resolve_theme(theme_name);
+  const ui::Theme& theme = ui::resolve_theme(cli.theme_name);
 
-  if (!png.empty()) return render_png(theme, files, png, kDefaultW, kDefaultH);
+  if (!cli.png_out.empty())
+    return platform::render_headless_png(theme, cli.files, cli.png_out, kDefaultW, kDefaultH,
+                                         kFontPx);
 
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
 
   App app;
-  // 编码转换交给 platform（iconv）；core 只认「编码名 + 字节 + 方向」这套接口
-  core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
-    return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
-  });
-  core::Document::set_replacer(platform::replace_file);
   app.ws = std::make_unique<ui::Workspace>(theme);
+  platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
+                                std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
   app.ws->on_fullscreen = [&app] {
     if (!app.dpy || !app.win) return;
@@ -515,8 +457,6 @@ int main(int argc, char** argv) {
     std::string cmd = "cd " + quoted + " && (xdg-open . || nautilus . || thunar .) >/dev/null 2>&1 &";
     if (std::system(cmd.c_str()) == -1) std::fprintf(stderr, "OPENFAIL %s\n", dir.c_str());
   };
-  app.ws->set_port_lister([] { return platform::list_listen_ports(); });
-  app.ws->set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
   // Linux 优先走 xdg-desktop-portal（带当前窗口 XID，在 Hyprland 等平铺 WM 下自动作为模态浮窗）；
   // 不可用时退回非阻塞 zenity / kdialog；两者都没有时不注入，工作区自动退回自绘 FileDialog。
   const auto pump_modal = [&app]() -> bool {
@@ -615,54 +555,7 @@ int main(int argc, char** argv) {
       return chosen;
     };
   }
-  app.ws->set_formatter([](const std::string& path, const std::string& text, int first, int last) -> std::string {
-    const std::string ext = std::filesystem::path(path).extension().string();
-    std::string tool;
-    if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
-        ext == ".hh" || ext == ".hpp" || ext == ".hxx") {
-      tool = "clang-format -i ";
-      // 只格式化选区所在的行，其余原样保留
-      if (first > 0 && last >= first) {
-        tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
-               std::to_string(last) + " ";
-      }
-    } else if (ext == ".py") {
-      tool = "black -q ";
-    } else {
-      return {};
-    }
-    const std::string tmp =
-        "/tmp/quanta-fmt-" + std::to_string(::getpid()) + ext;
-    {
-      std::ofstream out(tmp, std::ios::binary);
-      if (!out) return {};
-      out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    }
-    const std::string quoted = "'" + tmp + "'";
-    const platform::ExecResult r = platform::exec(tool + quoted);
-    std::string result;
-    if (r.code == 0) {
-      std::ifstream in(tmp, std::ios::binary);
-      result.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    }
-    std::filesystem::remove(tmp);
-    return result;
-  });
-  if (files.empty()) {
-    // 不带参数启动：先回到上次的工作区（全局记在 ~/.config/quanta/state.json），
-    // 没有记录或目录已不在就用当前目录；然后恢复该目录上次留下的标签，都没了就停在欢迎屏
-    std::error_code ec;
-    const std::string last = app.ws->last_workspace();
-    if (!last.empty() && std::filesystem::is_directory(last, ec)) {
-      app.ws->open_folder(last);
-    } else {
-      const std::string cwd = std::filesystem::current_path(ec).string();
-      if (!ec) app.ws->open_folder(cwd);
-    }
-    app.ws->restore_session();
-  } else {
-    app.ws->open_arguments(files);
-  }
+  platform::open_initial_workspace(*app.ws, cli.files);
 
   app.dpy = XOpenDisplay(nullptr);
   if (!app.dpy) {
@@ -751,23 +644,6 @@ int main(int argc, char** argv) {
 
   app.clipboard.bind(app.dpy, app.win);
   app.ws->set_clipboard(&app.clipboard);
-  app.ws->set_process_host(&app.proc);
-  app.ws->set_repl_host(&app.repl);
-  app.lsp_cpp.attach(&app.lsp_cpp_transport);
-  app.lsp_py.attach(&app.lsp_py_transport);
-  app.dap.attach(std::make_unique<platform::Subprocess>());
-  app.dap.on_log = [&](const std::string& text) { app.ws->debug_log(text); };
-  app.dap.on_ready = [&] { app.ws->debug_on_ready(); };
-  app.dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
-    app.ws->debug_on_stopped(reason);
-  };
-  app.dap.on_stack = [&](const std::vector<core::DapFrame>& frames) { app.ws->debug_on_stack(frames); };
-  app.dap.on_variables = [&](const std::vector<core::DapVar>& vars) { app.ws->debug_on_variables(vars); };
-  app.dap.on_evaluate = [&](const std::string& value) { app.ws->debug_show_value(value); };
-  app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
-  app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
-  app.dap.on_disconnect = [&] { app.ws->debug_on_adapter_exit(); };
-  app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
   app.fim = std::make_unique<platform::Fcitx5IM>();
   if (app.fim->available()) {
     app.fim->on_commit = [&app](const std::string& text) {
@@ -783,8 +659,6 @@ int main(int argc, char** argv) {
   } else {
     std::fprintf(stderr, "fcitx5: 未运行，退回 XIM\n");
   }
-  app.ws->set_dap_client(&app.dap);
-  app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
   set_title(app, app.ws->title());
   XMapWindow(app.dpy, app.win);
@@ -1033,67 +907,7 @@ int main(int argc, char** argv) {
     }
     if (!running) break;
 
-    if (app.ws->poll_process()) dirty = true;
-    if (app.ws->poll_git_marks()) dirty = true;
-    // 终端：每个标签一个 shell，按需拉起，输出喂回 UI，输入写给对应 shell
-    {
-      const int tabs = app.ws->term_tab_count();
-      // 标签按 id 认领 shell：关掉中间的标签时，剩下的标签不会串到别人的 shell 上
-      for (auto it = app.shells.begin(); it != app.shells.end();) {
-        bool alive = false;
-        for (int i = 0; i < tabs; ++i) {
-          if (app.ws->term_tab_id(i) == it->first) {
-            alive = true;
-            break;
-          }
-        }
-        if (!alive) {
-          it->second->stop();
-          it = app.shells.erase(it);
-          dirty = true;
-        } else {
-          ++it;
-        }
-      }
-      for (int i = 0; i < tabs; ++i) {
-        std::unique_ptr<platform::Shell>& slot = app.shells[app.ws->term_tab_id(i)];
-        if (!slot) slot = std::make_unique<platform::Shell>();
-        platform::Shell& sh = *slot;
-        std::string dir;
-        if (app.ws->term_wants_kill(i) && sh.running()) {
-          sh.stop();
-          app.ws->term_set_running(i, false);
-          dirty = true;
-        }
-        if (app.ws->term_wants_start(i, dir)) {
-          sh.start(dir, app.ws->term_cols(i), app.ws->term_rows(i));
-          app.ws->term_set_running(i, sh.running());
-          dirty = true;
-        }
-        if (sh.running()) {
-          int cols = 0, rows = 0;
-          if (app.ws->term_take_resize(i, cols, rows)) sh.resize(cols, rows);
-          const std::string out = sh.read();
-          if (!out.empty()) {
-            app.ws->term_feed(i, out);
-            dirty = true;
-          }
-          std::string in;
-          if (app.ws->term_take_input(i, in)) sh.write(in);
-          if (!sh.running()) app.ws->term_set_running(i, false);
-        }
-      }
-    }
-    app.ws->repl_tick();
-    app.lsp_cpp.pump();
-    app.lsp_py.pump();
-    app.dap.pump();
-    if (app.ws->lsp_tick()) dirty = true;
-    if (app.ws->ports_tick()) dirty = true;
-    if (app.ws->hover_tick()) dirty = true;
-    if (app.ws->toast_tick()) dirty = true;
-    if (app.ws->disk_tick()) dirty = true;
-    if (app.ws->poll_search()) dirty = true;
+    if (platform::pump_workspace_runtime(*app.ws, app.svc)) dirty = true;
     if (app.im_dirty) {
       dirty = true;
       app.im_dirty = false;
@@ -1119,11 +933,11 @@ int main(int argc, char** argv) {
     if (pfd >= 0) fds[nfds++] = {pfd, POLLIN, 0};
     const int rfd = app.ws->repl_fd();
     if (rfd >= 0) fds[nfds++] = {rfd, POLLIN, 0};
-    const int dfd = app.dap.fd();
+    const int dfd = app.svc.dap.fd();
     if (dfd >= 0) fds[nfds++] = {dfd, POLLIN, 0};
-    for (const int lfd : {app.lsp_cpp.fd(), app.lsp_py.fd()})
+    for (const int lfd : {app.svc.lsp_cpp.fd(), app.svc.lsp_py.fd()})
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
-    for (const auto& kv : app.shells)
+    for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
     int wait_ms = 200;
     GPollFD gpfds[16]{};

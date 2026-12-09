@@ -266,6 +266,17 @@ class Workspace {
                                                              : 30;
   }
   bool term_focused() const { return term_focus_; }
+  /// 启用系统原生菜单栏（macOS）：隐藏自绘菜单条、保留命令清单，界面区域向上贴紧标题栏。
+  void set_native_menu(bool on);
+  bool native_menu() const { return native_menu_; }
+  const std::vector<Menu>& menus() const { return menu_.menus(); }
+  void show_settings() { open_settings_tab(); }
+  void show_about();
+  void set_renderer_name(std::string name) { renderer_name_ = std::move(name); }
+  void set_cpp_debugger(std::string cmd, bool warn_non_ascii) {
+    cpp_dap_command_ = std::move(cmd);
+    cpp_dap_warn_non_ascii_ = warn_non_ascii;
+  }
   void term_set_running(int idx, bool v) {
     if (idx >= 0 && idx < static_cast<int>(terms_.size()))
       terms_[static_cast<size_t>(idx)]->set_running(v);
@@ -514,7 +525,10 @@ class Workspace {
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
   static constexpr double kBottomTabH = 30;
   static constexpr double kTermListW = 148;
-  double menu_h() const { return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0); }
+  double menu_h() const {
+    if (native_menu_) return 0.0;
+    return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0);
+  }
   double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
   double breadcrumb_h() const {
     if (!split_on() && settings_tab_active()) return 0.0;
@@ -960,6 +974,10 @@ class Workspace {
   std::string ime_preedit_;
   int ime_preedit_cursor_ = 0;
   std::chrono::steady_clock::time_point activity_hover_at_{};
+  bool native_menu_ = false;
+  std::string renderer_name_ = "Cairo 矢量绘制";
+  std::string cpp_dap_command_;
+  bool cpp_dap_warn_non_ascii_ = true;
 };
 
 }  // namespace ui

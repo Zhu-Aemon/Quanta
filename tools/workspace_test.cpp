@@ -5212,6 +5212,48 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     cairo_surface_destroy(surf);
     check(dark_text_pixels > 40, "浅色主题下过亮 24-bit 前景色自动压暗保证清晰可读");
   }
+
+  // 5) 长文件名在宽裕标签栏下不再被 240px 强行截断，且启用原生菜单栏后自动隐藏自绘菜单条
+  {
+    ui::Workspace ws_tab(ui::Theme{});
+    ws_tab.set_metrics(8, 16, 20, 15);
+    ws_tab.resize(1280, 860);
+    const fs::path long_file = root / "AuctionDemandCommitment.h";
+    write_file(long_file, "#pragma once\n");
+    ws_tab.open_path(long_file.string());
+    PositionPainter pp;
+    ws_tab.draw(pp);
+    double name_x = -1, plus_x = -1;
+    for (const auto& e : pp.entries) {
+      if (e.text == "AuctionDemandCommitment.h" && e.baseline < 64) name_x = e.x;
+      if (e.text == "+" && e.baseline < 64) plus_x = e.x;
+    }
+    check(name_x > 0 && plus_x > name_x + pp.text_width("AuctionDemandCommitment.h") + 28,
+          "长文件名标签在空间充裕时完整展示不被截断");
+
+    ws_tab.set_native_menu(true);
+    PositionPainter pp_native;
+    ws_tab.draw(pp_native);
+    bool has_drawn_menu = false;
+    double tab_baseline = 999;
+    for (const auto& e : pp_native.entries) {
+      if (e.text == "文件" && e.baseline < 32) has_drawn_menu = true;
+      if (e.text == "AuctionDemandCommitment.h" && e.baseline < tab_baseline)
+        tab_baseline = e.baseline;
+    }
+    ui::KeyEvent cp;
+    cp.ctrl = true;
+    cp.shift = true;
+    cp.code = 'p';
+    ws_tab.key(cp);
+    ws_tab.text("保存");
+    PositionPainter pp_cmd;
+    ws_tab.draw(pp_cmd);
+    const bool has_cmd = std::any_of(pp_cmd.entries.begin(), pp_cmd.entries.end(),
+                                     [](const auto& e) { return e.text == "文件：保存"; });
+    check(!has_drawn_menu && tab_baseline < 30 && has_cmd,
+          "原生菜单模式下隐藏自绘菜单栏且命令面板仍保留全部命令");
+  }
 }
 
 }  // namespace

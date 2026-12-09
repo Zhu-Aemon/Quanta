@@ -44,7 +44,7 @@ using core::to_path;
 constexpr double kActivityW = 48;
 constexpr double kTabPad = 12;
 constexpr double kTabMin = 110;
-constexpr double kTabMax = 240;
+constexpr double kTabMax = 380;
 constexpr int kFoldLineLimit = 20000;  // 再大就为了滚动帧率先不画折叠
 
 double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
@@ -716,22 +716,7 @@ void Workspace::build_menus() {
 
   Menu help{"帮助", {}};
   help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});
-  help.entries.push_back({"关于", "", [this] {
-                            std::vector<Picker::Item> items;
-                            items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
-                            items.push_back({"版本", core::kVersion, {}});
-                            items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
-#ifdef _WIN32
-                            items.push_back({"渲染", "Cairo 矢量绘制 + Win32 原生窗口", {}});
-#elif defined(__APPLE__)
-                            items.push_back({"渲染", "Cairo 矢量绘制 + Cocoa 原生窗口", {}});
-#else
-                            items.push_back({"渲染", "Cairo 矢量绘制 + X11 原生窗口", {}});
-#endif
-                            items.push_back({"语言服务", "clangd / pylsp", {}});
-                            items.push_back({"调试", "DAP（debugpy / gdb）", {}});
-                            picker_.open("关于", std::move(items));
-                          }});
+  help.entries.push_back({"关于", "", [this] { show_about(); }});
 
   menu_.add(std::move(file));
   menu_.add(std::move(edit));
@@ -742,6 +727,24 @@ void Workspace::build_menus() {
   menu_.add(std::move(menu_term));
   menu_.add(std::move(menu_scm));
   menu_.add(std::move(help));
+}
+
+void Workspace::set_native_menu(bool on) {
+  if (native_menu_ == on) return;
+  native_menu_ = on;
+  if (on) menu_.close();
+  layout_views();
+}
+
+void Workspace::show_about() {
+  std::vector<Picker::Item> items;
+  items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
+  items.push_back({"版本", core::kVersion, {}});
+  items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
+  items.push_back({"渲染", renderer_name_, {}});
+  items.push_back({"语言服务", "clangd / pylsp", {}});
+  items.push_back({"调试", "DAP（debugpy / gdb / lldb-dap）", {}});
+  picker_.open("关于", std::move(items));
 }
 
 void Workspace::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -2347,12 +2350,9 @@ void Workspace::debug_start_or_continue() {
       lsp_dirty_ = true;
       return;
     }
-#ifdef __APPLE__
-    // macOS 默认没有 gdb，Xcode Command Line Tools 自带的 lldb-dap 原生支持 DAP。
-    command = "xcrun lldb-dap";
-#else
-    command = std::string(core::shell::kGdb) + " -q --interpreter=dap";
-#endif
+    command = cpp_dap_command_.empty()
+                  ? std::string(core::shell::kGdb) + " -q --interpreter=dap"
+                  : cpp_dap_command_;
   }
 
   if (!cfg_program.empty())
@@ -2363,14 +2363,13 @@ void Workspace::debug_start_or_continue() {
   panel_.append("$ " + command + "\n");
   panel_.append("启动 " + program + "\n\n");
   const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
-#ifndef __APPLE__
   // gdb 18.1 的 DAP 用系统代码页解释 JSON 里的路径，中文/Emoji 路径会直接启动失败；
   // 提前说清楚，比让用户对着 Illegal byte sequence 猜要好。
-  if (ext != ".py" && (has_non_ascii(path) || has_non_ascii(program) || has_non_ascii(cwd))) {
+  if (ext != ".py" && cpp_dap_warn_non_ascii_ &&
+      (has_non_ascii(path) || has_non_ascii(program) || has_non_ascii(cwd))) {
     panel_.append("提示：gdb 的 DAP 不支持非 ASCII 路径；若调试无法启动，"
                   "请把工程或可执行文件移到纯 ASCII 路径。\n");
   }
-#endif
   if (!dap_->start(command, cwd)) {
     panel_.append("启动调试适配器失败，请检查 gdb／lldb-dap／debugpy 是否可用\n");
     debug_stop();
@@ -3841,7 +3840,8 @@ void Workspace::draw(Painter& p) {
   ctx_.draw(p, *theme_);
 
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
-  if (chrome) menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
+  if (chrome && !native_menu_)
+    menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
   if (chrome) draw_activity_tip(p);
   draw_toasts(p);
   prompt_.draw(p, *theme_);
@@ -4235,7 +4235,7 @@ void Workspace::draw_tabs(Painter& p) {
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string nm = tabs_[i].is_settings ? "设置" : tabs_[i].doc->name();
     if (nm.empty()) nm = "未命名";
-    widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + icon_gap + 34, kTabMin, kTabMax);
+    widths[i] = std::clamp(p.text_width(nm) + kTabPad + icon_gap + 34, kTabMin, kTabMax);
     total += widths[i];
   }
   const double actions_w = split_on() ? 72.0 : 40.0;
@@ -6060,8 +6060,8 @@ void Workspace::key(const KeyEvent& ev) {
     return;
   }
   // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
-  if (!zen_ && ev.alt && !ev.ctrl && !ev.shift && ev.code != 0 && !find_.active() &&
-      !settings_.active() && !dialog_.active() && !picker_.active()) {
+  if (!zen_ && !native_menu_ && ev.alt && !ev.ctrl && !ev.shift && ev.code != 0 &&
+      !find_.active() && !settings_.active() && !dialog_.active() && !picker_.active()) {
     int menu_index = -1;
     switch (ev.code) {
       case 'f': menu_index = 0; break;
@@ -6857,7 +6857,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     consume_dialog_result();
     return;
   }
-  if (!zen_ && y < menu_h()) {
+  if (!zen_ && !native_menu_ && y < menu_h()) {
     menu_.mouse_down(x, y);
     if (menu_.open()) {
       sidebar_.mouse_move(-1, -1);

@@ -24,20 +24,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "core/document.h"
-#include "core/file.h"
-#include "core/lsp_client.h"
-#include "core/paths.h"
 #include "core/shell.h"
-#include "platform/encoding.h"
-#include "platform/exec.h"
-#include "platform/file_ops.h"
+#include "platform/app_host.h"
 #include "platform/macos/clipboard_macos.h"
 #include "platform/macos/dialogs.h"
-#include "platform/ports.h"
-#include "platform/process.h"
-#include "platform/shell.h"
-#include "platform/subprocess.h"
 #include "ui/cairo_painter.h"
 #include "ui/embedded_assets.h"
 #include "ui/keys.h"
@@ -102,42 +92,17 @@ char code_from_event(NSEvent* event) {
   return 0;
 }
 
-int render_png(const ui::Theme& theme, const std::vector<std::string>& files,
-               const std::string& out, int width, int height) {
-  cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-  cairo_t* cr = cairo_create(img);
-  {
-    ui::CairoPainter painter(cr, width, height, kFontPx);
-    ui::Workspace ws(theme);
-    ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
-                   painter.ascent());
-    ws.resize(width, height);
-    if (files.empty())
-      ws.new_blank();
-    else
-      ws.open_arguments(files);
-    ws.draw(painter);
-  }
-  const cairo_status_t st = cairo_surface_write_to_png(img, out.c_str());
-  cairo_destroy(cr);
-  cairo_surface_destroy(img);
-  if (st != CAIRO_STATUS_SUCCESS) {
-    std::fprintf(stderr, "写 PNG 失败: %s\n", cairo_status_to_string(st));
-    return 1;
-  }
-  std::printf("已写出 %s\n", out.c_str());
-  return 0;
-}
-
 }  // namespace
 
 @class QuantaView;
 @class QuantaWindowDelegate;
+@class QuantaMenuTarget;
 
 struct MacApp {
   NSWindow* window = nil;
   QuantaView* view = nil;
   QuantaWindowDelegate* win_delegate = nil;
+  QuantaMenuTarget* menu_target = nil;
 
   cairo_surface_t* surface = nullptr;
   cairo_t* cr = nullptr;
@@ -152,14 +117,7 @@ struct MacApp {
 
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardMacOS clipboard;
-  platform::ProcessHost proc;
-  platform::ProcessHost repl;
-  std::unordered_map<int, std::unique_ptr<platform::Shell>> shells;
-  platform::Subprocess lsp_cpp_transport;
-  platform::Subprocess lsp_py_transport;
-  core::DapClient dap;
-  core::LspClient lsp_cpp;
-  core::LspClient lsp_py;
+  platform::HostServices svc;
 
   std::string last_title;
   int last_cursor = 0;
@@ -262,10 +220,10 @@ static void update_watched_fds(MacApp& app) {
   std::vector<int> fds;
   if (const int fd = app.ws->process_fd(); fd >= 0) fds.push_back(fd);
   if (const int fd = app.ws->repl_fd(); fd >= 0) fds.push_back(fd);
-  if (const int fd = app.dap.fd(); fd >= 0) fds.push_back(fd);
-  if (const int fd = app.lsp_cpp.fd(); fd >= 0) fds.push_back(fd);
-  if (const int fd = app.lsp_py.fd(); fd >= 0) fds.push_back(fd);
-  for (const auto& kv : app.shells) {
+  if (const int fd = app.svc.dap.fd(); fd >= 0) fds.push_back(fd);
+  if (const int fd = app.svc.lsp_cpp.fd(); fd >= 0) fds.push_back(fd);
+  if (const int fd = app.svc.lsp_py.fd(); fd >= 0) fds.push_back(fd);
+  for (const auto& kv : app.svc.shells) {
     if (kv.second->fd() >= 0) fds.push_back(kv.second->fd());
   }
   bool changed = false;
@@ -391,66 +349,7 @@ static void pump_all(MacApp& app) {
   if (!app.ws) return;
   try {
     if (app.mouse_dragging && app.ws->auto_scroll(app.mouse_x, app.mouse_y)) app.dirty = true;
-    if (app.ws->poll_process()) app.dirty = true;
-    if (app.ws->poll_git_marks()) app.dirty = true;
-
-    // 终端：按稳定 id 管理 shell，输出喂回 UI，输入写回 PTY
-    const int tabs = app.ws->term_tab_count();
-    for (auto it = app.shells.begin(); it != app.shells.end();) {
-      bool alive = false;
-      for (int i = 0; i < tabs; ++i) {
-        if (app.ws->term_tab_id(i) == it->first) {
-          alive = true;
-          break;
-        }
-      }
-      if (!alive) {
-        it->second->stop();
-        it = app.shells.erase(it);
-        app.dirty = true;
-      } else {
-        ++it;
-      }
-    }
-    for (int i = 0; i < tabs; ++i) {
-      std::unique_ptr<platform::Shell>& slot = app.shells[app.ws->term_tab_id(i)];
-      if (!slot) slot = std::make_unique<platform::Shell>();
-      platform::Shell& sh = *slot;
-      std::string dir;
-      if (app.ws->term_wants_kill(i) && sh.running()) {
-        sh.stop();
-        app.ws->term_set_running(i, false);
-        app.dirty = true;
-      }
-      if (app.ws->term_wants_start(i, dir)) {
-        sh.start(dir, app.ws->term_cols(i), app.ws->term_rows(i));
-        app.ws->term_set_running(i, sh.running());
-        app.dirty = true;
-      }
-      if (sh.running()) {
-        int cols = 0, rows = 0;
-        if (app.ws->term_take_resize(i, cols, rows)) sh.resize(cols, rows);
-        const std::string out = sh.read();
-        if (!out.empty()) {
-          app.ws->term_feed(i, out);
-          app.dirty = true;
-        }
-        std::string in;
-        if (app.ws->term_take_input(i, in)) sh.write(in);
-        if (!sh.running()) app.ws->term_set_running(i, false);
-      }
-    }
-    app.ws->repl_tick();
-    app.lsp_cpp.pump();
-    app.lsp_py.pump();
-    app.dap.pump();
-    if (app.ws->lsp_tick()) app.dirty = true;
-    if (app.ws->ports_tick()) app.dirty = true;
-    if (app.ws->hover_tick()) app.dirty = true;
-    if (app.ws->toast_tick()) app.dirty = true;
-    if (app.ws->disk_tick()) app.dirty = true;
-    if (app.ws->poll_search()) app.dirty = true;
-    if (app.ws->needs_highlight() || app.ws->animating()) app.dirty = true;
+    if (platform::pump_workspace_runtime(*app.ws, app.svc)) app.dirty = true;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "错误: %s\n", e.what());
   }
@@ -809,45 +708,191 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 }
 @end
 
-int main(int argc, char** argv) {
-  std::setlocale(LC_ALL, "");
-  std::string theme_name = ui::default_theme_name();
-  std::string png_out;
-  std::vector<std::string> files;
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--help" || arg == "-h") {
-      std::printf(
-          "用法: quanta [--theme <名字>] [--png <输出.png>] [文件或目录...]\n"
-          "内置主题:");
-      for (const ui::ThemeEntry& e : ui::all_themes()) std::printf(" \"%s\"", e.name);
-      std::printf("\n");
-      return 0;
+@interface QuantaMenuTarget : NSObject {
+  std::vector<std::function<void()>> actions_;
+}
+- (NSInteger)registerAction:(std::function<void()>)fn;
+- (void)invoke:(NSMenuItem*)sender;
+@end
+
+@implementation QuantaMenuTarget
+- (NSInteger)registerAction:(std::function<void()>)fn {
+  const NSInteger idx = static_cast<NSInteger>(actions_.size());
+  actions_.push_back(std::move(fn));
+  return idx;
+}
+
+- (void)invoke:(NSMenuItem*)sender {
+  const NSInteger idx = [sender tag];
+  if (idx < 0 || static_cast<size_t>(idx) >= actions_.size() || !g_app || !g_app->ws) return;
+  actions_[static_cast<size_t>(idx)]();
+  g_app->dirty = true;
+  pump_all(*g_app);
+}
+@end
+
+@interface QuantaApplication : NSApplication
+@end
+
+@implementation QuantaApplication
+- (void)sendEvent:(NSEvent*)event {
+  if (event.type == NSEventTypeKeyDown && ([event modifierFlags] & NSEventModifierFlagCommand) != 0 &&
+      g_app && g_app->window && [NSApp keyWindow] == g_app->window) {
+    const NSEventModifierFlags mods =
+        [event modifierFlags] & NSEventModifierFlagDeviceIndependentFlagsMask;
+    const unsigned short kc = [event keyCode];
+    // Cmd+M 在非终端聚焦时保留 macOS 最小化窗口习惯；其余 Cmd+热键由编辑器统一调度，
+    // 防止 NSMenuItem 的 keyEquivalent 抢走终端复制/粘贴、两段式快捷键或用户自定义按键。
+    if (kc == kVK_ANSI_M && (mods & ~NSEventModifierFlagCommand) == 0 && g_app->ws &&
+        !g_app->ws->term_focused()) {
+      [super sendEvent:event];
+      return;
     }
-    if (arg == "--version" || arg == "-v") {
-      std::printf("quanta %s\n", QUANTA_VERSION);
-      return 0;
-    }
-    if (arg == "--theme" && i + 1 < argc) {
-      theme_name = argv[++i];
-    } else if (arg == "--png" && i + 1 < argc) {
-      png_out = argv[++i];
-    } else if (arg.rfind("-psn_", 0) == 0) {
-      continue;
+    if (dispatch_key_to_workspace(*g_app, event, true)) return;
+  }
+  [super sendEvent:event];
+}
+@end
+
+static void accel_to_macos(const std::string& accel, NSString** eq_out,
+                           NSEventModifierFlags* mask_out) {
+  *eq_out = @"";
+  *mask_out = 0;
+  if (accel.empty() || accel.find(' ') != std::string::npos) return;
+  NSEventModifierFlags mask = 0;
+  std::string token;
+  std::vector<std::string> parts;
+  for (size_t i = 0; i <= accel.size(); ++i) {
+    if (i == accel.size() || accel[i] == '+') {
+      if (!token.empty()) parts.push_back(token);
+      token.clear();
     } else {
-      files.push_back(arg);
+      token.push_back(accel[i]);
     }
   }
+  if (parts.empty()) return;
+  for (size_t i = 0; i + 1 < parts.size(); ++i) {
+    const std::string& m = parts[i];
+    if (m == "Ctrl" || m == "Cmd") mask |= NSEventModifierFlagCommand;
+    else if (m == "Shift") mask |= NSEventModifierFlagShift;
+    else if (m == "Alt") mask |= NSEventModifierFlagOption;
+    else return;
+  }
+  if (mask == 0) return;
+  const std::string& key = parts.back();
+  if (key.size() == 1) {
+    unsigned char ch = static_cast<unsigned char>(key[0]);
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<unsigned char>(ch - 'A' + 'a');
+    char buf[2] = {static_cast<char>(ch), '\0'};
+    *eq_out = [NSString stringWithUTF8String:buf];
+    *mask_out = mask;
+  }
+}
 
-  const ui::Theme theme = ui::resolve_theme(theme_name);
-  if (!png_out.empty()) return render_png(theme, files, png_out, kDefaultW, kDefaultH);
+static void build_native_macos_menu(MacApp& app) {
+  if (!app.ws) return;
+  app.menu_target = [[QuantaMenuTarget alloc] init];
+  NSMenu* main_menu = [[NSMenu alloc] init];
+
+  auto add_action = [&](NSMenu* target_menu, NSString* title, NSString* eq,
+                        NSEventModifierFlags mask, std::function<void()> fn) {
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title
+                                                 action:@selector(invoke:)
+                                          keyEquivalent:eq];
+    [item setKeyEquivalentModifierMask:mask];
+    [item setTarget:app.menu_target];
+    [item setTag:[app.menu_target registerAction:std::move(fn)]];
+    [target_menu addItem:item];
+    [item release];
+  };
+
+  // 第一个应用菜单（Quanta）：收纳关于、偏好设置、隐藏与退出，符合 macOS 菜单规范。
+  NSMenuItem* app_item = [[NSMenuItem alloc] init];
+  NSMenu* app_menu = [[NSMenu alloc] initWithTitle:@"Quanta"];
+  add_action(app_menu, @"关于 Quanta", @"", 0, [&app] { app.ws->show_about(); });
+  [app_menu addItem:[NSMenuItem separatorItem]];
+  add_action(app_menu, @"设置…", @",", NSEventModifierFlagCommand,
+             [&app] { app.ws->show_settings(); });
+  [app_menu addItem:[NSMenuItem separatorItem]];
+  NSMenuItem* hide_item = [[NSMenuItem alloc] initWithTitle:@"隐藏 Quanta"
+                                                     action:@selector(hide:)
+                                              keyEquivalent:@"h"];
+  [app_menu addItem:hide_item];
+  [hide_item release];
+  NSMenuItem* hide_others = [[NSMenuItem alloc] initWithTitle:@"隐藏其他"
+                                                       action:@selector(hideOtherApplications:)
+                                                keyEquivalent:@"h"];
+  [hide_others setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+  [app_menu addItem:hide_others];
+  [hide_others release];
+  NSMenuItem* show_all = [[NSMenuItem alloc] initWithTitle:@"全部显示"
+                                                    action:@selector(unhideAllApplications:)
+                                             keyEquivalent:@""];
+  [app_menu addItem:show_all];
+  [show_all release];
+  [app_menu addItem:[NSMenuItem separatorItem]];
+  add_action(app_menu, @"退出 Quanta", @"q", NSEventModifierFlagCommand,
+             [&app] { app.ws->request_quit(); });
+  [app_item setSubmenu:app_menu];
+  [main_menu addItem:app_item];
+  [app_menu release];
+  [app_item release];
+
+  for (const ui::Menu& m : app.ws->menus()) {
+    NSString* top_title = [NSString stringWithUTF8String:m.title.c_str()];
+    if (!top_title) continue;
+    NSMenuItem* top_item = [[NSMenuItem alloc] init];
+    NSMenu* sub = [[NSMenu alloc] initWithTitle:top_title];
+    for (const ui::MenuEntry& e : m.entries) {
+      if (e.separator) {
+        [sub addItem:[NSMenuItem separatorItem]];
+        continue;
+      }
+      // 「退出」与「关于」已移入应用主菜单 Quanta 下，避免在文件/帮助里重复。
+      if ((m.title == "文件" && e.label == "退出") || (m.title == "帮助" && e.label == "关于")) {
+        continue;
+      }
+      NSString* label = [NSString stringWithUTF8String:e.label.c_str()];
+      if (!label) continue;
+      NSString* eq = @"";
+      NSEventModifierFlags mask = 0;
+      accel_to_macos(e.accel, &eq, &mask);
+      if (eq.length == 0 && !e.accel.empty()) {
+        std::string hint = e.accel;
+        for (size_t pos = 0; (pos = hint.find("Ctrl+", pos)) != std::string::npos;) {
+          hint.replace(pos, 5, "⌘");
+          pos += 3;
+        }
+        NSString* h = [NSString stringWithUTF8String:hint.c_str()];
+        if (h) label = [NSString stringWithFormat:@"%@  (%@)", label, h];
+      }
+      add_action(sub, label, eq, mask, e.run);
+    }
+    // 清理因跳过条目而残留在末尾的分隔线。
+    while (sub.numberOfItems > 0 && [[sub itemAtIndex:sub.numberOfItems - 1] isSeparatorItem]) {
+      [sub removeItemAtIndex:sub.numberOfItems - 1];
+    }
+    [top_item setSubmenu:sub];
+    [main_menu addItem:top_item];
+    [sub release];
+    [top_item release];
+  }
+
+  [NSApp setMainMenu:main_menu];
+  [main_menu release];
+}
+
+int main(int argc, char** argv) {
+  std::setlocale(LC_ALL, "");
+  const platform::CliArgs cli = platform::parse_cli_args(argc, argv, QUANTA_VERSION);
+  if (cli.exited) return cli.exit_code;
+
+  const ui::Theme theme = ui::resolve_theme(cli.theme_name);
+  if (!cli.png_out.empty())
+    return platform::render_headless_png(theme, cli.files, cli.png_out, kDefaultW, kDefaultH,
+                                         kFontPx);
 
   @autoreleasepool {
-    core::Document::set_replacer(platform::replace_file);
-    core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
-      return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
-    });
-
     MacApp app;
     g_app = &app;
     if (::pipe(app.wake_pipe) == 0) {
@@ -858,6 +903,9 @@ int main(int argc, char** argv) {
     }
 
     app.ws = std::make_unique<ui::Workspace>(theme);
+    app.ws->set_native_menu(true);
+    platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Cocoa 原生窗口",
+                                  "xcrun lldb-dap", false);
     app.ws->on_zoom = [&app] {
       const NSRect b = app.view ? app.view.bounds : NSMakeRect(0, 0, kDefaultW, kDefaultH);
       const double sc = app.window ? app.window.backingScaleFactor : 1.0;
@@ -867,15 +915,11 @@ int main(int argc, char** argv) {
       if (app.window) [app.window toggleFullScreen:nil];
     };
     app.ws->open_externally = [](const std::string& dir) {
-      const std::string quoted = core::shell::quote(dir);
-      const std::string cmd = "open " + quoted + " >/dev/null 2>&1 &";
-      (void)std::system(cmd.c_str());
+      NSString* ns = [NSString stringWithUTF8String:dir.c_str()];
+      if (!ns) return;
+      NSURL* url = [NSURL fileURLWithPath:ns isDirectory:YES];
+      if (url) [[NSWorkspace sharedWorkspace] openURL:url];
     };
-    app.ws->set_port_lister([] { return platform::list_listen_ports(); });
-    app.ws->set_git_runner([](const std::string& cmd) {
-      const platform::ExecResult r = platform::exec(cmd + " 2>&1");
-      return r.out;
-    });
     app.ws->pick_folder = [&app](const std::string& start) -> std::string {
       app.ws->cancel_drags();
       render_frame(app);
@@ -897,83 +941,13 @@ int main(int argc, char** argv) {
       platform::pick_file_dialog(true, suggested, chosen);
       return chosen;
     };
-    app.ws->set_formatter([](const std::string& path, const std::string& text, int first,
-                             int last) -> std::string {
-      const std::string ext = std::filesystem::path(path).extension().string();
-      std::string tool;
-      if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
-          ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".mm") {
-        tool = "clang-format -i ";
-        if (first > 0 && last >= first) {
-          tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
-                 std::to_string(last) + " ";
-        }
-      } else if (ext == ".py") {
-        tool = "black -q ";
-      } else {
-        return {};
-      }
-      const std::string tmp = "/tmp/quanta-fmt-" + std::to_string(::getpid()) + ext;
-      if (!core::write_all(tmp, text)) return {};
-      const platform::ExecResult r = platform::exec(tool + std::string(core::shell::quote(tmp)));
-      std::string result;
-      if (r.code == 0) result = core::read_all(tmp);
-      std::error_code ec;
-      std::filesystem::remove(tmp, ec);
-      return result;
-    });
 
-    if (files.empty()) {
-      std::error_code ec;
-      const std::string last = app.ws->last_workspace();
-      if (!last.empty() && std::filesystem::is_directory(last, ec)) {
-        app.ws->open_folder(last);
-      } else {
-        const std::string cwd = std::filesystem::current_path(ec).string();
-        if (!ec) app.ws->open_folder(cwd);
-      }
-      app.ws->restore_session();
-    } else {
-      app.ws->open_arguments(files);
-    }
-
+    platform::open_initial_workspace(*app.ws, cli.files);
     app.ws->set_clipboard(&app.clipboard);
-    app.ws->set_process_host(&app.proc);
-    app.ws->set_repl_host(&app.repl);
-    app.lsp_cpp.attach(&app.lsp_cpp_transport);
-    app.lsp_py.attach(&app.lsp_py_transport);
-    app.dap.attach(std::make_unique<platform::Subprocess>());
-    app.dap.on_log = [&](const std::string& text) { app.ws->debug_log(text); };
-    app.dap.on_ready = [&] { app.ws->debug_on_ready(); };
-    app.dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
-      app.ws->debug_on_stopped(reason);
-    };
-    app.dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
-      app.ws->debug_on_stack(frames);
-    };
-    app.dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
-      app.ws->debug_on_variables(vars);
-    };
-    app.dap.on_evaluate = [&](const std::string& value) { app.ws->debug_show_value(value); };
-    app.dap.on_continued = [&] { app.ws->debug_on_continued(); };
-    app.dap.on_terminated = [&] { app.ws->debug_on_terminated(); };
-    app.dap.on_disconnect = [&] { app.ws->debug_on_adapter_exit(); };
-    app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
-    app.ws->set_dap_client(&app.dap);
-    app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
-    [NSApplication sharedApplication];
+    [QuantaApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-
-    // 最小化应用菜单栏，确保窗口支持隐藏/最小化而不劫持编辑器自身 Cmd+W/C/V/S 等热键。
-    NSMenu* main_menu = [[NSMenu alloc] init];
-    NSMenuItem* app_item = [[NSMenuItem alloc] init];
-    NSMenu* app_menu = [[NSMenu alloc] initWithTitle:@"Quanta"];
-    [app_menu addItemWithTitle:@"隐藏 Quanta" action:@selector(hide:) keyEquivalent:@""];
-    [app_menu addItemWithTitle:@"退出 Quanta" action:@selector(terminate:) keyEquivalent:@""];
-    [app_item setSubmenu:app_menu];
-    [main_menu addItem:app_item];
-    [NSApp setMainMenu:main_menu];
+    build_native_macos_menu(app);
 
     const ui::assets::Blob logo = ui::assets::icon_logo_64();
     if (logo.data && logo.size > 0) {

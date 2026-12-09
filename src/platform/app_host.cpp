@@ -1,0 +1,261 @@
+#include "platform/app_host.h"
+
+#include <cairo.h>
+
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <system_error>
+
+#include "core/document.h"
+#include "core/file.h"
+#include "core/paths.h"
+#include "core/shell.h"
+#include "platform/encoding.h"
+#include "platform/exec.h"
+#include "platform/file_ops.h"
+#include "platform/ports.h"
+#include "ui/cairo_painter.h"
+#include "ui/themes/themes.h"
+#include "ui/workspace.h"
+
+namespace platform {
+
+CliArgs parse_cli_args(const std::vector<std::string>& raw_args, const char* version) {
+  CliArgs out;
+  out.theme_name = ui::default_theme_name();
+  for (size_t i = 0; i < raw_args.size(); ++i) {
+    const std::string& arg = raw_args[i];
+    if (arg == "--help" || arg == "-h") {
+      std::printf(
+          "用法: quanta [--theme <名字>] [--png <输出.png>] [文件或目录...]\n"
+          "内置主题:");
+      for (const ui::ThemeEntry& e : ui::all_themes()) std::printf(" \"%s\"", e.name);
+      std::printf("\n");
+      out.exited = true;
+      return out;
+    }
+    if (arg == "--version" || arg == "-v") {
+      std::printf("quanta %s\n", version ? version : "");
+      out.exited = true;
+      return out;
+    }
+    if (arg == "--theme" && i + 1 < raw_args.size()) {
+      out.theme_name = raw_args[++i];
+    } else if (arg == "--light") {
+      out.theme_name = "Quanta Light";
+    } else if (arg == "--dark") {
+      out.theme_name = "Quanta Dark";
+    } else if (arg == "--png" && i + 1 < raw_args.size()) {
+      out.png_out = raw_args[++i];
+    } else if (arg.rfind("-psn_", 0) == 0) {
+      // macOS LaunchServices 有时会向 GUI 进程附加 -psn_0_... 进程号参数。
+      continue;
+    } else if (arg.rfind("--", 0) == 0) {
+      std::fprintf(stderr, "未知参数: %s\n用法: quanta [--theme 主题名] [--png 输出.png] [文件…]\n",
+                   arg.c_str());
+      out.exited = true;
+      out.exit_code = 2;
+      return out;
+    } else {
+      out.files.push_back(arg);
+    }
+  }
+  return out;
+}
+
+CliArgs parse_cli_args(int argc, char** argv, const char* version) {
+  std::vector<std::string> raw;
+  raw.reserve(argc > 1 ? static_cast<size_t>(argc - 1) : 0);
+  for (int i = 1; i < argc; ++i) raw.emplace_back(argv[i]);
+  return parse_cli_args(raw, version);
+}
+
+int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& files,
+                        const std::string& out, int width, int height, int font_px) {
+  cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+  cairo_t* cr = cairo_create(img);
+  {
+    ui::CairoPainter painter(cr, width, height, font_px);
+    ui::Workspace ws(theme);
+    ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                   painter.ascent());
+    ws.resize(width, height);
+    if (files.empty())
+      ws.new_blank();
+    else
+      ws.open_arguments(files);
+    ws.draw(painter);
+  }
+  const cairo_status_t st = cairo_surface_write_to_png(img, out.c_str());
+  cairo_destroy(cr);
+  cairo_surface_destroy(img);
+  if (st != CAIRO_STATUS_SUCCESS) {
+    std::fprintf(stderr, "写 PNG 失败: %s\n", cairo_status_to_string(st));
+    return 1;
+  }
+  std::printf("已写出 %s\n", out.c_str());
+  return 0;
+}
+
+bool HostServices::has_activity(const ui::Workspace& ws) const {
+  if (ws.process_running() && proc.has_output()) return true;
+  if (repl.has_output()) return true;
+  for (const auto& kv : shells) {
+    if (kv.second && kv.second->has_output()) return true;
+  }
+  if (lsp_cpp_transport.has_output() || lsp_py_transport.has_output()) return true;
+  return false;
+}
+
+void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,
+                         const std::string& cpp_dap_command, bool warn_non_ascii_dap) {
+  core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
+    return to_utf8 ? iconv_to_utf8(enc, data) : iconv_from_utf8(enc, data);
+  });
+  core::Document::set_replacer(replace_file);
+
+  ws.set_renderer_name(renderer_name);
+  ws.set_cpp_debugger(cpp_dap_command, warn_non_ascii_dap);
+
+  ws.set_port_lister([] { return list_listen_ports(); });
+  ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
+  ws.set_formatter([](const std::string& path, const std::string& text, int first,
+                      int last) -> std::string {
+    const std::string ext = core::from_path(core::to_path(path).extension());
+    std::string tool;
+    if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
+        ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".mm") {
+      tool = "clang-format -i ";
+      if (first > 0 && last >= first) {
+        tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
+               std::to_string(last) + " ";
+      }
+    } else if (ext == ".py") {
+      tool = "black -q ";
+    } else {
+      return {};
+    }
+    static std::atomic<unsigned long long> seq{0};
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec) return {};
+    const std::filesystem::path tmp =
+        dir / ("quanta-fmt-" + std::to_string(++seq) + ext);
+    const std::string tmp_utf8 = core::from_path(tmp);
+    if (!core::write_all(tmp_utf8, text)) return {};
+    const ExecResult r = exec(tool + core::shell::quote(tmp_utf8));
+    std::string result;
+    if (r.code == 0) result = core::read_all(tmp_utf8);
+    std::filesystem::remove(tmp, ec);
+    return result;
+  });
+
+  ws.set_process_host(&svc.proc);
+  ws.set_repl_host(&svc.repl);
+  svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
+  svc.lsp_py.attach(&svc.lsp_py_transport);
+  svc.dap.attach(std::make_unique<Subprocess>());
+  svc.dap.on_log = [&ws](const std::string& text) { ws.debug_log(text); };
+  svc.dap.on_ready = [&ws] { ws.debug_on_ready(); };
+  svc.dap.on_stopped = [&ws](const std::string&, int, const std::string& reason) {
+    ws.debug_on_stopped(reason);
+  };
+  svc.dap.on_stack = [&ws](const std::vector<core::DapFrame>& frames) {
+    ws.debug_on_stack(frames);
+  };
+  svc.dap.on_variables = [&ws](const std::vector<core::DapVar>& vars) {
+    ws.debug_on_variables(vars);
+  };
+  svc.dap.on_evaluate = [&ws](const std::string& value) { ws.debug_show_value(value); };
+  svc.dap.on_continued = [&ws] { ws.debug_on_continued(); };
+  svc.dap.on_terminated = [&ws] { ws.debug_on_terminated(); };
+  svc.dap.on_disconnect = [&ws] { ws.debug_on_adapter_exit(); };
+  svc.dap.on_output = [&ws](const std::string& text) { ws.debug_output(text); };
+  ws.set_dap_client(&svc.dap);
+  ws.set_lsp_servers(&svc.lsp_cpp, &svc.lsp_py);
+}
+
+void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& files) {
+  if (files.empty()) {
+    std::error_code ec;
+    const std::string last = ws.last_workspace();
+    if (!last.empty() && std::filesystem::is_directory(core::to_path(last), ec)) {
+      ws.open_folder(last);
+    } else {
+      const std::string cwd = core::from_path(std::filesystem::current_path(ec));
+      if (!ec) ws.open_folder(cwd);
+    }
+    ws.restore_session();
+  } else {
+    ws.open_arguments(files);
+  }
+}
+
+bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
+  bool dirty = false;
+  if (ws.poll_process()) dirty = true;
+  if (ws.poll_git_marks()) dirty = true;
+
+  const int tabs = ws.term_tab_count();
+  for (auto it = svc.shells.begin(); it != svc.shells.end();) {
+    bool alive = false;
+    for (int i = 0; i < tabs; ++i) {
+      if (ws.term_tab_id(i) == it->first) {
+        alive = true;
+        break;
+      }
+    }
+    if (!alive) {
+      it->second->stop();
+      it = svc.shells.erase(it);
+      dirty = true;
+    } else {
+      ++it;
+    }
+  }
+  for (int i = 0; i < tabs; ++i) {
+    std::unique_ptr<Shell>& slot = svc.shells[ws.term_tab_id(i)];
+    if (!slot) slot = std::make_unique<Shell>();
+    Shell& sh = *slot;
+    std::string dir;
+    if (ws.term_wants_kill(i) && sh.running()) {
+      sh.stop();
+      ws.term_set_running(i, false);
+      dirty = true;
+    }
+    if (ws.term_wants_start(i, dir)) {
+      sh.start(dir, ws.term_cols(i), ws.term_rows(i));
+      ws.term_set_running(i, sh.running());
+      dirty = true;
+    }
+    if (sh.running()) {
+      int cols = 0, rows = 0;
+      if (ws.term_take_resize(i, cols, rows)) sh.resize(cols, rows);
+      const std::string out = sh.read();
+      if (!out.empty()) {
+        ws.term_feed(i, out);
+        dirty = true;
+      }
+      std::string in;
+      if (ws.term_take_input(i, in)) sh.write(in);
+      if (!sh.running()) ws.term_set_running(i, false);
+    }
+  }
+
+  ws.repl_tick();
+  svc.lsp_cpp.pump();
+  svc.lsp_py.pump();
+  svc.dap.pump();
+  if (ws.lsp_tick()) dirty = true;
+  if (ws.ports_tick()) dirty = true;
+  if (ws.hover_tick()) dirty = true;
+  if (ws.toast_tick()) dirty = true;
+  if (ws.disk_tick()) dirty = true;
+  if (ws.poll_search()) dirty = true;
+  ws.poll_scm();
+  if (ws.needs_highlight() || ws.animating()) dirty = true;
+  return dirty;
+}
+
+}  // namespace platform
