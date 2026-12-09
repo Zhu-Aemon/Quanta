@@ -1837,6 +1837,56 @@ void test_call_hierarchy_flow(const fs::path& root) {
   check(saw_caller, "调用者列表展示符号名与位置");
 }
 
+void test_type_hierarchy_flow(const fs::path& root) {
+  const fs::path project = root / "type-hierarchy";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "struct Base {};\nstruct Derived : Base {};\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient cpp;
+  cpp.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&cpp, nullptr);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  workspace.lsp_tick();
+  const auto frame = [scripted](std::string_view body) {
+    scripted->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                          std::string(body);
+  };
+  ui::KeyEvent show;
+  show.shift = true;
+  show.alt = true;
+  show.code = 't';
+  workspace.key(show);
+  check(scripted->outgoing.find("prepareTypeHierarchy") != std::string::npos,
+        "Shift+Alt+T 向语言服务器查询类型层级");
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"Derived","kind":5,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":6}}}]})json");
+  cpp.pump();
+  PositionPainter direction_painter;
+  workspace.draw(direction_painter);
+  bool saw_title = false;
+  for (const auto& entry : direction_painter.entries)
+    if (entry.text.find("类型层级") != std::string::npos) saw_title = true;
+  check(saw_title, "类型层级先让用户选择父类型或子类型");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(scripted->outgoing.find("typeHierarchy/supertypes") != std::string::npos,
+        "选择方向后查询父类型");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"name":"Base","kind":5,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":6}}}]})json");
+  cpp.pump();
+  PositionPainter super_painter;
+  workspace.draw(super_painter);
+  bool saw_base = false;
+  for (const auto& entry : super_painter.entries)
+    if (entry.text.find("Base") != std::string::npos) saw_base = true;
+  check(saw_base, "父类型列表展示类型名与位置");
+}
+
 void test_workspace_conditional_logpoint(const fs::path& root) {
   if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过条件断点回归\n"); return; }
   const fs::path source = root / "conditional-log.cpp";
@@ -5156,6 +5206,7 @@ int main() {
   test_python_debugpy_integration(temp.path);
   test_python_lsp_uses_project_environment(temp.path);
   test_call_hierarchy_flow(temp.path);
+  test_type_hierarchy_flow(temp.path);
   test_workspace_conditional_logpoint(temp.path);
   test_workspace_step_in_out(temp.path);
   test_workspace_watch_and_frames(temp.path);

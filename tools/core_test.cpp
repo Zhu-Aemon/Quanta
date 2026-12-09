@@ -1,4 +1,4 @@
-﻿// 核心文档自测：编码、重载、行尾、保存失败保护与本地历史。
+// 核心文档自测：编码、重载、行尾、保存失败保护与本地历史。
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -1121,6 +1121,48 @@ void test_lsp_call_hierarchy() {
   raw->alive_ = false;
 }
 
+void test_lsp_type_hierarchy() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCallItem> items;
+  std::vector<core::LspCallItem> supers;
+  std::vector<core::LspCallItem> subs;
+  client.on_type_hierarchy = [&](int, std::vector<core::LspCallItem> value) {
+    items = std::move(value);
+  };
+  client.on_supertypes = [&](int, std::vector<core::LspCallItem> value) {
+    supers = std::move(value);
+  };
+  client.on_subtypes = [&](int, std::vector<core::LspCallItem> value) {
+    subs = std::move(value);
+  };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "类型层级测试启动");
+  client.prepare_type_hierarchy("a.cpp", {1, 1});
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"Derived","kind":5,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":1,"character":0},"end":{"line":3,"character":1}}}]})json");
+  client.pump();
+  check(items.size() == 1 && items[0].name == "Derived" && items[0].kind == 5,
+        "prepareTypeHierarchy 解析类型符号");
+  client.supertypes(items[0]);
+  check(raw->outgoing.find("typeHierarchy/supertypes") != std::string::npos,
+        "查询父类型请求类型层级方法");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"name":"Base","kind":5,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}}}]})json");
+  client.pump();
+  check(supers.size() == 1 && supers[0].name == "Base" && supers[0].path == "/tmp/ws/b.cpp",
+        "supertypes 解析父类型与位置");
+  client.subtypes(items[0]);
+  frame(R"json({"jsonrpc":"2.0","id":4,"result":[{"name":"Leaf","kind":5,"uri":"file:///tmp/ws/c.cpp","range":{"start":{"line":5,"character":0},"end":{"line":6,"character":1}}}]})json");
+  client.pump();
+  check(subs.size() == 1 && subs[0].name == "Leaf" && subs[0].range.start.line == 5,
+        "subtypes 解析子类型与位置");
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1309,6 +1351,7 @@ int main() {
   test_dap_lifecycle_edges();
   test_lsp_framing_resync();
   test_lsp_call_hierarchy();
+  test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

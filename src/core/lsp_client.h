@@ -126,6 +126,10 @@ class LspClient {
   int prepare_call_hierarchy(const std::string& path, LspPosition pos);
   int incoming_calls(const LspCallItem& item);
   int outgoing_calls(const LspCallItem& item);
+  /// 类型层级：父类型 / 子类型。符号项形状与调用层级相同，可复用 LspCallItem。
+  int prepare_type_hierarchy(const std::string& path, LspPosition pos);
+  int supertypes(const LspCallItem& item);
+  int subtypes(const LspCallItem& item);
 
   /// 任意状态变化（诊断/补全到达），UI 据此重绘。
   std::function<void()> on_change;
@@ -142,6 +146,9 @@ class LspClient {
   std::function<void(int id, std::vector<LspCallItem> items)> on_call_hierarchy;
   std::function<void(int id, std::vector<LspCall> calls)> on_incoming_calls;
   std::function<void(int id, std::vector<LspCall> calls)> on_outgoing_calls;
+  std::function<void(int id, std::vector<LspCallItem> items)> on_type_hierarchy;
+  std::function<void(int id, std::vector<LspCallItem> items)> on_supertypes;
+  std::function<void(int id, std::vector<LspCallItem> items)> on_subtypes;
   /// 服务器反过来要求客户端应用编辑（clangd 的 applyTweak 走这条路）。
   std::function<bool(Json edit)> on_apply_edit;
   std::function<void(const std::string& message)> on_log;

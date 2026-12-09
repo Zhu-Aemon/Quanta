@@ -559,6 +559,11 @@ class Workspace {
   void request_calls(bool incoming);
   void on_lsp_call_hierarchy(int id, std::vector<core::LspCallItem> items);
   void on_lsp_calls(int id, std::vector<core::LspCall> calls);
+  /// 类型层级：prepare 光标符号 → 选父类型/子类型 → 列出结果。
+  void show_type_hierarchy();
+  void request_types(bool super);
+  void on_lsp_type_hierarchy(int id, std::vector<core::LspCallItem> items);
+  void on_lsp_types(int id, std::vector<core::LspCallItem> items);
   bool completion_key(const KeyEvent& ev);
   void accept_completion();
   void close_completion();
@@ -795,6 +800,11 @@ class Workspace {
   double call_sent_ms_ = 0;
   bool call_incoming_ = true;
   core::LspCallItem call_item_;
+  bool type_pending_ = false;
+  int type_request_ = -1;
+  double type_sent_ms_ = 0;
+  bool type_super_ = true;
+  core::LspCallItem type_item_;
   bool syms_pending_ = false;
   int syms_request_ = -1;
   double syms_sent_ms_ = 0;

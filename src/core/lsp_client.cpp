@@ -428,6 +428,25 @@ int LspClient::outgoing_calls(const LspCallItem& item) {
   return send_request("callHierarchy/outgoingCalls", std::move(params));
 }
 
+int LspClient::prepare_type_hierarchy(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/prepareTypeHierarchy", std::move(params));
+}
+
+int LspClient::supertypes(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("typeHierarchy/supertypes", std::move(params));
+}
+
+int LspClient::subtypes(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("typeHierarchy/subtypes", std::move(params));
+}
+
 int LspClient::workspace_symbols(const std::string& query) {
   Json params = Json::object();
   params.set("query", Json(query));
@@ -796,6 +815,25 @@ void LspClient::handle_response(int id, const Json& result) {
       if (on_incoming_calls) on_incoming_calls(id, std::move(calls));
     } else if (on_outgoing_calls) {
       on_outgoing_calls(id, std::move(calls));
+    }
+    return;
+  }
+
+  if (kind == "textDocument/prepareTypeHierarchy" || kind == "typeHierarchy/supertypes" ||
+      kind == "typeHierarchy/subtypes") {
+    std::vector<LspCallItem> items;
+    if (result.is_array()) {
+      for (size_t i = 0; i < result.size(); ++i) {
+        LspCallItem item = parse_call_item(result[i]);
+        if (!item.name.empty() && !item.path.empty()) items.push_back(std::move(item));
+      }
+    }
+    if (kind == "textDocument/prepareTypeHierarchy") {
+      if (on_type_hierarchy) on_type_hierarchy(id, std::move(items));
+    } else if (kind == "typeHierarchy/supertypes") {
+      if (on_supertypes) on_supertypes(id, std::move(items));
+    } else if (on_subtypes) {
+      on_subtypes(id, std::move(items));
     }
     return;
   }

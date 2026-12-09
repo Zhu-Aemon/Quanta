@@ -375,6 +375,7 @@ void Workspace::init_commands() {
       {"go.headerSource", [this] { switch_header_source(); }},
       {"go.references", [this] { find_references(); }},
       {"go.callHierarchy", [this] { show_call_hierarchy(); }},
+      {"go.typeHierarchy", [this] { show_type_hierarchy(); }},
       {"view.commandPalette", [this] { show_commands(); }},
       {"view.theme", [this] { pick_theme(); }},
       {"view.sidebar", [this] { toggle_sidebar(); }},
@@ -591,6 +592,7 @@ void Workspace::build_menus() {
   go.entries.push_back({"切换头/源文件", "Alt+O", [this] { switch_header_source(); }});
   go.entries.push_back({"查找引用", "Shift+F12", [this] { find_references(); }});
   go.entries.push_back({"调用层级", "Shift+Alt+H", [this] { show_call_hierarchy(); }});
+  go.entries.push_back({"类型层级", "Shift+Alt+T", [this] { show_type_hierarchy(); }});
   go.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
                           if (Tab* t = active()) t->view->goto_matching_bracket();
                         }});
@@ -5209,6 +5211,7 @@ void Workspace::right_click(double x, double y) {
       items.push_back({"转到实现", [this] { goto_implementation(); }});
       items.push_back({"查找引用", [this] { find_references(); }});
       items.push_back({"调用层级", [this] { show_call_hierarchy(); }});
+      items.push_back({"类型层级", [this] { show_type_hierarchy(); }});
       items.push_back({"重命名符号", [this] { rename_symbol(); }});
       items.push_back({"显示悬停信息", [this] { show_hover_at_cursor(); }});
       items.push_back({"", {}, true});
@@ -6549,6 +6552,10 @@ void Workspace::key(const KeyEvent& ev) {
     show_call_hierarchy();
     return;
   }
+  if (ev.shift && ev.alt && !ev.ctrl && (ev.code == 't' || ev.code == 'T')) {
+    show_type_hierarchy();
+    return;
+  }
   if (ev.key == Key::F12) {
     if (ev.ctrl && !ev.shift && !ev.alt)
       goto_implementation();
@@ -7835,6 +7842,11 @@ void Workspace::reset_lsp_pending() {
   call_sent_ms_ = 0;
   call_incoming_ = true;
   call_item_ = {};
+  type_pending_ = false;
+  type_request_ = -1;
+  type_sent_ms_ = 0;
+  type_super_ = true;
+  type_item_ = {};
   syms_pending_ = false;
   syms_request_ = -1;
   syms_sent_ms_ = 0;
@@ -7883,6 +7895,14 @@ void Workspace::expire_lsp_pending() {
     call_sent_ms_ = 0;
     call_incoming_ = true;
     notify("调用层级查询超时");
+    expired = true;
+  }
+  if (type_pending_ && due(type_sent_ms_)) {
+    type_pending_ = false;
+    type_request_ = -1;
+    type_sent_ms_ = 0;
+    type_super_ = true;
+    notify("类型层级查询超时");
     expired = true;
   }
   if (syms_pending_ && due(syms_sent_ms_)) {
@@ -8905,6 +8925,100 @@ void Workspace::on_lsp_calls(int id, std::vector<core::LspCall> calls) {
   lsp_dirty_ = true;
 }
 
+void Workspace::show_type_hierarchy() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) {
+    notify("请先打开一个源文件");
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    notify("语言服务器未运行，无法查询类型层级");
+    return;
+  }
+  lsp_sync_now();
+  type_pending_ = true;
+  type_sent_ms_ = now_ms();
+  type_request_ = c->prepare_type_hierarchy(path, document_position());
+}
+
+void Workspace::request_types(bool super) {
+  Tab* t = active();
+  if (!t || type_item_.raw.is_null()) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    notify("语言服务器未运行");
+    return;
+  }
+  type_super_ = super;
+  type_pending_ = true;
+  type_sent_ms_ = now_ms();
+  type_request_ = super ? c->supertypes(type_item_) : c->subtypes(type_item_);
+}
+
+void Workspace::on_lsp_type_hierarchy(int id, std::vector<core::LspCallItem> items) {
+  if (!type_pending_ || id != type_request_) return;
+  type_pending_ = false;
+  type_request_ = -1;
+  if (items.empty()) {
+    notify("光标处没有可查询的类型");
+    return;
+  }
+  const auto choose_direction = [this](const core::LspCallItem& item) {
+    type_item_ = item;
+    std::vector<Picker::Item> dirs;
+    dirs.push_back({"父类型（它继承/实现了谁）", item.name,
+                    [this] { request_types(true); }});
+    dirs.push_back({"子类型（谁继承/实现了它）", item.name,
+                    [this] { request_types(false); }});
+    picker_.open("类型层级：" + item.name, std::move(dirs));
+  };
+  if (items.size() == 1) {
+    choose_direction(items.front());
+    return;
+  }
+  std::vector<Picker::Item> picks;
+  for (const core::LspCallItem& item : items) {
+    Picker::Item pick;
+    pick.label = item.name;
+    pick.detail = item.detail.empty() ? from_path(to_path(item.path).filename()) : item.detail;
+    const core::LspCallItem copy = item;
+    pick.run = [choose_direction, copy] { choose_direction(copy); };
+    picks.push_back(std::move(pick));
+  }
+  picker_.open("选择类型", std::move(picks));
+}
+
+void Workspace::on_lsp_types(int id, std::vector<core::LspCallItem> items) {
+  if (!type_pending_ || id != type_request_) return;
+  type_pending_ = false;
+  type_request_ = -1;
+  const bool super = type_super_;
+  if (items.empty()) {
+    notify(super ? "没有找到父类型" : "没有找到子类型");
+    return;
+  }
+  std::vector<Picker::Item> list;
+  list.reserve(items.size());
+  for (const core::LspCallItem& item : items) {
+    std::error_code ec;
+    std::string rel = std::filesystem::relative(item.path, root_for(item.path), ec).string();
+    if (ec) rel = item.path;
+    const int line = std::max(0, item.range.start.line) + 1;
+    Picker::Item pick;
+    pick.label = item.name + " — " + rel + ":" + std::to_string(line);
+    pick.detail = item.detail.empty() ? (super ? "父类型" : "子类型") : item.detail;
+    const core::LspLocation loc{item.path, item.range};
+    pick.run = [this, loc] { goto_location(loc); };
+    list.push_back(std::move(pick));
+  }
+  picker_.open((super ? "父类型（" : "子类型（") + std::to_string(list.size()) + "）",
+               std::move(list));
+  lsp_dirty_ = true;
+}
+
 void Workspace::set_git_runner(std::function<std::string(const std::string&)> runner) {
   git_run_ = std::move(runner);
 }
@@ -9338,6 +9452,17 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_outgoing_calls = [this](int id, std::vector<core::LspCall> calls) {
       call_incoming_ = false;
       on_lsp_calls(id, std::move(calls));
+    };
+    c->on_type_hierarchy = [this](int id, std::vector<core::LspCallItem> items) {
+      on_lsp_type_hierarchy(id, std::move(items));
+    };
+    c->on_supertypes = [this](int id, std::vector<core::LspCallItem> items) {
+      type_super_ = true;
+      on_lsp_types(id, std::move(items));
+    };
+    c->on_subtypes = [this](int id, std::vector<core::LspCallItem> items) {
+      type_super_ = false;
+      on_lsp_types(id, std::move(items));
     };
     c->on_symbols = [this](int id, std::vector<core::LspSymbol> syms) {
       on_lsp_symbols(id, std::move(syms));
