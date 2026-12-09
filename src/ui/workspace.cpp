@@ -9266,7 +9266,8 @@ int Workspace::apply_workspace_edit(const core::Json& edit) {
     if (path.empty() || !list || !list->is_array()) continue;
     Tab* tab = nullptr;
     for (Tab& t : tabs_) {
-      if (absolute_path(t.doc->path()) == path) {
+      // clangd 的 URI 经常把盘符小写（file:///c:/...），Windows 路径比较必须忽略大小写。
+      if (same_path(absolute_path(t.doc->path()), path)) {
         tab = &t;
         break;
       }

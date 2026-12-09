@@ -1304,6 +1304,7 @@ void test_launch_json_comments(const fs::path& root) {
   dap.stop();
 }
 
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";

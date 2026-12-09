@@ -1218,6 +1218,8 @@ void test_lsp_code_action_context() {
   core::LspClient client;
   client.attach(std::move(transport));
   check(client.start("mock", "."), "代码操作 context 测试启动");
+  check(raw->outgoing.find("\"applyEdit\":true") != std::string::npos,
+        "initialize 声明 workspace.applyEdit 能力");
   core::Json range = core::Json::object();
   core::Json diag = core::Json::object();
   diag.set("message", core::Json("boom"));

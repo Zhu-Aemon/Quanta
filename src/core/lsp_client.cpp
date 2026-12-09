@@ -260,6 +260,13 @@ bool LspClient::start(const std::string& command, const std::string& root_dir,
   td.set("typeDefinition", Json::object());
   td.set("implementation", Json::object());
   caps.set("textDocument", std::move(td));
+  // 服务器只有在客户端声明支持时才走 workspace/applyEdit（clangd 的 quickfix 命令依赖它）。
+  Json workspace = Json::object();
+  workspace.set("applyEdit", Json(true));
+  Json workspace_edit = Json::object();
+  workspace_edit.set("documentChanges", Json(true));
+  workspace.set("workspaceEdit", std::move(workspace_edit));
+  caps.set("workspace", std::move(workspace));
 
   Json params = Json::object();
   params.set("processId", Json());
