@@ -511,6 +511,37 @@ void Document::splice(size_t begin, size_t end, std::string_view with) {
   mark_changed();
 }
 
+bool Document::apply_edits(std::vector<Edit> edits) {
+  if (edits.empty()) return true;
+  std::stable_sort(edits.begin(), edits.end(),
+                   [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+  size_t cursor = 0;
+  size_t removed = 0;
+  size_t added = 0;
+  std::string out;
+  out.reserve(text_.size());
+  for (const Edit& edit : edits) {
+    if (edit.begin > edit.end || edit.begin < cursor || edit.end > text_.size()) return false;
+    out.append(text_, cursor, edit.begin - cursor);
+    out += edit.text;
+    cursor = edit.end;
+    removed += edit.end - edit.begin;
+    added += edit.text.size();
+  }
+  out.append(text_, cursor, std::string::npos);
+  if (removed == 0 && added == 0) return true;
+  if (edit_group_depth_ > 0) {
+    group_checkpoint_if_needed();
+  } else {
+    end_undo_group();
+    checkpoint();
+  }
+  text_ = std::move(out);
+  rebuild_lines();
+  mark_changed();
+  return true;
+}
+
 bool Document::undo() {
   if (undo_.empty()) return false;
   end_undo_group();

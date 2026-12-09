@@ -11,6 +11,14 @@
 
 namespace core {
 
+/// 一次批量替换中的一个非重叠区间 [begin, end) → text。
+/// 用于「全部替换」和多光标：只重建一次行索引，也只占一步撤销。
+struct Edit {
+  size_t begin = 0;
+  size_t end = 0;
+  std::string text;
+};
+
 /// 一个打开的文件：整块 UTF-8 缓冲 + 行首索引。
 /// 编辑是一次 O(n) 的重建行索引，对几十万字符的源码足够；
 /// 撤销用整块快照，不做增量日志（M0 阶段够用）。
@@ -73,6 +81,9 @@ class Document {
   void erase(size_t offset, size_t len);
   /// 用 with 替换 [begin, end)，只占一步撤销。
   void splice(size_t begin, size_t end, std::string_view with);
+  /// 一次性应用多个互不重叠的编辑：单次重建行索引、单步撤销。
+  /// 有重叠/越界时返回 false 且不改动文档。
+  bool apply_edits(std::vector<Edit> edits);
   void save();
   void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
   /// 磁盘上的文件被别人改过了吗（用来在编辑器里自动重载）。

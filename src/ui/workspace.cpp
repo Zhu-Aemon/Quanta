@@ -5882,21 +5882,24 @@ void Workspace::replace_all_find() {
     return;
   }
   const std::string& with = find_.replacement();
-  t->doc->begin_edit_group();
-  // 从后往前替换：前面的偏移不会失效，整批命中只占一步撤销。
-  for (size_t i = find_hits_.size(); i-- > 0;) {
+  const std::string& original = t->doc->text();
+  std::vector<core::Edit> edits;
+  edits.reserve(find_hits_.size());
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
     const size_t len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
     std::string repl = with;
     if (find_.regex() && i < find_groups_.size())
       repl = expand_cached_groups(with, find_groups_[i]);
-    if (find_.preserve_case()) {
-      const std::string& text = t->doc->text();
-      if (find_hits_[i] + len <= text.size())
-        repl = core::apply_match_case(repl, std::string_view(text).substr(find_hits_[i], len));
-    }
-    t->view->replace_range(find_hits_[i], find_hits_[i] + len, repl);
+    if (find_.preserve_case() && find_hits_[i] + len <= original.size())
+      repl = core::apply_match_case(repl, std::string_view(original).substr(find_hits_[i], len));
+    edits.push_back(core::Edit{find_hits_[i], find_hits_[i] + len, std::move(repl)});
   }
-  t->doc->end_edit_group();
+  // 一次重建整块文本/行索引，只占一步撤销；逐条 splice 在几万个命中时会卡住 UI。
+  if (!t->doc->apply_edits(std::move(edits))) {
+    notify("替换失败：命中范围已失效，请重新查找");
+    return;
+  }
+  t->view->sync_to_document();
   refresh_find(true);
 }
 

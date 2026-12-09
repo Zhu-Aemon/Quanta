@@ -1298,6 +1298,23 @@ void test_line_diff() {
         "超大差异退化为按位置配对，不会因 LCS 表爆内存");
 }
 
+void test_apply_edits_batch() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "alpha beta gamma");
+  std::vector<core::Edit> edits{
+      {0, 5, "ALPHA"}, {6, 10, "BETA"}, {11, 16, "GAMMA"}};
+  check(doc.apply_edits(std::move(edits)), "批量编辑一次应用多个非重叠区间");
+  check(doc.text() == "ALPHA BETA GAMMA", "批量编辑结果正确");
+  check(doc.undo() && doc.text() == "alpha beta gamma", "批量编辑只占一步撤销");
+  check(!doc.apply_edits({{0, 3, "X"}, {1, 2, "Y"}}), "重叠的批量编辑被拒绝");
+  check(doc.text() == "alpha beta gamma", "被拒绝的批量编辑不改动文档");
+  check(!doc.apply_edits({{0, 999, "X"}}), "越界的批量编辑被拒绝");
+  check(doc.apply_edits({}), "空批量编辑是空操作");
+  std::vector<core::Edit> inserts{{0, 0, "A"}, {0, 0, "B"}};
+  check(doc.apply_edits(std::move(inserts)) && doc.text() == "ABalpha beta gamma",
+        "同位置插入按稳定顺序应用");
+}
+
 void test_json_comments_preserve_strings() {
   std::string error;
   const core::Json value = core::Json::parse(R"({
@@ -1332,6 +1349,7 @@ int main() {
   test_saved_state_undo(temp.path);
   test_encoding_switch_keeps_dirty_edits(temp.path);
   test_empty_edit_group_keeps_history();
+  test_apply_edits_batch();
   test_search_files(temp.path);
   test_search_excludes(temp.path);
   test_project_build_plan(temp.path);

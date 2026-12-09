@@ -28,6 +28,8 @@
   选中直接跳转；符号项按服务器原始 JSON 回传，兼容 clangd 的私有字段。
 - 类型层级（Shift+Alt+T）：prepareTypeHierarchy → 选父类型/子类型 → 列出类型定义并跳转。
 - 大文件查找防抖：>256KB 的文档输入后 90ms 再扫描，避免每个按键都全量扫；小文件保持即时。
+- Document::apply_edits：一次应用多个非重叠编辑（单次重建行索引、单步撤销），
+  「全部替换」改走批量路径，几万个命中不再逐条全文替换。
 - LSP 组帧能跳过协议流里的垃圾并拒绝非法/超大 Content-Length；DAP 继续/单步后清空失效帧、
   exited+terminated 只结束一次；Windows 适配器放进 Job Object，停止时整棵进程树一起退出。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
@@ -103,7 +105,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 ### 2. 编辑器与文件操作补全
 
 - 编辑器分组拖拽重排、任意文件并排比较。
-- 全局替换/多光标批量编辑改成一次 splice（现在每个命中各做一次全文替换 + 视觉行重建）。
+- 多光标批量输入改成一次 apply_edits（全部替换已走批量，多光标仍逐个 splice）。
 - 查找仍在 UI 线程扫描（>256KB 有 90ms 防抖），后续做后台增量扫描。
 - 全局搜索替换的路径变量（如 `${workspaceFolder}`、`${fileDirname}` 进入 exclude 与替换串）。
 - 文件树从轮询升级为平台事件监听，同时保留低频兜底；不能增加每帧递归扫描。
