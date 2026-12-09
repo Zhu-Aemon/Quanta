@@ -43,6 +43,12 @@ class EditorView {
   /// 手动指定语言（状态栏切换语言模式用）；不调用就按扩展名猜。
   void set_lang(core::Lang lang);
   core::Lang lang() const { return lang_set_ ? lang_ : core::lang_of(doc_.path()); }
+  /// 当前着色片段（测试/诊断用）。
+  const std::vector<core::Span>& spans() const { return spans_; }
+  /// 某行行首的括号深度（测试/诊断用）。
+  int row_depth_at(int row) const {
+    return row >= 0 && static_cast<size_t>(row) < row_depth_.size() ? row_depth_[row] : 0;
+  }
   /// 大文件编辑后高亮会延后重算；到点后主循环靠这个标志补最后一帧。
   bool needs_highlight() const {
     if (spans_version_ == doc_.version()) return false;
@@ -283,6 +289,9 @@ class EditorView {
   void set_cursor_offset(size_t offset, bool extend);
   void ensure_visible();
   void refresh_spans();
+  /// 增量重扫成功返回 true；失败时调用方退回全量扫描。
+  bool refresh_spans_incremental(unsigned version, const core::Change& change, int old_line_count);
+  void update_row_depth_incremental(const core::Change& change, int old_line_count);
   void layout();
   void erase_selection();
   void remember_view();
@@ -426,6 +435,10 @@ class EditorView {
   std::vector<Mark> marks_;
   std::map<int, char> git_marks_;
   std::vector<core::Span> spans_;
+  /// 每个逻辑行行首的扫描状态，供增量重扫；和 spans_/spans_line_count_ 同版本。
+  std::vector<core::HighlightState> line_states_;
+  int spans_line_count_ = 0;
+  core::Lang spans_lang_ = core::Lang::Plain;
   unsigned spans_version_ = ~0u;  // 初值必须与 version() 不同，否则首帧不高亮
   mutable unsigned span_dirty_version_ = ~0u;
   mutable std::chrono::steady_clock::time_point span_dirty_at_{};

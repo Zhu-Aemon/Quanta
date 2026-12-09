@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1457,6 +1458,183 @@ void test_search_view_editing() {
   check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
 }
 
+void test_incremental_highlight_matches_full() {
+  const std::string code =
+      "#include <vector>\n"
+      "int main() {\n"
+      "  int x = 1; /* block\n"
+      "     continuation */\n"
+      "  const char* s = \"str\";\n"
+      "  // line comment\n"
+      "  return x;\n"
+      "}\n";
+  core::Document doc = core::Document::blank();
+  doc.insert(0, code);
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_lang(core::Lang::Cpp);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(900, 600);
+  RecordingPainter painter;
+  const auto same_as_full = [&] {
+    std::vector<core::Span> full;
+    core::highlight(doc.text(), view.lang(), full);
+    return view.spans() == full;
+  };
+  const auto depth_same_as_full = [&] {
+    std::vector<core::Span> full;
+    core::highlight(doc.text(), view.lang(), full);
+    const std::string& text = doc.text();
+    size_t sp = 0;
+    int depth = 0;
+    for (int row = 0; row < doc.line_count(); ++row) {
+      if (view.row_depth_at(row) != depth) return false;
+      const size_t lb = doc.line_begin(row);
+      const size_t le = doc.line_end(row);
+      for (size_t i = lb; i < le; ++i) {
+        while (sp < full.size() && full[sp].end <= i) ++sp;
+        const bool skip = sp < full.size() && full[sp].begin <= i &&
+                          (full[sp].tok == core::Tok::String || full[sp].tok == core::Tok::Comment ||
+                           full[sp].tok == core::Tok::Preproc);
+        if (skip) continue;
+        const char c = text[i];
+        if (c == '(' || c == '[' || c == '{') ++depth;
+        else if ((c == ')' || c == ']' || c == '}') && depth > 0) --depth;
+      }
+    }
+    return view.row_depth_at(doc.line_count()) == depth;
+  };
+  view.draw(painter);
+  check(same_as_full(), "增量高亮初始扫描与全量一致");
+  check(depth_same_as_full(), "增量括号深度初始扫描与全量一致");
+
+  size_t pos = doc.text().find("x = 1") + 4;
+  doc.insert(pos, "23");
+  view.draw(painter);
+  check(same_as_full(), "行内插入后增量高亮与全量一致");
+
+  pos = doc.text().find("continuation") + 3;
+  doc.insert(pos, "XYZ");
+  view.draw(painter);
+  check(same_as_full(), "块注释内编辑后增量高亮与全量一致");
+
+  pos = doc.text().find("const char");
+  doc.insert(pos, "\n");
+  view.draw(painter);
+  check(same_as_full(), "插入换行后增量高亮与全量一致");
+
+  const size_t comment = doc.text().find(" continuation */");
+  if (comment != std::string::npos) {
+    const size_t end = doc.text().find('\n', comment);
+    doc.splice(comment, end == std::string::npos ? doc.text().size() : end + 1, "");
+    view.draw(painter);
+    check(same_as_full(), "删除块注释续行后增量高亮与全量一致");
+  }
+
+  pos = doc.text().rfind('}');
+  doc.insert(pos, "  int y = 2;\n");
+  view.draw(painter);
+  check(same_as_full(), "注释之后继续编辑增量高亮与全量一致");
+
+  std::vector<core::Edit> edits;
+  edits.push_back({0, 0, "// top\n"});
+  edits.push_back({doc.text().size(), doc.text().size(), "\n// end\n"});
+  doc.apply_edits(std::move(edits));
+  view.draw(painter);
+  check(same_as_full(), "批量编辑回退全量后高亮一致");
+
+  core::Document py = core::Document::blank();
+  py.insert(0, "x = 1\ns = \"\"\"multi\nline\"\"\"\nprint(x)\n");
+  ui::EditorView py_view(py, theme);
+  py_view.set_lang(core::Lang::Python);
+  py_view.set_metrics(8, 16, 20, 15);
+  py_view.resize(900, 600);
+  py_view.draw(painter);
+  const auto py_same = [&] {
+    std::vector<core::Span> full;
+    core::highlight(py.text(), py_view.lang(), full);
+    return py_view.spans() == full;
+  };
+  check(py_same(), "Python 三引号初始扫描与全量一致");
+  pos = py.text().find("line") + 2;
+  py.insert(pos, "ADDED");
+  py_view.draw(painter);
+  check(py_same(), "三引号字符串内编辑后增量高亮与全量一致");
+  pos = py.text().find("print");
+  py.insert(pos, "y = 2\n");
+  py_view.draw(painter);
+  check(py_same(), "三引号之后编辑增量高亮与全量一致");
+
+  // 随机编辑压力：每步都和全量高亮逐片段比对，覆盖换行、引号、注释符、花括号等。
+  std::mt19937 rng(1234567);
+  const std::string alphabet = "ab c/*\"'\n`{}[]()#";
+  bool random_ok = true;
+  for (int iteration = 0; iteration < 300 && random_ok; ++iteration) {
+    const std::string& text = doc.text();
+    const size_t at = text.empty() ? 0 : static_cast<size_t>(rng() % (text.size() + 1));
+    if ((rng() % 4) == 0 && at < text.size()) {
+      const size_t len = 1 + static_cast<size_t>(rng() % std::min<size_t>(8, text.size() - at));
+      doc.splice(at, at + len, "");
+    } else {
+      std::string inserted;
+      const int count = static_cast<int>(rng() % 5);
+      for (int k = 0; k < count; ++k)
+        inserted.push_back(alphabet[static_cast<size_t>(rng() % alphabet.size())]);
+      doc.insert(at, inserted);
+    }
+    view.draw(painter);
+    if (!same_as_full() || !depth_same_as_full()) {
+      random_ok = false;
+      std::printf("增量高亮在随机编辑 #%d 后与全量不一致（pos=%zu）\n", iteration, at);
+    }
+  }
+  check(random_ok, "随机编辑 300 次后增量高亮始终与全量一致");
+
+  core::Document md = core::Document::blank();
+  md.insert(0, "# 标题\n```cpp\nint x = 1;\n```\n[链接](x)\n");
+  ui::EditorView md_view(md, theme);
+  md_view.set_lang(core::Lang::Markdown);
+  md_view.set_metrics(8, 16, 20, 15);
+  md_view.resize(900, 600);
+  md_view.draw(painter);
+  const auto md_same = [&] {
+    std::vector<core::Span> full;
+    core::highlight(md.text(), md_view.lang(), full);
+    return md_view.spans() == full;
+  };
+  check(md_same(), "Markdown 代码块初始扫描与全量一致");
+  pos = md.text().find("int x");
+  md.insert(pos, "y");
+  md_view.draw(painter);
+  check(md_same(), "Markdown 代码块内编辑后增量高亮与全量一致");
+  pos = md.text().find("[链接]");
+  md.insert(pos, "说明\n");
+  md_view.draw(painter);
+  check(md_same(), "Markdown 代码块之后编辑增量高亮与全量一致");
+
+  core::Document html = core::Document::blank();
+  html.insert(0, "<div>\n<!-- 注释\n继续 -->\n<p>x</p>\n");
+  ui::EditorView html_view(html, theme);
+  html_view.set_lang(core::Lang::Html);
+  html_view.set_metrics(8, 16, 20, 15);
+  html_view.resize(900, 600);
+  html_view.draw(painter);
+  const auto html_same = [&] {
+    std::vector<core::Span> full;
+    core::highlight(html.text(), html_view.lang(), full);
+    return html_view.spans() == full;
+  };
+  check(html_same(), "HTML 注释初始扫描与全量一致");
+  pos = html.text().find("继续");
+  html.insert(pos, "再");
+  html_view.draw(painter);
+  check(html_same(), "HTML 注释内编辑后增量高亮与全量一致");
+  pos = html.text().find("<p>");
+  html.insert(pos, "<span>加</span>\n");
+  html_view.draw(painter);
+  check(html_same(), "HTML 注释之后编辑增量高亮与全量一致");
+}
+
 void test_zero_length_first_match_still_highlights() {
   core::Document doc = core::Document::blank();
   doc.insert(0, "alpha\nbeta\n");
@@ -2833,6 +3011,7 @@ int main() {
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();
   test_block_selection_cjk_visual_columns();
+  test_incremental_highlight_matches_full();
   test_zero_length_first_match_still_highlights();
   test_editor_bom_status();
   test_editor_emoji_cursor_graphemes();
