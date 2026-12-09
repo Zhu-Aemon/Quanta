@@ -50,6 +50,10 @@ class Settings {
   bool trim_trailing_whitespace() const { return trim_trailing_; }
   bool insert_final_newline() const { return insert_final_newline_; }
   bool format_on_save() const { return format_on_save_; }
+  bool indent_guides() const { return indent_guides_; }
+  bool render_whitespace() const { return render_ws_; }
+  void set_indent_guides(bool on) { indent_guides_ = on; }
+  void set_render_whitespace(bool on) { render_ws_ = on; }
   void set_trim_trailing_whitespace(bool on) { trim_trailing_ = on; }
   void set_insert_final_newline(bool on) { insert_final_newline_ = on; }
   void set_format_on_save(bool on) { format_on_save_ = on; }
@@ -66,7 +70,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 10;
+  static constexpr int kItems = 12;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -92,6 +96,8 @@ class Settings {
   bool trim_trailing_ = false;
   bool insert_final_newline_ = false;
   bool format_on_save_ = false;
+  bool indent_guides_ = true;
+  bool render_ws_ = true;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

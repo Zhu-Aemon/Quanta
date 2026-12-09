@@ -170,6 +170,7 @@ if(QUANTA_BUILD_TESTS)
     src/core/document.cpp
     src/core/fs_tree.cpp
     src/core/json.cpp
+    src/core/json.cpp
     src/core/lsp_client.cpp
     src/core/dap_client.cpp
     src/core/search.cpp
@@ -190,12 +191,19 @@ if(QUANTA_BUILD_TESTS)
     src/ui/problems.cpp
     src/ui/search_view.cpp
     src/ui/sidebar.cpp
+    src/ui/settings.cpp
     src/ui/terminal.cpp
     src/ui/editor_view.cpp
     src/ui/snippets.cpp
     src/ui/emmet.cpp
+    src/ui/themes/themes.cpp
+    src/ui/themes/quanta_light.cpp
+    src/ui/themes/quanta_dark.cpp
+    src/ui/themes/monokai.cpp
+    src/ui/themes/solarized.cpp
     src/core/document.cpp
     src/core/fs_tree.cpp
+    src/core/json.cpp
     src/core/highlight.cpp
     src/core/search.cpp
     src/core/diff.cpp

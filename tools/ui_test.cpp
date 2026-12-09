@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/file.h"
+#include "core/json.h"
 #include "ui/clipboard.h"
 #include "ui/diff_view.h"
 #include "ui/editor_view.h"
@@ -20,6 +21,7 @@
 #include "ui/popup.h"
 #include "ui/problems.h"
 #include "ui/search_view.h"
+#include "ui/settings.h"
 #include "ui/sidebar.h"
 #include "ui/terminal.h"
 
@@ -1456,6 +1458,22 @@ void test_search_view_editing() {
       accent_match = true;
   }
   check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
+}
+
+void test_settings_editor_display_toggles() {
+  ui::Settings settings;
+  core::Json j = core::Json::object();
+  j.set("indent_guides", core::Json(false));
+  j.set("render_whitespace", core::Json(false));
+  settings.load(j);
+  check(!settings.indent_guides() && !settings.render_whitespace(),
+        "设置加载缩进参考线/空白字符开关");
+  const core::Json saved = settings.save();
+  const core::Json* guides = saved.find("indent_guides");
+  const core::Json* spaces = saved.find("render_whitespace");
+  check(guides && guides->is_bool() && !guides->boolean() && spaces && spaces->is_bool() &&
+            !spaces->boolean(),
+        "设置保存缩进参考线/空白字符开关");
 }
 
 void test_lsp_folding_ranges_override_indent() {
@@ -3036,6 +3054,7 @@ int main() {
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();
   test_block_selection_cjk_visual_columns();
+  test_settings_editor_display_toggles();
   test_lsp_folding_ranges_override_indent();
   test_incremental_highlight_matches_full();
   test_zero_length_first_match_still_highlights();

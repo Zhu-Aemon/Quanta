@@ -1323,6 +1323,8 @@ void Workspace::apply_settings_now() {
     t.view->set_use_tabs(settings_.use_tabs());
     t.view->set_word_wrap(settings_.wrap());
     t.view->set_minimap(minimap_on_);
+    t.view->set_indent_guides(settings_.indent_guides());
+    t.view->set_render_whitespace(settings_.render_whitespace());
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   }
   diff_.set_word_wrap(settings_.wrap());
@@ -1748,6 +1750,8 @@ void Workspace::add_tab(core::Document doc, bool preview) {
   t.view->set_indent_width(settings_.indent());
   t.view->set_use_tabs(settings_.use_tabs());
   t.view->set_word_wrap(settings_.wrap());
+  t.view->set_indent_guides(settings_.indent_guides());
+  t.view->set_render_whitespace(settings_.render_whitespace());
   t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, h_ - static_cast<int>(editor_top_)));

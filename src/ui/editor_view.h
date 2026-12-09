@@ -189,6 +189,8 @@ class EditorView {
   void set_use_tabs(bool on) { use_tabs_ = on; }
   /// 选区里是否把空格/制表符画成小点（VS Code 的 renderWhitespace=selection）。
   void toggle_render_whitespace() { render_ws_ = !render_ws_; }
+  void set_render_whitespace(bool on) { render_ws_ = on; }
+  void set_indent_guides(bool on) { indent_guides_ = on; }
   void set_debug_row(int row) { debug_row_ = row; }
   /// 面包屑：光标所在的外层作用域，从外到内，最后一项是当前行本身。
   struct Crumb {
