@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #include <cairo.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -123,6 +124,9 @@ struct MacApp {
   std::string last_title;
   int last_cursor = 0;
   bool dirty = true;
+  bool deferred_render = false;
+  bool coalesce_armed = false;
+  std::chrono::steady_clock::time_point last_render_at{};
   bool mouse_dragging = false;
   double mouse_x = 0;
   double mouse_y = 0;
@@ -145,6 +149,16 @@ static MacApp* g_app = nullptr;
 
 static void teardown_device(MacApp& app) {
   app.painter.reset();
+  if (app.view) {
+    NSView* v = reinterpret_cast<NSView*>(app.view);
+    if (v.layer) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      v.layer.contents = nil;
+      [CATransaction commit];
+      [CATransaction flush];
+    }
+  }
   if (app.back_image) {
     CGImageRelease(app.back_image);
     app.back_image = nullptr;
@@ -171,6 +185,7 @@ static void make_device(MacApp& app, int width, int height, double scale) {
     return;
   }
   teardown_device(app);
+  // ARGB32 + PremultipliedFirst（首帧铺满不透明背景）配合 sRGB 窗口色域，跳过 CoreAnimation 色彩与 Alpha 重栅格化。
   app.surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
   cairo_surface_set_device_scale(app.surface, scale, scale);
   app.cr = cairo_create(app.surface);
@@ -245,7 +260,7 @@ static void update_watched_fds(MacApp& app) {
 }
 
 static void render_frame(MacApp& app);
-static void pump_all(MacApp& app);
+static void pump_all(MacApp& app, bool interactive = false);
 
 @interface QuantaView : NSView <NSTextInputClient>
 @end
@@ -346,10 +361,20 @@ static void render_frame(MacApp& app) {
   refresh_back_image(app);
   sync_title(app);
   app.dirty = false;
-  [app.view setNeedsDisplay:YES];
+  app.deferred_render = false;
+  app.last_render_at = std::chrono::steady_clock::now();
+  if (app.view.layer) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    app.view.layer.contentsScale = app.scale;
+    app.view.layer.contents = (__bridge id)app.back_image;
+    [CATransaction commit];
+  } else {
+    [app.view setNeedsDisplay:YES];
+  }
 }
 
-static void pump_all(MacApp& app) {
+static void pump_all(MacApp& app, bool interactive) {
   if (!app.ws) return;
   try {
     if (app.mouse_dragging && app.ws->auto_scroll(app.mouse_x, app.mouse_y)) app.dirty = true;
@@ -370,8 +395,39 @@ static void pump_all(MacApp& app) {
     stop_app_loop();
     return;
   }
-  if (app.dirty) {
-    render_frame(app);
+  if (!app.dirty && !app.deferred_render) return;
+
+  if (!interactive && !app.ws->animating()) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - app.last_render_at).count();
+    if (elapsed_ms < 33) {
+      // 被动 PTY/日志输出（如 btop 刷屏）按 ~30fps 合并重绘，用户输入仍保持 0ms 即时响应。
+      app.deferred_render = true;
+      app.dirty = false;
+      if (!app.coalesce_armed) {
+        app.coalesce_armed = true;
+        const int64_t wait_ns = std::max<int64_t>(1, 33 - elapsed_ms) * 1000000LL;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait_ns), dispatch_get_main_queue(), ^{
+          if (!g_app) return;
+          g_app->coalesce_armed = false;
+          if (g_app->deferred_render || g_app->dirty) pump_all(*g_app, false);
+        });
+      }
+      return;
+    }
+  }
+  render_frame(app);
+  if (app.ws->animating() && !app.coalesce_armed) {
+    app.coalesce_armed = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * 1000000LL), dispatch_get_main_queue(), ^{
+      if (!g_app) return;
+      g_app->coalesce_armed = false;
+      if (g_app->ws && g_app->ws->animating()) {
+        g_app->dirty = true;
+        pump_all(*g_app, false);
+      }
+    });
   }
 }
 
@@ -411,7 +467,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     return true;
   }
   app.dirty = true;
-  pump_all(app);
+  pump_all(app, true);
   return true;
 }
 
@@ -419,12 +475,17 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   NSTrackingArea* tracking_area_;
 }
 
-- (BOOL)isFlipped {
+- (BOOL)isOpaque {
   return YES;
 }
 
 - (BOOL)acceptsFirstResponder {
   return YES;
+}
+
+- (NSPoint)viewPoint:(NSEvent*)event {
+  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  return NSMakePoint(p.x, self.bounds.size.height - p.y);
 }
 
 - (void)updateTrackingAreas {
@@ -441,22 +502,9 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   [self addTrackingArea:tracking_area_];
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
-  if (!g_app || !g_app->back_image) return;
-  CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
-  if (!cg) return;
-  const NSRect bounds = self.bounds;
-  CGContextSaveGState(cg);
-  CGContextTranslateCTM(cg, 0, bounds.size.height);
-  CGContextScaleCTM(cg, 1.0, -1.0);
-  CGContextDrawImage(cg, CGRectMake(0, 0, bounds.size.width, bounds.size.height),
-                     g_app->back_image);
-  CGContextRestoreGState(cg);
-}
-
 - (void)mouseDown:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   const NSEventModifierFlags flags = [event modifierFlags];
   g_app->mouse_dragging = true;
   g_app->mouse_x = p.x;
@@ -467,22 +515,22 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
                             ((flags & NSEventModifierFlagCommand) != 0),
                         [event clickCount] >= 2);
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 
 - (void)mouseDragged:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
@@ -494,32 +542,32 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 
 - (void)mouseUp:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   g_app->mouse_dragging = false;
   g_app->ws->mouse_up(p.x, p.y);
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   g_app->ws->right_click(p.x, p.y);
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 
 - (void)otherMouseDown:(NSEvent*)event {
   if (!g_app || !g_app->ws || [event buttonNumber] != 2) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   g_app->ws->middle_click(p.x, p.y);
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  const NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+  const NSPoint p = [self viewPoint:event];
   const NSEventModifierFlags flags = [event modifierFlags];
   const double dy = [event scrollingDeltaY];
   const double dx = [event scrollingDeltaX];
@@ -558,7 +606,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
       g_app->dirty = true;
     }
   }
-  if (g_app->dirty) pump_all(*g_app);
+  if (g_app->dirty) pump_all(*g_app, true);
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
@@ -617,7 +665,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     if (utf8 && *utf8) g_app->ws->text(utf8);
   }
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 
 - (void)setMarkedText:(id)string
@@ -677,7 +725,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   if (!g_app || !g_app->ws || !g_app->window) return NSZeroRect;
   int x = 0, y = 0, h = 20;
   if (!g_app->ws->ime_caret_rect(x, y, h)) return NSZeroRect;
-  const NSRect view_rc = NSMakeRect(x, std::max(0, y - h), 1, std::max(1, h));
+  const NSRect view_rc = NSMakeRect(x, std::max(0.0, self.bounds.size.height - y), 1, std::max(1, h));
   const NSRect win_rc = [self convertRect:view_rc toView:nil];
   return [g_app->window convertRectToScreen:win_rc];
 }
@@ -711,7 +759,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   }
   if (any) {
     g_app->dirty = true;
-    pump_all(*g_app);
+    pump_all(*g_app, true);
   }
   return any ? YES : NO;
 }
@@ -736,7 +784,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   if (idx < 0 || static_cast<size_t>(idx) >= actions_.size() || !g_app || !g_app->ws) return;
   actions_[static_cast<size_t>(idx)]();
   g_app->dirty = true;
-  pump_all(*g_app);
+  pump_all(*g_app, true);
 }
 @end
 
@@ -988,12 +1036,20 @@ int main(int argc, char** argv) {
                                              styleMask:style
                                                backing:NSBackingStoreBuffered
                                                  defer:NO];
+    [app.window setOpaque:YES];
+    [app.window setColorSpace:[NSColorSpace sRGBColorSpace]];
     app.win_delegate = [[QuantaWindowDelegate alloc] init];
     [NSApp setDelegate:app.win_delegate];
     [app.window setDelegate:app.win_delegate];
     [app.window center];
 
     app.view = [[QuantaView alloc] initWithFrame:rect];
+    [app.view setWantsLayer:YES];
+    [app.view setLayerContentsRedrawPolicy:NSViewLayerContentsRedrawDuringViewResize];
+    if (app.view.layer) {
+      app.view.layer.opaque = YES;
+      app.view.layer.contentsGravity = kCAGravityResize;
+    }
     [app.view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
     [app.window setContentView:app.view];
     [app.window makeFirstResponder:app.view];
@@ -1052,6 +1108,8 @@ int main(int argc, char** argv) {
           }
         }
         if (io_ready) {
+          // 稍等 3ms 让 btop/vim 等 TUI 分片写入合批成同一帧，避免单帧触发十余次全屏重绘。
+          std::this_thread::sleep_for(std::chrono::milliseconds(3));
           std::lock_guard<std::mutex> lock(app.poll_mu);
           if (!app.pump_scheduled && !app.stop_poller.load()) {
             app.pump_scheduled = true;

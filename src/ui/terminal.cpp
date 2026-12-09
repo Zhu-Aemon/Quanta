@@ -905,9 +905,9 @@ void Terminal::draw(Painter& p, const Theme& t) {
             const double gap_y = std::max(1.5, (lh_ * 0.80 - 4.0 * dh) / 3.0);
             const double y0r = ry + (lh_ - (4.0 * dh + 3.0 * gap_y)) * 0.5;
             const double dy = dh + gap_y;
-            const double rad = std::min(dw, dh) * 0.35;
             auto dot = [&](double dx, double dy_pos) {
-              p.fill_rounded(Rect{dx, dy_pos, dw, dh}, rad, fg);
+              // 2px 级盲文点用纯轴对齐矩形，避免每帧上千次 cairo_arc 贝塞尔细分拖高 CPU。
+              p.fill(Rect{dx, dy_pos, dw, dh}, fg);
             };
             if (mask & 0x01) dot(x0c, y0r);
             if (mask & 0x02) dot(x0c, y0r + dy);

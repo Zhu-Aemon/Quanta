@@ -55,6 +55,7 @@ struct App {
   XSyncValue sync_value = {};
   bool sync_pending = false;
   Pixmap back_pix = 0;
+  XImage* ximg = nullptr;
   GC blit_gc = nullptr;
   cairo_surface_t* surface = nullptr;
   cairo_t* cr = nullptr;
@@ -147,6 +148,12 @@ void teardown_device(App& app) {
     cairo_destroy(app.cr);
     app.cr = nullptr;
   }
+  if (app.ximg) {
+    // 像素缓冲归 Cairo image surface 所有，释放 XImage 前必须置空 data。
+    app.ximg->data = nullptr;
+    XDestroyImage(app.ximg);
+    app.ximg = nullptr;
+  }
   if (app.surface) {
     cairo_surface_destroy(app.surface);
     app.surface = nullptr;
@@ -157,6 +164,8 @@ void teardown_device(App& app) {
   }
   app.painter.reset();
 }
+
+bool has_backbuffer(const App& app) { return app.ximg != nullptr || app.back_pix != 0; }
 
 void set_title(App& app, const std::string& text) {
   if (text == app.last_title) return;
@@ -227,13 +236,27 @@ void make_device(App& app, int width, int height) {
   height = std::max(1, height);
   teardown_device(app);
   const int screen = DefaultScreen(app.dpy);
-  // 离屏 Pixmap 双缓冲：整帧画完后再用 XCopyArea 一次拷贝到窗口，避免鼠标移动/重绘时清背景导致的闪烁
-  app.back_pix = XCreatePixmap(app.dpy, app.win, static_cast<unsigned>(width),
-                               static_cast<unsigned>(height),
-                               static_cast<unsigned>(DefaultDepth(app.dpy, screen)));
   if (!app.blit_gc) app.blit_gc = XCreateGC(app.dpy, app.win, 0, nullptr);
-  app.surface =
-      cairo_xlib_surface_create(app.dpy, app.back_pix, DefaultVisual(app.dpy, screen), width, height);
+  Visual* vis = DefaultVisual(app.dpy, screen);
+  const int depth = DefaultDepth(app.dpy, screen);
+  if ((depth == 24 || depth == 32) && ImageByteOrder(app.dpy) == LSBFirst &&
+      vis->red_mask == 0xFF0000 && vis->green_mask == 0xFF00 && vis->blue_mask == 0xFF) {
+    // 纯 CPU 客户区内存光栅 + 整帧一次 XPutImage：避免无 GPU 服务器上每帧上千次 XRender IPC 往返卡顿。
+    app.surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+    app.ximg = XCreateImage(app.dpy, vis, static_cast<unsigned>(depth), ZPixmap, 0,
+                            reinterpret_cast<char*>(cairo_image_surface_get_data(app.surface)),
+                            static_cast<unsigned>(width), static_cast<unsigned>(height), 32,
+                            cairo_image_surface_get_stride(app.surface));
+  }
+  if (!app.ximg) {
+    if (app.surface) {
+      cairo_surface_destroy(app.surface);
+      app.surface = nullptr;
+    }
+    app.back_pix = XCreatePixmap(app.dpy, app.win, static_cast<unsigned>(width),
+                                 static_cast<unsigned>(height), static_cast<unsigned>(depth));
+    app.surface = cairo_xlib_surface_create(app.dpy, app.back_pix, vis, width, height);
+  }
   app.cr = cairo_create(app.surface);
   app.width = width;
   app.height = height;
@@ -243,10 +266,20 @@ void make_device(App& app, int width, int height) {
   app.ws->resize(width, height);
 }
 
-void blit_backbuffer(App& app) {
-  if (!app.dpy || !app.win || !app.back_pix || !app.blit_gc) return;
-  XCopyArea(app.dpy, app.back_pix, app.win, app.blit_gc, 0, 0, static_cast<unsigned>(app.width),
-            static_cast<unsigned>(app.height), 0, 0);
+void blit_backbuffer(App& app, int x = 0, int y = 0, int w = -1, int h = -1) {
+  if (!app.dpy || !app.win || !app.blit_gc) return;
+  const int bx = std::clamp(x, 0, app.width);
+  const int by = std::clamp(y, 0, app.height);
+  const int bw = std::clamp(w < 0 ? app.width : w, 0, app.width - bx);
+  const int bh = std::clamp(h < 0 ? app.height : h, 0, app.height - by);
+  if (bw <= 0 || bh <= 0) return;
+  if (app.ximg) {
+    XPutImage(app.dpy, app.win, app.blit_gc, app.ximg, bx, by, bx, by,
+              static_cast<unsigned>(bw), static_cast<unsigned>(bh));
+  } else if (app.back_pix) {
+    XCopyArea(app.dpy, app.back_pix, app.win, app.blit_gc, bx, by,
+              static_cast<unsigned>(bw), static_cast<unsigned>(bh), bx, by);
+  }
   XFlush(app.dpy);
 }
 
@@ -266,7 +299,7 @@ void update_ime_rect(App& app) {
 }
 
 void render(App& app) {
-  if (!app.painter || !app.back_pix || !app.blit_gc) return;
+  if (!app.painter || !has_backbuffer(app) || !app.blit_gc) return;
   app.ws->draw(*app.painter);
   cairo_surface_flush(app.surface);
   blit_backbuffer(app);
@@ -468,10 +501,10 @@ int main(int argc, char** argv) {
       switch (ev.type) {
         case Expose:
           if (ev.xexpose.count == 0) {
-            if (app.back_pix && !modal_dirty)
+            if (has_backbuffer(app) && !modal_dirty)
               blit_backbuffer(app);
             else {
-              if (!app.back_pix) make_device(app, app.width, app.height);
+              if (!has_backbuffer(app)) make_device(app, app.width, app.height);
               modal_dirty = true;
             }
           }
@@ -699,10 +732,10 @@ int main(int argc, char** argv) {
         switch (ev.type) {
           case Expose:
             if (ev.xexpose.count == 0) {
-              if (app.back_pix && !dirty)
+              if (has_backbuffer(app) && !dirty)
                 blit_backbuffer(app);
               else {
-                if (!app.back_pix) make_device(app, app.width, app.height);
+                if (!has_backbuffer(app)) make_device(app, app.width, app.height);
                 dirty = true;
               }
             }
@@ -939,7 +972,7 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
-    int wait_ms = 200;
+    int wait_ms = app.ws->animating() ? 16 : 200;
     GPollFD gpfds[16]{};
     gint max_prio = 0;
     int g_added = 0;

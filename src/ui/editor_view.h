@@ -392,6 +392,19 @@ class EditorView {
   mutable double segs_adv_ = 0;
   mutable bool segs_wrap_ = false;
   mutable int segs_fold_ = 0;
+  struct MinimapBar {
+    double ry = 0;
+    double x_off = 0;
+    double w = 0;
+    double h = 0;
+    core::Tok tok = core::Tok::Plain;
+  };
+  mutable std::vector<MinimapBar> minimap_bars_;
+  mutable unsigned minimap_doc_ver_ = ~0u;
+  mutable unsigned minimap_span_ver_ = ~0u;
+  mutable double minimap_h_ = -1;
+  mutable double minimap_w_ = -1;
+  mutable double minimap_adv_ = -1;
   int fold_rev_ = 0;
 
   struct WidthCheckpoint {

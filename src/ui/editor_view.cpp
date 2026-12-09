@@ -809,28 +809,39 @@ void EditorView::draw(Painter& p) {
     const Rect map{static_cast<double>(w_) - mm, 0, mm, editor_h};
     p.fill(map, t.window);
     p.fill({map.x, 0, 1, editor_h}, t.hairline);
-    const double usable = mm - 14;
-    const int stride = std::max(1, static_cast<int>(std::ceil(total / std::max(1.0, editor_h))));
-    const double rh = std::max(1.0, editor_h / total * stride);
-    for (int r = 0; r < total; r += stride) {
-      const size_t lb = doc_.line_begin(r);
-      const size_t le = doc_.line_end(r);
-      size_t first = lb;
-      while (first < le && (text[first] == ' ' || text[first] == '\t')) ++first;
-      if (first >= le) continue;
-      // 该行第一个语法记号决定颜色，整片缩略图就能看出代码结构
-      core::Tok tok = core::Tok::Plain;
-      auto it = std::lower_bound(spans_.begin(), spans_.end(), lb,
-                                 [](const core::Span& s, size_t v) { return s.end <= v; });
-      if (it != spans_.end() && it->begin < le) tok = it->tok;
-      double cols = 0;
-      for (size_t i = first; i < le; i += core::utf8_len(static_cast<unsigned char>(text[i])))
-        cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
-      const double bar = std::clamp(cols * adv_ * 0.14, 2.0, usable);
-      const double indentx = std::clamp((first - lb) * adv_ * 0.14, 0.0, usable - bar);
-      const double ry = static_cast<double>(r) / total * editor_h;
-      const Color c = tok == core::Tok::Plain ? t.text_tertiary : tok_color(t, tok);
-      p.fill({map.x + 8 + indentx, ry, bar, std::min(rh, 2.0)}, c.with_alpha(0.7));
+    if (minimap_doc_ver_ != doc_.version() || minimap_span_ver_ != spans_version_ ||
+        minimap_h_ != editor_h || minimap_w_ != mm || minimap_adv_ != adv_) {
+      minimap_bars_.clear();
+      const double usable = mm - 14;
+      const int stride = std::max(1, static_cast<int>(std::ceil(total / std::max(1.0, editor_h))));
+      const double rh = std::min(std::max(1.0, editor_h / total * stride), 2.0);
+      auto span_it = spans_.begin();
+      for (int r = 0; r < total; r += stride) {
+        const size_t lb = doc_.line_begin(r);
+        const size_t le = doc_.line_end(r);
+        size_t first = lb;
+        while (first < le && (text[first] == ' ' || text[first] == '\t')) ++first;
+        if (first >= le) continue;
+        core::Tok tok = core::Tok::Plain;
+        while (span_it != spans_.end() && span_it->end <= lb) ++span_it;
+        if (span_it != spans_.end() && span_it->begin < le) tok = span_it->tok;
+        double cols = 0;
+        for (size_t i = first; i < le; i += core::utf8_len(static_cast<unsigned char>(text[i])))
+          cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
+        const double bar = std::clamp(cols * adv_ * 0.14, 2.0, usable);
+        const double indentx = std::clamp((first - lb) * adv_ * 0.14, 0.0, usable - bar);
+        const double ry = static_cast<double>(r) / total * editor_h;
+        minimap_bars_.push_back(MinimapBar{ry, 8.0 + indentx, bar, rh, tok});
+      }
+      minimap_doc_ver_ = doc_.version();
+      minimap_span_ver_ = spans_version_;
+      minimap_h_ = editor_h;
+      minimap_w_ = mm;
+      minimap_adv_ = adv_;
+    }
+    for (const MinimapBar& mb : minimap_bars_) {
+      const Color c = mb.tok == core::Tok::Plain ? t.text_tertiary : tok_color(t, mb.tok);
+      p.fill({map.x + mb.x_off, mb.ry, mb.w, mb.h}, c.with_alpha(0.7));
     }
     const double vrh = std::max(0.7, editor_h / std::max(1, total_v));
     const double vy = std::clamp(pos * vrh, 0.0, std::max(0.0, editor_h - 2));
