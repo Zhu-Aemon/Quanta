@@ -1,4 +1,4 @@
-#include "ui/editor_view.h"
+﻿#include "ui/editor_view.h"
 
 #include "ui/emmet.h"
 #include "ui/offset_painter.h"
@@ -1176,14 +1176,18 @@ void EditorView::erase_selection() {
     return;
   }
   if (extra_sel_.empty()) return;
+  remember_view();
   std::vector<std::pair<size_t, size_t>> all = extra_sel_;
   if (has_selection())
     all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
   all = merge_ranges(std::move(all));
-  doc_.begin_edit_group();
   extra_sel_.clear();
-  for (auto it = all.rbegin(); it != all.rend(); ++it) document_erase(it->first, it->second - it->first);
-  doc_.end_edit_group();
+  // 一次 apply_edits：只重建一次行索引、只占一步撤销；逐条 erase 在大文件上是 O(光标数 × 文件大小)。
+  std::vector<core::Edit> edits;
+  edits.reserve(all.size());
+  for (const auto& [b, e] : all)
+    if (e > b) edits.push_back(core::Edit{b, e, std::string()});
+  if (!edits.empty() && !doc_.apply_edits(std::move(edits))) return;
   selecting_ = false;
   set_cursor_offset(all.front().first, false);
 }
@@ -1194,19 +1198,21 @@ void EditorView::insert_text(std::string_view s) {
     std::vector<std::pair<size_t, size_t>> all = extra_sel_;
     all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
     all = merge_ranges(std::move(all));
+    remember_view();
     doc_.begin_edit_group(true);
-    // 先按原始坐标算出替换后每个片段的起点，再从右往左改（右侧改动不影响左侧坐标）
+    // 先按原始坐标算出替换后每个片段的起点，再一次性批量替换。
     std::vector<size_t> starts(all.size());
     long delta = 0;
     for (size_t k = 0; k < all.size(); ++k) {
       starts[k] = static_cast<size_t>(static_cast<long>(all[k].first) + delta);
       delta += static_cast<long>(s.size()) - static_cast<long>(all[k].second - all[k].first);
     }
-    for (size_t k = all.size(); k-- > 0;) {
-      const size_t len = all[k].second - all[k].first;
-      if (len > 0) document_erase(all[k].first, len);
-      document_insert(all[k].first, s);
-    }
+    std::vector<core::Edit> edits;
+    edits.reserve(all.size());
+    for (const auto& [b, e] : all) edits.push_back(core::Edit{b, e, std::string(s)});
+    const bool applied = doc_.apply_edits(std::move(edits));
+    doc_.end_edit_group();
+    if (!applied) return;
     // 光标留在每个片段末尾（零宽），下一个字符继续在每个位置插入
     selecting_ = false;
     set_cursor_offset(starts.front() + s.size(), false);
@@ -1214,7 +1220,6 @@ void EditorView::insert_text(std::string_view s) {
       const size_t p = starts[i] + s.size();
       extra_sel_.push_back({p, p});
     }
-    doc_.end_edit_group();
     return;
   }
   if (has_selection()) {
@@ -2703,7 +2708,19 @@ void EditorView::draw_matches(Painter& p, double y, size_t lb, size_t le, const 
   // 后面的正常命中仍必须画出来（零长度本身画成一个小色块）。
   if (matches_.empty()) return;
   const double origin = text_x_ - offset_x;
-  for (size_t i = 0; i < matches_.size(); ++i) {
+  // matches_ 由 collect_matches 按位置升序给出：从第一个可能落进本行的命中开始，
+  // 不再对每个可见行都从第 0 个命中扫起（大文件 + 多命中时这是每帧的主要开销）。
+  size_t begin = static_cast<size_t>(
+      std::lower_bound(matches_.begin(), matches_.end(), lb) - matches_.begin());
+  while (begin > 0) {
+    const size_t prev = begin - 1;
+    const size_t plen = (prev < match_lens_.size()) ? match_lens_[prev] : match_len_;
+    if (matches_[prev] + plen > lb)
+      --begin;
+    else
+      break;
+  }
+  for (size_t i = begin; i < matches_.size(); ++i) {
     const size_t m = matches_[i];
     if (m > le) break;
     const size_t len = (i < match_lens_.size()) ? match_lens_[i] : match_len_;
