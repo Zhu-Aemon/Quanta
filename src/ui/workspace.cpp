@@ -9135,9 +9135,30 @@ void Workspace::show_code_actions() {
   core::LspRange range;
   range.start = {row, 0};
   range.end = {row, byte_to_utf16(line, line.size())};
+  // clangd 的 quickfix 需要 CodeActionContext.diagnostics：只带与本行相交的诊断。
+  core::Json diagnostics = core::Json::array();
+  if (const auto found = lsp_diagnostics_.find(path); found != lsp_diagnostics_.end()) {
+    for (const core::LspDiagnostic& diag : found->second) {
+      if (diag.range.start.line > row || diag.range.end.line < row) continue;
+      core::Json start = core::Json::object();
+      start.set("line", core::Json(diag.range.start.line));
+      start.set("character", core::Json(diag.range.start.character));
+      core::Json end = core::Json::object();
+      end.set("line", core::Json(diag.range.end.line));
+      end.set("character", core::Json(diag.range.end.character));
+      core::Json dr = core::Json::object();
+      dr.set("start", std::move(start));
+      dr.set("end", std::move(end));
+      core::Json item = core::Json::object();
+      item.set("range", std::move(dr));
+      item.set("severity", core::Json(diag.severity));
+      item.set("message", core::Json(diag.message));
+      diagnostics.push(std::move(item));
+    }
+  }
   code_action_pending_ = true;
   code_action_sent_ms_ = now_ms();
-  code_action_request_ = c->code_action(path, range);
+  code_action_request_ = c->code_action(path, range, std::move(diagnostics));
 }
 
 void Workspace::run_code_action(const core::Json& action) {

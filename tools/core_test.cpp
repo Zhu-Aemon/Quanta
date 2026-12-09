@@ -1212,6 +1212,25 @@ void test_lsp_content_type_header() {
   raw->alive_ = false;
 }
 
+void test_lsp_code_action_context() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  check(client.start("mock", "."), "代码操作 context 测试启动");
+  core::Json range = core::Json::object();
+  core::Json diag = core::Json::object();
+  diag.set("message", core::Json("boom"));
+  diag.set("severity", core::Json(1));
+  core::Json diags = core::Json::array();
+  diags.push(std::move(diag));
+  client.code_action("a.cpp", core::LspRange{{0, 0}, {0, 5}}, std::move(diags));
+  check(raw->outgoing.find("\"diagnostics\":[") != std::string::npos &&
+            raw->outgoing.find("\"boom\"") != std::string::npos,
+        "codeAction 请求携带诊断上下文");
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1512,6 +1531,7 @@ int main() {
   test_lsp_call_hierarchy();
   test_lsp_completion_parsing();
   test_lsp_content_type_header();
+  test_lsp_code_action_context();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
