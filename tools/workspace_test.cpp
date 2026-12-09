@@ -1,4 +1,4 @@
-﻿#include <algorithm>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <clocale>
@@ -2467,6 +2467,112 @@ void test_lsp_start_failure_backoff(const fs::path& root) {
   for (int i = 0; i < 50; ++i) workspace.lsp_tick();
   check(python_transport.starts == 1, "pylsp 使用独立的启动失败退避状态");
   check(cpp_transport.starts == 1, "切换语言不会清除已有退避状态");
+}
+
+void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
+  if (!tool_available("clangd")) {
+    std::printf("SKIP 未安装 clangd，跳过真实 clangd 集成回归\n");
+    return;
+  }
+  const fs::path project = root / "real-clangd";
+  const fs::path source = project / "main.cpp";
+  const std::string code =
+      "int add(int a, int b) { return a + b; }\n"
+      "int main() { int value = add(1, 2); return value; }\n";
+  write_file(source, code);
+  const std::string call_line = code.substr(code.find('\n') + 1);
+  const size_t call_at = call_line.find("add(");
+  if (call_at == std::string::npos) {
+    check(false, "真实 clangd 用例源码里找不到调用点");
+    return;
+  }
+
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  bool have_definition = false;
+  core::LspLocation definition;
+  std::string hover;
+  std::vector<core::LspLocation> references;
+  bool have_references = false;
+  bool have_items = false;
+  std::vector<core::LspCallItem> items;
+  bool have_incoming = false;
+  std::vector<core::LspCall> incoming;
+  client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
+    if (!locations.empty()) {
+      definition = locations.front();
+      have_definition = true;
+    }
+  };
+  client.on_hover = [&](int, std::string text) { hover = std::move(text); };
+  client.on_references = [&](int, std::vector<core::LspLocation> locations) {
+    references = std::move(locations);
+    have_references = true;
+  };
+  client.on_call_hierarchy = [&](int, std::vector<core::LspCallItem> value) {
+    items = std::move(value);
+    have_items = true;
+  };
+  client.on_incoming_calls = [&](int, std::vector<core::LspCall> value) {
+    incoming = std::move(value);
+    have_incoming = true;
+  };
+  if (!client.start("clangd --background-index=false --log=error", project.string())) {
+    check(false, "真实 clangd 启动失败");
+    return;
+  }
+  const std::string path = core::from_path(fs::absolute(source));
+  client.did_open(path, code);
+  const core::LspPosition call_pos{1, static_cast<int>(call_at)};
+  // clangd 的 AST 是异步构建的：刚 didOpen 就请求可能拿到空结果，重试几次再判定。
+  for (int attempt = 0; attempt < 8 && !have_definition; ++attempt) {
+    client.definition(path, call_pos);
+    for (int i = 0; i < 60 && !have_definition; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!have_definition) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  if (!have_definition)
+    std::printf("DEBUG clangd definition: have=%d path=%s line=%d\n", have_definition ? 1 : 0,
+                definition.path.c_str(), definition.range.start.line);
+  check(have_definition && fs::path(definition.path).filename() == "main.cpp" &&
+            definition.range.start.line == 0,
+        "真实 clangd：跳转到 add 的定义");
+
+  // 悬停与引用：等 AST 就绪后应该稳定返回。
+  client.hover(path, core::LspPosition{0, 5});
+  for (int i = 0; i < 200 && hover.empty(); ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(hover.find("add") != std::string::npos, "真实 clangd：悬停显示 add 的签名");
+  client.references(path, core::LspPosition{0, 5});
+  for (int i = 0; i < 300 && !have_references; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_references && references.size() >= 2, "真实 clangd：引用同时包含定义与调用点");
+
+  client.prepare_call_hierarchy(path, call_pos);
+  for (int i = 0; i < 500 && !have_items; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_items && !items.empty() && items.front().name == "add",
+        "真实 clangd：prepareCallHierarchy 认出 add");
+  if (!items.empty()) {
+    client.incoming_calls(items.front());
+    for (int i = 0; i < 500 && !have_incoming; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    bool main_calls_it = false;
+    for (const core::LspCall& call : incoming)
+      if (call.item.name == "main") main_calls_it = true;
+    check(have_incoming && main_calls_it, "真实 clangd：incomingCalls 里能看到 main 调用 add");
+  }
+  client.stop();
 }
 
 void test_lsp_manual_restart(const fs::path& root) {
@@ -5395,6 +5501,7 @@ int main() {
   test_lsp_restart_resync();
   test_lsp_start_failure_backoff(temp.path);
   test_lsp_manual_restart(temp.path);
+  test_real_clangd_symbols_and_call_hierarchy(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
   test_workspace_edit_syncs_cursor(temp.path);
