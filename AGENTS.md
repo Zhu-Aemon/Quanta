@@ -175,6 +175,7 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   pylsp 回归覆盖定义、悬停、引用、补全（缺工具自动 SKIP）。代码操作请求会带
   CodeActionContext.diagnostics（与本行相交的诊断），initialize 声明 CodeAction literal 与
   workspace.applyEdit；真实 clangd 的 insert ';' quickfix 已端到端验证（Ctrl+. → 应用 → 保存）。
+  大纲优先用 LSP documentSymbol（层级+行号），服务器无结果时保留本地解析器结果。
 - 真实调试回归：gdb（中文/超长路径）与 debugpy 覆盖断点、局部变量、求值、继续退出；
   gdb 的 DAP 不支持 attach，debugpy 的 attach 需要目标进程配合，暂未实现 attach。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，

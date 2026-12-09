@@ -688,6 +688,13 @@ class Workspace {
   std::string timeline_path_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
+  bool outline_lsp_pending_ = false;
+  int outline_lsp_request_ = -1;
+  unsigned outline_lsp_version_ = 0;
+  int outline_lsp_tab_ = -1;
+  double outline_local_ms_ = 0;
+  double outline_lsp_ms_ = 0;
+  void on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms);
   std::function<std::string(const std::string&)> git_run_;
   std::function<std::vector<core::PortInfo>()> port_lister_;
   bool term_focus_ = false;

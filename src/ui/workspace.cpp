@@ -4108,6 +4108,11 @@ void Workspace::draw(Painter& p) {
     if (!t || version != outline_version_ || active_ != outline_tab_) {
       outline_version_ = version;
       outline_tab_ = active_;
+      outline_local_ms_ = now_ms();
+      outline_lsp_pending_ = false;
+      outline_lsp_request_ = -1;
+      outline_lsp_version_ = ~0u;
+      outline_lsp_tab_ = -1;
       std::vector<Outline::Entry> entries;
       if (t) {
         for (const auto& sym : t->view->outline()) {
@@ -4115,6 +4120,23 @@ void Workspace::draw(Painter& p) {
         }
       }
       outline_.set_entries(std::move(entries));
+    }
+    // 本地大纲先显示；LSP 运行且文件稳定片刻后，用 documentSymbol 结果替换（更准）。
+    if (t && !outline_lsp_pending_ && version != outline_lsp_version_ &&
+        now_ms() - outline_local_ms_ > 250) {
+      const std::string path = absolute_path(t->doc->path());
+      core::LspClient* client = lsp_for(path);
+      if (client && client->running()) {
+        outline_lsp_pending_ = true;
+        outline_lsp_request_ = client->document_symbols(path);
+        outline_lsp_version_ = version;
+        outline_lsp_tab_ = active_;
+        outline_lsp_ms_ = now_ms();
+      }
+    }
+    if (outline_lsp_pending_ && now_ms() - outline_lsp_ms_ > 10000) {
+      outline_lsp_pending_ = false;
+      outline_lsp_request_ = -1;
     }
     if (t) outline_.set_active_row(t->view->cursor_row());
   }
@@ -5574,6 +5596,25 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
     return;
   }
   picker_.open("工作区符号（" + std::to_string(items.size()) + "）", std::move(items));
+}
+
+void Workspace::on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms) {
+  if (!outline_lsp_pending_ || id != outline_lsp_request_) return;
+  outline_lsp_pending_ = false;
+  outline_lsp_request_ = -1;
+  Tab* t = active();
+  if (!t || !outline_.visible() || active_ != outline_lsp_tab_ ||
+      t->doc->version() != outline_lsp_version_)
+    return;
+  if (syms.empty()) return;  // 服务器没给结果时保留本地大纲
+  std::vector<Outline::Entry> entries;
+  entries.reserve(syms.size());
+  for (const core::LspDocumentSymbol& sym : syms)
+    entries.push_back(Outline::Entry{sym.name, sym.row, sym.depth});
+  outline_.set_entries(std::move(entries));
+  outline_version_ = outline_lsp_version_;
+  outline_tab_ = outline_lsp_tab_;
+  lsp_dirty_ = true;
 }
 
 void Workspace::right_click(double x, double y) {
@@ -10060,6 +10101,9 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     };
     c->on_symbols = [this](int id, std::vector<core::LspSymbol> syms) {
       on_lsp_symbols(id, std::move(syms));
+    };
+    c->on_document_symbols = [this](int id, std::vector<core::LspDocumentSymbol> syms) {
+      on_lsp_document_symbols(id, std::move(syms));
     };
     c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
     c->on_code_action = [this](int id, core::Json actions) {

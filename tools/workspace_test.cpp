@@ -1363,6 +1363,45 @@ void test_real_clangd_quickfix(const fs::path& root) {
   platform::remove_tree(core::from_path(project));
 }
 
+void test_workspace_outline_uses_lsp(const fs::path& root) {
+  const fs::path source = root / "outline-lsp.cpp";
+  write_file(source, "int local_fn() { return 0; }\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.toggle_outline();
+  workspace.lsp_tick();
+  const std::string init =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{"capabilities":{}}})";
+  scripted->incoming += "Content-Length: " + std::to_string(init.size()) + "\r\n\r\n" + init;
+  client.pump();
+  PositionPainter first;
+  workspace.draw(first);  // 本地大纲先出现并记录请求节流时间
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  PositionPainter second;
+  workspace.draw(second);  // 超过 250ms，发 textDocument/documentSymbol
+  const bool requested =
+      scripted->outgoing.find("textDocument/documentSymbol") != std::string::npos;
+  const std::string result =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"name":"lsp_symbol","kind":12,"range":{"start":{"line":0,"character":0}}}]})";
+  scripted->incoming +=
+      "Content-Length: " + std::to_string(result.size()) + "\r\n\r\n" + result;
+  client.pump();
+  PositionPainter third;
+  workspace.draw(third);
+  const bool shown = std::any_of(third.entries.begin(), third.entries.end(), [](const auto& entry) {
+    return entry.text.find("lsp_symbol") != std::string::npos;
+  });
+  check(requested, "大纲在大纲视图打开后会请求 LSP documentSymbol");
+  check(shown, "LSP 文档符号到达后替换大纲条目");
+  client.stop();
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -2919,6 +2958,18 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
   std::vector<core::LspCall> incoming;
   bool have_rename = false;
   core::Json rename_edit;
+  bool have_symbols = false;
+  std::vector<core::LspSymbol> symbols;
+  client.on_symbols = [&](int, std::vector<core::LspSymbol> items) {
+    symbols = std::move(items);
+    have_symbols = true;
+  };
+  bool have_doc_symbols = false;
+  std::vector<core::LspDocumentSymbol> doc_symbols;
+  client.on_document_symbols = [&](int, std::vector<core::LspDocumentSymbol> items) {
+    doc_symbols = std::move(items);
+    have_doc_symbols = true;
+  };
   client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
     if (!locations.empty()) {
       definition = locations.front();
@@ -3018,6 +3069,29 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
   const std::string rename_text = rename_edit.is_null() ? std::string() : rename_edit.dump();
   check(have_rename && rename_text.find("add2") != std::string::npos,
         "真实 clangd：重命名返回包含新名字的 WorkspaceEdit");
+
+  client.workspace_symbols("add");
+  for (int i = 0; i < 300 && !have_symbols; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  bool symbol_add = false;
+  for (const auto& symbol : symbols)
+    if (symbol.name == "add") symbol_add = true;
+  check(have_symbols && symbol_add, "真实 clangd：工作区符号包含 add");
+  client.document_symbols(path);
+  for (int i = 0; i < 300 && !have_doc_symbols; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  bool doc_add = false;
+  bool doc_main = false;
+  for (const auto& symbol : doc_symbols) {
+    if (symbol.name == "add" && symbol.row == 0) doc_add = true;
+    if (symbol.name == "main") doc_main = true;
+  }
+  check(have_doc_symbols && doc_add && doc_main,
+        "真实 clangd：文档符号包含 add/main");
 
   client.prepare_call_hierarchy(path, call_pos);
   for (int i = 0; i < 500 && !have_items; ++i) {
@@ -6144,6 +6218,7 @@ int main() {
   test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
   test_real_pylsp_symbols(temp.path);
   test_real_clangd_quickfix(temp.path);
+  test_workspace_outline_uses_lsp(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

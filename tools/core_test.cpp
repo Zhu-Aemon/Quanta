@@ -1235,6 +1235,32 @@ void test_lsp_code_action_context() {
   raw->alive_ = false;
 }
 
+void test_lsp_document_symbols() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspDocumentSymbol> symbols;
+  client.on_document_symbols = [&](int, std::vector<core::LspDocumentSymbol> value) {
+    symbols = std::move(value);
+  };
+  check(client.start("mock", "."), "documentSymbol 测试启动");
+  client.document_symbols("a.cpp");
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"name":"main","kind":12,"range":{"start":{"line":1,"character":0}},"children":[{"name":"inner","kind":12,"selectionRange":{"start":{"line":2,"character":2}}}]},{"name":"Foo","kind":5,"location":{"uri":"file:///c%3A/a.cpp","range":{"start":{"line":5,"character":0}}}}]})";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(symbols.size() == 3, "documentSymbol 展开层级后条目数正确");
+  if (symbols.size() == 3) {
+    check(symbols[0].name == "main" && symbols[0].row == 1 && symbols[0].depth == 0,
+          "DocumentSymbol 主符号名/行/层级正确");
+    check(symbols[1].name == "inner" && symbols[1].row == 2 && symbols[1].depth == 1,
+          "DocumentSymbol children 行号与层级正确");
+    check(symbols[2].name == "Foo" && symbols[2].row == 5, "SymbolInformation 位置解析正确");
+  }
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1536,6 +1562,7 @@ int main() {
   test_lsp_completion_parsing();
   test_lsp_content_type_header();
   test_lsp_code_action_context();
+  test_lsp_document_symbols();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

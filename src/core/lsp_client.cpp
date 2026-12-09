@@ -474,6 +474,12 @@ int LspClient::workspace_symbols(const std::string& query) {
   return send_request("workspace/symbol", std::move(params));
 }
 
+int LspClient::document_symbols(const std::string& path) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  return send_request("textDocument/documentSymbol", std::move(params));
+}
+
 int LspClient::hover(const std::string& path, LspPosition pos) {
   Json params = Json::object();
   params.set("textDocument", text_document(path));
@@ -751,6 +757,42 @@ void LspClient::handle_response(int id, const Json& result) {
       }
     }
     if (on_symbols) on_symbols(id, std::move(syms));
+    return;
+  }
+
+  if (kind == "textDocument/documentSymbol") {
+    std::vector<LspDocumentSymbol> syms;
+    std::function<void(const Json&, int)> walk = [&](const Json& node, int depth) {
+      if (!node.is_object()) return;
+      LspDocumentSymbol sym;
+      sym.depth = depth;
+      if (const Json* n = node.find("name")) sym.name = n->str();
+      if (const Json* k = node.find("kind")) sym.kind = static_cast<int>(k->number());
+      const Json* range = node.find("selectionRange");
+      if (!range) range = node.find("range");
+      if (range) {
+        if (const Json* start = range->find("start")) {
+          if (const Json* line = start->find("line"))
+            sym.row = static_cast<int>(line->number());
+        }
+      }
+      if (const Json* location = node.find("location")) {
+        if (const Json* loc_range = location->find("range")) {
+          if (const Json* start = loc_range->find("start")) {
+            if (const Json* line = start->find("line"))
+              sym.row = static_cast<int>(line->number());
+          }
+        }
+      }
+      if (!sym.name.empty()) syms.push_back(sym);
+      if (const Json* children = node.find("children"); children && children->is_array()) {
+        for (const Json& child : *children->array_items()) walk(child, depth + 1);
+      }
+    };
+    if (result.is_array()) {
+      for (const Json& node : *result.array_items()) walk(node, 0);
+    }
+    if (on_document_symbols) on_document_symbols(id, std::move(syms));
     return;
   }
 

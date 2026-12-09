@@ -41,6 +41,8 @@
   （prepare + incoming）都对真实 clangd 23 验证；CI 的 Windows job 安装 clang-tools-extra，
   缺 clangd 时测试打印 SKIP。补全解析同时修正：clangd 的 label 前导空格不能带进插入文本，
   并支持只给 textEdit.newText 的服务器。
+- 大纲优先使用 LSP textDocument/documentSymbol（层级结构、选中行），在视图打开且 LSP 运行 250ms
+  后请求；服务器没结果/超时/未运行则保留本地解析器大纲。
 - 真实 pylsp（Python LSP）回归：定义/悬停/引用/补全全过。顺带修了组帧兼容性：
   服务器在 Content-Length 后带 Content-Type 等额外头（pylsp 就是）时不再被判非法长度。
 - 代码操作请求现在带 CodeActionContext.diagnostics（只取与本行相交的诊断），initialize
