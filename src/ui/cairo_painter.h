@@ -55,13 +55,18 @@ class CairoPainter : public Painter {
  private:
   enum class RunKind { Latin, Wide, Emoji, Icon };
   struct TextCmd {
-    std::string text;
+    uint32_t offset = 0;
+    uint32_t len = 0;
     double x = 0;
     double baseline = 0;
     Color color;
     RunKind kind = RunKind::Latin;
     uint8_t style = 0;
     bool ui_font = false;
+  };
+  struct AsciiCache {
+    unsigned long index = 0;
+    bool valid = false;
   };
   struct GlyphInfo {
     unsigned long index = 0;
@@ -109,6 +114,9 @@ class CairoPainter : public Painter {
   double lh_ = 0;
   double asc_ = 0;
   std::vector<TextCmd> text_batch_;
+  std::string batch_pool_;
+  mutable std::vector<cairo_glyph_t> glyph_scratch_;
+  mutable AsciiCache ascii_mono_cache_[4][128]{};
   bool batching_ = false;
   bool ui_font_ = false;
   /// 码点 → (字形索引, 步进宽)。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，

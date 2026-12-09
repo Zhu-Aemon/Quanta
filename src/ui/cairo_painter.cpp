@@ -406,6 +406,9 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
 #endif
 
   cairo_set_scaled_font(cr_, latin_scaled_);
+  text_batch_.reserve(256);
+  batch_pool_.reserve(8192);
+  glyph_scratch_.reserve(256);
 }
 
 CairoPainter::~CairoPainter() {
@@ -738,10 +741,10 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
 
   const double fixed_adv = kind == RunKind::Latin ? adv_ : adv_wide_;
   const std::string_view utf8(s, bytes);
-  std::vector<cairo_glyph_t> glyphs;
-  glyphs.reserve(bytes);
+  glyph_scratch_.clear();
   size_t i = 0;
   double pen = x;
+  const double base_y = std::round(baseline);
   auto lookup_glyph = [&](cairo_scaled_font_t* sf, size_t offset, size_t len,
                           GlyphInfo& out_info) -> bool {
     cairo_glyph_t* raw = nullptr;
@@ -759,10 +762,28 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     if (raw) cairo_glyph_free(raw);
     return ok;
   };
+  const uint8_t s_idx = static_cast<uint8_t>(style & 3);
   while (i < utf8.size()) {
-    const size_t len = std::min(core::utf8_len(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
+    const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+    if (!ui_font && kind == RunKind::Latin && b0 < 0x80) {
+      AsciiCache& ac = ascii_mono_cache_[s_idx][b0];
+      if (!ac.valid) {
+        GlyphInfo info{};
+        if (lookup_glyph(scaled, i, 1, info)) {
+          ac.index = info.index;
+          ac.valid = true;
+        }
+      }
+      if (ac.valid) {
+        glyph_scratch_.push_back(cairo_glyph_t{ac.index, std::round(pen), base_y});
+        pen += fixed_adv;
+        ++i;
+        continue;
+      }
+    }
+    const size_t len = std::min(core::utf8_len(b0), utf8.size() - i);
     const char32_t cp = core::codepoint_at(utf8, i);
-    const uint64_t style_key = ui_font ? (1ULL << 40) : (static_cast<uint64_t>(style & 3) << 41);
+    const uint64_t style_key = ui_font ? (1ULL << 40) : (static_cast<uint64_t>(s_idx) << 41);
     const uint64_t key = style_key | (static_cast<uint64_t>(kind) << 32) | cp;
     auto it = glyph_cache_.find(key);
     GlyphInfo info{};
@@ -782,13 +803,13 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     glyph.index = info.index;
     // 整数像素定位：小数坐标会让 GDI 后端逐字重新栅格化，中文一屏能差 10 倍。
     glyph.x = ui_font ? pen : std::round(pen);
-    glyph.y = std::round(baseline);
+    glyph.y = base_y;
     if (info.font_slot == 0) {
-      glyphs.push_back(glyph);
+      glyph_scratch_.push_back(glyph);
     } else {
-      if (!glyphs.empty()) {
-        cairo_show_glyphs(cr_, glyphs.data(), static_cast<int>(glyphs.size()));
-        glyphs.clear();
+      if (!glyph_scratch_.empty()) {
+        cairo_show_glyphs(cr_, glyph_scratch_.data(), static_cast<int>(glyph_scratch_.size()));
+        glyph_scratch_.clear();
       }
       cairo_scaled_font_t* fb = info.font_slot == 1 ? nerd_scaled_ : fallback_sym_font();
       cairo_set_scaled_font(cr_, fb);
@@ -800,7 +821,9 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       pen += ui_font ? info.advance : fixed_adv;  // 连接/变体码点不占步进
     }
   }
-  if (!glyphs.empty()) cairo_show_glyphs(cr_, glyphs.data(), static_cast<int>(glyphs.size()));
+  if (!glyph_scratch_.empty()) {
+    cairo_show_glyphs(cr_, glyph_scratch_.data(), static_cast<int>(glyph_scratch_.size()));
+  }
 }
 
 void CairoPainter::icon(double x, double baseline, std::string_view glyph, double size, Color c) {
@@ -879,8 +902,10 @@ void CairoPainter::draw_text(double x, double baseline, std::string_view utf8, C
       }
     }
     if (batching_) {
-      text_batch_.push_back(
-          TextCmd{std::string(base + i, run - i), pen, baseline, c, kind, style, ui_font_});
+      const uint32_t off = static_cast<uint32_t>(batch_pool_.size());
+      const uint32_t len = static_cast<uint32_t>(run - i);
+      batch_pool_.append(base + i, len);
+      text_batch_.push_back(TextCmd{off, len, pen, baseline, c, kind, style, ui_font_});
     } else {
       emit_run(base + i, run - i, kind, style, ui_font_, pen, baseline);
     }
@@ -891,6 +916,7 @@ void CairoPainter::draw_text(double x, double baseline, std::string_view utf8, C
 
 void CairoPainter::begin_text_batch() {
   text_batch_.clear();
+  batch_pool_.clear();
   batching_ = true;
 }
 
@@ -905,10 +931,11 @@ void CairoPainter::end_text_batch() {
   });
   for (const TextCmd& cmd : text_batch_) {
     cairo_set_source_rgba(cr_, cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-    emit_run(cmd.text.data(), cmd.text.size(), cmd.kind, cmd.style, cmd.ui_font, cmd.x,
+    emit_run(batch_pool_.data() + cmd.offset, cmd.len, cmd.kind, cmd.style, cmd.ui_font, cmd.x,
              cmd.baseline);
   }
   text_batch_.clear();
+  batch_pool_.clear();
 }
 
 double CairoPainter::text_width(std::string_view utf8) const {

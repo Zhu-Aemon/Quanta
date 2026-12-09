@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #include <cairo.h>
 #include <fcntl.h>
@@ -106,16 +107,21 @@ struct MacApp {
   QuantaWindowDelegate* win_delegate = nil;
   QuantaMenuTarget* menu_target = nil;
 
-  cairo_surface_t* surface = nullptr;
-  cairo_t* cr = nullptr;
-  CGImageRef back_image = nullptr;
+  IOSurfaceRef io_surfs[2]{nullptr, nullptr};
+  void* io_base[2]{nullptr, nullptr};
+  int io_stride[2]{0, 0};
+  cairo_surface_t* io_cairo[2]{nullptr, nullptr};
+  cairo_t* io_cr[2]{nullptr, nullptr};
+  std::unique_ptr<ui::CairoPainter> io_painters[2];
+  ui::Rect surf_dirty[2]{};
+  int front_idx = 0;
+  bool has_presented = false;
   int width = 0;
   int height = 0;
   int px_width = 0;
   int px_height = 0;
   double scale = 1.0;
   int painter_font_px = 0;
-  std::unique_ptr<ui::CairoPainter> painter;
 
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardMacOS clipboard;
@@ -148,7 +154,7 @@ struct MacApp {
 static MacApp* g_app = nullptr;
 
 static void teardown_device(MacApp& app) {
-  app.painter.reset();
+  for (int i = 0; i < 2; ++i) app.io_painters[i].reset();
   if (app.view) {
     NSView* v = reinterpret_cast<NSView*>(app.view);
     if (v.layer) {
@@ -159,18 +165,25 @@ static void teardown_device(MacApp& app) {
       [CATransaction flush];
     }
   }
-  if (app.back_image) {
-    CGImageRelease(app.back_image);
-    app.back_image = nullptr;
+  for (int i = 0; i < 2; ++i) {
+    if (app.io_cr[i]) {
+      cairo_destroy(app.io_cr[i]);
+      app.io_cr[i] = nullptr;
+    }
+    if (app.io_cairo[i]) {
+      cairo_surface_destroy(app.io_cairo[i]);
+      app.io_cairo[i] = nullptr;
+    }
+    if (app.io_surfs[i]) {
+      CFRelease(app.io_surfs[i]);
+      app.io_surfs[i] = nullptr;
+    }
+    app.io_base[i] = nullptr;
+    app.io_stride[i] = 0;
+    app.surf_dirty[i] = ui::Rect{};
   }
-  if (app.cr) {
-    cairo_destroy(app.cr);
-    app.cr = nullptr;
-  }
-  if (app.surface) {
-    cairo_surface_destroy(app.surface);
-    app.surface = nullptr;
-  }
+  app.front_idx = 0;
+  app.has_presented = false;
 }
 
 static void make_device(MacApp& app, int width, int height, double scale) {
@@ -180,50 +193,95 @@ static void make_device(MacApp& app, int width, int height, double scale) {
   const int pw = std::max(1, static_cast<int>(std::lround(width * scale)));
   const int ph = std::max(1, static_cast<int>(std::lround(height * scale)));
   const int want_px = app.ws ? app.ws->font_px() : kFontPx;
-  if (app.surface && app.width == width && app.height == height && app.px_width == pw &&
-      app.px_height == ph && app.painter_font_px == want_px) {
+  if (app.io_surfs[0] && app.io_surfs[1] && app.width == width && app.height == height &&
+      app.px_width == pw && app.px_height == ph && app.painter_font_px == want_px) {
     return;
   }
   teardown_device(app);
-  // ARGB32 + PremultipliedFirst（首帧铺满不透明背景）配合 sRGB 窗口色域，跳过 CoreAnimation 色彩与 Alpha 重栅格化。
-  app.surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
-  cairo_surface_set_device_scale(app.surface, scale, scale);
-  app.cr = cairo_create(app.surface);
+
+  // 双缓冲 IOSurface 直绑 CALayer.contents：WindowServer GPU 直接合成，零 CGImage/CGBlt 整帧拷贝。
+  CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CFDataRef icc = srgb ? CGColorSpaceCopyICCData(srgb) : nullptr;
+  const int bytes_per_row = ((pw * 4 + 63) / 64) * 64;
+  NSDictionary* props = @{
+    (id)kIOSurfaceWidth : @(pw),
+    (id)kIOSurfaceHeight : @(ph),
+    (id)kIOSurfaceBytesPerElement : @4,
+    (id)kIOSurfaceBytesPerRow : @(bytes_per_row),
+    (id)kIOSurfaceAllocSize : @(static_cast<size_t>(bytes_per_row) * static_cast<size_t>(ph)),
+    (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
+  };
+  for (int i = 0; i < 2; ++i) {
+    app.io_surfs[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    if (!app.io_surfs[i]) {
+      if (icc) CFRelease(icc);
+      if (srgb) CGColorSpaceRelease(srgb);
+      teardown_device(app);
+      return;
+    }
+    if (icc) IOSurfaceSetValue(app.io_surfs[i], CFSTR("IOSurfaceColorSpace"), icc);
+    IOSurfaceLock(app.io_surfs[i], 0, nullptr);
+    app.io_base[i] = IOSurfaceGetBaseAddress(app.io_surfs[i]);
+    app.io_stride[i] = static_cast<int>(IOSurfaceGetBytesPerRow(app.io_surfs[i]));
+    IOSurfaceUnlock(app.io_surfs[i], 0, nullptr);
+    app.io_cairo[i] = cairo_image_surface_create_for_data(
+        static_cast<unsigned char*>(app.io_base[i]), CAIRO_FORMAT_ARGB32, pw, ph,
+        app.io_stride[i]);
+    cairo_surface_set_device_scale(app.io_cairo[i], scale, scale);
+    app.io_cr[i] = cairo_create(app.io_cairo[i]);
+    app.io_painters[i] = std::make_unique<ui::CairoPainter>(app.io_cr[i], width, height, want_px);
+    app.surf_dirty[i] = ui::Rect{0, 0, static_cast<double>(width), static_cast<double>(height)};
+  }
+  if (icc) CFRelease(icc);
+  if (srgb) CGColorSpaceRelease(srgb);
+
   app.width = width;
   app.height = height;
   app.px_width = pw;
   app.px_height = ph;
   app.scale = scale;
   app.painter_font_px = want_px;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, want_px);
-  if (app.ws) {
-    app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(),
-                        app.painter->line_height(), app.painter->ascent());
+  if (app.ws && app.io_painters[0]) {
+    app.ws->set_metrics(app.io_painters[0]->advance(), app.io_painters[0]->advance_wide(),
+                        app.io_painters[0]->line_height(), app.io_painters[0]->ascent());
     app.ws->resize(width, height);
   }
 }
 
-static void refresh_back_image(MacApp& app) {
-  if (app.back_image) {
-    CGImageRelease(app.back_image);
-    app.back_image = nullptr;
+static void unite_rect(ui::Rect& dst, const ui::Rect& src) {
+  if (src.empty()) return;
+  if (dst.empty()) {
+    dst = src;
+    return;
   }
-  if (!app.surface) return;
-  cairo_surface_flush(app.surface);
-  const unsigned char* data = cairo_image_surface_get_data(app.surface);
-  const int stride = cairo_image_surface_get_stride(app.surface);
-  if (!data || app.px_width <= 0 || app.px_height <= 0) return;
-  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-  CGDataProviderRef provider = CGDataProviderCreateWithData(
-      nullptr, data, static_cast<size_t>(stride) * static_cast<size_t>(app.px_height), nullptr);
-  app.back_image = CGImageCreate(
-      static_cast<size_t>(app.px_width), static_cast<size_t>(app.px_height), 8, 32,
-      static_cast<size_t>(stride), cs,
-      static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGBitmapByteOrder32Little) |
-                                static_cast<uint32_t>(kCGImageAlphaPremultipliedFirst)),
-      provider, nullptr, false, kCGRenderingIntentDefault);
-  CGDataProviderRelease(provider);
-  CGColorSpaceRelease(cs);
+  const double nx0 = std::min(dst.x, src.x);
+  const double ny0 = std::min(dst.y, src.y);
+  const double nx1 = std::max(dst.right(), src.right());
+  const double ny1 = std::max(dst.bottom(), src.bottom());
+  dst = ui::Rect{nx0, ny0, nx1 - nx0, ny1 - ny0};
+}
+
+static void copy_iosurface_rect(MacApp& app, int src_idx, int dst_idx, const ui::Rect& r) {
+  if (r.empty() || !app.io_surfs[src_idx] || !app.io_surfs[dst_idx]) return;
+  const int x0 = std::clamp(static_cast<int>(std::floor(r.x * app.scale)), 0, app.px_width);
+  const int y0 = std::clamp(static_cast<int>(std::floor(r.y * app.scale)), 0, app.px_height);
+  const int x1 = std::clamp(static_cast<int>(std::ceil(r.right() * app.scale)), 0, app.px_width);
+  const int y1 = std::clamp(static_cast<int>(std::ceil(r.bottom() * app.scale)), 0, app.px_height);
+  if (x1 <= x0 || y1 <= y0) return;
+  IOSurfaceLock(app.io_surfs[src_idx], kIOSurfaceLockReadOnly, nullptr);
+  const auto* src = static_cast<const unsigned char*>(IOSurfaceGetBaseAddress(app.io_surfs[src_idx]));
+  auto* dst = static_cast<unsigned char*>(app.io_base[dst_idx]);
+  const int s_stride = static_cast<int>(IOSurfaceGetBytesPerRow(app.io_surfs[src_idx]));
+  const int d_stride = app.io_stride[dst_idx];
+  const size_t row_bytes = static_cast<size_t>(x1 - x0) * 4;
+  const size_t x_off = static_cast<size_t>(x0) * 4;
+  if (src && dst) {
+    for (int y = y0; y < y1; ++y) {
+      std::memcpy(dst + static_cast<size_t>(y) * d_stride + x_off,
+                  src + static_cast<size_t>(y) * s_stride + x_off, row_bytes);
+    }
+  }
+  IOSurfaceUnlock(app.io_surfs[src_idx], kIOSurfaceLockReadOnly, nullptr);
 }
 
 static void sync_title(MacApp& app) {
@@ -356,9 +414,36 @@ static void render_frame(MacApp& app) {
   const double scale = app.window ? app.window.backingScaleFactor : 1.0;
   make_device(app, static_cast<int>(bounds.size.width), static_cast<int>(bounds.size.height),
               scale);
-  if (!app.painter || !app.surface) return;
-  app.ws->draw(*app.painter);
-  refresh_back_image(app);
+  const int back_idx = 1 - app.front_idx;
+  if (!app.io_surfs[back_idx] || !app.io_painters[back_idx] || !app.io_cairo[back_idx]) return;
+
+  IOSurfaceLock(app.io_surfs[back_idx], 0, nullptr);
+  app.io_base[back_idx] = IOSurfaceGetBaseAddress(app.io_surfs[back_idx]);
+
+  const bool back_needs_full =
+      app.surf_dirty[back_idx].w >= app.width - 1 && app.surf_dirty[back_idx].h >= app.height - 1;
+  if (app.ws->needs_full_repaint() || !app.has_presented || back_needs_full) {
+    app.ws->invalidate_all();
+  } else if (!app.surf_dirty[back_idx].empty()) {
+    copy_iosurface_rect(app, app.front_idx, back_idx, app.surf_dirty[back_idx]);
+  }
+
+  ui::Rect dmg;
+  const bool drew = app.ws->draw_retained(*app.io_painters[back_idx], dmg);
+  if (!drew || dmg.empty()) {
+    IOSurfaceUnlock(app.io_surfs[back_idx], 0, nullptr);
+    app.surf_dirty[back_idx] = ui::Rect{};
+    app.dirty = false;
+    app.deferred_render = false;
+    return;
+  }
+  cairo_surface_flush(app.io_cairo[back_idx]);
+  IOSurfaceUnlock(app.io_surfs[back_idx], 0, nullptr);
+
+  app.surf_dirty[back_idx] = ui::Rect{};
+  unite_rect(app.surf_dirty[app.front_idx], dmg);
+  app.front_idx = back_idx;
+  app.has_presented = true;
   sync_title(app);
   app.dirty = false;
   app.deferred_render = false;
@@ -367,7 +452,7 @@ static void render_frame(MacApp& app) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     app.view.layer.contentsScale = app.scale;
-    app.view.layer.contents = (__bridge id)app.back_image;
+    app.view.layer.contents = (__bridge id)app.io_surfs[back_idx];
     [CATransaction commit];
   } else {
     [app.view setNeedsDisplay:YES];
@@ -396,6 +481,21 @@ static void pump_all(MacApp& app, bool interactive) {
     return;
   }
   if (!app.dirty && !app.deferred_render) return;
+
+  if (!interactive && app.ws->has_render_hold()) {
+    // DEC Mode 2026 同步更新锁定期：暂不提交半帧，等 ?2026l 到来或 50ms 兜底检查超时。
+    app.deferred_render = true;
+    app.dirty = false;
+    if (!app.coalesce_armed) {
+      app.coalesce_armed = true;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * 1000000LL), dispatch_get_main_queue(), ^{
+        if (!g_app) return;
+        g_app->coalesce_armed = false;
+        if (g_app->deferred_render || g_app->dirty) pump_all(*g_app, false);
+      });
+    }
+    return;
+  }
 
   if (!interactive && !app.ws->animating()) {
     const auto now = std::chrono::steady_clock::now();
@@ -580,7 +680,8 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     return;
   }
   if ([event hasPreciseScrollingDeltas]) {
-    const double lh = g_app->painter ? std::max(12.0, g_app->painter->line_height()) : 20.0;
+    auto* cur_p = g_app->io_painters[g_app->front_idx].get();
+    const double lh = cur_p ? std::max(12.0, cur_p->line_height()) : 20.0;
     g_app->scroll_accum_y += -dy;
     g_app->scroll_accum_x += -dx;
     const int ry = static_cast<int>(g_app->scroll_accum_y / lh);

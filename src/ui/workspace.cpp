@@ -730,6 +730,7 @@ void Workspace::build_menus() {
 }
 
 void Workspace::set_native_menu(bool on) {
+  full_repaint_ = true;
   if (native_menu_ == on) return;
   native_menu_ = on;
   if (on) menu_.close();
@@ -753,12 +754,14 @@ void Workspace::set_metrics(double advance, double advance_wide, double line_hei
   lh_ = line_height;
   asc_ = ascent;
   metrics_ready_ = true;
+  full_repaint_ = true;
   layout_views();
 }
 
 void Workspace::resize(int width, int height) {
   w_ = width;
   h_ = height;
+  full_repaint_ = true;
   layout_views();
   find_.place(Rect{editor_x_, editor_top_, content_w(),
                    static_cast<double>(h_) - menu_h() - tab_h()});
@@ -1175,6 +1178,7 @@ void Workspace::ensure_root(const std::string& hint) {
 }
 
 void Workspace::set_theme(const Theme& theme) {
+  full_repaint_ = true;
   owned_theme_ = theme;
   for (Tab& t : tabs_) t.view->set_theme(owned_theme_);
 }
@@ -1247,6 +1251,7 @@ void Workspace::zoom(int delta) {
   constexpr int kMax = 32;
   const int px = delta == 0 ? 15 : std::clamp(font_px_ + delta, kMin, kMax);
   if (px == font_px_) return;
+  full_repaint_ = true;
   font_px_ = px;
   settings_.set_font_px(px);
   save_settings();
@@ -3394,9 +3399,19 @@ void Workspace::sync_term_focus() {
 void Workspace::term_feed(int idx, std::string_view bytes) {
   if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
   auto& tm = *terms_[static_cast<size_t>(idx)];
+  const std::string prev_title = tm.title();
   tm.feed(bytes);
+  if (idx != term_active_ || !tm.visible() || tm.title() != prev_title) full_repaint_ = true;
   std::string clip;
   if (clipboard_ && tm.take_clipboard_write(clip)) clipboard_->set(clip);
+}
+
+bool Workspace::has_render_hold() const {
+  if (full_repaint_ || zen_ || !term().visible()) return false;
+  for (const auto& tm : terms_) {
+    if (tm->visible() && tm->render_held()) return true;
+  }
+  return false;
 }
 
 bool Workspace::term_wants_start(int idx, std::string& dir) {
@@ -3909,6 +3924,23 @@ void Workspace::draw(Painter& p) {
       ty += lh_;
     }
   }
+  full_repaint_ = false;
+}
+
+bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
+  const bool can_incremental =
+      !full_repaint_ && !zen_ && term().visible() && !term_split_on() &&
+      !menu_.open() && !ctx_.active() && !picker_.active() && !prompt_.active() &&
+      !find_.active() && !dialog_.active() && !diff_.visible() && !md_.visible() &&
+      !comp_.active && hover_text_.empty() && toasts_.empty() && ime_preedit_.empty() &&
+      !scm_ready_ && !git_diff_ready_;
+  if (!can_incremental) {
+    draw(p);
+    damage_out = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
+    return true;
+  }
+  sync_term_focus();
+  return term().draw_incremental(p, *theme_, damage_out);
 }
 
 std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) const {
@@ -5203,6 +5235,7 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
 }
 
 void Workspace::right_click(double x, double y) {
+  full_repaint_ = true;
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
   // 右键隔离按当前可见区为准：切走设置标签页时不再拦截正常文件编辑的快捷键/右键。
   if (dialog_.active() || prompt_.active() || picker_.active() ||
@@ -5992,6 +6025,7 @@ void Workspace::replace_all_find() {
 }
 
 void Workspace::key(const KeyEvent& ev) {
+  full_repaint_ = true;
   if (!keymap_chord_.empty()) {
     const std::string combined = keymap_chord_ + " " + key_spec(ev);
     keymap_chord_.clear();
@@ -6683,6 +6717,7 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  full_repaint_ = true;
   // 浮层优先：面板焦点不能把命令面板、查找框或文件对话框的输入吃掉。
   if (picker_.active()) {
     picker_.text(s);
@@ -6781,6 +6816,7 @@ int Workspace::drag_edge_at(double x, double y) const {
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
                            bool double_click) {
+  full_repaint_ = true;
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
   if (term_list_open_) {
     for (const auto& [row_box, idx] : term_list_hits_) {
@@ -7520,6 +7556,7 @@ void Workspace::clear_hover() {
 }
 
 void Workspace::middle_click(double x, double y) {
+  full_repaint_ = true;
   if (zen_ || y < menu_h() || y >= editor_top_) return;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (!inside(tab_viewport_, x, y) || !inside(tabs_[i].box, x, y)) continue;
@@ -7536,6 +7573,7 @@ bool Workspace::auto_scroll(double x, double y) {
   if (y >= editor_top_ && y <= bottom) return false;
   Tab* t = active();
   if (!t) return false;
+  full_repaint_ = true;
   t->view->scroll_rows(y < editor_top_ ? -1 : 1);
   const double cy = std::clamp(y, editor_top_ + 1.0, std::max(editor_top_ + 1.0, bottom - 1.0));
   if (block_drag_)
@@ -7546,6 +7584,7 @@ bool Workspace::auto_scroll(double x, double y) {
 }
 
 void Workspace::set_ime_preedit(const std::string& text, int cursor_bytes) {
+  full_repaint_ = true;
   ime_preedit_ = text;
   ime_preedit_cursor_ = std::clamp(cursor_bytes, 0, static_cast<int>(text.size()));
 }
@@ -7592,6 +7631,7 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
 }
 
 void Workspace::cancel_drags() {
+  full_repaint_ = true;
   // 在窗口外松手时 X 不会把 ButtonRelease 发给我们，这些标志就永远挂着：
   // 之后每次点下去都被当成「继续拖」，界面看着完整却点哪都没反应。
   tab_drag_ = -1;
@@ -7607,6 +7647,7 @@ void Workspace::cancel_drags() {
 }
 
 void Workspace::mouse_up(double x, double y) {
+  full_repaint_ = true;
   if (prompt_.active()) {
     prompt_.mouse_up();
     return;
@@ -7710,6 +7751,7 @@ void Workspace::mouse_up(double x, double y) {
 }
 
 void Workspace::scroll_at(double x, double y, double rows, bool horizontal) {
+  full_repaint_ = true;
   last_x_ = x;
   last_y_ = y;
   if (prompt_.active() || picker_.active() || dialog_.active() ||

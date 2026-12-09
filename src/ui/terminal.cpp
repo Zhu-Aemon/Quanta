@@ -95,6 +95,11 @@ bool rect_contains(Rect r, double x, double y) {
   return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
 }
 
+bool same_rect(Rect a, Rect b) {
+  return std::abs(a.x - b.x) < 0.5 && std::abs(a.y - b.y) < 0.5 &&
+         std::abs(a.w - b.w) < 0.5 && std::abs(a.h - b.h) < 0.5;
+}
+
 core::VtKeyCode map_key_code(const KeyEvent& ev, char& ascii_out) {
   ascii_out = 0;
   switch (ev.key) {
@@ -130,9 +135,16 @@ core::VtKeyCode map_key_code(const KeyEvent& ev, char& ascii_out) {
   }
 }
 
-bool is_ascii_cell(const core::VtCell& c, std::string_view pool) {
-  return c.width == 1 && !c.wide_tail && c.utf8_len == 1 &&
-         static_cast<unsigned char>(pool[c.utf8_offset]) < 0x80;
+bool is_mergeable_text_cell(const core::VtCell& c, std::string_view pool) {
+  if (c.width != 1 || c.wide_tail || c.utf8_len == 0) return false;
+  const unsigned char b0 = static_cast<unsigned char>(pool[c.utf8_offset]);
+  if (b0 < 0x80) return true;
+  const char32_t cp = core::codepoint_at(pool.substr(c.utf8_offset, c.utf8_len), 0);
+  // 盲文点阵走几何矩形自绘，Emoji 与私有区图标各自独立定位，其余单宽字符（如 ─│┌┐）合并批绘。
+  if (cp >= 0x2800 && cp <= 0x28FF) return false;
+  if (core::icon_codepoint(cp)) return false;
+  if (cp >= 0x1F000) return false;
+  return true;
 }
 
 }  // namespace
@@ -140,6 +152,7 @@ bool is_ascii_cell(const core::VtCell& c, std::string_view pool) {
 void Terminal::set_focused(bool v) {
   if (focused_ == v) return;
   focused_ = v;
+  has_prev_frame_ = false;
   vt_.send_focus(v);
 }
 
@@ -149,10 +162,12 @@ void Terminal::set_metrics(double advance, double advance_wide, double line_heig
   adv_wide_ = std::max(adv_ * 1.5, advance_wide);
   lh_ = std::max(8.0, line_height);
   asc_ = ascent;
+  has_prev_frame_ = false;
   sync_grid_size();
 }
 
 void Terminal::resize(Rect area) {
+  if (!same_rect(area_, area)) has_prev_frame_ = false;
   area_ = area;
   sync_grid_size();
 }
@@ -232,7 +247,23 @@ void Terminal::sync_theme(const Theme& t) {
 void Terminal::feed(std::string_view bytes) {
   if (bytes.empty()) return;
   fed_bytes_ = std::min(kMaxBufferBytes, fed_bytes_ + bytes.size());
+  const bool was_held = vt_.render_hold();
   vt_.feed(bytes);
+  const bool now_held = vt_.render_hold();
+  if (!was_held && now_held) {
+    hold_started_at_ = std::chrono::steady_clock::now();
+  } else if (!now_held) {
+    hold_started_at_ = {};
+  }
+}
+
+bool Terminal::render_held() const {
+  if (!vt_.render_hold()) return false;
+  if (hold_started_at_.time_since_epoch().count() != 0 &&
+      std::chrono::steady_clock::now() - hold_started_at_ > std::chrono::milliseconds(100)) {
+    return false;
+  }
+  return true;
 }
 
 void Terminal::key(const KeyEvent& ev) {
@@ -284,6 +315,8 @@ bool Terminal::take_resize(int& cols, int& rows) {
 
 void Terminal::clear() {
   fed_bytes_ = 0;
+  has_prev_frame_ = false;
+  hold_started_at_ = {};
   vt_.reset();
 }
 
@@ -706,25 +739,51 @@ bool Terminal::link_at(double x, double y, std::string& path_out, int& line_out,
 }
 
 void Terminal::draw(Painter& p, const Theme& t) {
-  if (!visible_) return;
+  Rect unused;
+  draw_impl(p, t, true, unused);
+}
+
+bool Terminal::draw_incremental(Painter& p, const Theme& t, Rect& damage_out) {
+  damage_out = Rect{};
+  if (!visible_) return false;
+  size_t sb_total = 0, sb_off = 0, sb_len = 0;
+  vt_.scrollbar(sb_total, sb_off, sb_len);
+  const bool has_sb = sb_total > sb_len && sb_len > 0 && sb_off + sb_len < sb_total;
+  const bool theme_changed = !theme_synced_ || !same_color(t.panel, last_panel_) ||
+                             !same_color(t.text_primary, last_fg_) ||
+                             !same_color(t.accent, last_accent_);
+  const bool need_full = !has_prev_frame_ || show_header_ || search_open_ || has_sb ||
+                         prev_had_scrollbar_ || theme_changed || !same_rect(prev_area_, area_);
+  return draw_impl(p, t, need_full, damage_out);
+}
+
+bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damage_out) {
+  damage_out = Rect{};
+  if (!visible_) return false;
   sync_theme(t);
   sync_grid_size();
 
-  p.fill(area_, t.panel);
-  p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.border);
+  const double x0 = area_.x + kPadX;
+  const double y0 = area_.y + header_h_ + kPadY;
 
-  if (show_header_) {
-    p.fill(Rect{area_.x, area_.y + 1, area_.w, header_h_ - 1}, t.sidebar);
-    p.fill(Rect{area_.x, area_.y + header_h_ - 1, area_.w, 1}, t.border);
-    p.text(area_.x + 12, area_.y + (header_h_ - lh_) / 2 + asc_,
-           running_ ? "终端" : "终端（已退出）", t.text_primary);
+  if (force_all) {
+    p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.border);
+    if (show_header_) {
+      p.fill(Rect{area_.x, area_.y + 1, area_.w, header_h_ - 1}, t.sidebar);
+      p.fill(Rect{area_.x, area_.y + header_h_ - 1, area_.w, 1}, t.border);
+      p.text(area_.x + 12, area_.y + (header_h_ - lh_) / 2 + asc_,
+             running_ ? "终端" : "终端（已退出）", t.text_primary);
+    }
+    const double body_top = area_.y + header_h_ + (show_header_ ? 0.0 : 1.0);
+    if (y0 > body_top) p.fill(Rect{area_.x, body_top, area_.w, y0 - body_top}, t.panel);
+    const double rows_bottom = std::round(y0 + vt_.rows() * lh_);
+    if (area_.bottom() > rows_bottom) {
+      p.fill(Rect{area_.x, rows_bottom, area_.w, area_.bottom() - rows_bottom}, t.panel);
+    }
   }
 
   p.save();
   p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
-
-  const double x0 = area_.x + kPadX;
-  const double y0 = area_.y + header_h_ + kPadY;
 
   if (search_open_ && !search_.empty()) {
     vt_.viewport_search_matches(search_highlights_);
@@ -750,204 +809,245 @@ void Terminal::draw(Painter& p, const Theme& t) {
   text_runs.reserve(128);
   text_pool.reserve(2048);
 
-  vt_.render_frame(true, cur, def_bg_rgb, def_fg_rgb, [&](const core::VtRowView& row) {
-    const double ry = y0 + row.viewport_y * lh_;
-    if (ry + lh_ < area_.y + header_h_ || ry > area_.bottom()) return;
-    // 相邻行/列共享同一个四舍五入整数边界，避免浮点行高在白底主题上透出 1px 亚像素横线。
-    const double ry0 = std::round(ry);
-    const double ry1 = std::round(y0 + (row.viewport_y + 1) * lh_);
-    const double rh = std::max(1.0, ry1 - ry0);
-
-    const Color def_bg = t.panel;
-    const Color def_fg = t.text_primary;
-
-    // Pass 1：合并相邻同背景色单元格（含选区与反显）。
-    bool run_open = false;
-    uint16_t run_col = 0;
-    uint16_t run_len = 0;
-    Color run_bg{};
-    auto flush_bg = [&] {
-      if (!run_open) return;
-      const double rx0 = std::round(x0 + run_col * adv_);
-      const double rx1 = std::round(x0 + (run_col + run_len) * adv_);
-      p.fill(Rect{rx0, ry0, std::max(0.0, rx1 - rx0), rh}, run_bg);
-      run_open = false;
-    };
-
-    for (size_t i = 0; i < row.cell_count; ++i) {
-      const core::VtCell& c = row.cells[i];
-      bool draw_bg = false;
-      Color bg = def_bg;
-      if (c.selected) {
-        bg = t.selection;
-        draw_bg = true;
-      } else if (c.inverse) {
-        bg = c.has_fg ? rgb_to_color(c.fg) : def_fg;
-        draw_bg = true;
-      } else if (c.has_bg) {
-        bg = rgb_to_color(c.bg);
-        draw_bg = !same_color(bg, def_bg);
-      }
-      if (!draw_bg) {
-        flush_bg();
-        continue;
-      }
-      if (run_open && run_col + run_len == c.col && same_color(run_bg, bg)) {
-        ++run_len;
-      } else {
-        flush_bg();
-        run_open = true;
-        run_col = c.col;
-        run_len = 1;
-        run_bg = bg;
-      }
+  bool has_last_contrast = false;
+  Color last_in_fg{};
+  Color last_in_bg{};
+  bool last_in_faint = false;
+  Color last_out_fg{};
+  bool cur_row_redrawn = false;
+  const double clip_top = area_.y + header_h_;
+  const double clip_bot = area_.bottom();
+  auto unite_damage = [&](Rect r) {
+    if (r.empty()) return;
+    if (damage_out.empty()) {
+      damage_out = r;
+    } else {
+      const double nx0 = std::min(damage_out.x, r.x);
+      const double ny0 = std::min(damage_out.y, r.y);
+      const double nx1 = std::max(damage_out.right(), r.right());
+      const double ny1 = std::max(damage_out.bottom(), r.bottom());
+      damage_out = Rect{nx0, ny0, nx1 - nx0, ny1 - ny0};
     }
-    flush_bg();
+  };
 
-    // Pass 1.5：搜索高亮层。
-    for (const core::VtSearchHighlight& h : search_highlights_) {
-      if (h.viewport_y != row.viewport_y) continue;
-      Color hc = h.selected ? t.accent : t.selection;
-      hc.a = h.selected ? 0.36 : 0.25;
-      const double hx0 = std::round(x0 + h.start_x * adv_);
-      const double hx1 = std::round(x0 + (h.end_x + 1) * adv_);
-      p.fill(Rect{hx0, ry0, std::max(0.0, hx1 - hx0), rh}, hc);
-    }
-
-    // Pass 2 预收集：连续单宽 ASCII 批处理，宽字符/Emoji/Nerd 图标按格精确放置。
-    bool tr_open = false;
-    uint16_t tr_col = 0;
-    uint16_t tr_next_col = 0;
-    Color tr_fg{};
-    bool tr_bold = false;
-    bool tr_italic = false;
-    uint32_t tr_off = 0;
-    uint32_t tr_len = 0;
-    auto flush_tr = [&] {
-      if (!tr_open) return;
-      text_runs.push_back(
-          TextRun{x0 + tr_col * adv_, ry + asc_, tr_fg, tr_bold, tr_italic, tr_off, tr_len});
-      tr_open = false;
-    };
-
-    for (size_t i = 0; i < row.cell_count; ++i) {
-      const core::VtCell& c = row.cells[i];
-      if (c.wide_tail || c.invisible) {
-        flush_tr();
-        continue;
-      }
-
-      Color cell_bg = def_bg;
-      if (c.selected) {
-        cell_bg = t.selection;
-      } else if (c.inverse) {
-        cell_bg = c.has_fg ? rgb_to_color(c.fg) : def_fg;
-      } else if (c.has_bg) {
-        cell_bg = rgb_to_color(c.bg);
-      }
-
-      Color fg = def_fg;
-      if (c.inverse) {
-        fg = c.has_bg ? rgb_to_color(c.fg == c.bg ? c.fg : c.bg) : def_bg;
-      } else if (c.has_fg) {
-        fg = rgb_to_color(c.fg);
-      }
-      fg = ensure_contrast(fg, cell_bg, c.faint ? 3.0 : 4.5);
-      if (c.faint) fg.a *= 0.62;
-
-      const double cell_w = std::max<uint8_t>(1, c.width) * adv_;
-      const double cx = x0 + c.col * adv_;
-      if (c.underline != 0) {
-        const Color uc = c.has_underline_color ? rgb_to_color(c.underline_color) : fg;
-        p.fill(Rect{cx, ry + asc_ + 2, cell_w, 1.0}, uc);
-        if (c.underline == 2) p.fill(Rect{cx, ry + asc_ + 4, cell_w, 1.0}, uc);
-      }
-      if (c.strikethrough) p.fill(Rect{cx, ry + lh_ * 0.52, cell_w, 1.0}, fg);
-      if (c.overline) p.fill(Rect{cx, ry + 1, cell_w, 1.0}, fg);
-
-      if (c.utf8_len == 0) {
-        flush_tr();
-        continue;
-      }
-      const std::string_view cell_utf8 = row.utf8_pool.substr(c.utf8_offset, c.utf8_len);
-      if (is_ascii_cell(c, row.utf8_pool)) {
-        if (tr_open && tr_next_col == c.col && same_color(tr_fg, fg) && tr_bold == c.bold &&
-            tr_italic == c.italic) {
-          text_pool.push_back(cell_utf8[0]);
-          ++tr_len;
-          ++tr_next_col;
-        } else {
-          flush_tr();
-          tr_open = true;
-          tr_col = c.col;
-          tr_next_col = static_cast<uint16_t>(c.col + 1);
-          tr_fg = fg;
-          tr_bold = c.bold;
-          tr_italic = c.italic;
-          tr_off = static_cast<uint32_t>(text_pool.size());
-          text_pool.push_back(cell_utf8[0]);
-          tr_len = 1;
+  const bool rendered =
+      vt_.render_frame(force_all, cur, def_bg_rgb, def_fg_rgb, [&](const core::VtRowView& row) {
+        const double ry = y0 + row.viewport_y * lh_;
+        if (ry + lh_ < clip_top || ry > clip_bot) return;
+        // 相邻行/列共享同一个四舍五入整数边界，避免浮点行高在白底主题上透出 1px 亚像素横线。
+        const double ry0 = std::round(ry);
+        const double ry1 = std::round(y0 + (row.viewport_y + 1) * lh_);
+        const double rh = std::max(1.0, ry1 - ry0);
+        if (cur.viewport_valid && row.viewport_y == static_cast<int>(cur.y)) {
+          cur_row_redrawn = true;
         }
-      } else {
-        flush_tr();
-        // 盲文点阵（U+2800..U+28FF）由几何子像素矩形直接绘制：btop 等监控图表
-        // 无论宿主有没有特定符号字体都能像素级对齐，绝不出现豆腐块。
-        const char32_t cp = core::codepoint_at(cell_utf8, 0);
-        if (cp >= 0x2800 && cp <= 0x28FF) {
-          const uint8_t mask = static_cast<uint8_t>(cp - 0x2800);
-          if (mask != 0) {
-            // 2×4 盲文点阵：左右两列与四行留足间隔并做轻微圆角，避免点与点粘连成大横块。
-            const double dw = std::max(1.5, std::floor(adv_ * 0.24 * 2.0) * 0.5);
-            const double dh = std::max(1.5, std::min(dw * 1.15, std::floor(lh_ * 0.13 * 2.0) * 0.5));
-            const double gap_x = std::max(1.5, adv_ * 0.20);
-            const double x0c = cx + (adv_ - (2.0 * dw + gap_x)) * 0.5;
-            const double x1c = x0c + dw + gap_x;
-            const double gap_y = std::max(1.5, (lh_ * 0.80 - 4.0 * dh) / 3.0);
-            const double y0r = ry + (lh_ - (4.0 * dh + 3.0 * gap_y)) * 0.5;
-            const double dy = dh + gap_y;
-            auto dot = [&](double dx, double dy_pos) {
-              // 2px 级盲文点用纯轴对齐矩形，避免每帧上千次 cairo_arc 贝塞尔细分拖高 CPU。
-              p.fill(Rect{dx, dy_pos, dw, dh}, fg);
-            };
-            if (mask & 0x01) dot(x0c, y0r);
-            if (mask & 0x02) dot(x0c, y0r + dy);
-            if (mask & 0x04) dot(x0c, y0r + dy * 2);
-            if (mask & 0x40) dot(x0c, y0r + dy * 3);
-            if (mask & 0x08) dot(x1c, y0r);
-            if (mask & 0x10) dot(x1c, y0r + dy);
-            if (mask & 0x20) dot(x1c, y0r + dy * 2);
-            if (mask & 0x80) dot(x1c, y0r + dy * 3);
+        const double dy0 = std::max(clip_top, ry0);
+        const double dy1 = std::min(clip_bot, ry1);
+        if (dy1 > dy0) unite_damage(Rect{area_.x, dy0, area_.w, dy1 - dy0});
+
+        const Color def_bg = t.panel;
+        const Color def_fg = t.text_primary;
+
+        // Pass 1：连同默认背景与左右边距一次填完每行像素，消除全屏清底 + 二次覆盖的重复写像素。
+        if (x0 > area_.x) {
+          p.fill(Rect{area_.x, ry0, x0 - area_.x, rh}, def_bg);
+        }
+        bool run_open = false;
+        uint16_t run_col = 0;
+        uint16_t run_len = 0;
+        Color run_bg{};
+        auto flush_bg = [&] {
+          if (!run_open) return;
+          const double rx0 = std::round(x0 + run_col * adv_);
+          const double rx1 = std::round(x0 + (run_col + run_len) * adv_);
+          p.fill(Rect{rx0, ry0, std::max(0.0, rx1 - rx0), rh}, run_bg);
+          run_open = false;
+        };
+
+        uint16_t end_col = 0;
+        for (size_t i = 0; i < row.cell_count; ++i) {
+          const core::VtCell& c = row.cells[i];
+          end_col = static_cast<uint16_t>(c.col + 1);
+          Color bg = def_bg;
+          if (c.selected) {
+            bg = t.selection;
+          } else if (c.inverse) {
+            bg = c.has_fg ? rgb_to_color(c.fg) : def_fg;
+          } else if (c.has_bg) {
+            bg = rgb_to_color(c.bg);
           }
-          continue;
+          if (run_open && run_col + run_len == c.col && same_color(run_bg, bg)) {
+            ++run_len;
+          } else {
+            flush_bg();
+            run_open = true;
+            run_col = c.col;
+            run_len = 1;
+            run_bg = bg;
+          }
         }
-        const uint32_t off = static_cast<uint32_t>(text_pool.size());
-        text_pool.append(cell_utf8);
-        text_runs.push_back(
-            TextRun{cx, ry + asc_, fg, c.bold, c.italic, off, static_cast<uint32_t>(cell_utf8.size())});
-      }
-    }
-    flush_tr();
-  });
+        flush_bg();
+        const double right_start = std::round(x0 + end_col * adv_);
+        if (area_.right() > right_start) {
+          p.fill(Rect{right_start, ry0, area_.right() - right_start, rh}, def_bg);
+        }
+
+        // Pass 1.5：搜索高亮层。
+        for (const core::VtSearchHighlight& h : search_highlights_) {
+          if (h.viewport_y != row.viewport_y) continue;
+          Color hc = h.selected ? t.accent : t.selection;
+          hc.a = h.selected ? 0.36 : 0.25;
+          const double hx0 = std::round(x0 + h.start_x * adv_);
+          const double hx1 = std::round(x0 + (h.end_x + 1) * adv_);
+          p.fill(Rect{hx0, ry0, std::max(0.0, hx1 - hx0), rh}, hc);
+        }
+
+        // Pass 2 预收集：连续单宽字符（含 ─│┌┐ 制表符）合并批绘，宽字符/Emoji/盲文按格精确放置。
+        bool tr_open = false;
+        uint16_t tr_col = 0;
+        uint16_t tr_next_col = 0;
+        Color tr_fg{};
+        bool tr_bold = false;
+        bool tr_italic = false;
+        uint32_t tr_off = 0;
+        uint32_t tr_len = 0;
+        auto flush_tr = [&] {
+          if (!tr_open) return;
+          text_runs.push_back(TextRun{x0 + tr_col * adv_, ry + asc_, tr_fg, tr_bold, tr_italic,
+                                      tr_off, tr_len});
+          tr_open = false;
+        };
+
+        for (size_t i = 0; i < row.cell_count; ++i) {
+          const core::VtCell& c = row.cells[i];
+          if (c.wide_tail || c.invisible) {
+            flush_tr();
+            continue;
+          }
+
+          Color cell_bg = def_bg;
+          if (c.selected) {
+            cell_bg = t.selection;
+          } else if (c.inverse) {
+            cell_bg = c.has_fg ? rgb_to_color(c.fg) : def_fg;
+          } else if (c.has_bg) {
+            cell_bg = rgb_to_color(c.bg);
+          }
+
+          Color fg = def_fg;
+          if (c.inverse) {
+            fg = c.has_bg ? rgb_to_color(c.fg == c.bg ? c.fg : c.bg) : def_bg;
+          } else if (c.has_fg) {
+            fg = rgb_to_color(c.fg);
+          }
+          if (has_last_contrast && last_in_faint == c.faint && same_color(last_in_fg, fg) &&
+              same_color(last_in_bg, cell_bg)) {
+            fg = last_out_fg;
+          } else {
+            last_in_fg = fg;
+            last_in_bg = cell_bg;
+            last_in_faint = c.faint;
+            fg = ensure_contrast(fg, cell_bg, c.faint ? 3.0 : 4.5);
+            if (c.faint) fg.a *= 0.62;
+            last_out_fg = fg;
+            has_last_contrast = true;
+          }
+
+          const double cell_w = std::max<uint8_t>(1, c.width) * adv_;
+          const double cx = x0 + c.col * adv_;
+          if (c.underline != 0) {
+            const Color uc = c.has_underline_color ? rgb_to_color(c.underline_color) : fg;
+            p.fill(Rect{cx, ry + asc_ + 2, cell_w, 1.0}, uc);
+            if (c.underline == 2) p.fill(Rect{cx, ry + asc_ + 4, cell_w, 1.0}, uc);
+          }
+          if (c.strikethrough) p.fill(Rect{cx, ry + lh_ * 0.52, cell_w, 1.0}, fg);
+          if (c.overline) p.fill(Rect{cx, ry + 1, cell_w, 1.0}, fg);
+
+          if (c.utf8_len == 0) {
+            flush_tr();
+            continue;
+          }
+          const std::string_view cell_utf8 = row.utf8_pool.substr(c.utf8_offset, c.utf8_len);
+          if (is_mergeable_text_cell(c, row.utf8_pool)) {
+            if (tr_open && tr_next_col == c.col && same_color(tr_fg, fg) && tr_bold == c.bold &&
+                tr_italic == c.italic) {
+              text_pool.append(cell_utf8);
+              tr_len += static_cast<uint32_t>(cell_utf8.size());
+              ++tr_next_col;
+            } else {
+              flush_tr();
+              tr_open = true;
+              tr_col = c.col;
+              tr_next_col = static_cast<uint16_t>(c.col + 1);
+              tr_fg = fg;
+              tr_bold = c.bold;
+              tr_italic = c.italic;
+              tr_off = static_cast<uint32_t>(text_pool.size());
+              text_pool.append(cell_utf8);
+              tr_len = static_cast<uint32_t>(cell_utf8.size());
+            }
+          } else {
+            flush_tr();
+            // 盲文点阵（U+2800..U+28FF）由几何子像素矩形直接绘制：btop 等监控图表
+            // 无论宿主有没有特定符号字体都能像素级对齐，绝不出现豆腐块。
+            const char32_t cp = core::codepoint_at(cell_utf8, 0);
+            if (cp >= 0x2800 && cp <= 0x28FF) {
+              const uint8_t mask = static_cast<uint8_t>(cp - 0x2800);
+              if (mask != 0) {
+                const double dw = std::max(1.5, std::floor(adv_ * 0.24 * 2.0) * 0.5);
+                const double dh =
+                    std::max(1.5, std::min(dw * 1.15, std::floor(lh_ * 0.13 * 2.0) * 0.5));
+                const double gap_x = std::max(1.5, adv_ * 0.20);
+                const double x0c = cx + (adv_ - (2.0 * dw + gap_x)) * 0.5;
+                const double x1c = x0c + dw + gap_x;
+                const double gap_y = std::max(1.5, (lh_ * 0.80 - 4.0 * dh) / 3.0);
+                const double y0r = ry + (lh_ - (4.0 * dh + 3.0 * gap_y)) * 0.5;
+                const double dy = dh + gap_y;
+                auto dot = [&](double dx, double dy_pos) {
+                  // 2px 级盲文点用纯轴对齐矩形，避免每帧上千次 cairo_arc 贝塞尔细分拖高 CPU。
+                  p.fill(Rect{dx, dy_pos, dw, dh}, fg);
+                };
+                if (mask & 0x01) dot(x0c, y0r);
+                if (mask & 0x02) dot(x0c, y0r + dy);
+                if (mask & 0x04) dot(x0c, y0r + dy * 2);
+                if (mask & 0x40) dot(x0c, y0r + dy * 3);
+                if (mask & 0x08) dot(x1c, y0r);
+                if (mask & 0x10) dot(x1c, y0r + dy);
+                if (mask & 0x20) dot(x1c, y0r + dy * 2);
+                if (mask & 0x80) dot(x1c, y0r + dy * 3);
+              }
+              continue;
+            }
+            const uint32_t off = static_cast<uint32_t>(text_pool.size());
+            text_pool.append(cell_utf8);
+            text_runs.push_back(TextRun{cx, ry + asc_, fg, c.bold, c.italic, off,
+                                        static_cast<uint32_t>(cell_utf8.size())});
+          }
+        }
+        flush_tr();
+      });
 
   // 批量发射文本运行：同样式同一字体批次，避免每格切换 scaled font。
-  p.begin_text_batch();
-  for (const TextRun& r : text_runs) {
-    const std::string_view sv(text_pool.data() + r.offset, r.len);
-    if (r.bold || r.italic) {
-      p.text_styled(r.x, r.baseline, sv, r.fg, r.bold, r.italic);
-    } else {
-      p.text(r.x, r.baseline, sv, r.fg);
+  if (!text_runs.empty()) {
+    p.begin_text_batch();
+    for (const TextRun& r : text_runs) {
+      const std::string_view sv(text_pool.data() + r.offset, r.len);
+      if (r.bold || r.italic) {
+        p.text_styled(r.x, r.baseline, sv, r.fg, r.bold, r.italic);
+      } else {
+        p.text(r.x, r.baseline, sv, r.fg);
+      }
     }
+    p.end_text_batch();
   }
-  p.end_text_batch();
 
-  // Pass 3：绘制终端光标并更新 IME 定位矩形。
+  // Pass 3：绘制终端光标并更新 IME 定位矩形（增量帧仅当光标行刚重绘过才补绘，防半透明叠加）。
   if (cur.viewport_valid) {
     const double cx = x0 + cur.x * adv_;
     const double cy = y0 + cur.y * lh_;
-    const double cw = cur.wide_tail ? adv_ : adv_;
+    const double cw = adv_;
     last_cursor_rect_ = Rect{cx, cy, cw, lh_};
-    if (cur.visible) {
+    if (cur.visible && (force_all || cur_row_redrawn)) {
       Color cc = cur.has_color ? rgb_to_color(cur.color) : t.accent;
       if (!focused_ || cur.style == 3) {
         p.frame(Rect{cx + 0.5, cy + 0.5, cw - 1, lh_ - 1}, cc, 1.0);
@@ -969,7 +1069,8 @@ void Terminal::draw(Painter& p, const Theme& t) {
   // 回滚滚动条指示（仅当处于历史回滚位置或存在较多历史行时显示）。
   size_t sb_total = 0, sb_off = 0, sb_len = 0;
   vt_.scrollbar(sb_total, sb_off, sb_len);
-  if (sb_total > sb_len && sb_len > 0 && sb_off + sb_len < sb_total) {
+  const bool has_sb = sb_total > sb_len && sb_len > 0 && sb_off + sb_len < sb_total;
+  if (has_sb) {
     const double track_h = std::max(10.0, area_.h - header_h_ - 8);
     const double thumb_h =
         std::clamp(track_h * (static_cast<double>(sb_len) / sb_total), 18.0, track_h);
@@ -979,9 +1080,15 @@ void Terminal::draw(Painter& p, const Theme& t) {
     tc.a = 0.45;
     p.fill_rounded(Rect{area_.right() - 6, thumb_y, 3.5, thumb_h}, 1.75, tc);
   }
+  prev_had_scrollbar_ = has_sb;
 
   p.restore();
   if (search_open_) draw_search_bar(p, t);
+
+  if (force_all) damage_out = area_;
+  has_prev_frame_ = true;
+  prev_area_ = area_;
+  return force_all || rendered;
 }
 
 void Terminal::draw_search_bar(Painter& p, const Theme& t) {

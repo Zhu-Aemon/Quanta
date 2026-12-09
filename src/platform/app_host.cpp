@@ -194,8 +194,15 @@ void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& f
 
 bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   bool dirty = false;
-  if (ws.poll_process()) dirty = true;
-  if (ws.poll_git_marks()) dirty = true;
+  bool non_term_dirty = false;
+  if (ws.poll_process()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_git_marks()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
 
   const int tabs = ws.term_tab_count();
   for (auto it = svc.shells.begin(); it != svc.shells.end();) {
@@ -210,6 +217,7 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       it->second->stop();
       it = svc.shells.erase(it);
       dirty = true;
+      non_term_dirty = true;
     } else {
       ++it;
     }
@@ -223,11 +231,13 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       sh.stop();
       ws.term_set_running(i, false);
       dirty = true;
+      non_term_dirty = true;
     }
     if (ws.term_wants_start(i, dir)) {
       sh.start(dir, ws.term_cols(i), ws.term_rows(i));
       ws.term_set_running(i, sh.running());
       dirty = true;
+      non_term_dirty = true;
     }
     if (sh.running()) {
       int cols = 0, rows = 0;
@@ -239,22 +249,49 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       }
       std::string in;
       if (ws.term_take_input(i, in)) sh.write(in);
-      if (!sh.running()) ws.term_set_running(i, false);
+      if (!sh.running()) {
+        ws.term_set_running(i, false);
+        dirty = true;
+        non_term_dirty = true;
+      }
     }
   }
 
   ws.repl_tick();
+  if (ws.repl_active()) non_term_dirty = true;
   svc.lsp_cpp.pump();
   svc.lsp_py.pump();
   svc.dap.pump();
-  if (ws.lsp_tick()) dirty = true;
-  if (ws.ports_tick()) dirty = true;
-  if (ws.hover_tick()) dirty = true;
-  if (ws.toast_tick()) dirty = true;
-  if (ws.disk_tick()) dirty = true;
-  if (ws.poll_search()) dirty = true;
+  if (ws.lsp_tick()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.ports_tick()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.hover_tick()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.toast_tick()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.disk_tick()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_search()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
   ws.poll_scm();
-  if (ws.needs_highlight() || ws.animating()) dirty = true;
+  if (ws.needs_highlight() || ws.animating()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (non_term_dirty) ws.invalidate_all();
   return dirty;
 }
 

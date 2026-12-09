@@ -300,9 +300,17 @@ void update_ime_rect(App& app) {
 
 void render(App& app) {
   if (!app.painter || !has_backbuffer(app) || !app.blit_gc) return;
-  app.ws->draw(*app.painter);
+  ui::Rect dmg;
+  if (!app.ws->draw_retained(*app.painter, dmg) || dmg.empty()) {
+    update_ime_rect(app);
+    return;
+  }
   cairo_surface_flush(app.surface);
-  blit_backbuffer(app);
+  const int dx = static_cast<int>(std::floor(dmg.x));
+  const int dy = static_cast<int>(std::floor(dmg.y));
+  const int dw = static_cast<int>(std::ceil(dmg.right())) - dx;
+  const int dh = static_cast<int>(std::ceil(dmg.bottom())) - dy;
+  blit_backbuffer(app, dx, dy, dw, dh);
   update_ime_rect(app);
 }
 
@@ -946,7 +954,7 @@ int main(int argc, char** argv) {
       app.im_dirty = false;
     }
 
-    if (dirty) {
+    if (dirty && !app.ws->has_render_hold()) {
       set_title(app, app.ws->title());
       render(app);
       dirty = false;
@@ -972,7 +980,7 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
-    int wait_ms = app.ws->animating() ? 16 : 200;
+    int wait_ms = app.ws->animating() ? 16 : (dirty ? 50 : 200);
     GPollFD gpfds[16]{};
     gint max_prio = 0;
     int g_added = 0;

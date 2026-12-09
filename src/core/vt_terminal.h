@@ -175,6 +175,7 @@ class VtTerminal {
   bool viewport_active() const;
   bool alt_screen() const;
   bool mouse_tracking() const;
+  bool render_hold() const;
 
   void start_selection(int viewport_col, int viewport_row, bool rectangle = false);
   void extend_selection(int viewport_col, int viewport_row, bool rectangle = false);
@@ -199,7 +200,8 @@ class VtTerminal {
   /// 无头读取整屏/历史文本（测试与无障碍检查用）。
   std::string screen_text(bool include_scrollback = false) const;
 
-  void render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_bg_out, VtRgb& def_fg_out,
+  /// force_all=false 时仅回调脏行（含光标移出/移入行）；返回本次是否有画面变化。
+  bool render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_bg_out, VtRgb& def_fg_out,
                     const std::function<void(const VtRowView&)>& visit_row);
 
  private:

@@ -60,6 +60,11 @@ class Workspace {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(int width, int height);
   void draw(Painter& p);
+  /// 保留绘制：当只有活动终端输出变化时仅重绘脏行并返回脏矩形；返回 false 表示无画面变化。
+  bool draw_retained(Painter& p, Rect& damage_out);
+  void invalidate_all() { full_repaint_ = true; }
+  bool needs_full_repaint() const { return full_repaint_; }
+  bool has_render_hold() const;
 
   void key(const KeyEvent& ev);
   /// 组合键第二个键（比如 Ctrl+K S）被吃掉后，别再当成字符插入文档。
@@ -78,6 +83,7 @@ class Workspace {
   bool take_move_redraw() {
     const bool r = move_redraw_;
     move_redraw_ = false;
+    if (r) full_repaint_ = true;
     return r;
   }
   void mouse_up(double x, double y);
@@ -829,6 +835,7 @@ class Workspace {
   int rename_request_ = -1;
   double rename_sent_ms_ = 0;
   int font_px_ = 15;
+  bool full_repaint_ = true;
   bool metrics_ready_ = false;
   bool root_set_ = false;
   Picker picker_;

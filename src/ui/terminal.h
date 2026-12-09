@@ -56,6 +56,9 @@ class Terminal {
   int rows() const { return vt_.rows(); }
   bool alt_screen() const { return vt_.alt_screen(); }
   bool mouse_tracking() const { return vt_.mouse_tracking(); }
+  /// 终端是否正处于 DEC Mode 2026 同步更新锁定期（带超时兜底）。
+  bool render_held() const;
+  void invalidate_frame() { has_prev_frame_ = false; }
   const std::string& title() const { return vt_.title(); }
   const std::string& cwd() const { return vt_.cwd(); }
   bool take_clipboard_write(std::string& utf8) { return vt_.take_clipboard_write(utf8); }
@@ -93,6 +96,8 @@ class Terminal {
   }
 
   void draw(Painter& p, const Theme& t);
+  /// 增量重绘脏行并返回本次实际脏矩形；若无变化返回 false。
+  bool draw_incremental(Painter& p, const Theme& t, Rect& damage_out);
 
   static constexpr double kHeight = 220;
   static constexpr double kHeaderH = 26;
@@ -105,6 +110,7 @@ class Terminal {
  private:
   void sync_grid_size();
   void sync_theme(const Theme& t);
+  bool draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damage_out);
   Rect search_box_rect() const;
   double text_width(const std::string& s, size_t n, double limit = -1) const;
   void pixel_to_cell(double x, double y, int& col, int& row, int bias_x = 0) const;
@@ -128,6 +134,10 @@ class Terminal {
   size_t fed_bytes_ = 0;
 
   bool theme_synced_ = false;
+  bool has_prev_frame_ = false;
+  bool prev_had_scrollbar_ = false;
+  Rect prev_area_{};
+  std::chrono::steady_clock::time_point hold_started_at_{};
   Color last_panel_{};
   Color last_fg_{};
   Color last_accent_{};

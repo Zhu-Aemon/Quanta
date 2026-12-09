@@ -181,6 +181,12 @@ struct VtTerminal::Impl {
   bool has_clipboard_write = false;
   bool bell = false;
   bool search_active = false;
+  bool render_held = false;
+  bool last_cur_valid = false;
+  uint16_t last_cur_x = 0;
+  uint16_t last_cur_y = 0;
+  bool last_cur_visible = false;
+  uint8_t last_cur_style = 0;
 
   std::vector<VtCell> frame_cells;
   std::string frame_utf8;
@@ -194,6 +200,10 @@ struct VtTerminal::Impl {
 
   static void on_bell(GhosttyTerminal, void* ud) {
     if (auto* self = static_cast<Impl*>(ud)) self->bell = true;
+  }
+
+  static void on_render_hold(GhosttyTerminal, void* ud, bool held) {
+    if (auto* self = static_cast<Impl*>(ud)) self->render_held = held;
   }
 
   static void on_title_changed(GhosttyTerminal term, void* ud) {
@@ -309,6 +319,7 @@ VtTerminal::VtTerminal(int cols, int rows, size_t max_scrollback_bytes)
   GhosttyTerminalSizeFn cb_size = &Impl::on_size;
   GhosttyTerminalXtversionFn cb_xtversion = &Impl::on_xtversion;
   GhosttyTerminalClipboardWriteFn cb_clipboard_write = &Impl::on_clipboard_write;
+  GhosttyTerminalRenderHoldFn cb_render_hold = &Impl::on_render_hold;
 
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_USERDATA, impl_.get());
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
@@ -329,6 +340,8 @@ VtTerminal::VtTerminal(int cols, int rows, size_t max_scrollback_bytes)
                        reinterpret_cast<const void*>(cb_xtversion));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                        reinterpret_cast<const void*>(cb_clipboard_write));
+  ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
+                       reinterpret_cast<const void*>(cb_render_hold));
   ghostty_terminal_set(impl_->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
                        &max_scrollback_bytes);
 
@@ -643,6 +656,8 @@ bool VtTerminal::mouse_tracking() const {
   return tracking;
 }
 
+bool VtTerminal::render_hold() const { return impl_->render_held; }
+
 void VtTerminal::start_selection(int viewport_col, int viewport_row, bool rectangle) {
   if (!impl_->term) return;
   const uint16_t cx = static_cast<uint16_t>(std::clamp(viewport_col, 0, impl_->cols - 1));
@@ -913,14 +928,18 @@ std::string VtTerminal::screen_text(bool include_scrollback) const {
   return out;
 }
 
-void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_bg_out,
+bool VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_bg_out,
                               VtRgb& def_fg_out,
                               const std::function<void(const VtRowView&)>& visit_row) {
-  (void)force_all;
   cursor_out = VtCursor{};
-  if (!impl_->term || !impl_->render_state || !impl_->row_iter || !impl_->row_cells) return;
+  if (!impl_->term || !impl_->render_state || !impl_->row_iter || !impl_->row_cells) return false;
 
-  if (ghostty_render_state_update(impl_->render_state, impl_->term) != GHOSTTY_SUCCESS) return;
+  if (ghostty_render_state_update(impl_->render_state, impl_->term) != GHOSTTY_SUCCESS) {
+    return false;
+  }
+
+  GhosttyRenderStateDirty global_dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+  ghostty_render_state_get(impl_->render_state, GHOSTTY_RENDER_STATE_DATA_DIRTY, &global_dirty);
 
   GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
   ghostty_render_state_get(impl_->render_state, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
@@ -941,6 +960,38 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
     cursor_out.color = to_vt_rgb(colors.cursor);
   }
 
+  const bool cursor_changed =
+      impl_->last_cur_valid != cursor_out.viewport_valid ||
+      (cursor_out.viewport_valid &&
+       (impl_->last_cur_x != cursor_out.x || impl_->last_cur_y != cursor_out.y ||
+        impl_->last_cur_visible != cursor_out.visible ||
+        impl_->last_cur_style != cursor_out.style));
+  const int prev_cur_y = impl_->last_cur_valid ? static_cast<int>(impl_->last_cur_y) : -1;
+  const int cur_cur_y = cursor_out.viewport_valid ? static_cast<int>(cursor_out.y) : -1;
+
+  if (!force_all && global_dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE && !cursor_changed) {
+    return false;
+  }
+
+  auto append_cp_utf8 = [](std::string& dst, uint32_t cp) {
+    if (cp < 0x80) {
+      dst.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      dst.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+      dst.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      dst.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+      dst.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      dst.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+      dst.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+      dst.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      dst.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      dst.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  };
+
+  bool any_visited = false;
   GhosttyRenderStateRowIterator it = impl_->row_iter;
   if (ghostty_render_state_get(impl_->render_state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it) ==
       GHOSTTY_SUCCESS) {
@@ -948,6 +999,14 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
     while (ghostty_render_state_row_iterator_next(it)) {
       bool row_dirty = true;
       ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &row_dirty);
+      const bool cursor_row_touched =
+          cursor_changed && (y == prev_cur_y || y == cur_cur_y);
+      if (!force_all && global_dirty != GHOSTTY_RENDER_STATE_DIRTY_FULL && !row_dirty &&
+          !cursor_row_touched) {
+        ++y;
+        continue;
+      }
+
       GhosttyRenderStateRowSelection rsel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
       const bool has_sel =
           ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &rsel) ==
@@ -966,6 +1025,7 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
         out_c.selected = has_sel && col >= rsel.start_x && col <= rsel.end_x;
 
         GhosttyCell raw_cell = 0;
+        GhosttyCellContentTag ctag = GHOSTTY_CELL_CONTENT_CODEPOINT;
         if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
                                                &raw_cell) == GHOSTTY_SUCCESS) {
           GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
@@ -973,12 +1033,13 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
           out_c.width = wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
           out_c.wide_tail =
               wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD;
+          ghostty_cell_get(raw_cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &ctag);
         }
 
-        GhosttyStyle st{};
         bool has_styling = false;
         ghostty_render_state_row_cells_get(
             cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING, &has_styling);
+        GhosttyStyle st{};
         if (has_styling &&
             ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
                                                &st) == GHOSTTY_SUCCESS) {
@@ -997,29 +1058,46 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
           }
         }
 
-        GhosttyColorRgb bg{};
-        if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
-                                               &bg) == GHOSTTY_SUCCESS) {
-          out_c.has_bg = true;
-          out_c.bg = to_vt_rgb(bg);
+        if (has_styling || ctag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE ||
+            ctag == GHOSTTY_CELL_CONTENT_BG_COLOR_RGB) {
+          GhosttyColorRgb bg{};
+          if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
+                                                 &bg) == GHOSTTY_SUCCESS) {
+            out_c.has_bg = true;
+            out_c.bg = to_vt_rgb(bg);
+          }
         }
-        GhosttyColorRgb fg{};
-        if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
-                                               &fg) == GHOSTTY_SUCCESS) {
-          out_c.has_fg = true;
-          out_c.fg = to_vt_rgb(fg);
+        if (has_styling) {
+          GhosttyColorRgb fg{};
+          if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
+                                                 &fg) == GHOSTTY_SUCCESS) {
+            out_c.has_fg = true;
+            out_c.fg = to_vt_rgb(fg);
+          }
         }
 
-        char u8[128];
-        GhosttyBuffer gbuf{reinterpret_cast<uint8_t*>(u8), sizeof(u8), 0};
-        if (!out_c.wide_tail &&
-            ghostty_render_state_row_cells_get(
-                cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &gbuf) ==
-                GHOSTTY_SUCCESS &&
-            gbuf.len > 0) {
-          out_c.utf8_offset = static_cast<uint32_t>(impl_->frame_utf8.size());
-          out_c.utf8_len = static_cast<uint16_t>(gbuf.len);
-          impl_->frame_utf8.append(u8, gbuf.len);
+        if (!out_c.wide_tail) {
+          if (ctag == GHOSTTY_CELL_CONTENT_CODEPOINT) {
+            uint32_t cp = 0;
+            ghostty_cell_get(raw_cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp);
+            if (cp != 0) {
+              out_c.utf8_offset = static_cast<uint32_t>(impl_->frame_utf8.size());
+              append_cp_utf8(impl_->frame_utf8, cp);
+              out_c.utf8_len =
+                  static_cast<uint16_t>(impl_->frame_utf8.size() - out_c.utf8_offset);
+            }
+          } else if (ctag == GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME) {
+            char u8[128];
+            GhosttyBuffer gbuf{reinterpret_cast<uint8_t*>(u8), sizeof(u8), 0};
+            if (ghostty_render_state_row_cells_get(
+                    cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &gbuf) ==
+                    GHOSTTY_SUCCESS &&
+                gbuf.len > 0) {
+              out_c.utf8_offset = static_cast<uint32_t>(impl_->frame_utf8.size());
+              out_c.utf8_len = static_cast<uint16_t>(gbuf.len);
+              impl_->frame_utf8.append(u8, gbuf.len);
+            }
+          }
         }
 
         impl_->frame_cells.push_back(out_c);
@@ -1028,7 +1106,7 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
 
       VtRowView rv{};
       rv.viewport_y = y;
-      rv.dirty = row_dirty;
+      rv.dirty = row_dirty || cursor_row_touched || global_dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
       rv.has_selection = has_sel;
       rv.sel_start = rsel.start_x;
       rv.sel_end = rsel.end_x;
@@ -1036,11 +1114,19 @@ void VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_b
       rv.cell_count = impl_->frame_cells.size();
       rv.utf8_pool = impl_->frame_utf8;
       visit_row(rv);
+      any_visited = true;
       ++y;
     }
   }
 
+  impl_->last_cur_valid = cursor_out.viewport_valid;
+  impl_->last_cur_x = cursor_out.x;
+  impl_->last_cur_y = cursor_out.y;
+  impl_->last_cur_visible = cursor_out.visible;
+  impl_->last_cur_style = cursor_out.style;
+
   ghostty_render_state_clean(impl_->render_state);
+  return any_visited || cursor_changed || global_dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE;
 }
 
 }  // namespace core
