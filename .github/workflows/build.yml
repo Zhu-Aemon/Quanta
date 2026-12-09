@@ -171,7 +171,18 @@ jobs:
           python -m pip install --quiet --disable-pip-version-check debugpy
           export QUANTA_TEST_PYTHON="$(cygpath -w "$(command -v python)")"
           echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
-          ./build/quanta_workspace_test.exe
+          set +e
+          ./build/quanta_workspace_test.exe > workspace-test.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo "工作区自测失败，输出尾部："
+            tail -60 workspace-test.log
+            # 把失败用例名写成 annotation，公开日志里也能直接看到是哪一条
+            grep -E '^FAIL|FAILURES' workspace-test.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit $code
 
       - name: 打包 Windows 便携版
         if: always() && startsWith(github.ref, 'refs/tags/v')
