@@ -109,7 +109,7 @@ class DapClient {
   bool has_top_frame_ = false;
   int thread_id_ = 1;
   bool terminated_ = false;
-  bool disconnect_reported_ = false;
+  bool disconnect_reported_ = true;
   bool stopping_ = false;
 };
 

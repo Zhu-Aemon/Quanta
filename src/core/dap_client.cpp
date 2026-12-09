@@ -47,8 +47,11 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   top_frame_ = 0;
   has_top_frame_ = false;
   terminated_ = false;
+  if (!transport_->start(command, cwd)) {
+    disconnect_reported_ = true;
+    return false;
+  }
   disconnect_reported_ = false;
-  if (!transport_->start(command, cwd)) return false;
 
   Json args = Json::object();
   args.set("clientID", Json("quanta"));
@@ -100,6 +103,7 @@ void DapClient::stop() {
   pending_ready_ = false;
   top_frame_ = 0;
   has_top_frame_ = false;
+  disconnect_reported_ = true;
   stopping_ = false;
 }
 

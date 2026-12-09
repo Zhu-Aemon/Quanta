@@ -83,8 +83,14 @@ bool family_exists(const char* name) {
   bool ok = false;
   if (match) {
     FcChar8* found = nullptr;
-    if (FcPatternGetString(match, FC_FAMILY, 0, &found) == FcResultMatch)
-      ok = std::string(reinterpret_cast<char*>(found)) == name;
+    // 中文/日文系统语言下，FcFontMatch 第 0 项常返回本地化族名（如「冬青黑体简体中文」），
+    // 需要遍历全部别名，不能只比第 0 项否则直接退回 sans-serif (Verdana) 导致全屏豆腐块。
+    for (int idx = 0; FcPatternGetString(match, FC_FAMILY, idx, &found) == FcResultMatch; ++idx) {
+      if (std::string(reinterpret_cast<char*>(found)) == name) {
+        ok = true;
+        break;
+      }
+    }
     FcPatternDestroy(match);
   }
   FcPatternDestroy(pat);
@@ -97,6 +103,31 @@ const char* pick_family(const char* const (&candidates)[N]) {
     if (family_exists(name)) return name;
   return candidates[N - 1];
 }
+
+#ifdef __APPLE__
+// macOS 上 cairo_select_font_face 走 Quartz/CoreText，不经过 Fontconfig；
+// 用 Cairo 自己实测是否能映射出「中」字形，确保 PingFang SC / Hiragino Sans GB 永不退化成 Verdana。
+template <size_t N>
+const char* pick_apple_cjk_family(cairo_t* cr, double size, const char* const (&candidates)[N]) {
+  cairo_save(cr);
+  for (size_t i = 0; i + 1 < N; ++i) {
+    cairo_select_font_face(cr, candidates[i], CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, size);
+    cairo_scaled_font_t* sf = cairo_get_scaled_font(cr);
+    cairo_glyph_t* glyphs = nullptr;
+    int count = 0;
+    cairo_scaled_font_text_to_glyphs(sf, 0, 0, "中", 3, &glyphs, &count, nullptr, nullptr, nullptr);
+    const bool ok = count > 0 && glyphs[0].index != 0;
+    if (glyphs) cairo_glyph_free(glyphs);
+    if (ok) {
+      cairo_restore(cr);
+      return candidates[i];
+    }
+  }
+  cairo_restore(cr);
+  return pick_family(candidates);
+}
+#endif
 
 bool emoji_at(std::string_view text, size_t pos) {
   const char32_t cp = core::codepoint_at(text, pos);
@@ -228,10 +259,18 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
   const EmbeddedFaces& ef = embedded_faces();
   const char* latin_name = "JetBrains Mono";
 #endif
+#ifdef __APPLE__
+  const char* cjk_name = pick_apple_cjk_family(cr_, font_size, kCjkFamilies);
+#else
   const char* cjk_name = pick_family(kCjkFamilies);
+#endif
   latin_family_ = latin_name;
   cjk_family_ = cjk_name;
+#ifdef __APPLE__
+  const char* ui_cjk_name = pick_apple_cjk_family(cr_, font_size, kUiCjkFamilies);
+#else
   const char* ui_cjk_name = pick_family(kUiCjkFamilies);
+#endif
   const char* emoji_name = pick_family(kEmojiFamilies);
   auto make_scaled = [this] {
     cairo_matrix_t fm{};
