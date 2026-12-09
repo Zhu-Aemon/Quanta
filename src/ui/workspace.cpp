@@ -1436,7 +1436,7 @@ void Workspace::save_settings() {
   saved.set("roots", std::move(roots));
   core::Json recovery = core::Json::array();
   for (const Tab& t : tabs_) {
-    if (!t.doc->dirty()) continue;
+    if (t.is_settings || !t.doc->dirty()) continue;
     core::Json entry = core::Json::object();
     entry.set("path", core::Json(absolute_path(t.doc->path())));
     entry.set("text", core::Json(t.doc->text()));
@@ -1447,7 +1447,7 @@ void Workspace::save_settings() {
   core::Json session = core::Json::array();
   int kept = 0;
   for (const Tab& t : tabs_) {
-    if (t.doc->path().empty() || kept >= 12) continue;  // 无标题文档没路径，不记
+    if (t.is_settings || t.doc->path().empty() || kept >= 12) continue;  // 无标题/设置页不记
     const std::string full = absolute_path(t.doc->path());
     session.push(core::Json(full));
     core::Json cursor = core::Json::object();
@@ -1554,6 +1554,59 @@ Workspace::Tab* Workspace::active() {
 const Workspace::Tab* Workspace::active() const {
   const int i = split_on() && focus_right_ ? split_tab_ : active_;
   return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
+}
+
+int Workspace::find_settings_tab() const {
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (tabs_[i].is_settings) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+bool Workspace::settings_tab_active() const {
+  const Tab* t = active();
+  return t && t->is_settings;
+}
+
+bool Workspace::any_settings_visible() const {
+  if (active() && active()->is_settings) return true;
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+    return tabs_[static_cast<size_t>(split_tab_)].is_settings;
+  }
+  return false;
+}
+
+void Workspace::open_settings_tab() {
+  const int existing = find_settings_tab();
+  if (existing >= 0) {
+    if (split_on() && split_tab_ == existing) {
+      focus_right_ = true;
+    } else {
+      active_ = existing;
+      focus_right_ = false;
+    }
+  } else {
+    add_tab(core::Document{}, false);
+    tabs_.back().is_settings = true;
+    if (split_on() && focus_right_) {
+      split_tab_ = static_cast<int>(tabs_.size()) - 1;
+    }
+  }
+  settings_.open();
+  term_focus_ = false;
+  sidebar_focus_ = false;
+  sidebar_.set_focused(false);
+  search_view_.set_focus(false);
+  problems_view_.clear_focus();
+  sync_term_focus();
+  layout_views();
+}
+
+void Workspace::close_settings_tab() {
+  const int idx = find_settings_tab();
+  if (idx >= 0) do_close_tabs({idx});
+  settings_.close();
+  layout_views();
 }
 
 void Workspace::toggle_split() {
@@ -2603,9 +2656,11 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
   if (idxs.empty()) return;
   std::sort(idxs.begin(), idxs.end());
   idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
+  bool closed_settings = false;
   for (size_t k = idxs.size(); k-- > 0;) {
     const int i = idxs[k];
     if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
+    if (tabs_[static_cast<size_t>(i)].is_settings) closed_settings = true;
     if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
       if (absolute_path(p) == lsp_synced_path_) close_lsp_document();
       closed_paths_.push_back(p);
@@ -2618,6 +2673,7 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
       --split_tab_;
     tabs_.erase(tabs_.begin() + i);
   }
+  if (closed_settings && find_settings_tab() < 0) settings_.close();
   if (tabs_.empty())
     active_ = -1;
   else
@@ -2627,6 +2683,7 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
     split_tab_ = -1;
     focus_right_ = false;
   }
+  layout_views();
 }
 
 void Workspace::save_then_close(std::vector<int> idxs) {
@@ -2847,6 +2904,7 @@ void Workspace::apply_open_folder(const std::string& path) {
   // 否则文件树换了、编辑器里还留着上一个项目的文件。
   close_lsp_document();
   tabs_.clear();
+  settings_.close();
   active_ = -1;
   split_tab_ = -1;
   focus_right_ = false;
@@ -3620,9 +3678,9 @@ void Workspace::draw(Painter& p) {
 
   // 断点要赶在编辑器自己绘制之前灌进视图，否则总慢一帧；行内组字只在焦点真在编辑器时显示
   const Tab* act = active();
-  const bool ed_ime = !ime_preedit_.empty() && act && !picker_.active() && !find_.active() &&
-                      !prompt_.active() && !dialog_.active() && !ctx_.active() &&
-                      !settings_.active() && !menu_.open() && !diff_.visible() &&
+  const bool ed_ime = !ime_preedit_.empty() && act && !act->is_settings && !picker_.active() &&
+                      !find_.active() && !prompt_.active() && !dialog_.active() &&
+                      !ctx_.active() && !menu_.open() && !diff_.visible() &&
                       !(search_view_.visible() && search_view_.focus()) &&
                       !(problems_view_.visible() && problems_view_.filter_focus()) &&
                       !term_focus_ && !zen_;
@@ -3660,62 +3718,87 @@ void Workspace::draw(Painter& p) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
     const double bot_h = std::max(0.0, body_h - top_h - 2);
-    p.save();
-    p.clip({editor_x_, editor_top_, content_w(), top_h});
-    {
-      OffsetPainter op(p, editor_x_, editor_top_);
-      const Tab& lt = tabs_[static_cast<size_t>(active_)];
-      lt.view->draw(op);
-      draw_tab_image(p, lt, editor_x_, editor_top_, content_w(), top_h);
+    const Tab& lt = tabs_[static_cast<size_t>(active_)];
+    if (lt.is_settings) {
+      settings_.place(Rect{editor_x_, editor_top_, content_w(), top_h});
+      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
+    } else {
+      p.save();
+      p.clip({editor_x_, editor_top_, content_w(), top_h});
+      {
+        OffsetPainter op(p, editor_x_, editor_top_);
+        lt.view->draw(op);
+        draw_tab_image(p, lt, editor_x_, editor_top_, content_w(), top_h);
+      }
+      p.restore();
     }
-    p.restore();
     const bool hot = split_drag_ || std::abs(last_y_ - split_y_) <= 6;
     p.fill({editor_x_, split_y_ - 1, content_w(), 4},
            hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
-    p.save();
-    p.clip({editor_x_, split_y_ + 1, content_w(), bot_h});
-    {
-      OffsetPainter op(p, editor_x_, split_y_ + 1);
-      const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
-      rt.view->draw(op);
-      draw_tab_image(p, rt, editor_x_, split_y_ + 1, content_w(), bot_h);
+    const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
+    if (rt.is_settings) {
+      settings_.place(Rect{editor_x_, split_y_ + 1, content_w(), bot_h});
+      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
+    } else {
+      p.save();
+      p.clip({editor_x_, split_y_ + 1, content_w(), bot_h});
+      {
+        OffsetPainter op(p, editor_x_, split_y_ + 1);
+        rt.view->draw(op);
+        draw_tab_image(p, rt, editor_x_, split_y_ + 1, content_w(), bot_h);
+      }
+      p.restore();
     }
-    p.restore();
   } else if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     const double left_w = split_x_ - editor_x_ - 1;
-    p.save();
-    p.clip({editor_x_, editor_top_, left_w, body_h});
-    {
-      OffsetPainter op(p, editor_x_, editor_top_);
-      const Tab& lt = tabs_[static_cast<size_t>(active_)];
-      lt.view->draw(op);
-      draw_tab_image(p, lt, editor_x_, editor_top_, left_w, body_h);
+    const Tab& lt = tabs_[static_cast<size_t>(active_)];
+    if (lt.is_settings) {
+      settings_.place(Rect{editor_x_, editor_top_, left_w, body_h});
+      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
+    } else {
+      p.save();
+      p.clip({editor_x_, editor_top_, left_w, body_h});
+      {
+        OffsetPainter op(p, editor_x_, editor_top_);
+        lt.view->draw(op);
+        draw_tab_image(p, lt, editor_x_, editor_top_, left_w, body_h);
+      }
+      p.restore();
     }
-    p.restore();
     const bool hot = split_drag_ || std::abs(last_x_ - split_x_) <= 6;
     p.fill({split_x_ - 1, editor_top_, 4, body_h},
            hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
-    p.save();
-    p.clip({split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h});
-    {
-      OffsetPainter op(p, split_x_ + 1, editor_top_);
-      const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
-      rt.view->draw(op);
-      draw_tab_image(p, rt, split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h);
+    const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
+    const double right_w = std::max(0.0, content_right_ - (split_x_ + 1));
+    if (rt.is_settings) {
+      settings_.place(Rect{split_x_ + 1, editor_top_, right_w, body_h});
+      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
+    } else {
+      p.save();
+      p.clip({split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h});
+      {
+        OffsetPainter op(p, split_x_ + 1, editor_top_);
+        rt.view->draw(op);
+        draw_tab_image(p, rt, split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h);
+      }
+      p.restore();
     }
-    p.restore();
   } else if (const Tab* t = active()) {
-    OffsetPainter op(p, editor_x_, editor_top_);
-    t->view->draw(op);
-    draw_tab_image(p, *t, editor_x_, editor_top_, content_w(),
-                   std::max(0.0, work_bottom() - editor_top_ - bottom_h_));
+    const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
+    if (t->is_settings) {
+      settings_.place(Rect{editor_x_, editor_top_, content_w(), body_h});
+      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
+    } else {
+      OffsetPainter op(p, editor_x_, editor_top_);
+      t->view->draw(op);
+      draw_tab_image(p, *t, editor_x_, editor_top_, content_w(), body_h);
+    }
   } else {
     draw_welcome(p);
   }
 
   if (md_.visible()) md_.draw(p, *theme_);
-  settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
 
   panel_.set_exit(last_exit_);
   if (!zen_) {
@@ -3816,6 +3899,10 @@ void Workspace::draw(Painter& p) {
 std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) const {
   std::vector<std::pair<std::string, int>> items;
   if (!t) return items;
+  if (t->is_settings) {
+    items.emplace_back("设置", -1);
+    return items;
+  }
   items.emplace_back(t->doc->name(), -1);
   for (const auto& crumb : t->view->breadcrumb()) {
     if (!crumb.name.empty()) items.emplace_back(crumb.name, crumb.row);
@@ -3907,22 +3994,24 @@ void Workspace::welcome_activate(int id) {
 }
 
 void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
-  UiFontScope ui_font(p);
   breadcrumb_hits_.clear();
+  const double bh = breadcrumb_h();
+  if (bh <= 0) return;
+  UiFontScope ui_font(p);
   const double top = menu_h() + tab_h();
   const double width = content_w();
-  p.fill(Rect{editor_x_, top, width, breadcrumb_h()}, theme_->window);
+  p.fill(Rect{editor_x_, top, width, bh}, theme_->window);
   p.fill(Rect{editor_x_, top, width, 1}, theme_->hairline);
   if (!t) return;
   const auto items = breadcrumb_items(t);
-  const double baseline = top + (breadcrumb_h() - lh_) / 2 + asc_;
+  const double baseline = top + (bh - lh_) / 2 + asc_;
   double x = editor_x_ + 12;
   for (size_t i = 0; i < items.size(); ++i) {
     const bool last = i + 1 == items.size();
     p.text(x, baseline, items[i].first,
            last ? theme_->text_primary : theme_->text_secondary);
     const double tw = p.text_width(items[i].first);
-    breadcrumb_hits_.emplace_back(Rect{x - 4, top, tw + 8, breadcrumb_h()}, items[i].second);
+    breadcrumb_hits_.emplace_back(Rect{x - 4, top, tw + 8, bh}, items[i].second);
     x += tw;
     if (!last) {
       const double sw = p.text_width("›");
@@ -3982,12 +4071,13 @@ void Workspace::draw_activity(Painter& p) {
   activity_boxes_[5] = Rect{ax, act_bottom - 48, kActivityW, 46};
   const Rect& g = activity_boxes_[5];
   if (hot_activity_ == 5) p.fill(g, ui_hover(t));
-  if (settings_.active()) {
+  const bool gear_on = settings_tab_active();
+  if (gear_on) {
     p.fill(Rect{sidebar_right_ ? g.x + g.w - 2 : g.x, g.y + 8, 2, g.h - 16}, t.accent);
     p.fill(g, ui_active_row(t));
   }
   const Color gf =
-      settings_.active() ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
+      gear_on ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
   p.icon(g.x + (g.w - p.icon_width("\uf3e5", kIconSize)) / 2, g.y + g.h / 2 + kIconSize * 0.53,
          "\uf3e5", kIconSize, gf);
 }
@@ -4128,7 +4218,7 @@ void Workspace::draw_tabs(Painter& p) {
   std::vector<double> widths(tabs_.size());
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    std::string nm = tabs_[i].doc->name();
+    std::string nm = tabs_[i].is_settings ? "设置" : tabs_[i].doc->name();
     if (nm.empty()) nm = "未命名";
     widths[i] = std::clamp(p.text_width(nm) + kTabPad * 2 + icon_gap + 34, kTabMin, kTabMax);
     total += widths[i];
@@ -4168,7 +4258,7 @@ void Workspace::draw_tabs(Painter& p) {
   p.clip(tab_viewport_);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
-    std::string name = t.doc->name();
+    std::string name = t.is_settings ? "设置" : t.doc->name();
     if (name.empty()) name = "未命名";
     const double w = widths[i];
     t.box = Rect{x, menu_h(), w, tab_h()};
@@ -4186,8 +4276,9 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill(t.box, ui_hover(*theme_));
     }
     if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
-    const IconStyle icon = icon_for(name);
-    p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, Color::hex(icon.color));
+    const IconStyle icon = t.is_settings ? IconStyle{"\uf3e5", 0} : icon_for(name);
+    const Color icon_col = t.is_settings ? theme_->accent : Color::hex(icon.color);
+    p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, icon_col);
     p.save();
     p.clip(Rect{x + kTabPad + icon_gap, menu_h(),
                 std::max(0.0, right - 28 - (x + kTabPad + icon_gap)), tab_h()});
@@ -4203,7 +4294,7 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_primary);
-    } else if (t.doc->dirty()) {
+    } else if (!t.is_settings && t.doc->dirty()) {
       const double off = std::max(0.0, (close_box.w - p.text_width("●")) / 2.0);
       p.text(close_box.x + off, base_y, "●", theme_->accent);
     } else {
@@ -4261,14 +4352,19 @@ void Workspace::tab_mouse_down(double x, double y) {
   for (size_t i = 0; i < tabs_.size(); ++i) {
     const Rect& r = tabs_[i].box;
     if (!inside(tab_viewport_, x, y) || !inside(r, x, y)) continue;
-    settings_.close();
+    term_focus_ = false;
+    sidebar_focus_ = false;
+    sidebar_.set_focused(false);
+    sync_term_focus();
     if (x >= r.right() - 26) {
       active_ = static_cast<int>(i);
       close_active();
     } else {
       active_ = static_cast<int>(i);
       tab_drag_ = static_cast<int>(i);
+      if (tabs_[i].is_settings) settings_.open();
     }
+    layout_views();
     return;
   }
 }
@@ -5898,8 +5994,7 @@ void Workspace::key(const KeyEvent& ev) {
   }
   // 面板后面的筛选焦点不能把浮层输入吃掉。
   const bool overlay_input = prompt_.active() || ctx_.active() || picker_.active() ||
-                             find_.active() || settings_.active() || dialog_.active() ||
-                             menu_.open() || diff_.visible();
+                             find_.active() || dialog_.active() || menu_.open() || diff_.visible();
   // 侧栏搜索：编辑键先归输入框，不能让 Ctrl+C/V 或方向键落进正文。
   if (!overlay_input && search_view_.visible() && search_view_.focus()) {
     if (ev.key == Key::Escape) {
@@ -5978,12 +6073,12 @@ void Workspace::key(const KeyEvent& ev) {
     toggle_sidebar_right();
     return;
   }
-  if (ev.key == Key::F6 && !picker_.active() && !settings_.active() && !find_.active()) {
+  if (ev.key == Key::F6 && !picker_.active() && !find_.active()) {
     focus_cycle(ev.shift ? -1 : 1);
     return;
   }
-  // 命令面板/查找/弹窗开着时按键归浮层；设置页只占编辑区，终端获焦时仍照常收键
-  if (ev.ctrl && ev.shift && ev.code == '5' && !picker_.active() && !settings_.active()) {
+  // 命令面板/查找/弹窗开着时按键归浮层；设置页只占编辑区标签页，终端获焦时仍照常收键
+  if (ev.ctrl && ev.shift && ev.code == '5' && !picker_.active()) {
     toggle_term_split();  // Ctrl+Shift+5：终端左右分屏
     return;
   }
@@ -6292,9 +6387,10 @@ void Workspace::key(const KeyEvent& ev) {
     picker_.key(ev);
     return;
   }
-  if (settings_.active()) {
+  if (settings_tab_active() && !term_focus_ && !sidebar_focus_ && !ev.ctrl && !ev.alt) {
     settings_.key(ev);
     apply_settings();
+    if (!settings_.active()) close_settings_tab();
     return;
   }
   const char find_code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
@@ -6327,11 +6423,7 @@ void Workspace::key(const KeyEvent& ev) {
         }
         return;
       case ',':
-        settings_.open();
-        term_focus_ = false;
-        sidebar_focus_ = false;
-        sidebar_.set_focused(false);
-        sync_term_focus();
+        open_settings_tab();
         return;
       case 'n': new_blank(); return;
       case 'i':
@@ -6592,7 +6684,6 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (ctx_.active() || menu_.open() || diff_.visible()) return;
-  if (settings_.active() && !term_focus_) return;
   // 侧栏搜索框拿到焦点后，输入的字符归它
   if (search_view_.visible() && search_view_.focus()) {
     search_view_.text(std::string(s));
@@ -6608,10 +6699,11 @@ void Workspace::text(std::string_view s) {
     else input_term().text(s);
     return;
   }
-  if (sidebar_focus_ && !settings_.active()) {
+  if (sidebar_focus_) {
     sidebar_.jump_to_letter(s);
     return;
   }
+  if (settings_tab_active()) return;
   if (repl_on_) {
     repl_input_ += std::string(s);
     lsp_dirty_ = true;
@@ -6684,7 +6776,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
     term_list_open_ = false;
   }
-  const bool modal = prompt_.active() || ctx_.active() || settings_.active() || picker_.active() ||
+  const bool modal = prompt_.active() || ctx_.active() || picker_.active() ||
                      dialog_.active() || menu_.open() || diff_.visible() || md_.visible();
   if (!modal && !zen_ && tabs_.empty()) {
     for (const auto& hit : welcome_hits_) {
@@ -6732,15 +6824,6 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (ctx_.active()) {
     ctx_.mouse_down(x, y);
-    return;
-  }
-  if (settings_.active() && inside(settings_.area(), x, y)) {
-    term_focus_ = false;
-    sidebar_focus_ = false;
-    sidebar_.set_focused(false);
-    sync_term_focus();
-    settings_.mouse_down(x, y, w_, h_);
-    apply_settings();
     return;
   }
   if (picker_.active()) {
@@ -6953,16 +7036,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
     if (hit == 5) {
-      if (settings_.active()) {
-        settings_.close();
-      } else {
-        settings_.open();
-        term_focus_ = false;
-        sidebar_focus_ = false;
-        sidebar_.set_focused(false);
-        sync_term_focus();
-      }
-      apply_settings();
+      if (settings_tab_active())
+        close_settings_tab();
+      else
+        open_settings_tab();
       return;
     }
     if (hit >= 0 && hit <= 3) {
@@ -7129,6 +7206,12 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   search_view_.set_focus(false);
   // 分屏时先决定这次交互落在哪一侧
   focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
+  if (Tab* t = active(); t && t->is_settings) {
+    settings_.open();
+    settings_.mouse_down(x, y, w_, h_);
+    apply_settings();
+    return;
+  }
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
   block_drag_ = alt;
@@ -7191,7 +7274,7 @@ void Workspace::mouse_move(double x, double y) {
                         !tree_drag_path_.empty();
   const bool any_overlay = prompt_.active() || picker_.active() || find_.active() ||
                            dialog_.active() || menu_.open() || ctx_.active() ||
-                           settings_.active() || tabs_.empty() ||
+                           any_settings_visible() || tabs_.empty() ||
                            (search_view_.visible() && search_view_.focus()) ||
                            (problems_view_.visible() && problems_view_.filter_focus());
   move_redraw_ = false;
@@ -7203,7 +7286,7 @@ void Workspace::mouse_move(double x, double y) {
   // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < work_bottom() - bottom_h_) {
-    if (Tab* t = active()) {
+    if (Tab* t = active(); t && !t->is_settings) {
       const double lx = local_x(x);
       const double ly = local_y(y);
       if (lx >= 0 && ly >= 0 && ly < t->view->body_height() &&
@@ -7342,7 +7425,7 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  if (settings_.active()) {
+  if (any_settings_visible()) {
     settings_.mouse_move(x, y);
     if (inside(settings_.area(), x, y)) {
       sidebar_.mouse_move(-1, -1);
@@ -7474,7 +7557,7 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
       return true;
     }
   }
-  if (settings_.active()) return false;
+  if (settings_tab_active()) return false;
   const Tab* t = active();
   if (!t || zen_) return false;
   double lx = 0, ly = 0, lh = 0;
@@ -7608,7 +7691,7 @@ void Workspace::mouse_up(double x, double y) {
 void Workspace::scroll_at(double x, double y, double rows, bool horizontal) {
   last_x_ = x;
   last_y_ = y;
-  if (prompt_.active() || picker_.active() || settings_.active() || dialog_.active() ||
+  if (prompt_.active() || picker_.active() || dialog_.active() ||
       menu_.open() || ctx_.active() || diff_.visible() || md_.visible()) {
     scroll(rows, horizontal);
     return;
@@ -7625,7 +7708,7 @@ void Workspace::scroll(double rows, bool horizontal) {
     picker_.scroll(rows);
     return;
   }
-  if (settings_.active() && (settings_.area().empty() || inside(settings_.area(), last_x_, last_y_))) {
+  if (any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) {
     if (!horizontal && rows != 0) settings_.scroll(rows);
     return;
   }
@@ -7705,6 +7788,7 @@ void Workspace::scroll(double rows, bool horizontal) {
 
 std::string Workspace::title() const {
   if (const Tab* t = active()) {
+    if (t->is_settings) return "quanta — 设置";
     std::string s = "quanta — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
     if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
     if (t->doc->dirty()) s += " ●";
@@ -9410,7 +9494,7 @@ void Workspace::draw_status_bar(Painter& p) {
   const double status_y = work_bottom();
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
-  if (Tab* t = active(); t && t->view) {
+  if (Tab* t = active(); t && t->view && !t->is_settings) {
     t->view->draw_status_bar(p, editor_x_, status_y, content_w(), st_h);
   }
   draw_lsp_status(p);
@@ -9421,7 +9505,7 @@ void Workspace::draw_lsp_status(Painter& p) {
   if (st_h <= 0) return;
   UiFontScope ui_font(p);
   const Tab* t = active();
-  if (!t || !t->view) return;
+  if (!t || !t->view || t->is_settings) return;
   int errors = 0;
   int warnings = 0;
   for (const EditorView::Mark& m : t->view->marks()) {

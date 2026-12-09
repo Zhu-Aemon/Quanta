@@ -112,14 +112,7 @@ void Settings::mouse_move(double x, double y) {
 void Settings::mouse_down(double x, double y, double w, double h) {
   if (!active_) return;
   const Rect box = page_rect(w, h);
-  if (!inside(box, x, y)) {
-    close();
-    return;
-  }
-  if (inside(close_box_, x, y)) {
-    close();
-    return;
-  }
+  if (!inside(box, x, y)) return;
   // 缩进 2 / 4 / 8 分段按钮直接切换为对应宽度。
   static constexpr int kIndentVals[3] = {2, 4, 8};
   for (int s = 0; s < 3; ++s) {
@@ -161,29 +154,12 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
 
   const double lh = p.line_height();
   const double asc = p.ascent();
-  const double header_h = std::max(52.0, lh * 2.1);
-  p.fill(Rect{box.x, box.y, box.w, header_h}, t.panel);
-  p.fill(Rect{box.x, box.y + header_h - 1, box.w, 1}, t.hairline);
-
   const double col_w = std::min(740.0, std::max(280.0, box.w - 48.0));
   const double col_x = box.x + (box.w - col_w) / 2.0;
+  close_box_ = Rect{};
 
-  // 顶部标题栏：标题、工作区路径说明与关闭按钮
-  const double title_base = box.y + (header_h - lh) / 2.0 + asc;
-  p.text(col_x, title_base, "设置", t.text_primary);
-  const std::string sub = "工作区配置 · .quanta/settings.json";
-  const double sub_x = col_x + p.text_width("设置") + 16.0;
-  close_box_ = Rect{col_x + col_w - 28, box.y + (header_h - 26) / 2.0, 26, 26};
-  if (sub_x + p.text_width(sub) + 12 < close_box_.x) {
-    p.text(sub_x, title_base, sub, t.text_tertiary);
-  }
-  if (hot_close_) p.fill_rounded(close_box_, 6, ui_hover(t));
-  p.text(close_box_.x + (close_box_.w - p.text_width("×")) / 2.0,
-         close_box_.y + (close_box_.h - lh) / 2.0 + asc, "×",
-         hot_close_ ? t.text_primary : t.text_secondary);
-
-  // 内容区：按 VS Code 分组展示设置卡片（保持 0..6 顺序，键盘与单击语义完全一致）
-  const Rect body{box.x, box.y + header_h, box.w, std::max(0.0, box.h - header_h)};
+  // 作为普通编辑器标签页展示：不画重复的独立标题栏和关闭按钮，直接随内容区滚动展示。
+  const Rect body = box;
   p.save();
   p.clip(body);
 
@@ -211,7 +187,8 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   const double card_h = std::max(58.0, lh * 2.1 + 16.0);
   const double card_gap = 6.0;
   const double sec_h = std::max(28.0, lh + 10.0);
-  double total_h = 18.0;
+  const double intro_h = std::max(34.0, lh + 14.0);
+  double total_h = 18.0 + intro_h + 6.0;
   for (int i = 0; i < kItems; ++i) {
     if (kSecTitle[i]) total_h += (i == 0 ? 0.0 : 12.0) + sec_h;
     total_h += card_h + card_gap;
@@ -221,6 +198,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   scroll_ = std::clamp(scroll_, 0.0, max_scroll_);
 
   double y = body.y + 18.0 - scroll_;
+  p.text(col_x + 4, y + (intro_h - lh) / 2.0 + asc, "工作区配置 · .quanta/settings.json",
+         t.text_tertiary);
+  p.fill(Rect{col_x, y + intro_h - 2, col_w, 1}, t.hairline);
+  y += intro_h + 6.0;
   for (int i = 0; i < kItems; ++i) {
     if (kSecTitle[i]) {
       if (i > 0) y += 12.0;

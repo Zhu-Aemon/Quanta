@@ -4080,17 +4080,16 @@ void test_modal_drag_isolation(const fs::path& root) {
   const core::Json* initial_width = saved.find("sidebar_width");
   check(initial_width && initial_width->is_number() && initial_width->number() == 292,
         "侧栏分隔线在无弹窗时可正常拖动");
-  ui::KeyEvent settings;
-  settings.ctrl = true;
-  settings.code = ',';
-  workspace.key(settings);
+  ui::KeyEvent cmd;
+  cmd.key = ui::Key::F1;
+  workspace.key(cmd);
   workspace.mouse_down(340, 400, false);
   workspace.mouse_move(400, 400);
   workspace.mouse_up(400, 400);
   saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
   const core::Json* width = saved.find("sidebar_width");
   check(width && width->is_number() && width->number() == 292,
-        "设置弹窗下拖动侧栏分隔线不改变后台布局");
+        "命令面板打开时拖动侧栏分隔线不改变后台布局");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
@@ -4185,34 +4184,69 @@ void test_settings_single_click(const fs::path& root) {
   check(automatic && automatic->is_bool() && automatic->boolean(),
         "设置行单击一次即可启用自动保存");
 
-  // 验证 VS Code 风格独立设置页：左侧边栏仍可见、可直接点 8 切换缩进、点 × 关闭页面。
+  // 验证 VS Code 风格独立设置标签页：作为普通标签出现在顶部标签栏，保留侧栏，可直接点 8 切换缩进、点标签 × 关闭。
+  const fs::path code_file = project / "app.cpp";
+  write_file(code_file, "int app_marker = 1;\n");
+  workspace.open_path(core::from_path(code_file));
+  workspace.key(open);  // 再按 Ctrl+, 回到设置标签页
   PositionPainter p2;
   workspace.draw(p2);
   bool saw_sidebar = false;
+  bool saw_settings_tab = false;
   double seg8_x = 0, seg8_y = 0, close_x = 0, close_y = 0;
+  double settings_tab_x = 0;
+  double file_tab_x = 0, file_tab_y = 0;
   for (const auto& item : p2.entries) {
     if (item.text == "settings-click") saw_sidebar = true;
+    if (item.text == "设置" && item.baseline >= 30 && item.baseline < 64) {
+      saw_settings_tab = true;
+      settings_tab_x = item.x;
+    }
+    if (item.text == "app.cpp" && item.baseline >= 30 && item.baseline < 64) {
+      file_tab_x = item.x + 4;
+      file_tab_y = item.baseline - p2.ascent() + p2.line_height() / 2;
+    }
     if (item.text == "8") {
       seg8_x = item.x + 2;
       seg8_y = item.baseline - p2.ascent() + p2.line_height() / 2;
     }
-    if (item.text == "×" && item.baseline >= 86) {
+  }
+  for (const auto& item : p2.entries) {
+    if (item.text == "×" && item.baseline >= 30 && item.baseline < 64 && item.x > settings_tab_x) {
       close_x = item.x + 2;
       close_y = item.baseline - p2.ascent() + p2.line_height() / 2;
+      break;
     }
   }
   if (seg8_x > 0) workspace.mouse_down(seg8_x, seg8_y, false);
   const core::Json saved2 = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
   const core::Json* indent8 = saved2.find("indent");
-  check(saw_sidebar && indent8 && indent8->is_number() && indent8->number() == 8,
-        "VS Code 风格设置页保留侧栏并可直接点击 8 切换缩进宽度");
+  check(saw_sidebar && saw_settings_tab && indent8 && indent8->is_number() &&
+            indent8->number() == 8,
+        "设置作为独立标签页展示在标签栏，保留侧栏并可直接点击 8 切换缩进宽度");
+
+  // 切到代码标签页后内容回到代码，且设置标签仍在顶部标签栏等待切回
+  if (file_tab_x > 0) workspace.mouse_down(file_tab_x, file_tab_y, false);
+  PositionPainter p_file;
+  workspace.draw(p_file);
+  const bool file_shown = std::any_of(p_file.entries.begin(), p_file.entries.end(), [](const auto& e) {
+    return e.text.find("app_marker") != std::string::npos;
+  });
+  const bool tab_still_there =
+      std::any_of(p_file.entries.begin(), p_file.entries.end(), [](const auto& e) {
+        return e.text == "设置" && e.baseline >= 30 && e.baseline < 64;
+      });
+  check(file_shown && tab_still_there, "切回普通文件标签后显示文件正文且设置标签保留在标签栏");
+
+  workspace.key(open);  // 聚焦回设置标签
   if (close_x > 0) workspace.mouse_down(close_x, close_y, false);
   PositionPainter p3;
   workspace.draw(p3);
   const bool still_open = std::any_of(p3.entries.begin(), p3.entries.end(), [](const auto& item) {
-    return item.text == "工作区配置 · .quanta/settings.json";
+    return item.text == "工作区配置 · .quanta/settings.json" ||
+           (item.text == "设置" && item.baseline >= 30 && item.baseline < 64);
   });
-  check(!still_open, "点击设置页标题栏 × 按钮可关闭设置页");
+  check(!still_open, "点击设置标签页 × 按钮可关闭设置页");
 }
 
 void test_settings_apply_and_persist(const fs::path& root) {

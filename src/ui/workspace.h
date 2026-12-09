@@ -305,6 +305,8 @@ class Workspace {
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
     bool preview = false;
+    /// 设置标签页：和普通文件标签同级展示在顶部标签栏，点击/Ctrl+, 打开或聚焦。
+    bool is_settings = false;
   };
 
   Tab* active();
@@ -344,6 +346,11 @@ class Workspace {
   void draw_breadcrumbs(Painter& p, Tab* t);
   std::vector<std::pair<Rect, int>> breadcrumb_hits_;
   const Tab* active() const;
+  int find_settings_tab() const;
+  bool settings_tab_active() const;
+  bool any_settings_visible() const;
+  void open_settings_tab();
+  void close_settings_tab();
   /// preview=true 表示可被下一个预览文件顶掉的临时标签。
   void add_tab(core::Document doc, bool preview = false);
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
@@ -508,7 +515,10 @@ class Workspace {
   static constexpr double kTermListW = 148;
   double menu_h() const { return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0); }
   double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
-  double breadcrumb_h() const { return lh_ <= 21 ? 22.0 : std::round(lh_ + 10.0); }
+  double breadcrumb_h() const {
+    if (!split_on() && settings_tab_active()) return 0.0;
+    return lh_ <= 21 ? 22.0 : std::round(lh_ + 10.0);
+  }
   double bottom_tab_h() const { return lh_ <= 21 ? kBottomTabH : std::round(lh_ + 14.0); }
   struct BottomTabHit {
     double x;
