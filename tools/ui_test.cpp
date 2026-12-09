@@ -1477,6 +1477,28 @@ void test_zero_length_first_match_still_highlights() {
         "首个命中为零长度的正则（^）仍然画出全部命中高亮");
 }
 
+void test_block_selection_cjk_visual_columns() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "中文AB\n中文ab\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(800, 600);
+  view.goto_position(0, 0);
+  double x0 = 0;
+  double y0 = 0;
+  double h = 0;
+  view.caret_view_rect(x0, y0, h);
+  view.goto_position(0, 6);  // 「中文」之后（视觉第 4 列）
+  view.block_begin();
+  view.block_extend(x0 + 6 * 8.0, y0 + 20.0 * 1.5);
+  check(view.has_multi() && view.all_selection_text() == "AB\nab",
+        "矩形选择按视觉列对齐：中文行的列选不会把块选歪");
+  view.paste_text("1\n2");
+  check(doc.text() == "中文1\n中文2\n", "多行剪贴板按行分发给每个光标（块粘贴不再整块塞进每行）");
+  check(view.undo() && doc.text() == "中文AB\n中文ab\n", "块粘贴按行分发只占一步撤销");
+}
+
 void test_editor_word_delete_cjk() {
   core::Document doc = core::Document::blank();
   doc.insert(0, "# 计算因子权重\nvalue = 1\n");
@@ -2810,6 +2832,7 @@ int main() {
   test_search_view_editing();
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();
+  test_block_selection_cjk_visual_columns();
   test_zero_length_first_match_still_highlights();
   test_editor_bom_status();
   test_editor_emoji_cursor_graphemes();

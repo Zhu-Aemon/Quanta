@@ -1,4 +1,4 @@
-﻿#include "ui/editor_view.h"
+#include "ui/editor_view.h"
 
 #include "ui/emmet.h"
 #include "ui/offset_painter.h"
@@ -1235,6 +1235,55 @@ void EditorView::insert_text(std::string_view s) {
   set_cursor_offset(off + s.size(), false);
 }
 
+void EditorView::paste_text(std::string_view text) {
+  if (extra_sel_.empty() || text.find('\n') == std::string_view::npos) {
+    insert_text(text);
+    return;
+  }
+  // 多光标 + 多行：行数正好等于光标数时一行一个光标，否则保持整块粘到每个光标。
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (true) {
+    const size_t nl = text.find('\n', start);
+    lines.emplace_back(text.substr(start, nl == std::string_view::npos ? std::string_view::npos
+                                                                     : nl - start));
+    if (nl == std::string_view::npos) break;
+    start = nl + 1;
+  }
+  if (!lines.empty() && lines.back().empty()) lines.pop_back();  // 末尾换行不算多一行
+  if (lines.empty()) {
+    insert_text(text);
+    return;
+  }
+  std::vector<std::pair<size_t, size_t>> all = extra_sel_;
+  all.push_back({std::min(anchor_, cursor_offset()), std::max(anchor_, cursor_offset())});
+  std::sort(all.begin(), all.end());
+  bool overlapping = false;
+  for (size_t i = 1; i < all.size(); ++i)
+    if (all[i].first < all[i - 1].second) overlapping = true;
+  if (lines.size() != all.size() || overlapping) {
+    insert_text(text);
+    return;
+  }
+  doc_.begin_edit_group(false);
+  std::vector<size_t> starts(all.size());
+  long delta = 0;
+  for (size_t k = 0; k < all.size(); ++k) {
+    starts[k] = static_cast<size_t>(static_cast<long>(all[k].first) + delta);
+    delta += static_cast<long>(lines[k].size()) - static_cast<long>(all[k].second - all[k].first);
+  }
+  for (size_t k = all.size(); k-- > 0;) document_splice(all[k].first, all[k].second, lines[k]);
+  doc_.end_edit_group();
+  selecting_ = false;
+  set_cursor_offset(starts[0] + lines[0].size(), false);
+  extra_sel_.clear();
+  for (size_t i = 1; i < all.size(); ++i) {
+    const size_t p = starts[i] + lines[i].size();
+    extra_sel_.push_back({p, p});
+  }
+  ensure_visible();
+}
+
 void EditorView::newline() {
   // 回车延续当前行缩进，上一行以 { [ ( 或 : 结尾时再进一级（C++ 的 { 与 Python 的 :）
   const std::string& t = doc_.text();
@@ -1909,7 +1958,8 @@ void EditorView::insert_line_above() {
 
 void EditorView::block_begin() {
   block_row_ = row_;
-  block_col_ = cursor_offset() - doc_.line_begin(row_);
+  // 列选锚点用视觉列（CJK 两格、Tab 展开），不能用字节列，否则跨行矩形会错位。
+  block_col_ = visual_column_at_byte(row_, cursor_offset() - doc_.line_begin(row_));
 }
 
 void EditorView::block_extend(double x, double y) {
@@ -1918,7 +1968,8 @@ void EditorView::block_extend(double x, double y) {
   const int idx = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const int target = segs_[static_cast<size_t>(idx)].row;
-  const size_t target_col = column_at(target, x);
+  const size_t target_col =
+      visual_column_at_byte(target, column_at(target, x));
   const size_t col_a = std::min(block_col_, target_col);
   const size_t col_b = std::max(block_col_, target_col);
   const int lo = std::min(block_row_, target);
@@ -1927,9 +1978,9 @@ void EditorView::block_extend(double x, double y) {
   size_t pri_a = 0;
   size_t pri_b = 0;
   for (int r = lo; r <= hi; ++r) {
-    const size_t len = doc_.line_end(r) - doc_.line_begin(r);
-    const size_t a = doc_.offset(r, std::min(col_a, len));
-    const size_t b = doc_.offset(r, std::min(col_b, len));
+    const size_t lb = doc_.line_begin(r);
+    const size_t a = lb + byte_column_at_visual(r, col_a);
+    const size_t b = lb + byte_column_at_visual(r, col_b);
     if (r == target) {
       pri_a = a;
       pri_b = b;
@@ -2331,6 +2382,40 @@ bool EditorView::offset_at_point(double x, double y, size_t& offset) const {
 
 size_t EditorView::column_at(int row, double x) const {
   return offset_at(doc_.line_begin(row), doc_.line_end(row), x) - doc_.line_begin(row);
+}
+
+size_t EditorView::visual_column_at_byte(int row, size_t byte_col) const {
+  row = std::clamp(row, 0, std::max(0, doc_.line_count() - 1));
+  const size_t lb = doc_.line_begin(row);
+  const size_t le = doc_.line_end(row);
+  byte_col = std::min(byte_col, le - lb);
+  const std::string& text = doc_.text();
+  size_t cells = 0;
+  for (size_t i = lb; i < lb + byte_col;) {
+    if (text[i] == '\t')
+      cells += static_cast<size_t>(std::max(1, indent_width_));
+    else
+      cells += core::utf8_wide(text, i) ? 2 : 1;
+    i += std::min(core::utf8_len(static_cast<unsigned char>(text[i])), lb + byte_col - i);
+  }
+  return cells;
+}
+
+size_t EditorView::byte_column_at_visual(int row, size_t visual) const {
+  row = std::clamp(row, 0, std::max(0, doc_.line_count() - 1));
+  const size_t lb = doc_.line_begin(row);
+  const size_t le = doc_.line_end(row);
+  const std::string& text = doc_.text();
+  size_t cells = 0;
+  size_t i = lb;
+  while (i < le) {
+    const size_t step = text[i] == '\t' ? static_cast<size_t>(std::max(1, indent_width_))
+                                        : (core::utf8_wide(text, i) ? 2u : 1u);
+    if (cells + step > visual) break;  // 列落在宽字符/制表符中间时取字符起点
+    cells += step;
+    i += std::min(core::utf8_len(static_cast<unsigned char>(text[i])), le - i);
+  }
+  return i - lb;
 }
 
 void EditorView::click(double x, double y, bool extend, bool add) {

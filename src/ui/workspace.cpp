@@ -1,4 +1,4 @@
-#include "ui/workspace.h"
+﻿#include "ui/workspace.h"
 
 #include "ui/file_icons.h"
 #include "ui/themes/themes.h"
@@ -4541,7 +4541,7 @@ void Workspace::paste_clipboard() {
       clean.push_back(text[i]);
     }
   }
-  t->view->insert_text(clean);
+  t->view->paste_text(clean);
 }
 
 void Workspace::show_find(bool replace) {
