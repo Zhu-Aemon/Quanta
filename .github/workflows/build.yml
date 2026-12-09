@@ -57,9 +57,10 @@ jobs:
         timeout-minutes: 15
         run: |
           cmake -B build-tests -S . -DCMAKE_BUILD_TYPE=Debug -DQUANTA_BUILD_TESTS=ON
-          cmake --build build-tests --target quanta_core_test quanta_ui_test -j"$(nproc)"
+          cmake --build build-tests --target quanta_core_test quanta_ui_test quanta_posix_test -j"$(nproc)"
           ./build-tests/quanta_core_test
           ./build-tests/quanta_ui_test
+          ./build-tests/quanta_posix_test
 
       - name: 保存渲染结果
         if: always()

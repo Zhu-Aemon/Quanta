@@ -128,7 +128,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   栈帧/诊断路径映射回真实文件；真机回归覆盖断点命中/继续/退出，详见基线。
 - 继续覆盖文件被独占占用、磁盘不足、网络路径/符号链接，以及外部并发修改下保存冲突的交互。
 - 为关键崩溃路径增加最小复现，避免只修表面提示。
-- 本轮对抗审查确认、尚未修复：compound 调试、POSIX 目录监听、长路径原生对话框。
+- 本轮对抗审查确认、尚未修复：compound 调试、长路径原生对话框。
 - 已修并有测试：本地历史快照失败会打印原因且只尝试 64 次（不再静默重试上万次）；
   撤销栈按步数 + 32MB 字节双上限裁剪；Windows 中文路径经 ASCII 影子目录编译/调试。
 - 已修但 Linux 未实测：POSIX 子进程 stderr 分流、SIGPIPE、stop 超时升级 SIGKILL；
@@ -151,7 +151,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   批量替换/多光标批量输入改为单次 apply_edits，一次重建行索引。
 - 查找仍在 UI 线程扫描（>256KB 有 90ms 防抖），后续做后台增量扫描。
 - 全局搜索替换的路径变量（如 `${workspaceFolder}`、`${fileDirname}` 进入 exclude 与替换串）。
-- 文件树/文档外部修改：Windows 用 ReadDirectoryChangesW 目录监听，变化后立即刷新；
+- 文件树/文档外部修改：Windows 用 ReadDirectoryChangesW、POSIX 用 inotify 递归监听，变化后立即刷新；
   2s 轮询保留为兜底（监听失败、网络盘、POSIX 仍轮询）。
 - 审查符号链接、junction、网络路径和不同盘符的复制、移动、删除行为。
 

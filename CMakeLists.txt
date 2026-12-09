@@ -232,6 +232,15 @@ if(QUANTA_BUILD_TESTS AND WIN32)
   target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+if(QUANTA_BUILD_TESTS AND UNIX AND NOT APPLE)
+  add_executable(quanta_posix_test
+    tools/posix_test.cpp
+    src/platform/posix/watch.cpp)
+  target_include_directories(quanta_posix_test PRIVATE src)
+  target_link_libraries(quanta_posix_test PRIVATE Threads::Threads)
+  target_compile_options(quanta_posix_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
 # 工作区回归和平台无关：Windows 用 Win32 平台层，Linux 用 posix/x11 平台层。
 # 之前整段包在 AND WIN32 里，导致 Linux 上两套回归根本不构建，X11 行为只能靠手测。
 if(QUANTA_BUILD_TESTS)
