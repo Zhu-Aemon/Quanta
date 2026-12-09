@@ -2955,6 +2955,14 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
         t.doc->splice(0, before.size(), after);
       }
     }
+    if (settings_.format_on_save() && formatter_ && !t.doc->path().empty()) {
+      const std::string before = t.doc->text();
+      const std::string after = formatter_(absolute_path(t.doc->path()), before, 0, 0);
+      if (!after.empty() && after != before) {
+        if (t.view) t.view->prepare_edit();
+        t.doc->splice(0, before.size(), after);
+      }
+    }
     if (path.empty())
       t.doc->save();
     else

@@ -1569,6 +1569,32 @@ void test_save_normalization(const fs::path& root) {
   fs::remove_all(core::from_path(plain_root), ec);
 }
 
+void test_format_on_save(const fs::path& root) {
+  const fs::path project = root / "format-on-save";
+  std::error_code ec;
+  fs::create_directories(project / ".quanta", ec);
+  const fs::path source = project / "fmt.cpp";
+  core::write_all(core::from_path(source), "int x;\n");
+  core::write_all(core::from_path(project / ".quanta" / "settings.json"),
+                  "{\"format_on_save\":true}");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_formatter([](const std::string&, const std::string& text, int, int) {
+    std::string out = text;
+    const size_t at = out.find("int");
+    if (at != std::string::npos) out.replace(at, 3, "INT");
+    return out;
+  });
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  ui::KeyEvent save_key;
+  save_key.ctrl = true;
+  save_key.code = 's';
+  workspace.key(save_key);
+  check(read_file(source) == "INT x;\n", "保存时格式化：设置开启后调用格式化器");
+  fs::remove_all(core::from_path(project), ec);
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -6416,6 +6442,7 @@ int main() {
   test_python_attach_dap(temp.path);
   test_launch_json_python_attach(temp.path);
   test_save_normalization(temp.path);
+  test_format_on_save(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

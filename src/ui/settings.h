@@ -49,8 +49,10 @@ class Settings {
   bool use_tabs() const { return use_tabs_; }
   bool trim_trailing_whitespace() const { return trim_trailing_; }
   bool insert_final_newline() const { return insert_final_newline_; }
+  bool format_on_save() const { return format_on_save_; }
   void set_trim_trailing_whitespace(bool on) { trim_trailing_ = on; }
   void set_insert_final_newline(bool on) { insert_final_newline_ = on; }
+  void set_format_on_save(bool on) { format_on_save_ = on; }
   double sidebar_width() const { return sidebar_w_; }
   void set_sidebar_width(double w) { sidebar_w_ = w; }
   /// 资源管理器里展开过的目录（跨会话记住）。
@@ -64,7 +66,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 9;
+  static constexpr int kItems = 10;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -89,6 +91,7 @@ class Settings {
   bool use_tabs_ = false;
   bool trim_trailing_ = false;
   bool insert_final_newline_ = false;
+  bool format_on_save_ = false;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

@@ -31,6 +31,7 @@ std::string Settings::value_text(int index) const {
     case 6: return use_tabs_ ? "开" : "关";
     case 7: return trim_trailing_ ? "开" : "关";
     case 8: return insert_final_newline_ ? "开" : "关";
+    case 9: return format_on_save_ ? "开" : "关";
     default: return {};
   }
 }
@@ -62,6 +63,7 @@ void Settings::cycle(int index, int dir) {
     case 6: use_tabs_ = !use_tabs_; break;
     case 7: trim_trailing_ = !trim_trailing_; break;
     case 8: insert_final_newline_ = !insert_final_newline_; break;
+    case 9: format_on_save_ = !format_on_save_; break;
     default: return;
   }
   changed_ = true;
@@ -191,10 +193,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.save();
   p.clip(body);
 
-  static const char* kNames[kItems] = {"主题",         "行号",     "缩进宽度",
-                                      "字号",         "自动换行", "自动保存",
+  static const char* kNames[kItems] = {"主题",         "行号",       "缩进宽度",
+                                      "字号",         "自动换行",   "自动保存",
                                       "使用 Tab 缩进", "保存时删除行尾空格",
-                                      "保存时补最终换行"};
+                                      "保存时补最终换行", "保存时格式化"};
   static const char* kDescs[kItems] = {
       "切换编辑器、侧边栏与高亮主题配色",
       "在编辑器左侧显示行号槽与代码折叠箭头",
@@ -205,9 +207,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "按 Tab 键插入真实制表符而非空格",
       "保存前删掉每行末尾的空格和制表符",
       "保存前确保文件以换行结尾（空文件不加）",
+      "保存前调用 clang-format / black 等格式化器",
   };
   static const char* kSecTitle[kItems] = {"外观", "编辑器", nullptr, nullptr, nullptr,
-                                          "文件与缩进", nullptr, nullptr, nullptr};
+                                          "文件与缩进", nullptr, nullptr, nullptr, nullptr};
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -377,6 +380,9 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("insert_final_newline")) {
     if (v->is_bool()) insert_final_newline_ = v->boolean();
   }
+  if (const core::Json* v = j.find("format_on_save")) {
+    if (v->is_bool()) format_on_save_ = v->boolean();
+  }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -399,6 +405,7 @@ core::Json Settings::save() const {
   j.set("use_tabs", core::Json(use_tabs_));
   j.set("trim_trailing_whitespace", core::Json(trim_trailing_));
   j.set("insert_final_newline", core::Json(insert_final_newline_));
+  j.set("format_on_save", core::Json(format_on_save_));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));
