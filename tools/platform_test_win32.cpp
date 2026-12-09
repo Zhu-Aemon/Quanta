@@ -1,4 +1,4 @@
-﻿// 平台层自测：进程管道 / ConPTY / 端口 / 编码转换 / 同步 exec。
+// 平台层自测：进程管道 / ConPTY / 端口 / 编码转换 / 同步 exec。
 // 这些是不依赖窗口的部分，可以在没有交互桌面的会话里跑。
 #include <atomic>
 #include <chrono>

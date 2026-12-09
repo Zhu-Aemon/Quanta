@@ -1,4 +1,4 @@
-﻿#include <windows.h>
+#include <windows.h>
 #include <windowsx.h>
 #include <imm.h>
 #include <shobjidl.h>

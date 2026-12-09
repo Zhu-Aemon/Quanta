@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.20)
 project(quanta LANGUAGES CXX)
 
 # 版本号不手写、不提交：CI 用 tag/提交距离自动传入；本地 CMake 配置时从 git describe 推导。
