@@ -1034,6 +1034,9 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
   bool stopped = false;
   bool terminated = false;
   int stack_line = 0;
+  bool have_value = false;
+  bool have_eval = false;
+  std::string eval_value;
   std::string dap_log;
   dap.on_ready = [&] { workspace.debug_on_ready(); };
   dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
@@ -1045,7 +1048,13 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
     workspace.debug_on_stack(frames);
   };
   dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    for (const auto& var : vars)
+      if (var.name == "value") have_value = true;
     workspace.debug_on_variables(vars);
+  };
+  dap.on_evaluate = [&](const std::string& value) {
+    eval_value = value;
+    have_eval = true;
   };
   dap.on_continued = [&] { workspace.debug_on_continued(); };
   dap.on_terminated = [&] {
@@ -1059,7 +1068,7 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
   };
 
   workspace.open_path(source);
-  workspace.toggle_breakpoint_at(2);
+  workspace.toggle_breakpoint_at(3);
   ui::KeyEvent start;
   start.key = ui::Key::F5;
   workspace.key(start);
@@ -1068,15 +1077,27 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
     dap.pump();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  if (!stopped || stack_line != 2)
+  if (!stopped || stack_line != 3)
     std::printf("DEBUG %s: stopped=%d stack_line=%d log=%s\n", label.c_str(),
                 stopped ? 1 : 0, stack_line, dap_log.c_str());
-  check(stopped && stack_line == 2,
+  check(stopped && stack_line == 3,
         (label + "：F5 命中源码断点（走 ASCII 影子路径）").c_str());
   check(fs::exists(core::io_path(project_dir + "/.quanta/" +
                                  core::shell::exe_name("main"))),
         (label + "：编译出的程序落在真实目录").c_str());
   if (stopped) {
+    for (int i = 0; i < 500 && !have_value; ++i) {
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(have_value, (label + "：停止时能看到局部变量 value").c_str());
+    dap.evaluate("value + 1");
+    for (int i = 0; i < 500 && !have_eval; ++i) {
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(have_eval && eval_value.find("43") != std::string::npos,
+          (label + "：求值 value + 1 得到 43").c_str());
     workspace.debug_start_or_continue();
     for (int i = 0; i < 1500 && !terminated; ++i) {
       workspace.poll_process();
@@ -2099,6 +2120,10 @@ void test_python_debugpy_integration(const fs::path& root) {
   bool stopped = false;
   bool continued = false;
   bool terminated = false;
+  bool have_vars = false;
+  bool have_eval = false;
+  bool eval_requested = false;
+  std::string eval_value;
   std::string output;
   dap.on_ready = [&] { workspace.debug_on_ready(); };
   dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
@@ -2106,7 +2131,17 @@ void test_python_debugpy_integration(const fs::path& root) {
     workspace.debug_on_stopped(reason);
   };
   dap.on_stack = [&](const std::vector<core::DapFrame>& frames) { workspace.debug_on_stack(frames); };
-  dap.on_variables = [&](const std::vector<core::DapVar>& vars) { workspace.debug_on_variables(vars); };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    bool has_value = false;
+    for (const auto& var : vars)
+      if (var.name == "value") has_value = true;
+    have_vars = has_value;
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_evaluate = [&](const std::string& value) {
+    eval_value = value;
+    have_eval = true;
+  };
   dap.on_continued = [&] { workspace.debug_on_continued(); };
   dap.on_terminated = [&] {
     terminated = true;
@@ -2126,6 +2161,18 @@ void test_python_debugpy_integration(const fs::path& root) {
   for (int i = 0; i < 2000 && !terminated; ++i) {
     dap.pump();
     if (stopped && !continued) {
+      if (!have_vars) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
+      if (!eval_requested) {
+        eval_requested = true;
+        dap.evaluate("value + 10");
+      }
+      if (!have_eval) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
       continued = true;
       workspace.debug_start_or_continue();
     }
@@ -2141,6 +2188,9 @@ void test_python_debugpy_integration(const fs::path& root) {
           entry.text.find("启动") != std::string::npos || entry.text.find("路径") != std::string::npos)
         std::fprintf(stderr, "     面板=[%s]\n", entry.text.c_str());
   }
+  check(have_vars, "真实 debugpy：停止时能看到局部变量 value");
+  check(have_eval && eval_value.find("11") != std::string::npos,
+        "真实 debugpy：求值 value + 10 得到 11");
   check(stopped && continued && terminated && output.find("2") != std::string::npos,
         "真实 debugpy 命中 Python 断点、继续并输出后正常退出");
   dap.stop();
