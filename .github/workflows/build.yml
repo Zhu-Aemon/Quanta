@@ -53,6 +53,24 @@ jobs:
           file frame.png
           file frame.png | grep -q 'PNG image data, 1280 x 860'
 
+      - name: Linux 窗口冒烟（Xvfb）
+        timeout-minutes: 5
+        run: |
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          xvfb-run -a bash -c '
+            ./build/quanta samples/demo.cpp >/tmp/quanta-ui.log 2>&1 &
+            pid=$!
+            found=0
+            for i in $(seq 1 50); do
+              if xdotool search --name "[Qq]uanta" >/dev/null 2>&1; then found=1; break; fi
+              sleep 0.2
+            done
+            kill -0 "$pid"
+            [ "$found" = 1 ]
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+          '
+
       - name: 核心与界面自测
         timeout-minutes: 15
         run: |

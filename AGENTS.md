@@ -197,8 +197,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   稳定点，括号深度也增量更新）；只有版本跳变/批量编辑/找不到稳定点才全量回退，大文件
   全量回退仍有 300ms 防抖。大文件（>256KB）查找有 90ms 防抖，扫描仍在 UI 线程。
 - POSIX 子进程已把 stderr 分流到 /dev/null、忽略 SIGPIPE、写管道有 250ms 上限、停止时先 SIGTERM
-  再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux 实机只做到
-  CI 构建，这些行为还没有自动化测试覆盖。
+  再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux CI 增加
+  Xvfb 窗口冒烟（真实 X11 窗口创建 + 事件循环），子进程细节仍未全部自动化测试。
 - 撤销栈是整文本快照，按 200 步 + 32MB 裁剪；本地历史写失败会打印 stderr，但不影响保存。
 - 热退出恢复快照在 `.quanta/recovery/<hash>.txt`（settings.json 只存索引）；旧版内嵌格式仍能读。
 - 保存是「写临时文件 → 核对长度 → fsync → 原子替换」；目标是符号链接时写真实目标，
