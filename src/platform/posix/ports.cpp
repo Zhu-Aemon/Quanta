@@ -11,6 +11,10 @@
 #if defined(__linux__)
 #include <dirent.h>
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <arpa/inet.h>
+#include <libproc.h>
+#include <sys/proc_info.h>
 #endif
 
 namespace platform {
@@ -97,6 +101,57 @@ void collect(const char* file, const std::map<unsigned long, int>& owners, std::
 
 #endif  // __linux__
 
+#if defined(__APPLE__)
+void collect_apple_ports(std::vector<core::PortInfo>& out) {
+  int bytes = proc_listallpids(nullptr, 0);
+  if (bytes <= 0) return;
+  std::vector<pid_t> pids(static_cast<size_t>(bytes) / sizeof(pid_t) + 64, 0);
+  const int count = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+  if (count <= 0) return;
+
+  for (int i = 0; i < count; ++i) {
+    const pid_t pid = pids[static_cast<size_t>(i)];
+    if (pid <= 0) continue;
+    const int fd_bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+    if (fd_bytes <= 0) continue;
+    std::vector<proc_fdinfo> fds(static_cast<size_t>(fd_bytes) / sizeof(proc_fdinfo));
+    const int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.data(),
+                                 static_cast<int>(fds.size() * sizeof(proc_fdinfo)));
+    if (got <= 0) continue;
+    const int n_fds = got / static_cast<int>(sizeof(proc_fdinfo));
+
+    char proc_title[PROC_PIDPATHINFO_MAXSIZE] = {};
+    if (proc_name(pid, proc_title, sizeof(proc_title)) <= 0) proc_title[0] = '\0';
+
+    for (int j = 0; j < n_fds; ++j) {
+      if (fds[static_cast<size_t>(j)].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+      socket_fdinfo si{};
+      if (proc_pidfdinfo(pid, fds[static_cast<size_t>(j)].proc_fd, PROC_PIDFDSOCKETINFO, &si,
+                         sizeof(si)) != sizeof(si)) {
+        continue;
+      }
+      if (si.psi.soi_kind != SOCKINFO_TCP) continue;
+      if (si.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) continue;
+      const in_socket_info& ini = si.psi.soi_proto.pri_tcp.tcpsi_ini;
+      const int port = static_cast<int>(ntohs(static_cast<uint16_t>(ini.insi_lport)));
+      if (port <= 0) continue;
+      char addr[INET6_ADDRSTRLEN] = {};
+      if (si.psi.soi_family == AF_INET) {
+        ::inet_ntop(AF_INET, &ini.insi_laddr.ina_46.i46a_addr4, addr, sizeof(addr));
+      } else if (si.psi.soi_family == AF_INET6) {
+        ::inet_ntop(AF_INET6, &ini.insi_laddr.ina_6, addr, sizeof(addr));
+      }
+      core::PortInfo info;
+      info.port = port;
+      info.pid = static_cast<int>(pid);
+      info.address = addr[0] ? std::string(addr) : "127.0.0.1";
+      info.process = proc_title[0] ? std::string(proc_title) : "?";
+      out.push_back(std::move(info));
+    }
+  }
+}
+#endif  // __APPLE__
+
 }  // namespace
 
 std::vector<core::PortInfo> list_listen_ports() {
@@ -105,6 +160,12 @@ std::vector<core::PortInfo> list_listen_ports() {
   const std::map<unsigned long, int> owners = socket_owners();
   collect("/proc/net/tcp", owners, out);
   collect("/proc/net/tcp6", owners, out);
+  std::sort(out.begin(), out.end(), [](const core::PortInfo& a, const core::PortInfo& b) { return a.port < b.port; });
+  out.erase(std::unique(out.begin(), out.end(),
+                        [](const core::PortInfo& a, const core::PortInfo& b) { return a.port == b.port && a.pid == b.pid; }),
+            out.end());
+#elif defined(__APPLE__)
+  collect_apple_ports(out);
   std::sort(out.begin(), out.end(), [](const core::PortInfo& a, const core::PortInfo& b) { return a.port < b.port; });
   out.erase(std::unique(out.begin(), out.end(),
                         [](const core::PortInfo& a, const core::PortInfo& b) { return a.port == b.port && a.pid == b.pid; }),

@@ -719,7 +719,13 @@ void Workspace::build_menus() {
                             items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
                             items.push_back({"版本", core::kVersion, {}});
                             items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
+#ifdef _WIN32
+                            items.push_back({"渲染", "Cairo 矢量绘制 + Win32 原生窗口", {}});
+#elif defined(__APPLE__)
+                            items.push_back({"渲染", "Cairo 矢量绘制 + Cocoa 原生窗口", {}});
+#else
                             items.push_back({"渲染", "Cairo 矢量绘制 + X11 原生窗口", {}});
+#endif
                             items.push_back({"语言服务", "clangd / pylsp", {}});
                             items.push_back({"调试", "DAP（debugpy / gdb）", {}});
                             picker_.open("关于", std::move(items));

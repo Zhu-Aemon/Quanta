@@ -148,6 +148,39 @@ if(WIN32)
   # Windows 上没有 pkg-config 的 iconv（UCRT 自带 MultiByteToWideChar，encoding.cpp 直接用它）
   add_executable(quanta WIN32 ${QUANTA_CORE_SOURCES} ${QUANTA_UI_SOURCES} ${QUANTA_PLATFORM_SOURCES})
   target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
+elseif(APPLE)
+  enable_language(OBJCXX)
+  pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+  pkg_check_modules(LIBJPEG REQUIRED IMPORTED_TARGET libjpeg)
+  pkg_check_modules(LIBWEBP REQUIRED IMPORTED_TARGET libwebp)
+  find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
+  find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+  find_library(CARBON_FRAMEWORK Carbon REQUIRED)
+  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
+  find_library(ICONV_LIBRARY iconv REQUIRED)
+  list(APPEND QUANTA_LIBS
+    PkgConfig::FREETYPE PkgConfig::LIBJPEG PkgConfig::LIBWEBP
+    "${ICONV_LIBRARY}"
+    "${COCOA_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}"
+    "${CARBON_FRAMEWORK}" "${COREGRAPHICS_FRAMEWORK}")
+
+  set(QUANTA_POSIX_SOURCES
+    src/platform/posix/process_posix.cpp
+    src/platform/posix/subprocess.cpp
+    src/platform/posix/shell.cpp
+    src/platform/posix/exec.cpp
+    src/platform/posix/ports.cpp
+    src/platform/posix/encoding.cpp
+    src/platform/posix/file_ops.cpp
+    src/platform/macos/dialogs_macos.mm
+    src/platform/macos/clipboard_macos.mm)
+
+  add_executable(quanta
+    ${QUANTA_CORE_SOURCES}
+    ${QUANTA_UI_SOURCES}
+    ${QUANTA_POSIX_SOURCES}
+    src/platform/macos/main_macos.mm)
+  target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
   pkg_check_modules(Xext REQUIRED IMPORTED_TARGET xext)
@@ -187,7 +220,7 @@ endif()
 
 target_include_directories(quanta PRIVATE src)
 target_link_libraries(quanta PRIVATE ${QUANTA_LIBS})
-if(NOT WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+if(NOT WIN32 AND NOT APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
   target_link_options(quanta PRIVATE -s)
 endif()
 

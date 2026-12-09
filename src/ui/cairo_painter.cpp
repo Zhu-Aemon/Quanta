@@ -38,6 +38,19 @@ constexpr const char* kNerdFamilies[] = {"Symbols Nerd Font", "FiraCode Nerd Fon
                                          "JetBrainsMono Nerd Font Mono", "Consolas"};
 constexpr const char* kSymFamilies[] = {"Adwaita Mono", "Segoe UI Symbol", "DejaVu Sans Mono",
                                         "Consolas"};
+#elif defined(__APPLE__)
+constexpr const char* kLatinFamilies[] = {
+    "JetBrains Mono", "Menlo", "SF Mono", "Monaco", "monospace"};
+constexpr const char* kCjkFamilies[] = {
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans Mono CJK SC", "STHeiti", "sans-serif"};
+constexpr const char* kUiLatinFamilies[] = {"Allo", "SF Pro Text", "Helvetica Neue", "sans-serif"};
+constexpr const char* kUiCjkFamilies[] = {
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "STHeiti", "sans-serif"};
+constexpr const char* kEmojiFamilies[] = {"Apple Color Emoji", "Noto Color Emoji"};
+constexpr const char* kNerdFamilies[] = {
+    "Symbols Nerd Font", "FiraCode Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "Menlo"};
+constexpr const char* kSymFamilies[] = {
+    "Adwaita Mono", "Apple Symbols", "Menlo", "DejaVu Sans Mono"};
 #else
 constexpr const char* kLatinFamilies[] = {
     "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Fira Code",
