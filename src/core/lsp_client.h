@@ -67,6 +67,24 @@ struct LspSymbol {
   LspLocation loc;
 };
 
+/// 调用层级的一个符号节点。raw 是服务器给的原始 json：clangd 要求发起
+/// incoming/outgoing 请求时原样回传（可能带 data 等私有字段）。
+struct LspCallItem {
+  std::string name;
+  std::string detail;
+  std::string path;
+  LspRange range;
+  int kind = 1;
+  Json raw;
+};
+
+/// 一条调用关系：incoming 时 item 是调用者，outgoing 时 item 是被调用者；
+/// call_ranges 是调用发生的位置（incoming 在对方文件里）。
+struct LspCall {
+  LspCallItem item;
+  std::vector<LspRange> call_ranges;
+};
+
 /// 极简 LSP 客户端：握手、全量同步、补全、定义、诊断推送。
 /// 单线程：由事件循环在 fd 可读时调 pump()。
 class LspClient {
@@ -104,6 +122,10 @@ class LspClient {
   int code_action(const std::string& path, LspRange range);
   /// 执行服务器给的命令（clangd 的重构以命令形式返回，结果才是 WorkspaceEdit）。
   int execute_command(const Json& command);
+  /// 调用层级：先 prepare 拿到光标处的符号，再查它被谁调用 / 它调用了谁。
+  int prepare_call_hierarchy(const std::string& path, LspPosition pos);
+  int incoming_calls(const LspCallItem& item);
+  int outgoing_calls(const LspCallItem& item);
 
   /// 任意状态变化（诊断/补全到达），UI 据此重绘。
   std::function<void()> on_change;
@@ -117,6 +139,9 @@ class LspClient {
   std::function<void(int id, Json edit)> on_rename;
   std::function<void(int id, Json actions)> on_code_action;
   std::function<void(int id, Json edit)> on_command_done;
+  std::function<void(int id, std::vector<LspCallItem> items)> on_call_hierarchy;
+  std::function<void(int id, std::vector<LspCall> calls)> on_incoming_calls;
+  std::function<void(int id, std::vector<LspCall> calls)> on_outgoing_calls;
   /// 服务器反过来要求客户端应用编辑（clangd 的 applyTweak 走这条路）。
   std::function<bool(Json edit)> on_apply_edit;
   std::function<void(const std::string& message)> on_log;

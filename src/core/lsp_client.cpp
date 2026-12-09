@@ -153,6 +153,39 @@ Json make_position(LspPosition p) {
   return j;
 }
 
+LspCallItem parse_call_item(const Json& v) {
+  LspCallItem item;
+  item.raw = v;
+  if (const Json* name = v.find("name")) item.name = name->str();
+  if (const Json* detail = v.find("detail")) item.detail = detail->str();
+  if (const Json* kind = v.find("kind")) item.kind = static_cast<int>(kind->number());
+  if (const Json* uri = v.find("uri")) item.path = uri_to_path(uri->str());
+  if (const Json* range = v.find("range")) item.range = read_range(*range);
+  return item;
+}
+
+/// incomingCalls 的每条是 {"from": item, "fromRanges": [...]}；outgoing 用 "to"。
+std::vector<LspCall> parse_calls(const Json& result, const char* key) {
+  std::vector<LspCall> calls;
+  if (!result.is_array()) return calls;
+  for (size_t i = 0; i < result.size(); ++i) {
+    const Json& entry = result[i];
+    const Json* item = entry.find(key);
+    if (!item) continue;
+    LspCall call;
+    call.item = parse_call_item(*item);
+    if (call.item.name.empty() && call.item.path.empty()) continue;
+    if (const Json* ranges = entry.find("fromRanges")) {
+      if (ranges->is_array()) {
+        for (size_t k = 0; k < ranges->size(); ++k)
+          call.call_ranges.push_back(read_range((*ranges)[k]));
+      }
+    }
+    calls.push_back(std::move(call));
+  }
+  return calls;
+}
+
 Json text_document(const std::string& path) {
   Json j = Json::object();
   j.set("uri", Json(path_to_uri(path)));
@@ -374,6 +407,25 @@ int LspClient::references(const std::string& path, LspPosition pos) {
   ctx.set("includeDeclaration", Json(true));
   params.set("context", std::move(ctx));
   return send_request("textDocument/references", std::move(params));
+}
+
+int LspClient::prepare_call_hierarchy(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/prepareCallHierarchy", std::move(params));
+}
+
+int LspClient::incoming_calls(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("callHierarchy/incomingCalls", std::move(params));
+}
+
+int LspClient::outgoing_calls(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("callHierarchy/outgoingCalls", std::move(params));
 }
 
 int LspClient::workspace_symbols(const std::string& query) {
@@ -722,6 +774,29 @@ void LspClient::handle_response(int id, const Json& result) {
       }
     }
     if (on_signature) on_signature(id, text);
+    return;
+  }
+
+  if (kind == "textDocument/prepareCallHierarchy") {
+    std::vector<LspCallItem> items;
+    if (result.is_array()) {
+      for (size_t i = 0; i < result.size(); ++i) {
+        LspCallItem item = parse_call_item(result[i]);
+        if (!item.name.empty() && !item.path.empty()) items.push_back(std::move(item));
+      }
+    }
+    if (on_call_hierarchy) on_call_hierarchy(id, std::move(items));
+    return;
+  }
+
+  if (kind == "callHierarchy/incomingCalls" || kind == "callHierarchy/outgoingCalls") {
+    const bool incoming = kind == "callHierarchy/incomingCalls";
+    std::vector<LspCall> calls = parse_calls(result, incoming ? "from" : "to");
+    if (incoming) {
+      if (on_incoming_calls) on_incoming_calls(id, std::move(calls));
+    } else if (on_outgoing_calls) {
+      on_outgoing_calls(id, std::move(calls));
+    }
     return;
   }
 

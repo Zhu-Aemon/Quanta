@@ -554,6 +554,11 @@ class Workspace {
   void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
   void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
   void on_lsp_references(int id, std::vector<core::LspLocation> locations);
+  /// 调用层级：prepare 光标符号 → 选方向 → 列出调用者/被调用者。
+  void show_call_hierarchy();
+  void request_calls(bool incoming);
+  void on_lsp_call_hierarchy(int id, std::vector<core::LspCallItem> items);
+  void on_lsp_calls(int id, std::vector<core::LspCall> calls);
   bool completion_key(const KeyEvent& ev);
   void accept_completion();
   void close_completion();
@@ -785,6 +790,11 @@ class Workspace {
   bool refs_pending_ = false;
   int refs_request_ = -1;
   double refs_sent_ms_ = 0;
+  bool call_pending_ = false;
+  int call_request_ = -1;
+  double call_sent_ms_ = 0;
+  bool call_incoming_ = true;
+  core::LspCallItem call_item_;
   bool syms_pending_ = false;
   int syms_request_ = -1;
   double syms_sent_ms_ = 0;

@@ -24,6 +24,8 @@
   Alt+O 在同名头文件/源文件之间切换，命令面板与菜单同步入口。
 - DiffView 改为行级 LCS 对齐（先剪头尾、中间段 LCS、连续删/增配成 Change），
   中间插一行不再把后半段全部标成改动；超大差异退化为按位置配对并限制内存。
+- 调用层级（Shift+Alt+H）：prepareCallHierarchy → 选调用者/被调用 → 列出符号与调用点，
+  选中直接跳转；符号项按服务器原始 JSON 回传，兼容 clangd 的私有字段。
 - LSP 组帧能跳过协议流里的垃圾并拒绝非法/超大 Content-Length；DAP 继续/单步后清空失效帧、
   exited+terminated 只结束一次；Windows 适配器放进 Job Object，停止时整棵进程树一起退出。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，

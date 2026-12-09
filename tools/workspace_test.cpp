@@ -1787,6 +1787,56 @@ void test_python_lsp_uses_project_environment(const fs::path& root) {
         "Python LSP 使用项目 venv 并以工作区根而不是嵌套文件目录启动");
 }
 
+void test_call_hierarchy_flow(const fs::path& root) {
+  const fs::path project = root / "call-hierarchy";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "int compute() { return 1; }\nint main() { return compute(); }\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient cpp;
+  cpp.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&cpp, nullptr);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.lsp_tick();  // 启动服务器（initialize）
+  workspace.lsp_tick();  // didOpen
+  const auto frame = [scripted](std::string_view body) {
+    scripted->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                          std::string(body);
+  };
+  ui::KeyEvent show;
+  show.shift = true;
+  show.alt = true;
+  show.code = 'h';
+  workspace.key(show);
+  check(scripted->outgoing.find("prepareCallHierarchy") != std::string::npos,
+        "Shift+Alt+H 向语言服务器查询光标处符号");
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"compute","kind":12,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}]})json");
+  cpp.pump();
+  PositionPainter direction_painter;
+  workspace.draw(direction_painter);
+  bool saw_title = false;
+  for (const auto& entry : direction_painter.entries)
+    if (entry.text.find("调用层级") != std::string::npos) saw_title = true;
+  check(saw_title, "调用层级先让用户选择查询方向");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(scripted->outgoing.find("callHierarchy/incomingCalls") != std::string::npos,
+        "选择方向后查询调用者");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"from":{"name":"main","kind":12,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":1,"character":0},"end":{"line":4,"character":1}}},"fromRanges":[{"start":{"line":1,"character":20},"end":{"line":1,"character":29}}]}]})json");
+  cpp.pump();
+  PositionPainter caller_painter;
+  workspace.draw(caller_painter);
+  bool saw_caller = false;
+  for (const auto& entry : caller_painter.entries)
+    if (entry.text.find("main") != std::string::npos) saw_caller = true;
+  check(saw_caller, "调用者列表展示符号名与位置");
+}
+
 void test_workspace_conditional_logpoint(const fs::path& root) {
   if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过条件断点回归\n"); return; }
   const fs::path source = root / "conditional-log.cpp";
@@ -5105,6 +5155,7 @@ int main() {
   test_python_run_and_repl(temp.path);
   test_python_debugpy_integration(temp.path);
   test_python_lsp_uses_project_environment(temp.path);
+  test_call_hierarchy_flow(temp.path);
   test_workspace_conditional_logpoint(temp.path);
   test_workspace_step_in_out(temp.path);
   test_workspace_watch_and_frames(temp.path);

@@ -1,4 +1,4 @@
-// 核心文档自测：编码、重载、行尾、保存失败保护与本地历史。
+﻿// 核心文档自测：编码、重载、行尾、保存失败保护与本地历史。
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -1071,6 +1071,56 @@ void test_word_boundaries() {
         "光标导航可以跨行回到上一行词首");
 }
 
+void test_lsp_call_hierarchy() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCallItem> items;
+  std::vector<core::LspCall> incoming;
+  std::vector<core::LspCall> outgoing;
+  client.on_call_hierarchy = [&](int, std::vector<core::LspCallItem> value) {
+    items = std::move(value);
+  };
+  client.on_incoming_calls = [&](int, std::vector<core::LspCall> value) {
+    incoming = std::move(value);
+  };
+  client.on_outgoing_calls = [&](int, std::vector<core::LspCall> value) {
+    outgoing = std::move(value);
+  };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "调用层级测试启动");
+  client.prepare_call_hierarchy("a.cpp", {3, 5});
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"compute","kind":12,"detail":"int compute()","uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":3,"character":0},"end":{"line":5,"character":1}},"selectionRange":{"start":{"line":3,"character":0},"end":{"line":3,"character":7}}}]})json");
+  client.pump();
+  check(items.size() == 1 && items[0].name == "compute" && items[0].detail == "int compute()" &&
+            items[0].path == "/tmp/ws/a.cpp" && items[0].range.start.line == 3 &&
+            !items[0].raw.is_null(),
+        "prepareCallHierarchy 解析符号名/详情/路径与原始项");
+
+  client.incoming_calls(items[0]);
+  check(raw->outgoing.find("\"item\"") != std::string::npos &&
+            raw->outgoing.find("compute") != std::string::npos,
+        "查询调用者时原样回传服务器给的符号项");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"from":{"name":"main","kind":12,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":0,"character":0},"end":{"line":2,"character":1}}},"fromRanges":[{"start":{"line":9,"character":2},"end":{"line":9,"character":8}}]}]})json");
+  client.pump();
+  check(incoming.size() == 1 && incoming[0].item.name == "main" &&
+            incoming[0].item.path == "/tmp/ws/b.cpp" && incoming[0].call_ranges.size() == 1 &&
+            incoming[0].call_ranges[0].start.line == 9,
+        "incomingCalls 解析调用者与调用位置");
+
+  client.outgoing_calls(items[0]);
+  frame(R"json({"jsonrpc":"2.0","id":4,"result":[{"to":{"name":"helper","kind":12,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":20,"character":0},"end":{"line":22,"character":1}}},"fromRanges":[{"start":{"line":4,"character":2},"end":{"line":4,"character":9}}]}]})json");
+  client.pump();
+  check(outgoing.size() == 1 && outgoing[0].item.name == "helper" &&
+            outgoing[0].call_ranges.size() == 1 && outgoing[0].call_ranges[0].start.line == 4,
+        "outgoingCalls 解析被调用者与调用位置");
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1258,6 +1308,7 @@ int main() {
   test_dap_continue_clears_frames();
   test_dap_lifecycle_edges();
   test_lsp_framing_resync();
+  test_lsp_call_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
