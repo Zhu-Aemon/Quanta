@@ -68,7 +68,8 @@
   中文目录都验证过（GDB DAP 断点、继续、正常退出）。中文/超长路径的真实 gdb 用例还会检查
   局部变量 `value` 与求值 `value + 1 == 43`；真实 debugpy 用例检查局部变量与 `value + 10 == 11`。
 - Python attach：platform::TcpTransport 直连 `debugpy.listen` 的 DAP 端口，真实目标断点/
-  求值回归通过；运行菜单提供「附加到 Python 调试端口…」。
+  求值回归通过；运行菜单提供「附加到 Python 调试端口…」；launch.json 的
+  `request: attach` + `connect.port` 也会走 attach。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
   含 `**`、`!` 重新包含和目录专属规则）；替换支持保留大小写（侧栏 AB 开关、命令、查找栏 Alt+P）。
 - 调试适配器异常退出（崩溃、被外部杀掉）会被检测：栈/变量/断点高亮复位，提示可重新 F5，

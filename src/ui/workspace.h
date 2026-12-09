@@ -156,6 +156,7 @@ class Workspace {
   void debug_step_in();
   void debug_step_out();
   void debug_stop();
+  bool debug_active() const { return debug_active_; }
   void debug_restart();
   /// 附加到已经运行 debugpy.listen 的 Python 进程（host:port）。
   void debug_attach_python(const std::string& endpoint);

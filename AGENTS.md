@@ -179,7 +179,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   折叠区间优先用 LSP foldingRange，版本失效后退回缩进启发式。
 - 真实调试回归：gdb（中文/超长路径）与 debugpy 覆盖断点、局部变量、求值、继续退出；
   Python attach 已支持：运行 > 附加到 Python 调试端口…（host:port），连 debugpy.listen 暴露的
-  DAP 端口，断点/变量/求值可用；gdb 的 DAP 不支持 attach，compound 调试未做。
+  DAP 端口，断点/变量/求值可用；launch.json 的 `request: attach` + `connect.port` 同样走 attach。
+  gdb 的 DAP 不支持 attach，compound 调试未做。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
   变化后立即触发 disk_tick；POSIX 用 inotify 递归监听（新目录自动挂载），CI 的
   quanta_posix_test 覆盖监听回调。监听线程回调只置

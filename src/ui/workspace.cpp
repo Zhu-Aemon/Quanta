@@ -2339,6 +2339,8 @@ void Workspace::debug_start_or_continue() {
   const std::string fdir = from_path(to_path(path).parent_path());
   const std::string lroot = root_dir_.empty() ? fdir : root_dir_;
   std::string cfg_program, cfg_cwd, cfg_prelaunch, cfg_stop = "false";
+  std::string cfg_request = "launch", cfg_host = "127.0.0.1";
+  int cfg_port = 0;
   std::vector<std::string> cfg_args;
   std::vector<std::pair<std::string, std::string>> cfg_env;
   {
@@ -2394,6 +2396,21 @@ void Workspace::debug_start_or_continue() {
         };
         if (const core::Json* v = cfg.find("program"); v && v->is_string())
           cfg_program = expand(v->str());
+        if (const core::Json* v = cfg.find("request"); v && v->is_string())
+          cfg_request = v->str();
+        if (const core::Json* v = cfg.find("connect"); v && v->is_object()) {
+          if (const core::Json* h = v->find("host"); h && h->is_string()) cfg_host = h->str();
+          if (const core::Json* p = v->find("port")) {
+            if (p->is_number()) cfg_port = static_cast<int>(p->number());
+            if (p->is_string()) {
+              try { cfg_port = std::stoi(p->str()); } catch (...) { cfg_port = 0; }
+            }
+          }
+        }
+        if (cfg_port <= 0) {
+          if (const core::Json* p = cfg.find("port"); p && p->is_number())
+            cfg_port = static_cast<int>(p->number());
+        }
         if (const core::Json* v = cfg.find("cwd"); v && v->is_string()) cfg_cwd = expand(v->str());
         if (const core::Json* v = cfg.find("preLaunchTask"); v && v->is_string())
           cfg_prelaunch = v->str();
@@ -2438,6 +2455,16 @@ void Workspace::debug_start_or_continue() {
     panel_.set_visible(true);
     panel_.set_title("调试");
     panel_.append("暂不支持调试 " + ext + " 文件\n");
+    return;
+  }
+  if (ext == ".py" && cfg_request == "attach") {
+    if (cfg_port <= 0) {
+      panel_.set_visible(true);
+      panel_.set_title("调试");
+      panel_.append("launch.json 的 attach 配置缺少 connect.port（或 port）\n");
+      return;
+    }
+    debug_attach_python(cfg_host + ":" + std::to_string(cfg_port));
     return;
   }
   // gdb 的 DAP 和 MinGW 的 ld 只认系统代码页路径：非 ASCII 工程用 ASCII 影子目录来跑。

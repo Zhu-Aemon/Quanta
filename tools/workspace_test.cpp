@@ -1480,6 +1480,57 @@ void test_python_attach_dap(const fs::path& root) {
   debuggee.kill();
 }
 
+void test_launch_json_python_attach(const fs::path& root) {
+  const char* env_python = std::getenv("QUANTA_TEST_PYTHON");
+  const std::string python = env_python ? env_python : std::string();
+  if (python.empty()) {
+    std::printf("SKIP 未设置 QUANTA_TEST_PYTHON，跳过 launch.json attach 回归\n");
+    return;
+  }
+  const fs::path project = root / "launch-attach";
+  const fs::path source = project / "target.py";
+  const int port = 5794;
+  std::error_code ec;
+  fs::create_directories(project / ".vscode", ec);
+  const std::string code =
+      "import debugpy, time\n"
+      "debugpy.listen(('127.0.0.1', " + std::to_string(port) + "))\n"
+      "print('listening', flush=True)\n"
+      "debugpy.wait_for_client()\n"
+      "print('attached', flush=True)\n"
+      "time.sleep(10)\n";
+  const std::string launch =
+      "{\"version\":\"0.2.0\",\"configurations\":[{\"name\":\"attach\",\"type\":\"python\","
+      "\"request\":\"attach\",\"connect\":{\"host\":\"127.0.0.1\",\"port\":" +
+      std::to_string(port) + "}}]}";
+  if (!core::write_all(core::from_path(source), code) ||
+      !core::write_all(core::from_path(project / ".vscode" / "launch.json"), launch)) {
+    check(false, "launch.json attach 用例写入");
+    return;
+  }
+  platform::ProcessHost debuggee;
+  debuggee.start(core::shell::quote(python) + " " + core::shell::quote(core::from_path(source)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  core::DapClient dap;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_dap_client(&dap);
+  workspace.set_dap_attach(
+      [](core::DapClient& client, const std::string& host, int target_port) {
+        client.attach(std::make_unique<platform::TcpTransport>());
+        return client.start_attach(host, target_port);
+      },
+      [](core::DapClient& client) { client.attach(std::make_unique<platform::Subprocess>()); });
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  workspace.debug_start_or_continue();
+  check(workspace.debug_active() && dap.running(),
+        "launch.json request=attach 走 Python attach 而不是 launch");
+  workspace.debug_stop();
+  debuggee.kill();
+  fs::remove_all(core::from_path(project), ec);
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -6325,6 +6376,7 @@ int main() {
   test_real_clangd_quickfix(temp.path);
   test_workspace_outline_uses_lsp(temp.path);
   test_python_attach_dap(temp.path);
+  test_launch_json_python_attach(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
