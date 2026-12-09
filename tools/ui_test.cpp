@@ -1338,7 +1338,7 @@ void test_search_view_editing() {
 
   ui::SearchView results;
   results.set_metrics(8, 16, 20, 14);
-  results.resize({0, 0, 240, 190});  // 结果区只放得下一行，便于验证自动滚动。
+  results.resize({0, 0, 240, 260});  // 结果区只放得下一行，便于验证自动滚动。
   results.set_visible(true);
   results.set_focus(true);
   results.text("q");
@@ -1353,7 +1353,7 @@ void test_search_view_editing() {
   check(results.selected_hit() == 2, "搜索结果上下键移动选中项");
   results.key(key(ui::Key::Up));
   results.key(key(ui::Key::Down));
-  check(results.mouse_down(20, 140) == 2 && results.selected_hit() == 2,
+  check(results.mouse_down(20, 200) == 2 && results.selected_hit() == 2,
         "键盘选中项自动滚动且鼠标命中保持一致");
   results.set_focus(true);
   results.text("x");
@@ -1388,20 +1388,44 @@ void test_search_view_editing() {
     ev.code = code;
     return ev;
   };
+  check(!results.options().case_sensitive, "搜索默认不区分大小写");
   results.key(alt('c'));
-  check(!results.options().case_sensitive && results.take_options_changed() &&
+  check(results.options().case_sensitive && results.take_options_changed() &&
             !results.take_options_changed(),
         "Alt+C 切换大小写并只发出一次重搜通知");
   results.key(alt('w'));
   check(results.options().whole_word, "Alt+W 启用全词匹配");
   results.resize({0, 0, 240, 190});
-  check(results.mouse_down(105, 80) == -3 && results.options().case_sensitive,
+  check(results.mouse_down(105, 145) == -3 && !results.options().case_sensitive,
         "搜索选项按钮与快捷键共用切换状态");
-  check(!results.options().preserve_case && results.mouse_down(210, 80) == -3 &&
+  check(!results.options().preserve_case && results.mouse_down(210, 145) == -3 &&
             results.options().preserve_case,
         "替换时的保留大小写有独立开关");
-  check(results.mouse_down(210, 80) == -3 && !results.options().preserve_case,
+  check(results.mouse_down(210, 145) == -3 && !results.options().preserve_case,
         "保留大小写开关可以再次关闭");
+  painter.texts.clear();
+  results.mouse_move(105, 145);
+  results.draw(painter, theme);
+  check(has_text("区分大小写"), "选项按钮悬停显示文字说明而不是只有图标");
+
+  ui::SearchView filters;
+  filters.set_metrics(8, 16, 20, 14);
+  filters.resize({0, 0, 240, 320});
+  filters.set_visible(true);
+  filters.set_focus(true);
+  filters.text("needle");
+  check(filters.mouse_down(20, 90) == -2, "点击「包含」过滤框取得焦点");
+  filters.text("*.cpp");
+  check(filters.query() == "needle" && filters.include_text() == "*.cpp" &&
+            filters.take_options_changed(),
+        "包含过滤框独立编辑并触发重搜");
+  filters.mouse_down(20, 118);
+  filters.text("build, *.min.js");
+  check(filters.exclude_globs().size() == 2 && filters.exclude_globs()[1] == "*.min.js" &&
+            filters.include_globs().size() == 1,
+        "排除过滤框按逗号拆成多条 glob 且不影响包含框");
+  check(filters.caret_view_rect(ime_x, ime_y, ime_h) && ime_y > 100,
+        "焦点在排除框时 IME 候选窗跟着这个框走");
   results.key(alt('p'));
   check(results.options().preserve_case && results.take_options_changed(),
         "Alt+P 打开保留大小写并触发重搜");
@@ -1433,6 +1457,64 @@ void test_search_view_editing() {
       accent_match = true;
   }
   check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
+}
+
+void test_zero_length_first_match_still_highlights() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "alpha\nbeta\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(800, 600);
+  RecordingPainter before;
+  view.draw(before);
+  std::vector<size_t> starts;
+  std::vector<size_t> lens;
+  view.collect_matches("^", true, false, true, starts, lens);
+  const bool has_zero_length = !lens.empty() && lens.front() == 0;
+  view.set_matches(starts, lens, 0);
+  RecordingPainter after;
+  view.draw(after);
+  check(has_zero_length && after.fills.size() >= before.fills.size() + starts.size(),
+        "首个命中为零长度的正则（^）仍然画出全部命中高亮");
+}
+
+void test_block_selection_cjk_visual_columns() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "中文AB\n中文ab\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(800, 600);
+  view.goto_position(0, 0);
+  double x0 = 0;
+  double y0 = 0;
+  double h = 0;
+  view.caret_view_rect(x0, y0, h);
+  view.goto_position(0, 6);  // 「中文」之后（视觉第 4 列）
+  view.block_begin();
+  view.block_extend(x0 + 6 * 8.0, y0 + 20.0 * 1.5);
+  check(view.has_multi() && view.all_selection_text() == "AB\nab",
+        "矩形选择按视觉列对齐：中文行的列选不会把块选歪");
+  view.paste_text("1\n2");
+  check(doc.text() == "中文1\n中文2\n", "多行剪贴板按行分发给每个光标（块粘贴不再整块塞进每行）");
+  check(view.undo() && doc.text() == "中文AB\n中文ab\n", "块粘贴按行分发只占一步撤销");
+}
+
+void test_editor_word_delete_cjk() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "# 计算因子权重\nvalue = 1\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.goto_position(0, 20);
+  view.delete_word_backward();
+  check(doc.text() == "# \nvalue = 1\n", "中文行尾 Ctrl+Backspace 只删中文词，不吞整行");
+  view.goto_position(1, 0);
+  view.delete_word_backward();
+  check(doc.text() == "# \nvalue = 1\n", "行首按词退格不会跨行删掉上一行");
+  view.goto_position(1, 0);
+  view.move_word(-1, false);
+  check(view.cursor_offset() == 0, "Ctrl+Left 可以从下一行行首跨行回到上一行词首");
 }
 
 void test_editor_unicode_word_selection() {
@@ -1709,6 +1791,7 @@ void test_editor_external_history_isolation() {
   check(view.undo() && doc.text() == "external\n" && !doc.dirty(),
         "重载后的编辑只撤销到本次外部基线");
   view.redo();
+  view.undo();  // 先回到干净状态：只有干净文档切编码才会重新解码并清空历史
 
   core::write_all(core::from_path(path), "encoded\n");
   core::Document::set_codec([](const std::string&, const std::string& data, bool) { return data; });
@@ -1720,6 +1803,11 @@ void test_editor_external_history_isolation() {
   view.insert_text("E");
   check(view.undo() && doc.text() == "encoded\n" && !doc.dirty(),
         "编码切换后的编辑只回到新编码基线");
+  // 脏文档切编码不能拿磁盘内容覆盖未保存修改（这是数据安全回归）。
+  view.insert_text("KEEP");
+  doc.set_encoding("UTF-8");
+  check(doc.text().find("KEEP") != std::string::npos && doc.dirty(),
+        "脏文档切换显示编码时保留未保存编辑");
   std::error_code ec;
   fs::remove_all(root, ec);
 }
@@ -2838,6 +2926,9 @@ int main() {
   test_problems_selection_and_list_key();
   test_search_view_editing();
   test_editor_unicode_word_selection();
+  test_editor_word_delete_cjk();
+  test_block_selection_cjk_visual_columns();
+  test_zero_length_first_match_still_highlights();
   test_editor_bom_status();
   test_editor_emoji_cursor_graphemes();
   test_editor_vertical_utf8_boundary();

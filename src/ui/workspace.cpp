@@ -17,8 +17,11 @@
 #include <limits>
 #include <set>
 #include <unordered_set>
+#include <utility>
 
+#include "core/build.h"
 #include "core/file.h"
+#include "core/header_switch.h"
 #include "core/languages/language.h"
 #include "core/paths.h"
 #include "core/ports.h"
@@ -229,6 +232,25 @@ std::string absolute_path(const std::string& p) {
                      [](unsigned char c) { return static_cast<unsigned char>(c) >= 0x80; });
 }
 
+std::string slash_path(std::string path) {
+  std::replace(path.begin(), path.end(), '\\', '/');
+  return path;
+}
+
+/// 大小写不敏感的路径前缀判断（Windows 盘符/目录大小写不固定），边界必须是分隔符。
+bool path_prefix_ci(const std::string& path, const std::string& root) {
+  if (root.empty() || path.size() < root.size()) return false;
+  for (size_t i = 0; i < root.size(); ++i) {
+    char a = path[i];
+    char b = root[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return path.size() == root.size() || path[root.size()] == '/' || path[root.size()] == '\\' ||
+         root.back() == '/';
+}
+
 bool same_path(const std::string& a, const std::string& b) {
   if (a.empty() || b.empty()) return a.empty() && b.empty();
   std::string full_a = absolute_path(a);
@@ -357,6 +379,8 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
 
 void Workspace::init_commands() {
   commands_ = {
+      {"run.buildProject", [this] { build_project(); }},
+      {"run.rebuildProject", [this] { rebuild_project(); }},
       {"file.new", [this] { new_blank(); }},
       {"file.save", [this] { save_active(); }},
       {"file.saveAll", [this] { save_all(); }},
@@ -370,7 +394,10 @@ void Workspace::init_commands() {
       {"go.declaration", [this] { goto_declaration(); }},
       {"go.typeDefinition", [this] { goto_type_definition(); }},
       {"go.implementation", [this] { goto_implementation(); }},
+      {"go.headerSource", [this] { switch_header_source(); }},
       {"go.references", [this] { find_references(); }},
+      {"go.callHierarchy", [this] { show_call_hierarchy(); }},
+      {"go.typeHierarchy", [this] { show_type_hierarchy(); }},
       {"view.commandPalette", [this] { show_commands(); }},
       {"view.theme", [this] { pick_theme(); }},
       {"view.sidebar", [this] { toggle_sidebar(); }},
@@ -584,6 +611,10 @@ void Workspace::build_menus() {
   go.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
   go.entries.push_back({"转到工作区符号…", "Ctrl+T", [this] { workspace_symbols(); }});
   go.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
+  go.entries.push_back({"切换头/源文件", "Alt+O", [this] { switch_header_source(); }});
+  go.entries.push_back({"查找引用", "Shift+F12", [this] { find_references(); }});
+  go.entries.push_back({"调用层级", "Shift+Alt+H", [this] { show_call_hierarchy(); }});
+  go.entries.push_back({"类型层级", "Shift+Alt+T", [this] { show_type_hierarchy(); }});
   go.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
                           if (Tab* t = active()) t->view->goto_matching_bracket();
                         }});
@@ -599,7 +630,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"", "", {}, true});
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
-  view.entries.push_back({"端口", "", [this] { toggle_ports(); }});
+  view.entries.push_back({"端口", "Ctrl+Alt+O", [this] { toggle_ports(); }});
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
@@ -671,6 +702,8 @@ void Workspace::build_menus() {
   run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
+  run.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
+  run.entries.push_back({"清理并重新构建", "Ctrl+F7", [this] { rebuild_project(); }});
   run.entries.push_back({"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }});
   run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
@@ -1398,8 +1431,21 @@ void Workspace::load_settings() {
       for (const core::Json& item : *items) {
         const core::Json* path = item.find("path");
         const core::Json* text = item.find("text");
-        if (path && path->is_string() && text && text->is_string())
-          session_recovery_.push_back(RecoveryEntry{path->str(), text->str()});
+        const core::Json* file = item.find("file");
+        std::string content;
+        if (text && text->is_string()) {
+          content = text->str();  // 旧格式/未命名标签仍内嵌
+        } else if (file && file->is_string()) {
+          const std::string name = file->str();
+          // 只接受快照目录里的普通文件名，settings 被手改也不能读目录外内容。
+          if (!name.empty() && name.find('/') == std::string::npos &&
+              name.find('\\') == std::string::npos) {
+            content = core::read_all(core::from_path(
+                std::filesystem::path(root_dir_) / ".quanta" / "recovery" / name));
+          }
+        }
+        if (path && path->is_string() && !content.empty())
+          session_recovery_.push_back(RecoveryEntry{path->str(), std::move(content)});
       }
     }
   }
@@ -1454,14 +1500,41 @@ void Workspace::save_settings() {
   for (const std::string& r : extra_roots_) roots.push(core::Json(r));
   saved.set("roots", std::move(roots));
   core::Json recovery = core::Json::array();
-  for (const Tab& t : tabs_) {
-    if (t.is_settings || !t.doc->dirty()) continue;
-    core::Json entry = core::Json::object();
-    entry.set("path", core::Json(absolute_path(t.doc->path())));
-    entry.set("text", core::Json(t.doc->text()));
-    recovery.push(std::move(entry));
+  std::set<std::string> keep_recovery;
+  const std::filesystem::path recovery_dir = dir / "recovery";
+  if (!suppress_recovery_) {
+    std::filesystem::create_directories(recovery_dir, ec);
+    for (const Tab& t : tabs_) {
+      if (t.is_settings || !t.doc->dirty()) continue;
+      const std::string full = absolute_path(t.doc->path());
+      core::Json entry = core::Json::object();
+      entry.set("path", core::Json(t.doc->path().empty() ? std::string() : full));
+      if (!t.doc->path().empty()) {
+        // 未保存内容放独立快照文件：settings.json 不再被整篇大文件撑大，也少一次 JSON 转义。
+        char name[40] = {};
+        const size_t hash = std::hash<std::string>{}(full);
+        std::snprintf(name, sizeof(name), "%016llx.txt", static_cast<unsigned long long>(hash));
+        const std::filesystem::path file = recovery_dir / name;
+        if (core::write_all(core::from_path(file), t.doc->text())) {
+          entry.set("file", core::Json(std::string(name)));
+          keep_recovery.insert(name);
+        } else {
+          // 快照文件写不了时退回内嵌，恢复能力不能静默消失
+          entry.set("text", core::Json(t.doc->text()));
+        }
+      } else {
+        entry.set("text", core::Json(t.doc->text()));
+      }
+      recovery.push(std::move(entry));
+    }
   }
   saved.set("recovery", std::move(recovery));
+  // 不再引用的旧快照立即清掉（丢弃修改时这里会把整个目录清空）。
+  std::error_code rec_ec;
+  for (const auto& item : std::filesystem::directory_iterator(recovery_dir, rec_ec)) {
+    if (item.is_regular_file(rec_ec) && keep_recovery.count(item.path().filename().string()) == 0)
+      std::filesystem::remove(item.path(), rec_ec);
+  }
   core::Json cursors = core::Json::array();
   core::Json session = core::Json::array();
   int kept = 0;
@@ -1561,7 +1634,13 @@ void Workspace::move_tab(int from, int to) {
   tabs_.erase(tabs_.begin() + from);
   tabs_.insert(tabs_.begin() + to, std::move(moved));
   active_ = to;
-  if (split_tab_ == from) split_tab_ = to;
+  // 右组记住的是文件而不是下标：拖拽会让下标整体位移，必须同步修正。
+  if (split_tab_ == from)
+    split_tab_ = to;
+  else if (from < split_tab_ && split_tab_ <= to)
+    --split_tab_;
+  else if (to <= split_tab_ && split_tab_ < from)
+    ++split_tab_;
   lsp_dirty_ = true;
 }
 
@@ -1931,6 +2010,7 @@ void Workspace::toggle_repl() {
     repl_->start(cmd);
   }
   repl_on_ = true;
+  repl_focus_ = true;  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
   repl_input_.clear();
   repl_hist_ = -1;
   lsp_dirty_ = true;
@@ -1947,6 +2027,7 @@ void Workspace::repl_tick() {
   if (code >= 0 && repl_on_) {
     panel_.append("\n[进程已退出，退出码 " + std::to_string(code) + "]\n");
     repl_on_ = false;
+    repl_focus_ = false;
     lsp_dirty_ = true;
   }
 }
@@ -1981,6 +2062,8 @@ void Workspace::send_to_repl() {
     toggle_repl();
     if (!repl_ || !repl_->running()) return;
   }
+  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
+  repl_focus_ = false;
   std::string text = t->view->selection_text();
   if (text.empty()) {
     const int row = t->view->cursor_row();
@@ -2042,6 +2125,7 @@ void Workspace::repl_key(const KeyEvent& ev) {
       return;
     case Key::Escape:
       repl_on_ = false;
+      repl_focus_ = false;
       lsp_dirty_ = true;
       return;
     default:
@@ -2134,7 +2218,7 @@ void Workspace::toggle_breakpoint_at(int line) {
   } else {
     lines.insert(line);
   }
-  if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+  if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   refresh_breakpoints();
   lsp_dirty_ = true;
 }
@@ -2152,7 +2236,7 @@ void Workspace::set_condition_breakpoint() {
     } else {
       bp_conditions_[path][line] = cond;
     }
-    if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+    if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
   });
@@ -2183,10 +2267,37 @@ void Workspace::set_logpoint() {
     if (msg.empty()) return;
     breakpoints_[path].insert(line);
     bp_logs_[path][line] = msg;
-    if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+    if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
   });
+}
+
+void Workspace::setup_ascii_alias(const std::string& real_root) {
+  alias_real_root_.clear();
+  alias_shadow_root_.clear();
+  if (!ascii_alias_factory || real_root.empty() || !has_non_ascii(real_root)) return;
+  const std::string shadow = ascii_alias_factory(real_root);
+  if (shadow.empty()) return;
+  const std::string real_full = slash_path(absolute_path(real_root));
+  const std::string shadow_full = slash_path(absolute_path(shadow));
+  if (real_full.empty() || shadow_full.empty()) return;
+  alias_real_root_ = real_full;
+  alias_shadow_root_ = shadow_full;
+}
+
+std::string Workspace::to_shadow_path(const std::string& path) const {
+  if (alias_shadow_root_.empty() || path.empty()) return path;
+  const std::string full = slash_path(absolute_path(path));
+  if (!path_prefix_ci(full, alias_real_root_)) return path;
+  return alias_shadow_root_ + full.substr(alias_real_root_.size());
+}
+
+std::string Workspace::from_shadow_path(const std::string& path) const {
+  if (alias_shadow_root_.empty() || path.empty()) return path;
+  const std::string full = slash_path(path);
+  if (!path_prefix_ci(full, alias_shadow_root_)) return path;
+  return alias_real_root_ + full.substr(alias_shadow_root_.size());
 }
 
 void Workspace::debug_start_or_continue() {
@@ -2297,6 +2408,12 @@ void Workspace::debug_start_or_continue() {
     panel_.append("暂不支持调试 " + ext + " 文件\n");
     return;
   }
+  // gdb 的 DAP 和 MinGW 的 ld 只认系统代码页路径：非 ASCII 工程用 ASCII 影子目录来跑。
+  // debugpy 按 UTF-8 处理路径，Python 调试不需要（也不能）走影子。
+  if (ext != ".py")
+    setup_ascii_alias(path_inside(path, root_dir_) ? root_dir_ : fdir);
+  else
+    setup_ascii_alias("");
   if (!cfg_prelaunch.empty() && !skip_prelaunch) {
     if (!start_prelaunch_task(cfg_prelaunch)) return;
     debug_after_build_ = true;
@@ -2337,9 +2454,22 @@ void Workspace::debug_start_or_continue() {
       }
       const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
       ensure_dir(bin_dir);
-      const std::string cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
-                              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-                              shell_quote(program) + " " + qp;
+      std::string cmd;
+      const std::string shadow_dir = to_shadow_path(fdir);
+      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir)) {
+        // 在 ASCII 影子目录里用相对名编译：g++/ld 不会拿到非 ASCII 参数。
+        const std::string rel_src = from_path(to_path(path).filename());
+        const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(stem));
+        cmd = compiler_temp_env(to_path(shadow_dir)) + std::string(core::shell::kCxx) +
+              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+              shell_quote(rel_exe) + " " + shell_quote(rel_src);
+        cmd = core::shell::in_dir(shadow_dir, cmd);
+      } else {
+        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+              shell_quote(program) + " " + qp;
+      }
+      last_compile_real_dir_ = fdir;
       panel_.set_visible(true);
       panel_.set_title("编译 · " + std::filesystem::path(path).filename().string());
       panel_.clear();
@@ -2372,19 +2502,24 @@ void Workspace::debug_start_or_continue() {
   panel_.append("$ " + command + "\n");
   panel_.append("启动 " + program + "\n\n");
   const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
-  // gdb 18.1 的 DAP 用系统代码页解释 JSON 里的路径，中文/Emoji 路径会直接启动失败；
-  // 提前说清楚，比让用户对着 Illegal byte sequence 猜要好。
-  if (ext != ".py" && cpp_dap_warn_non_ascii_ &&
-      (has_non_ascii(path) || has_non_ascii(program) || has_non_ascii(cwd))) {
-    panel_.append("提示：gdb 的 DAP 不支持非 ASCII 路径；若调试无法启动，"
-                  "请把工程或可执行文件移到纯 ASCII 路径。\n");
+  std::string launch_program = program;
+  std::string launch_cwd = cwd;
+  if (!alias_shadow_root_.empty()) {
+    launch_program = to_shadow_path(program);
+    launch_cwd = to_shadow_path(cwd);
+    panel_.append("非 ASCII 路径：通过 ASCII 影子目录启动调试\n");
   }
-  if (!dap_->start(command, cwd)) {
+  if (ext != ".py" && cpp_dap_warn_non_ascii_ &&
+      (has_non_ascii(launch_program) || has_non_ascii(launch_cwd))) {
+    panel_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
+                  "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
+  }
+  if (!dap_->start(command, launch_cwd)) {
     panel_.append("启动调试适配器失败，请检查 gdb／lldb-dap／debugpy 是否可用\n");
     debug_stop();
     return;
   }
-  dap_->launch(program, cwd, cfg_stop, cfg_args, cfg_env);
+  dap_->launch(launch_program, launch_cwd, cfg_stop, cfg_args, cfg_env);
   debug_active_ = true;
   debug_paused_ = false;
   debug_path_ = path;
@@ -2432,7 +2567,7 @@ void Workspace::debug_restart() {
 void Workspace::debug_on_ready() {
   if (!dap_) return;
   for (const auto& [path, lines] : breakpoints_) {
-    dap_->set_breakpoints(path, dap_points(path));
+    dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   }
   std::vector<std::string> filters;
   if (exc_uncaught_) filters.push_back("uncaught");
@@ -2452,9 +2587,12 @@ void Workspace::debug_on_stopped(const std::string& reason) {
 
 void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
   frames_ = frames;
-  debug_panel_.set_frames(frames);
-  if (frames.empty()) return;
-  const core::DapFrame& top = frames.front();
+  // gdb 在影子目录里返回的是 ASCII 影子路径，界面/编辑器一律用真实路径。
+  if (!alias_shadow_root_.empty())
+    for (core::DapFrame& frame : frames_) frame.path = from_shadow_path(frame.path);
+  debug_panel_.set_frames(frames_);
+  if (frames_.empty()) return;
+  const core::DapFrame& top = frames_.front();
   panel_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
   if (!top.path.empty()) {
     open_or_focus(top.path);
@@ -2680,10 +2818,12 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
   std::sort(idxs.begin(), idxs.end());
   idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
   bool closed_settings = false;
+  bool discarded_unsaved = false;
   for (size_t k = idxs.size(); k-- > 0;) {
     const int i = idxs[k];
     if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
     if (tabs_[static_cast<size_t>(i)].is_settings) closed_settings = true;
+    if (tabs_[static_cast<size_t>(i)].doc->dirty()) discarded_unsaved = true;
     if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
       if (absolute_path(p) == lsp_synced_path_) close_lsp_document();
       closed_paths_.push_back(p);
@@ -2707,6 +2847,8 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
     focus_right_ = false;
   }
   layout_views();
+  // 丢弃了未保存的标签：立刻重写会话/快照，别让恢复数据在下一次启动复活它们。
+  if (discarded_unsaved) save_settings();
 }
 
 void Workspace::save_then_close(std::vector<int> idxs) {
@@ -2870,7 +3012,13 @@ void Workspace::open_folder(const std::string& path) {
                 apply_open_folder(pending_open_folder_);
               }},
              {"不保存，直接打开文件夹",
-              [this] { apply_open_folder(pending_open_folder_); }},
+              [this] {
+                // 切换工作区同样视为丢弃：清空旧项目的热退出快照再换根。
+                suppress_recovery_ = true;
+                save_settings();
+                suppress_recovery_ = false;
+                apply_open_folder(pending_open_folder_);
+              }},
              {"取消", [this] { pending_open_folder_.clear(); }}});
 }
 
@@ -2947,7 +3095,7 @@ void Workspace::apply_open_folder(const std::string& path) {
   closed_paths_.clear();
   pending_open_folder_.clear();
   extra_roots_.clear();
-  root_dir_ = path;
+  root_dir_ = absolute_path(path);  // 统一绝对路径，避免相对/绝对两种写法产生重复根
   root_set_ = true;
   // 切换工作区文件夹后，隐藏状态的旧终端槽位重置到新工作区，避免复用旧启动目录。
   for (size_t i = 0; i < terms_.size(); ++i) {
@@ -2960,21 +3108,21 @@ void Workspace::apply_open_folder(const std::string& path) {
       if (i < term_ids_.size()) term_ids_[i] = term_next_id_++;
     }
   }
-  sidebar_.set_root(path);
+  sidebar_.set_root(root_dir_);
   sidebar_.reload();
   load_settings();
   layout_views();
   scm_refresh();
   lsp_dirty_ = true;
-  touch_workspace(path);
+  touch_workspace(root_dir_);
 }
 
 void Workspace::add_workspace_folder(const std::string& path) {
   if (path.empty() || !std::filesystem::is_directory(path)) return;
   const std::string abs = absolute_path(path);
   for (const std::string& r : extra_roots_)
-    if (r == abs) return;
-  if (abs == root_dir_) return;
+    if (same_path(r, abs)) return;
+  if (same_path(abs, root_dir_)) return;
   extra_roots_.push_back(abs);
   sync_sidebar_roots();
   scm_refresh();  // 根列表已变，必须取回新增根的状态，不能沿用旧映射。
@@ -3039,7 +3187,19 @@ bool Workspace::poll_process() {
   if (code >= 0 && code != last_exit_) {
     last_exit_ = code;
     if (!out.empty() && out.back() != '\n') panel_.append("\n");
+    // 最后一行没有换行时也要参与诊断解析（gcc 的最后一条错误经常没有换行）。
+    if (!problem_carry_.empty()) collect_problems("\n");
     changed = true;
+    if (build_after_exit_) {
+      build_after_exit_ = false;
+      if (code == 0) {
+        notify("构建成功");
+      } else {
+        panel_.append("\n构建失败：上面是 CMake/编译器的输出，修完再按 F7\n");
+        notify("构建失败，问题面板会列出编译错误");
+        refresh_problems();
+      }
+    }
     if (!task_chain_.empty()) {
       const std::string name = task_chain_[task_chain_index_].first;
       if (code != 0) {
@@ -3074,6 +3234,15 @@ bool Workspace::poll_process() {
 
 void Workspace::collect_problems(const std::string& output) {
   problem_carry_ += output;
+  // 走 ASCII 影子目录编译时，诊断里的路径是相对名或影子路径；统一还原成真实绝对路径，
+  // 否则双击问题会打开一个影子目录下的重复标签。
+  const auto resolve_problem_path = [this](std::string path) {
+    if (path.empty() || alias_shadow_root_.empty()) return path;
+    path = from_shadow_path(path);
+    if (!std::filesystem::path(to_path(path)).is_absolute() && !last_compile_real_dir_.empty())
+      path = from_path(to_path(last_compile_real_dir_) / to_path(path));
+    return path;
+  };
   std::string py_path;
   int py_line = 0;
   size_t start = 0;
@@ -3097,7 +3266,7 @@ void Workspace::collect_problems(const std::string& output) {
     if (!py_path.empty() && py_line > 0) {
       const size_t ep = line.find("Error:");
       if (ep != std::string::npos) {
-        problems_.push_back(Problem{py_path, py_line - 1, 0, 1, line.substr(ep)});
+        problems_.push_back(Problem{resolve_problem_path(py_path), py_line - 1, 0, 1, line.substr(ep)});
         py_path.clear();
         py_line = 0;
         continue;
@@ -3154,7 +3323,7 @@ void Workspace::collect_problems(const std::string& output) {
       std::string msg = line.substr(m + 1);
       while (!msg.empty() && msg.front() == ' ') msg.erase(msg.begin());
       problems_.push_back(
-          Problem{line.substr(0, pos), row - 1, std::max(0, col - 1), severity, msg});
+          Problem{resolve_problem_path(line.substr(0, pos)), row - 1, std::max(0, col - 1), severity, msg});
       break;
     }
   }
@@ -3476,25 +3645,41 @@ void Workspace::run_current(bool compile_only) {
   const std::filesystem::path p = std::filesystem::absolute(to_path(path)).lexically_normal();
   const std::string ext = p.extension().string();
   const std::string q = shell_quote(from_path(p));
+  const std::string real_dir = from_path(p.parent_path());
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
     const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
     ensure_dir(bin_dir);
-    cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
-          " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-          shell_quote(bin.string()) + " " + q;
-    if (!compile_only) cmd += " && " + shell_quote(bin.string());
+    setup_ascii_alias(real_dir);
+    last_compile_real_dir_ = real_dir;
+    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir)) {
+      // 影子目录里用相对名编译：g++/ld 的 argv 全是 ASCII。
+      const std::string rel_src = from_path(p.filename());
+      const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(p.stem().string()));
+      cmd = compiler_temp_env(to_path(alias_shadow_root_)) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+            shell_quote(rel_exe) + " " + shell_quote(rel_src);
+      if (!compile_only) cmd += " && " + shell_quote("./" + rel_exe);
+      cmd = core::shell::in_dir(alias_shadow_root_, cmd);
+    } else {
+      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+            shell_quote(bin.string()) + " " + q;
+      if (!compile_only) cmd += " && " + shell_quote(bin.string());
+      cmd = core::shell::in_dir(real_dir, cmd);
+    }
   } else if (ext == ".py") {
-    const std::string python = python_launcher(root_dir_.empty() ? from_path(p.parent_path()) : root_dir_);
+    setup_ascii_alias("");
+    last_compile_real_dir_ = real_dir;
+    const std::string python = python_launcher(root_dir_.empty() ? real_dir : root_dir_);
     cmd = python_utf8_env() +
           (compile_only ? python + " -m py_compile " + q : python + " -u " + q);
+    cmd = core::shell::in_dir(real_dir, cmd);
   } else {
     panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
     return;
   }
-  // 与调试及 VS Code 的单文件运行一致：相对资源以源码所在目录解析。
-  cmd = core::shell::in_dir(from_path(p.parent_path()), cmd);
 
   panel_.append("$ " + cmd + "\n\n");
   try {
@@ -3503,6 +3688,57 @@ void Workspace::run_current(bool compile_only) {
     panel_.append(std::string("启动失败: ") + e.what() + "\n");
   }
   layout_views();
+}
+
+void Workspace::build_project() { run_project_build(false); }
+
+void Workspace::rebuild_project() { run_project_build(true); }
+
+void Workspace::run_project_build(bool clean) {
+  if (!proc_) {
+    panel_.set_visible(true);
+    panel_.set_title("构建");
+    panel_.append("当前平台没有接进程宿主，无法构建项目\n");
+    layout_views();
+    return;
+  }
+  if (process_running()) {
+    panel_.set_visible(true);
+    panel_.append("已有命令仍在运行，请先停止后再构建\n");
+    layout_views();
+    return;
+  }
+  // 有工作区根就用根；只开了单文件时退回到文件所在目录。
+  std::string root = root_dir_;
+  if (root.empty()) {
+    const Tab* t = active();
+    if (t && !t->doc->path().empty())
+      root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+  }
+  const bool ninja = tool_checker && tool_checker("ninja");
+  const core::ProjectBuild plan = clean ? core::plan_project_rebuild(root, ninja)
+                                        : core::plan_project_build(root, ninja);
+  panel_.set_visible(true);
+  panel_.clear();
+  problems_.clear();
+  problem_carry_.clear();
+  last_exit_ = -1;
+  layout_views();
+  if (!plan.error.empty()) {
+    panel_.set_title("构建");
+    panel_.append(plan.error + "\n");
+    notify(plan.error);
+    return;
+  }
+  panel_.set_title((clean ? "重新构建 · " : "构建 · ") + plan.name);
+  panel_.append("$ " + plan.command + "\n\n");
+  build_after_exit_ = true;
+  try {
+    proc_->start(plan.command);
+  } catch (const std::exception& e) {
+    build_after_exit_ = false;
+    panel_.append(std::string("启动构建失败: ") + e.what() + "\n");
+  }
 }
 
 void Workspace::run_task() {
@@ -4477,10 +4713,10 @@ void Workspace::tab_mouse_down(double x, double y) {
     sidebar_.set_focused(false);
     sync_term_focus();
     if (x >= r.right() - 26) {
-      active_ = static_cast<int>(i);
-      close_active();
+      focus_tab(static_cast<int>(i));
+      close_tabs({static_cast<int>(i)});
     } else {
-      active_ = static_cast<int>(i);
+      focus_tab(static_cast<int>(i));
       tab_drag_ = static_cast<int>(i);
       if (tabs_[i].is_settings)
         settings_.open();
@@ -4692,7 +4928,7 @@ void Workspace::paste_clipboard() {
       clean.push_back(text[i]);
     }
   }
-  t->view->insert_text(clean);
+  t->view->paste_text(clean);
 }
 
 void Workspace::show_find(bool replace) {
@@ -4851,13 +5087,17 @@ void Workspace::start_search(SearchTarget target, const std::string& query) {
     if (tab.doc->dirty() && !tab.doc->path().empty())
       documents.push_back(core::SearchDocument{absolute_path(tab.doc->path()), tab.doc->text()});
   }
+  // 侧栏两个过滤框叠加在 settings.json 的排除规则之上：用户当场写的优先。
+  std::vector<std::string> excludes = search_excludes();
+  for (std::string& glob : search_view_.exclude_globs()) excludes.push_back(std::move(glob));
+  std::vector<std::string> includes = search_view_.include_globs();
   if (!search_thread_.joinable()) search_thread_ = std::thread(&Workspace::search_worker, this);
   {
     std::lock_guard<std::mutex> lock(search_mu_);
     // 队列只保留最新请求；连续输入时绝不在 UI 线程 join 旧 IO。
-    search_request_ = SearchRequest{generation, target, query, std::move(roots),
-                                    search_excludes(), std::move(documents),
-                                    search_view_.options(), preview_bytes};
+    search_request_ = SearchRequest{generation, target, query,
+                                    std::move(roots),   std::move(excludes), std::move(includes),
+                                    std::move(documents), search_view_.options(), preview_bytes};
     search_ready_ = false;
   }
   search_cv_.notify_one();
@@ -4875,7 +5115,8 @@ void Workspace::search_worker() {
     const uint64_t generation = request.generation;
     const auto cancelled = [this, generation] { return search_generation_ != generation; };
     std::vector<std::string> paths =
-        core::list_search_files(request.roots, 5000, cancelled, request.excludes);
+        core::list_search_files(request.roots, 5000, cancelled, request.excludes,
+                                request.includes);
     if (!cancelled()) {
       for (const core::SearchDocument& document : request.documents) {
         if (std::find(paths.begin(), paths.end(), document.path) == paths.end())
@@ -4915,13 +5156,14 @@ void Workspace::run_sidebar_search() {
 }
 
 bool Workspace::poll_search() {
-  if (!search_ready_) return false;
   SearchCompletion completion;
   {
+    // 取结果和清「就绪」必须在同一把锁里，否则 worker 刚写入的新结果会被这里清掉标志。
     std::lock_guard<std::mutex> lock(search_mu_);
+    if (!search_ready_) return false;
     completion = std::move(search_completion_);
+    search_ready_ = false;
   }
-  search_ready_ = false;
   if (completion.generation != search_generation_ || completion.result.cancelled) return false;
   if (completion.target == SearchTarget::Replace) {
     const std::string loading = "在文件中替换：" + completion.query + "（正在搜索）";
@@ -5439,6 +5681,14 @@ void Workspace::right_click(double x, double y) {
                          }
                        }});
       if (!tabs_[i].doc->path().empty())
+        items.push_back({"在文件管理器中显示", [this, idx] {
+                           if (idx >= static_cast<int>(tabs_.size())) return;
+                           const std::string path =
+                               absolute_path(tabs_[static_cast<size_t>(idx)].doc->path());
+                           if (open_externally)
+                             open_externally(core::from_path(to_path(path).parent_path()));
+                         }});
+      if (!tabs_[i].doc->path().empty())
         items.push_back({"复制路径", [this, idx] {
                            if (clipboard_) clipboard_->set(absolute_path(tabs_[static_cast<size_t>(idx)].doc->path()));
                          }});
@@ -5462,6 +5712,8 @@ void Workspace::right_click(double x, double y) {
       items.push_back({"转到类型定义", [this] { goto_type_definition(); }});
       items.push_back({"转到实现", [this] { goto_implementation(); }});
       items.push_back({"查找引用", [this] { find_references(); }});
+      items.push_back({"调用层级", [this] { show_call_hierarchy(); }});
+      items.push_back({"类型层级", [this] { show_type_hierarchy(); }});
       items.push_back({"重命名符号", [this] { rename_symbol(); }});
       items.push_back({"显示悬停信息", [this] { show_hover_at_cursor(); }});
       items.push_back({"", {}, true});
@@ -5877,7 +6129,19 @@ void Workspace::show_commands() {
 
 void Workspace::find_action(FindAction a) {
   switch (a) {
-    case FindAction::Query: refresh_find(true); break;
+    case FindAction::Query: {
+      // 大文件里每次按键都全量扫描会卡 UI：先防抖 90ms，由 lsp_tick 重算；
+      // 小文件保持即时反馈（也保住既有测试与手感）。
+      Tab* t = active();
+      if (t && t->doc->text().size() > 256 * 1024) {
+        find_refresh_due_ = now_ms() + 90;
+        lsp_dirty_ = true;
+        break;
+      }
+      find_refresh_due_ = 0;
+      refresh_find(true);
+      break;
+    }
     case FindAction::Next:
       find_.remember();
       find_step(1);
@@ -5896,8 +6160,10 @@ void Workspace::find_action(FindAction a) {
       refresh_find(false);
       break;
     case FindAction::Close:
+      find_refresh_due_ = 0;
       find_hits_.clear();
       find_lens_.clear();
+      find_texts_.clear();
       find_groups_.clear();
       find_truncated_ = false;
       find_cur_ = static_cast<size_t>(-1);
@@ -5913,9 +6179,11 @@ void Workspace::refresh_find(bool move_caret) {
   if (!t) return;
   find_hits_.clear();
   find_lens_.clear();
+  find_texts_.clear();
   find_groups_.clear();
   find_truncated_ = false;
   find_cur_ = static_cast<size_t>(-1);
+  find_version_ = t->doc->version();
   if (find_.query().empty()) {
     t->view->clear_matches();
     find_.set_status(0, 0);
@@ -5958,6 +6226,15 @@ void Workspace::refresh_find(bool move_caret) {
     find_hits_ = std::move(in_hits);
     find_lens_ = std::move(in_lens);
     find_groups_ = std::move(in_groups);
+  }
+  // 记住每个命中当前的文本：文档被编辑后，替换前用它校验旧偏移是否还指向同一个命中。
+  const std::string& current_text = t->doc->text();
+  find_texts_.reserve(find_hits_.size());
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
+    const size_t match_len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
+    find_texts_.push_back(find_hits_[i] + match_len <= current_text.size()
+                              ? current_text.substr(find_hits_[i], match_len)
+                              : std::string());
   }
   const size_t len = find_.query().size();
   if (find_hits_.empty()) {
@@ -6024,6 +6301,8 @@ void Workspace::find_repeat(int direction) {
 void Workspace::find_step(int direction) {
   Tab* t = active();
   if (!t || find_.query().empty()) return;
+  // 文档在查找期间被编辑/撤销过：先重算命中，旧偏移已经不能用来选词了。
+  if (find_version_ != t->doc->version()) refresh_find(false);
   if (find_hits_.empty()) {
     refresh_find(true);
     return;
@@ -6049,9 +6328,35 @@ static std::string expand_cached_groups(const std::string& with,
 
 void Workspace::replace_current() {
   Tab* t = active();
-  if (!t || find_hits_.empty() || find_cur_ == static_cast<size_t>(-1)) {
+  if (!t || find_.query().empty()) {
     find_step(1);
     return;
+  }
+  // 查找命中只在查询/选项变化时重算；期间用户可能 Ctrl+Z、删行或注释。
+  // 先校验当前偏移处仍是同一个命中，失效就重算并回到最近的匹配，绝不按旧偏移写。
+  const auto current_valid = [&] {
+    if (find_cur_ >= find_hits_.size() || find_cur_ >= find_texts_.size()) return false;
+    const std::string& text = t->doc->text();
+    const size_t pos = find_hits_[find_cur_];
+    const std::string& want = find_texts_[find_cur_];
+    return pos <= text.size() && want.size() <= text.size() - pos &&
+           text.compare(pos, want.size(), want) == 0;
+  };
+  if (!current_valid()) {
+    const size_t wanted =
+        find_cur_ < find_hits_.size() ? find_hits_[find_cur_] : t->view->cursor_offset();
+    refresh_find(false);
+    if (find_hits_.empty()) {
+      find_.set_status(0, 0);
+      return;
+    }
+    size_t index = find_hits_.size() - 1;  // 没找到更靠后的命中就回到最后一个
+    for (size_t i = 0; i < find_hits_.size(); ++i)
+      if (find_hits_[i] >= wanted) {
+        index = i;
+        break;
+      }
+    find_cur_ = index;
   }
   const size_t len =
       find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
@@ -6079,21 +6384,24 @@ void Workspace::replace_all_find() {
     return;
   }
   const std::string& with = find_.replacement();
-  t->doc->begin_edit_group();
-  // 从后往前替换：前面的偏移不会失效，整批命中只占一步撤销。
-  for (size_t i = find_hits_.size(); i-- > 0;) {
+  const std::string& original = t->doc->text();
+  std::vector<core::Edit> edits;
+  edits.reserve(find_hits_.size());
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
     const size_t len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
     std::string repl = with;
     if (find_.regex() && i < find_groups_.size())
       repl = expand_cached_groups(with, find_groups_[i]);
-    if (find_.preserve_case()) {
-      const std::string& text = t->doc->text();
-      if (find_hits_[i] + len <= text.size())
-        repl = core::apply_match_case(repl, std::string_view(text).substr(find_hits_[i], len));
-    }
-    t->view->replace_range(find_hits_[i], find_hits_[i] + len, repl);
+    if (find_.preserve_case() && find_hits_[i] + len <= original.size())
+      repl = core::apply_match_case(repl, std::string_view(original).substr(find_hits_[i], len));
+    edits.push_back(core::Edit{find_hits_[i], find_hits_[i] + len, std::move(repl)});
   }
-  t->doc->end_edit_group();
+  // 一次重建整块文本/行索引，只占一步撤销；逐条 splice 在几万个命中时会卡住 UI。
+  if (!t->doc->apply_edits(std::move(edits))) {
+    notify("替换失败：命中范围已失效，请重新查找");
+    return;
+  }
+  t->view->sync_to_document();
   refresh_find(true);
 }
 
@@ -6105,6 +6413,8 @@ void Workspace::key(const KeyEvent& raw_ev) {
     ev.ctrl = true;
   }
   full_repaint_ = true;
+  // Ctrl+K 是组合前缀：在这里一次性取走，任何早退分支都不会把它留到下一次按键。
+  const bool pending_chord = std::exchange(chord_k_, false);
   if (!keymap_chord_.empty()) {
     const std::string combined = keymap_chord_ + " " + key_spec(ev);
     keymap_chord_.clear();
@@ -6130,8 +6440,9 @@ void Workspace::key(const KeyEvent& raw_ev) {
   // 侧栏搜索：编辑键先归输入框，不能让 Ctrl+C/V 或方向键落进正文。
   if (!overlay_input && search_view_.visible() && search_view_.focus()) {
     if (ev.key == Key::Escape) {
-      search_view_.set_visible(false);
-      sidebar_.set_visible(true);
+      // 可见性由 side_tab_ 推导；只改 widget 的 visible_ 会被 layout_views 立刻覆盖回去。
+      side_tab_ = SideTab::Explorer;
+      search_view_.set_focus(false);
       layout_views();
       return;
     }
@@ -6197,8 +6508,18 @@ void Workspace::key(const KeyEvent& raw_ev) {
       return;
     }
   }
+  // Alt+O：在 .cpp/.h 之间切换（CLion/CodeBlocks 的常用动作）。
+  if (!zen_ && ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'o' || ev.code == 'O') &&
+      !find_.active() && !settings_.active() && !dialog_.active() && !picker_.active()) {
+    switch_header_source();
+    return;
+  }
   if (ev.ctrl && ev.alt && (ev.code == 'p' || ev.code == 'P')) {
     toggle_panel_right();
+    return;
+  }
+  if (ev.ctrl && ev.alt && (ev.code == 'o' || ev.code == 'O')) {
+    toggle_ports();
     return;
   }
   if (ev.ctrl && ev.alt && (ev.code == 's' || ev.code == 'S')) {
@@ -6356,14 +6677,13 @@ void Workspace::key(const KeyEvent& raw_ev) {
     send_to_repl();
     return;
   }
-  if (repl_on_ && !ev.ctrl) {
+  if (repl_on_ && repl_focus_ && panel_.visible() && !ev.ctrl) {
     repl_key(ev);
     return;
   }
   // Ctrl+K 是组合键前缀：Ctrl+K Ctrl+0 折叠全部、Ctrl+K Ctrl+J 展开全部
   {
-    const bool chord = chord_k_;
-    chord_k_ = false;
+    const bool chord = pending_chord;
     // Ctrl+K 才是组合键前缀；Ctrl+Shift+K 是删除行，不能被前缀吞掉。
     if (ev.ctrl && ev.code == 'k' && !ev.shift && !ev.alt && !chord) {
       chord_k_ = true;
@@ -6396,10 +6716,6 @@ void Workspace::key(const KeyEvent& raw_ev) {
     }
     if (!chord && ev.ctrl && !ev.alt && ev.shift && ev.code == 'y') {
       open_debug_console();
-      return;
-    }
-    if (!chord && ev.ctrl && ev.alt && ev.code == 'p') {
-      toggle_ports();
       return;
     }
     if (!chord && ev.ctrl && !ev.alt && ev.code == 'u') {
@@ -6571,6 +6887,10 @@ void Workspace::key(const KeyEvent& raw_ev) {
       } else {
         debug_start_or_continue();
       }
+      return;
+    case Key::F7:
+      if (ev.ctrl) rebuild_project();
+      else build_project();
       return;
     case Key::F10:
       if (ev.shift) debug_step_out();
@@ -6827,6 +7147,14 @@ void Workspace::key(const KeyEvent& raw_ev) {
       next_tab();
     return;
   }
+  if (ev.shift && ev.alt && !ev.ctrl && (ev.code == 'h' || ev.code == 'H')) {
+    show_call_hierarchy();
+    return;
+  }
+  if (ev.shift && ev.alt && !ev.ctrl && (ev.code == 't' || ev.code == 'T')) {
+    show_type_hierarchy();
+    return;
+  }
   if (ev.key == Key::F12) {
     if (ev.ctrl && !ev.shift && !ev.alt)
       goto_implementation();
@@ -6871,6 +7199,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
 
 void Workspace::text(std::string_view s) {
   full_repaint_ = true;
+  chord_k_ = false;  // 开始输入字符就不再等待 Ctrl+K 的第二个键
   // 浮层优先：面板焦点不能把命令面板、查找框或文件对话框的输入吃掉。
   if (picker_.active()) {
     picker_.text(s);
@@ -6912,7 +7241,7 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (settings_tab_active()) return;
-  if (repl_on_) {
+  if (repl_on_ && repl_focus_ && panel_.visible()) {
     repl_input_ += std::string(s);
     lsp_dirty_ = true;
     return;
@@ -6970,6 +7299,7 @@ int Workspace::drag_edge_at(double x, double y) const {
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
                            bool double_click) {
   full_repaint_ = true;
+  chord_k_ = false;  // 鼠标操作打断 Ctrl+K 组合
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
   if (term_list_open_) {
     for (const auto& [row_box, idx] : term_list_hits_) {
@@ -6987,6 +7317,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   const bool modal = prompt_.active() || ctx_.active() || picker_.active() ||
                      dialog_.active() || menu_.open() || diff_.visible() || md_.visible();
+  // REPL 输入行只在面板可见、点击落在输入条上时才接管键盘；点别处立刻把焦点还给编辑器。
+  if (repl_on_ && panel_.visible()) {
+    const double top = h_ - panel_.height();
+    const double tx = editor_x_ + 150;
+    const bool in_repl_input = w_ > tx + 20 && x >= tx - 8 && y >= top + 2 &&
+                               y <= top + OutputPanel::kHeaderH - 2;
+    if (in_repl_input) {
+      repl_focus_ = true;
+      lsp_dirty_ = true;
+      return;
+    }
+  }
+  if (!modal) repl_focus_ = false;
   if (!modal && !zen_ && tabs_.empty()) {
     for (const auto& hit : welcome_hits_) {
       if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom()) {
@@ -7530,7 +7873,9 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  if (search_view_.visible() && search_view_.focus()) {
+  // 搜索框有焦点时仍然要让侧栏边界拖拽照常生效，否则在搜索页上拉不动宽度。
+  if (search_view_.visible() && search_view_.focus() && !side_drag_ && !panel_drag_ &&
+      !split_drag_) {
     search_view_.mouse_move(x, y);
     move_redraw_ = true;
     return;
@@ -7717,10 +8062,19 @@ void Workspace::middle_click(double x, double y) {
   if (zen_ || y < menu_h() || y >= editor_top_) return;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (!inside(tab_viewport_, x, y) || !inside(tabs_[i].box, x, y)) continue;
-    active_ = static_cast<int>(i);
-    close_active();
+    focus_tab(static_cast<int>(i));
+    close_tabs({static_cast<int>(i)});
     return;
   }
+}
+
+void Workspace::focus_tab(int index) {
+  if (index < 0 || index >= static_cast<int>(tabs_.size())) return;
+  if (split_on())
+    focus_right_ = index == split_tab_;
+  else
+    focus_right_ = false;
+  active_ = index;
 }
 
 bool Workspace::auto_scroll(double x, double y) {
@@ -7821,7 +8175,9 @@ void Workspace::mouse_up(double x, double y) {
     dialog_.mouse_up();
     return;
   }
-  if (search_view_.visible() && search_view_.focus()) {
+  // 正在拖侧栏/面板/分屏时先让拖拽收尾，搜索框焦点不能把 mouse_up 吞掉。
+  if (search_view_.visible() && search_view_.focus() && !side_drag_ && !panel_drag_ &&
+      !split_drag_ && !ed_scroll_drag_) {
     search_view_.mouse_up();
     return;
   }
@@ -8101,7 +8457,14 @@ void Workspace::request_quit() {
                 save_settings();
                 quit_ = true;
               }},
-             {"不保存，直接退出", [this] { quit_ = true; }},
+             {"不保存，直接退出",
+              [this] {
+                // 用户明确丢弃修改：先写一份空 recovery，下次启动不能把它们复活。
+                suppress_recovery_ = true;
+                save_settings();
+                suppress_recovery_ = false;
+                quit_ = true;
+              }},
              {"取消", [] {}}});
 }
 
@@ -8209,6 +8572,16 @@ void Workspace::reset_lsp_pending() {
   refs_pending_ = false;
   refs_request_ = -1;
   refs_sent_ms_ = 0;
+  call_pending_ = false;
+  call_request_ = -1;
+  call_sent_ms_ = 0;
+  call_incoming_ = true;
+  call_item_ = {};
+  type_pending_ = false;
+  type_request_ = -1;
+  type_sent_ms_ = 0;
+  type_super_ = true;
+  type_item_ = {};
   syms_pending_ = false;
   syms_request_ = -1;
   syms_sent_ms_ = 0;
@@ -8249,6 +8622,22 @@ void Workspace::expire_lsp_pending() {
     refs_pending_ = false;
     refs_request_ = -1;
     refs_sent_ms_ = 0;
+    expired = true;
+  }
+  if (call_pending_ && due(call_sent_ms_)) {
+    call_pending_ = false;
+    call_request_ = -1;
+    call_sent_ms_ = 0;
+    call_incoming_ = true;
+    notify("调用层级查询超时");
+    expired = true;
+  }
+  if (type_pending_ && due(type_sent_ms_)) {
+    type_pending_ = false;
+    type_request_ = -1;
+    type_sent_ms_ = 0;
+    type_super_ = true;
+    notify("类型层级查询超时");
     expired = true;
   }
   if (syms_pending_ && due(syms_sent_ms_)) {
@@ -8458,6 +8847,30 @@ void Workspace::goto_declaration() { request_navigation(1, false); }
 void Workspace::goto_type_definition() { request_navigation(2, false); }
 void Workspace::goto_implementation() { request_navigation(3, false); }
 
+void Workspace::switch_header_source() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) {
+    notify("请先打开一个 C/C++ 源文件或头文件");
+    return;
+  }
+  const std::string full = absolute_path(t->doc->path());
+  const std::vector<std::string> candidates = core::switch_header_candidates(full);
+  if (candidates.empty()) {
+    notify("没有找到同名的头文件或源文件");
+    return;
+  }
+  if (candidates.size() == 1) {
+    open_or_focus(candidates.front());
+    return;
+  }
+  std::vector<Picker::Item> items;
+  for (const std::string& candidate : candidates) {
+    items.push_back({from_path(to_path(candidate).filename()), candidate,
+                     [this, candidate] { open_or_focus(candidate); }});
+  }
+  picker_.open("切换头/源文件", std::move(items));
+}
+
 void Workspace::find_references() {
   Tab* t = active();
   if (!t) return;
@@ -8654,13 +9067,20 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
   lsp_dirty_ = true;
 }
 
-void Workspace::remember_cursor() {
+size_t Workspace::caret_offset() {
   Tab* t = active();
+  return t ? t->view->caret() : 0;
+}
+
+void Workspace::remember_cursor() {  Tab* t = active();
   if (!t) return;
   CursorSpot spot;
   spot.path = absolute_path(t->doc->path());
-  spot.row = t->view->cursor_row();
-  spot.col = t->view->cursor_column();
+  // CursorSpot 存的是字节列（goto_position 的约定）；cursor_column() 是 1 基码点列，
+  // 只给状态栏用。混用会让中文行上的「返回上一位置」永远错位。
+  const size_t off = t->view->caret();
+  spot.row = t->doc->row_of(off);
+  spot.col = off - t->doc->line_begin(spot.row);
   if (!cursor_stack_.empty()) {
     const CursorSpot& last = cursor_stack_.back();
     if (last.path == spot.path && last.row == spot.row && last.col == spot.col) return;
@@ -8674,8 +9094,9 @@ void Workspace::cursor_undo() {
   if (Tab* cur = active()) {
     CursorSpot here;
     here.path = absolute_path(cur->doc->path());
-    here.row = cur->view->cursor_row();
-    here.col = cur->view->cursor_column();
+    const size_t off = cur->view->caret();
+    here.row = cur->doc->row_of(off);
+    here.col = off - cur->doc->line_begin(here.row);
     cursor_fwd_.push_back(std::move(here));
     if (cursor_fwd_.size() > 64) cursor_fwd_.erase(cursor_fwd_.begin());
   }
@@ -8693,8 +9114,9 @@ void Workspace::cursor_redo() {
   if (Tab* cur = active()) {
     CursorSpot here;
     here.path = absolute_path(cur->doc->path());
-    here.row = cur->view->cursor_row();
-    here.col = cur->view->cursor_column();
+    const size_t off = cur->view->caret();
+    here.row = cur->doc->row_of(off);
+    here.col = off - cur->doc->line_begin(here.row);
     cursor_stack_.push_back(std::move(here));
     if (cursor_stack_.size() > 64) cursor_stack_.erase(cursor_stack_.begin());
   }
@@ -9150,6 +9572,197 @@ void Workspace::on_lsp_references(int id, std::vector<core::LspLocation> locatio
   show_locations("引用", locations);
 }
 
+void Workspace::show_call_hierarchy() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) {
+    notify("请先打开一个源文件");
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    notify("语言服务器未运行，无法查询调用层级");
+    return;
+  }
+  lsp_sync_now();
+  call_pending_ = true;
+  call_sent_ms_ = now_ms();
+  call_request_ = c->prepare_call_hierarchy(path, document_position());
+}
+
+void Workspace::request_calls(bool incoming) {
+  Tab* t = active();
+  if (!t || call_item_.raw.is_null()) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    notify("语言服务器未运行");
+    return;
+  }
+  call_incoming_ = incoming;
+  call_pending_ = true;
+  call_sent_ms_ = now_ms();
+  call_request_ = incoming ? c->incoming_calls(call_item_) : c->outgoing_calls(call_item_);
+}
+
+void Workspace::on_lsp_call_hierarchy(int id, std::vector<core::LspCallItem> items) {
+  if (!call_pending_ || id != call_request_) return;
+  call_pending_ = false;
+  call_request_ = -1;
+  if (items.empty()) {
+    notify("光标处没有可查询的符号");
+    return;
+  }
+  const auto choose_direction = [this](const core::LspCallItem& item) {
+    call_item_ = item;
+    std::vector<Picker::Item> dirs;
+    dirs.push_back({"调用者（谁调用了它）", item.name,
+                    [this] { request_calls(true); }});
+    dirs.push_back({"被调用（它调用了谁）", item.name,
+                    [this] { request_calls(false); }});
+    picker_.open("调用层级：" + item.name, std::move(dirs));
+  };
+  if (items.size() == 1) {
+    choose_direction(items.front());
+    return;
+  }
+  std::vector<Picker::Item> picks;
+  for (const core::LspCallItem& item : items) {
+    Picker::Item pick;
+    pick.label = item.name;
+    pick.detail = item.detail.empty() ? from_path(to_path(item.path).filename()) : item.detail;
+    const core::LspCallItem copy = item;
+    pick.run = [choose_direction, copy] { choose_direction(copy); };
+    picks.push_back(std::move(pick));
+  }
+  picker_.open("选择符号", std::move(picks));
+}
+
+void Workspace::on_lsp_calls(int id, std::vector<core::LspCall> calls) {
+  if (!call_pending_ || id != call_request_) return;
+  call_pending_ = false;
+  call_request_ = -1;
+  const bool incoming = call_incoming_;
+  if (calls.empty()) {
+    notify(incoming ? "没有找到调用者" : "没有找到被调用函数");
+    return;
+  }
+  std::vector<Picker::Item> items;
+  items.reserve(calls.size());
+  for (const core::LspCall& call : calls) {
+    std::error_code ec;
+    std::string rel =
+        std::filesystem::relative(call.item.path, root_for(call.item.path), ec).string();
+    if (ec) rel = call.item.path;
+    const core::LspRange target =
+        call.call_ranges.empty() ? call.item.range : call.call_ranges.front();
+    const int line = std::max(0, target.start.line) + 1;
+    Picker::Item item;
+    item.label = call.item.name + " — " + rel + ":" + std::to_string(line);
+    item.detail = incoming ? "调用者" : "被调用";
+    const core::LspLocation loc{call.item.path, target};
+    item.run = [this, loc] { goto_location(loc); };
+    items.push_back(std::move(item));
+  }
+  picker_.open((incoming ? "调用者（" : "被调用（") + std::to_string(items.size()) + "）",
+               std::move(items));
+  lsp_dirty_ = true;
+}
+
+void Workspace::show_type_hierarchy() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) {
+    notify("请先打开一个源文件");
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    notify("语言服务器未运行，无法查询类型层级");
+    return;
+  }
+  lsp_sync_now();
+  type_pending_ = true;
+  type_sent_ms_ = now_ms();
+  type_request_ = c->prepare_type_hierarchy(path, document_position());
+}
+
+void Workspace::request_types(bool super) {
+  Tab* t = active();
+  if (!t || type_item_.raw.is_null()) return;
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) {
+    notify("语言服务器未运行");
+    return;
+  }
+  type_super_ = super;
+  type_pending_ = true;
+  type_sent_ms_ = now_ms();
+  type_request_ = super ? c->supertypes(type_item_) : c->subtypes(type_item_);
+}
+
+void Workspace::on_lsp_type_hierarchy(int id, std::vector<core::LspCallItem> items) {
+  if (!type_pending_ || id != type_request_) return;
+  type_pending_ = false;
+  type_request_ = -1;
+  if (items.empty()) {
+    notify("光标处没有可查询的类型");
+    return;
+  }
+  const auto choose_direction = [this](const core::LspCallItem& item) {
+    type_item_ = item;
+    std::vector<Picker::Item> dirs;
+    dirs.push_back({"父类型（它继承/实现了谁）", item.name,
+                    [this] { request_types(true); }});
+    dirs.push_back({"子类型（谁继承/实现了它）", item.name,
+                    [this] { request_types(false); }});
+    picker_.open("类型层级：" + item.name, std::move(dirs));
+  };
+  if (items.size() == 1) {
+    choose_direction(items.front());
+    return;
+  }
+  std::vector<Picker::Item> picks;
+  for (const core::LspCallItem& item : items) {
+    Picker::Item pick;
+    pick.label = item.name;
+    pick.detail = item.detail.empty() ? from_path(to_path(item.path).filename()) : item.detail;
+    const core::LspCallItem copy = item;
+    pick.run = [choose_direction, copy] { choose_direction(copy); };
+    picks.push_back(std::move(pick));
+  }
+  picker_.open("选择类型", std::move(picks));
+}
+
+void Workspace::on_lsp_types(int id, std::vector<core::LspCallItem> items) {
+  if (!type_pending_ || id != type_request_) return;
+  type_pending_ = false;
+  type_request_ = -1;
+  const bool super = type_super_;
+  if (items.empty()) {
+    notify(super ? "没有找到父类型" : "没有找到子类型");
+    return;
+  }
+  std::vector<Picker::Item> list;
+  list.reserve(items.size());
+  for (const core::LspCallItem& item : items) {
+    std::error_code ec;
+    std::string rel = std::filesystem::relative(item.path, root_for(item.path), ec).string();
+    if (ec) rel = item.path;
+    const int line = std::max(0, item.range.start.line) + 1;
+    Picker::Item pick;
+    pick.label = item.name + " — " + rel + ":" + std::to_string(line);
+    pick.detail = item.detail.empty() ? (super ? "父类型" : "子类型") : item.detail;
+    const core::LspLocation loc{item.path, item.range};
+    pick.run = [this, loc] { goto_location(loc); };
+    list.push_back(std::move(pick));
+  }
+  picker_.open((super ? "父类型（" : "子类型（") + std::to_string(list.size()) + "）",
+               std::move(list));
+  lsp_dirty_ = true;
+}
+
 void Workspace::set_git_runner(std::function<std::string(const std::string&)> runner) {
   git_run_ = std::move(runner);
 }
@@ -9573,6 +10186,28 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_references = [this](int id, std::vector<core::LspLocation> locations) {
       on_lsp_references(id, std::move(locations));
     };
+    c->on_call_hierarchy = [this](int id, std::vector<core::LspCallItem> items) {
+      on_lsp_call_hierarchy(id, std::move(items));
+    };
+    c->on_incoming_calls = [this](int id, std::vector<core::LspCall> calls) {
+      call_incoming_ = true;
+      on_lsp_calls(id, std::move(calls));
+    };
+    c->on_outgoing_calls = [this](int id, std::vector<core::LspCall> calls) {
+      call_incoming_ = false;
+      on_lsp_calls(id, std::move(calls));
+    };
+    c->on_type_hierarchy = [this](int id, std::vector<core::LspCallItem> items) {
+      on_lsp_type_hierarchy(id, std::move(items));
+    };
+    c->on_supertypes = [this](int id, std::vector<core::LspCallItem> items) {
+      type_super_ = true;
+      on_lsp_types(id, std::move(items));
+    };
+    c->on_subtypes = [this](int id, std::vector<core::LspCallItem> items) {
+      type_super_ = false;
+      on_lsp_types(id, std::move(items));
+    };
     c->on_symbols = [this](int id, std::vector<core::LspSymbol> syms) {
       on_lsp_symbols(id, std::move(syms));
     };
@@ -9648,6 +10283,20 @@ bool Workspace::lsp_tick() {
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
   expire_lsp_pending();
+  // 大文件查找防抖到期：统一在这里做一次全量扫描，避免每次按键都卡一下。
+  if (find_refresh_due_ > 0 && now_ms() >= find_refresh_due_) {
+    find_refresh_due_ = 0;
+    refresh_find(true);
+    repaint = true;
+  }
+  // 查找栏开着时文档可能被撤销/删行/注释改掉；命中表按版本失效，避免高亮与替换错位。
+  if (find_.active()) {
+    const Tab* t = active();
+    if (t && find_version_ != t->doc->version()) {
+      refresh_find(false);
+      repaint = true;
+    }
+  }
   // 自动保存：编辑停手 800ms 后落盘（主循环每 200ms 走一次这里）
   if (settings_.auto_save() && dirty()) {
     const auto idle = std::chrono::steady_clock::now() - last_edit_;

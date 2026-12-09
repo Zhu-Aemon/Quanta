@@ -3,11 +3,15 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <thread>
 
 #include "core/dap_client.h"
+#include "core/header_switch.h"
+#include "core/diff.h"
+#include "core/build.h"
 #include "core/document.h"
 #include "core/file.h"
 #include "core/frame_pacer.h"
@@ -90,8 +94,9 @@ void test_utf8_bom_roundtrip(const fs::path& dir) {
 void test_reload_preserves_gbk(const fs::path& dir) {
   const std::string raw("\xD6\xD0\xCE\xC4\r\n", 6);
   core::Document::set_codec([](const std::string&, const std::string& data, bool to_utf8) {
-    if (to_utf8) return std::string("中文\r\n");
-    return data;
+    const std::string gbk("\xD6\xD0\xCE\xC4\r\n", 6);
+    if (to_utf8) return data == gbk ? std::string("中文\r\n") : std::string();
+    return data == "中文\r\n" ? gbk : std::string();
   });
   const fs::path file = dir / "gbk.txt";
   write_bytes(file, raw);
@@ -105,8 +110,10 @@ void test_reload_preserves_gbk(const fs::path& dir) {
 
 void test_failed_encoding_never_overwrites(const fs::path& dir) {
   const std::string raw("\xD6\xD0\xCE\xC4", 4);
-  core::Document::set_codec([](const std::string&, const std::string&, bool to_utf8) {
-    return to_utf8 ? std::string("中文") : std::string();
+  core::Document::set_codec([](const std::string&, const std::string& data, bool to_utf8) {
+    const std::string gbk("\xD6\xD0\xCE\xC4", 4);
+    if (to_utf8) return data == gbk ? std::string("中文") : std::string();
+    return data == "中文" ? gbk : std::string();
   });
   const fs::path file = dir / "protected.txt";
   write_bytes(file, raw);
@@ -222,8 +229,12 @@ void test_search_files(const fs::path& dir) {
         "尚未落盘的新文件也能被全局搜索");
   const fs::path words = root / "words.txt";
   write_bytes(words, "Target\ntarget\ntargeter\n");
-  const core::SearchResult sensitive = core::search_files({words.string()}, "target", root_for);
-  check(sensitive.hits.size() == 2, "搜索默认保持大小写敏感且允许词内命中");
+  const core::SearchResult loose = core::search_files({words.string()}, "target", root_for);
+  check(loose.hits.size() == 3, "搜索默认不区分大小写，与 VS Code 和查找栏一致");
+  const core::SearchOptions sensitive_options{true, false};
+  const core::SearchResult sensitive =
+      core::search_files({words.string()}, "target", root_for, 200, 120, {}, {}, sensitive_options);
+  check(sensitive.hits.size() == 2, "打开 Aa 后区分大小写且允许词内命中");
   const core::SearchOptions whole{true, true};
   const core::SearchResult whole_result =
       core::search_files({words.string()}, "target", root_for, 200, 120, {}, {}, whole);
@@ -378,6 +389,16 @@ void test_search_excludes(const fs::path& dir) {
   write_bytes(root / "build" / "skip.cpp", "target\n");
   write_bytes(root / "logs" / "old.log", "target\n");
   write_bytes(root / "logs" / "keep.txt", "target\n");
+  check(core::path_included("src/a/b.cpp", {"src/"}) && !core::path_included("test/a.cpp", {"src/"}),
+        "包含规则末尾斜杠匹配整棵子树");
+  check(core::path_included("a.cpp", {"*.cpp", "!b*.cpp"}) &&
+            !core::path_included("b.cpp", {"*.cpp", "!b*.cpp"}),
+        "包含规则的 ! 前缀可以再排除");
+  check(core::path_included("a.py", {}), "包含规则为空时不限制任何文件");
+  const std::vector<std::string> only_cpp =
+      core::list_search_files({root.string()}, 5000, {}, {}, {"*.cpp"});
+  check(only_cpp.size() == 2 && only_cpp[0].find("build") != std::string::npos,
+        "包含规则只保留命中的文件但不剪枝目录");
   const std::vector<std::string> all = core::list_search_files({root.string()});
   const std::vector<std::string> filtered =
       core::list_search_files({root.string()}, 5000, {}, {"**/build", "*.log"});
@@ -891,6 +912,503 @@ void test_unicode_filesystem_paths(const fs::path& dir) {
   check(doc.text() == "target 中文\n", "中文路径中的文档内容可正常读取");
 }
 
+void test_project_build_plan(const fs::path& dir) {
+  check(core::plan_project_build("", true).error.find("工作区") != std::string::npos,
+        "没有工作区时构建方案明确报错");
+
+  const fs::path empty = dir / "build-empty";
+  fs::create_directories(empty);
+  const core::ProjectBuild none = core::plan_project_build(core::from_path(empty), true);
+  check(none.kind == core::ProjectBuild::Kind::None && !none.error.empty() &&
+            none.error.find("CMakeLists.txt") != std::string::npos,
+        "既没有 CMakeLists.txt 也没有 Makefile 时给出可操作的错误");
+
+  const fs::path cmake = dir / "build-cmake";
+  fs::create_directories(cmake);
+  write_bytes(cmake / "CMakeLists.txt", "project(demo)\n");
+  const core::ProjectBuild fresh = core::plan_project_build(core::from_path(cmake), true);
+  check(fresh.kind == core::ProjectBuild::Kind::CMake && fresh.name == "CMake" &&
+            fresh.command.find("cmake -S ") != std::string::npos &&
+            fresh.command.find("-B ") != std::string::npos &&
+            fresh.command.find("-G Ninja") != std::string::npos &&
+            fresh.command.find("--parallel") != std::string::npos &&
+            fresh.command.find("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON") != std::string::npos,
+        "全新 CMake 工程默认用 Ninja 配置并导出 compile_commands.json");
+  const core::ProjectBuild no_ninja = core::plan_project_build(core::from_path(cmake), false);
+  check(no_ninja.command.find("-G Ninja") == std::string::npos,
+        "没有 Ninja 时不强行指定生成器");
+
+  // 已经配置过的 build 目录必须沿用原生成器（加 -G 会让 CMake 直接报错）。
+  fs::create_directories(cmake / "build");
+  write_bytes(cmake / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n");
+  const core::ProjectBuild configured = core::plan_project_build(core::from_path(cmake), true);
+  check(configured.command.find("-G Ninja") == std::string::npos,
+        "已有 CMakeCache.txt 时不覆盖用户选过的生成器");
+  const core::ProjectBuild rebuild = core::plan_project_rebuild(core::from_path(cmake), true);
+  check(rebuild.command.find("--clean-first") != std::string::npos,
+        "重新构建通过 --clean-first 清理而不删除用户的构建目录");
+
+  const fs::path make = dir / "build-make";
+  fs::create_directories(make);
+  write_bytes(make / "Makefile", "all:\n\ttrue\n");
+  const core::ProjectBuild make_plan = core::plan_project_build(core::from_path(make), true);
+  check(make_plan.kind == core::ProjectBuild::Kind::Make && make_plan.name == "Make" &&
+            make_plan.command.find("make -C ") != std::string::npos &&
+            make_plan.command.find(" -j") != std::string::npos,
+        "Makefile 工程生成 make -C ... -j");
+  const core::ProjectBuild make_rebuild = core::plan_project_rebuild(core::from_path(make), true);
+  check(make_rebuild.command.find(" clean && ") != std::string::npos,
+        "Make 工程的重新构建先 clean 再编译");
+}
+
+void test_header_switch(const fs::path& dir) {
+  const fs::path project = dir / "header-switch";
+  fs::create_directories(project);
+  write_bytes(project / "foo.cpp", "int main() { return 0; }\n");
+  write_bytes(project / "foo.h", "#pragma once\n");
+  const std::vector<std::string> from_cpp =
+      core::switch_header_candidates(core::from_path(project / "foo.cpp"));
+  check(from_cpp.size() == 1 && from_cpp.front() == core::from_path(project / "foo.h"),
+        "源文件切换到同名头文件");
+  const std::vector<std::string> from_header =
+      core::switch_header_candidates(core::from_path(project / "foo.h"));
+  check(from_header.size() == 1 && from_header.front() == core::from_path(project / "foo.cpp"),
+        "头文件切换到同名源文件");
+
+  write_bytes(project / "bar.hpp", "");
+  write_bytes(project / "bar.cpp", "");
+  write_bytes(project / "bar.cc", "");
+  const std::vector<std::string> multiple =
+      core::switch_header_candidates(core::from_path(project / "bar.hpp"));
+  check(multiple.size() == 2 && multiple[0].find("bar.cpp") != std::string::npos &&
+            multiple[1].find("bar.cc") != std::string::npos,
+        "多个同名源文件按常见扩展名顺序返回，交由 UI 选择");
+
+  write_bytes(project / "lonely.cpp", "");
+  check(core::switch_header_candidates(core::from_path(project / "lonely.cpp")).empty(),
+        "没有同名头文件时返回空");
+  check(core::switch_header_candidates(core::from_path(project / "notes.txt")).empty(),
+        "非 C/C++ 文件不参与头/源切换");
+}
+
+void test_encoding_switch_keeps_dirty_edits(const fs::path& dir) {
+  const fs::path file = dir / "encoding-dirty.txt";
+  write_bytes(file, "base\n");
+  core::Document::set_codec({});
+  core::Document doc = core::Document::open(file.string());
+  doc.insert(0, "edit ");
+  const std::string expected = doc.text();
+  check(doc.dirty(), "切换编码测试先制造未保存修改");
+  doc.set_encoding("GBK");
+  check(doc.encoding() == "GBK" && doc.text() == expected && doc.dirty(),
+        "脏文档切换保存编码不会用磁盘内容覆盖未保存修改");
+  core::Document::set_codec(
+      [](const std::string&, const std::string& data, bool) { return data; });
+  doc.set_encoding("UTF-8");
+  check(doc.text() == expected && doc.dirty(), "脏文档切回 UTF-8 仍保留编辑和脏标记");
+  core::Document::set_codec({});
+  doc.save();
+  check(read_bytes(file) == expected, "切换编码后保存得到编辑后的内容");
+}
+
+void test_empty_edit_group_keeps_history() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "abc");
+  doc.begin_edit_group();
+  doc.end_edit_group();
+  check(doc.undo() && doc.text().empty(), "空编辑组不会制造一次「按了没反应」的撤销");
+  check(doc.redo() && doc.text() == "abc", "空编辑组不影响重做");
+
+  doc.undo();  // 回到空文档，redo 栈里留下 "abc"
+  doc.begin_edit_group();
+  doc.end_edit_group();
+  check(doc.redo() && doc.text() == "abc", "空编辑组不清空重做栈");
+  doc.undo();  // 再次给 redo 栈留下内容
+  doc.splice(0, 0, "");
+  check(doc.redo() && doc.text() == "abc", "空 splice 不产生撤销步也不清空重做栈");
+}
+
+void test_json_limits() {
+  std::string deep(200, '[');
+  deep += std::string(200, ']');
+  std::string error;
+  core::Json::parse(deep, &error);
+  check(!error.empty() && error.find("嵌套过深") != std::string::npos,
+        "深嵌套 JSON 明确报错而不是打穿调用栈");
+  const core::Json shallow = core::Json::parse("[1,[2,[3]]]", &error);
+  check(error.empty() && shallow.size() == 2, "正常嵌套 JSON 仍能解析");
+
+  core::Json::parse("1e999", &error);
+  check(!error.empty(), "溢出数字被拒绝而不是解析成 inf");
+  check(core::Json(std::numeric_limits<double>::infinity()).dump() == "null",
+        "dump 非有限数输出合法 JSON 的 null");
+  check(core::Json(0.1).dump() == "0.1", "dump 浮点使用最短往返格式");
+
+  const core::Json emoji = core::Json::parse("\"\\uD83D\\uDE00\"", &error);
+  check(error.empty() && emoji.is_string() && emoji.str() == "\xF0\x9F\x98\x80",
+        "合法代理对合成完整 emoji");
+  const core::Json lone = core::Json::parse("\"\\uD800\"", &error);
+  check(error.empty() && lone.str() == "\xEF\xBF\xBD", "孤立高代理项替换为 U+FFFD");
+  const core::Json low = core::Json::parse("\"\\uDC00\"", &error);
+  check(error.empty() && low.str() == "\xEF\xBF\xBD", "孤立低代理项替换为 U+FFFD");
+  const core::Json bad_pair = core::Json::parse("\"\\uD800\\u0041\"", &error);
+  check(error.empty() && bad_pair.str() == "\xEF\xBF\xBD" "A",
+        "高代理后跟普通转义不会合成不相干的字符");
+}
+
+void test_word_boundaries() {
+  const std::string cjk_line = "# 计算因子权重\nvalue = 1";
+  check(core::prev_word_boundary(cjk_line, 20) == 2,
+        "中文整段算一个词：CJK 行尾 Ctrl+Backspace 回到中文起点");
+  check(core::next_word_boundary(cjk_line, 0) == 20,
+        "中文行 Ctrl+Right 停在该行末尾而不是跳到下一个英文词");
+  const std::string ascii = "abc def";
+  check(core::prev_word_boundary(ascii, 7) == 4 && core::next_word_boundary(ascii, 0) == 3,
+        "ASCII 按词边界行为保持不变");
+  const std::string cross = "中文\nabc";
+  check(core::prev_word_boundary(cross, 10) == 7,
+        "按词边界不会跨行吞掉上一行");
+  check(core::prev_word_boundary(cross, 7) == 7, "行首按词退格停在行内不前移");
+  check(core::prev_word_boundary(cross, 7, true) == 0,
+        "光标导航可以跨行回到上一行词首");
+}
+
+void test_lsp_call_hierarchy() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCallItem> items;
+  std::vector<core::LspCall> incoming;
+  std::vector<core::LspCall> outgoing;
+  client.on_call_hierarchy = [&](int, std::vector<core::LspCallItem> value) {
+    items = std::move(value);
+  };
+  client.on_incoming_calls = [&](int, std::vector<core::LspCall> value) {
+    incoming = std::move(value);
+  };
+  client.on_outgoing_calls = [&](int, std::vector<core::LspCall> value) {
+    outgoing = std::move(value);
+  };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "调用层级测试启动");
+  client.prepare_call_hierarchy("a.cpp", {3, 5});
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"compute","kind":12,"detail":"int compute()","uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":3,"character":0},"end":{"line":5,"character":1}},"selectionRange":{"start":{"line":3,"character":0},"end":{"line":3,"character":7}}}]})json");
+  client.pump();
+  check(items.size() == 1 && items[0].name == "compute" && items[0].detail == "int compute()" &&
+            items[0].path == "/tmp/ws/a.cpp" && items[0].range.start.line == 3 &&
+            !items[0].raw.is_null(),
+        "prepareCallHierarchy 解析符号名/详情/路径与原始项");
+
+  client.incoming_calls(items[0]);
+  check(raw->outgoing.find("\"item\"") != std::string::npos &&
+            raw->outgoing.find("compute") != std::string::npos,
+        "查询调用者时原样回传服务器给的符号项");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"from":{"name":"main","kind":12,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":0,"character":0},"end":{"line":2,"character":1}}},"fromRanges":[{"start":{"line":9,"character":2},"end":{"line":9,"character":8}}]}]})json");
+  client.pump();
+  check(incoming.size() == 1 && incoming[0].item.name == "main" &&
+            incoming[0].item.path == "/tmp/ws/b.cpp" && incoming[0].call_ranges.size() == 1 &&
+            incoming[0].call_ranges[0].start.line == 9,
+        "incomingCalls 解析调用者与调用位置");
+
+  client.outgoing_calls(items[0]);
+  frame(R"json({"jsonrpc":"2.0","id":4,"result":[{"to":{"name":"helper","kind":12,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":20,"character":0},"end":{"line":22,"character":1}}},"fromRanges":[{"start":{"line":4,"character":2},"end":{"line":4,"character":9}}]}]})json");
+  client.pump();
+  check(outgoing.size() == 1 && outgoing[0].item.name == "helper" &&
+            outgoing[0].call_ranges.size() == 1 && outgoing[0].call_ranges[0].start.line == 4,
+        "outgoingCalls 解析被调用者与调用位置");
+  raw->alive_ = false;
+}
+
+void test_lsp_type_hierarchy() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCallItem> items;
+  std::vector<core::LspCallItem> supers;
+  std::vector<core::LspCallItem> subs;
+  client.on_type_hierarchy = [&](int, std::vector<core::LspCallItem> value) {
+    items = std::move(value);
+  };
+  client.on_supertypes = [&](int, std::vector<core::LspCallItem> value) {
+    supers = std::move(value);
+  };
+  client.on_subtypes = [&](int, std::vector<core::LspCallItem> value) {
+    subs = std::move(value);
+  };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "类型层级测试启动");
+  client.prepare_type_hierarchy("a.cpp", {1, 1});
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"Derived","kind":5,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":1,"character":0},"end":{"line":3,"character":1}}}]})json");
+  client.pump();
+  check(items.size() == 1 && items[0].name == "Derived" && items[0].kind == 5,
+        "prepareTypeHierarchy 解析类型符号");
+  client.supertypes(items[0]);
+  check(raw->outgoing.find("typeHierarchy/supertypes") != std::string::npos,
+        "查询父类型请求类型层级方法");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"name":"Base","kind":5,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}}}]})json");
+  client.pump();
+  check(supers.size() == 1 && supers[0].name == "Base" && supers[0].path == "/tmp/ws/b.cpp",
+        "supertypes 解析父类型与位置");
+  client.subtypes(items[0]);
+  frame(R"json({"jsonrpc":"2.0","id":4,"result":[{"name":"Leaf","kind":5,"uri":"file:///tmp/ws/c.cpp","range":{"start":{"line":5,"character":0},"end":{"line":6,"character":1}}}]})json");
+  client.pump();
+  check(subs.size() == 1 && subs[0].name == "Leaf" && subs[0].range.start.line == 5,
+        "subtypes 解析子类型与位置");
+  raw->alive_ = false;
+}
+
+void test_lsp_completion_parsing() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCompletion> items;
+  client.on_completion = [&](int, std::vector<core::LspCompletion> value) {
+    items = std::move(value);
+  };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "补全解析测试启动");
+  client.completion("a.cpp", {0, 0});
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"label":" value","insertText":"value","detail":"int"},{"label":"std::vector","textEdit":{"newText":"std::vector"}},{"label":"  restrict"}]})json");
+  client.pump();
+  check(items.size() == 3, "补全条目数量正确");
+  if (items.size() == 3) {
+    check(items[0].label == "value" && items[0].insert_text == "value",
+          "补全 label 的前导空格被去掉，insertText 不变");
+    check(items[1].insert_text == "std::vector", "补全从 textEdit.newText 取插入文本");
+    check(items[2].label == "restrict" && items[2].insert_text == "restrict",
+          "缺 insertText 时用去掉空格的 label 兜底");
+  }
+  raw->alive_ = false;
+}
+
+void test_lsp_framing_resync() {
+  FakeTransport transport;
+  core::LspClient client;
+  client.attach(&transport);
+  std::vector<std::string> logs;
+  int completion_id = -1;
+  size_t completion_items = 99;
+  client.on_log = [&](const std::string& message) { logs.push_back(message); };
+  client.on_completion = [&](int id, std::vector<core::LspCompletion> items) {
+    completion_id = id;
+    completion_items = items.size();
+  };
+  check(client.start("mock", "."), "LSP 组帧测试启动");
+  const int id = client.completion("a.cpp", {0, 0});
+  const std::string body = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":[]}";
+  // 协议流前面混入日志和一个非法 Content-Length 头，后面才是合法帧。
+  transport.incoming += "clangd: indexing folder...\nContent-Length: abc\r\n\r\n";
+  transport.incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(completion_id == id && completion_items == 0,
+        "协议流混入垃圾后仍能重新对齐并解析合法响应");
+  check(!logs.empty(), "丢弃非帧数据时写入日志");
+
+  completion_id = -1;
+  const int second = client.completion("a.cpp", {0, 0});
+  const std::string body2 =
+      "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(second) + ",\"result\":[]}";
+  transport.incoming += "Content-Length: 999999999\r\n\r\n";
+  transport.incoming += "Content-Length: " + std::to_string(body2.size()) + "\r\n\r\n" + body2;
+  client.pump();
+  check(completion_id == second, "非法超大 Content-Length 不会卡住后续消息");
+}
+
+void test_dap_continue_clears_frames() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::DapClient client;
+  client.attach(std::move(transport));
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "DAP 帧失效测试启动");
+  frame("{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"threadId\":1}}");
+  frame("{\"type\":\"response\",\"request_seq\":2,\"success\":true,"
+        "\"body\":{\"stackFrames\":[{\"id\":7,\"name\":\"main\",\"line\":1}]}}");
+  client.pump();
+  size_t before = raw->outgoing.size();
+  client.evaluate("x");
+  check(raw->outgoing.substr(before).find("\"frameId\":7") != std::string::npos,
+        "停住后求值携带当前栈帧");
+  client.continue_();
+  before = raw->outgoing.size();
+  client.evaluate("y");
+  check(raw->outgoing.substr(before).find("frameId") == std::string::npos,
+        "继续执行后求值不再携带失效的 frameId");
+  raw->alive_ = false;
+}
+
+void test_dap_lifecycle_edges() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::DapClient client;
+  client.attach(std::move(transport));
+  int terminated = 0;
+  int stacks = 0;
+  client.on_terminated = [&] { ++terminated; };
+  client.on_stack = [&](const std::vector<core::DapFrame>&) { ++stacks; };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "DAP 生命周期测试启动");
+  frame("{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"threadId\":1}}");
+  frame("{\"type\":\"response\",\"request_seq\":2,\"success\":true,"
+        "\"body\":{\"stackFrames\":[]}}");
+  client.pump();
+  check(stacks == 1, "空调用栈也会通知界面清空旧栈");
+  frame("{\"type\":\"event\",\"event\":\"exited\",\"body\":{\"exitCode\":0}}");
+  frame("{\"type\":\"event\",\"event\":\"terminated\",\"body\":{}}");
+  client.pump();
+  check(terminated == 1, "exited 与 terminated 同时到达只结束一次会话");
+  raw->alive_ = false;
+}
+
+void test_line_diff() {
+  const std::vector<std::string> a{"a", "b", "c"};
+  const std::vector<std::string> b{"a", "X", "b", "c"};
+  const std::vector<core::DiffLine> inserted = core::line_diff(a, b);
+  int same = 0, add = 0, del = 0, change = 0;
+  int inserted_index = -1;
+  for (const core::DiffLine& line : inserted) {
+    switch (line.kind) {
+      case core::DiffLineKind::Same: ++same; break;
+      case core::DiffLineKind::Add:
+        ++add;
+        inserted_index = line.b;
+        break;
+      case core::DiffLineKind::Del: ++del; break;
+      case core::DiffLineKind::Change: ++change; break;
+    }
+  }
+  check(inserted.size() == 4 && same == 3 && add == 1 && del == 0 && change == 0 &&
+            inserted_index == 1,
+        "中间插入一行只标一行新增，后面的相同行仍然对齐");
+
+  const std::vector<core::DiffLine> deleted = core::line_diff(b, a);
+  int del_only = 0;
+  for (const core::DiffLine& line : deleted)
+    if (line.kind == core::DiffLineKind::Del) ++del_only;
+  check(deleted.size() == 4 && del_only == 1, "删除一行只标一行删除");
+
+  const std::vector<core::DiffLine> replaced = core::line_diff({"a", "b"}, {"a", "B"});
+  check(replaced.size() == 2 && replaced[1].kind == core::DiffLineKind::Change &&
+            replaced[1].a == 1 && replaced[1].b == 1,
+        "同一位置的替换配成一行 Change");
+
+  const std::vector<core::DiffLine> identical = core::line_diff(a, a);
+  bool all_same = !identical.empty();
+  for (const core::DiffLine& line : identical)
+    if (line.kind != core::DiffLineKind::Same) all_same = false;
+  check(identical.size() == 3 && all_same, "完全相同的内容全部是 Same");
+  check(core::line_diff({}, {}).empty(), "空文件比较没有行");
+
+  std::vector<std::string> big_a;
+  std::vector<std::string> big_b;
+  for (int i = 0; i < 1200; ++i) {
+    big_a.push_back("old-" + std::to_string(i));
+    big_b.push_back("new-" + std::to_string(i));
+  }
+  const std::vector<core::DiffLine> big = core::line_diff(big_a, big_b);
+  check(big.size() == 1200 && big.front().kind == core::DiffLineKind::Change,
+        "超大差异退化为按位置配对，不会因 LCS 表爆内存");
+}
+
+void test_apply_edits_batch() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, "alpha beta gamma");
+  std::vector<core::Edit> edits{
+      {0, 5, "ALPHA"}, {6, 10, "BETA"}, {11, 16, "GAMMA"}};
+  check(doc.apply_edits(std::move(edits)), "批量编辑一次应用多个非重叠区间");
+  check(doc.text() == "ALPHA BETA GAMMA", "批量编辑结果正确");
+  check(doc.undo() && doc.text() == "alpha beta gamma", "批量编辑只占一步撤销");
+  check(!doc.apply_edits({{0, 3, "X"}, {1, 2, "Y"}}), "重叠的批量编辑被拒绝");
+  check(doc.text() == "alpha beta gamma", "被拒绝的批量编辑不改动文档");
+  check(!doc.apply_edits({{0, 999, "X"}}), "越界的批量编辑被拒绝");
+  check(doc.apply_edits({}), "空批量编辑是空操作");
+  std::vector<core::Edit> inserts{{0, 0, "A"}, {0, 0, "B"}};
+  check(doc.apply_edits(std::move(inserts)) && doc.text() == "ABalpha beta gamma",
+        "同位置插入按稳定顺序应用");
+}
+
+void test_undo_byte_budget() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, std::string(1024 * 1024, 'a'));  // 1MB 基线
+  for (int i = 0; i < 40; ++i) doc.splice(0, 1, i % 2 ? "b" : "c");
+  int undo_steps = 0;
+  while (doc.undo() && undo_steps < 200) ++undo_steps;
+  check(undo_steps > 0 && undo_steps < 41,
+        "撤销栈按 32MB 字节上限裁剪，不会无限保存整文件快照");
+}
+
+void test_history_failure_does_not_block_save(const fs::path& dir) {
+  const fs::path file = dir / "history-fail.txt";
+  write_bytes(file, "base");
+  core::Document doc = core::Document::open(file.string());
+  const fs::path blocker = dir / "history-blocker";
+  write_bytes(blocker, "not a dir");
+  // 父路径是普通文件：create_directories 必失败，但保存本身不能被拖住。
+  doc.set_history_dir((blocker / "sub").string());
+  doc.insert(doc.text().size(), "!");
+  bool threw = false;
+  try {
+    doc.save();
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  check(!threw && read_bytes(file) == "base!", "历史目录不可用时保存仍然成功");
+}
+
+void test_silent_short_write_rejected(const fs::path& dir) {
+  const fs::path file = dir / "short-write.txt";
+  write_bytes(file, "original");
+  core::Document doc = core::Document::open(file.string());
+  doc.splice(0, doc.text().size(), "much longer content than original");
+  // 不抛异常但只写一半：模拟磁盘满/写入被截断，保存必须发现长度不符并放弃提交。
+  core::Document::set_writer([](const std::string& path, const std::string& bytes) {
+    core::write_all(path, bytes.substr(0, bytes.size() / 2));
+  });
+  bool rejected = false;
+  try {
+    doc.save();
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  core::Document::set_writer({});
+  check(rejected && read_bytes(file) == "original", "短写不完整时保存失败且原文件不变");
+}
+
+void test_save_preserves_symlink(const fs::path& dir) {
+  const fs::path target = dir / "link-target.txt";
+  const fs::path link = dir / "link.txt";
+  write_bytes(target, "base");
+  std::error_code ec;
+  fs::create_symlink(target.filename(), link, ec);
+  if (ec) {
+    std::printf("SKIP 当前环境不能创建符号链接，跳过链接保存回归\n");
+    return;
+  }
+  core::Document doc = core::Document::open(link.string());
+  doc.insert(doc.text().size(), "!");
+  doc.save();
+  check(fs::is_symlink(link), "保存符号链接指向的文件后链接本身仍然存在");
+  check(read_bytes(target) == "base!", "编辑写入的是链接目标的真实文件");
+}
+
 void test_json_comments_preserve_strings() {
   std::string error;
   const core::Json value = core::Json::parse(R"({
@@ -1040,6 +1558,7 @@ void test_frame_pacer() {
 int main() {
   TempDir temp;
   test_json_comments_preserve_strings();
+  test_json_limits();
   test_unicode_filesystem_paths(temp.path);
   test_invalid_utf8_is_sanitized(temp.path);
   test_utf8_bom_roundtrip(temp.path);
@@ -1048,17 +1567,34 @@ int main() {
   test_interrupted_write_preserves_original(temp.path);
   test_history_snapshots_do_not_collide(temp.path);
   test_saved_state_undo(temp.path);
+  test_encoding_switch_keeps_dirty_edits(temp.path);
+  test_empty_edit_group_keeps_history();
+  test_apply_edits_batch();
+  test_undo_byte_budget();
+  test_history_failure_does_not_block_save(temp.path);
+  test_silent_short_write_rejected(temp.path);
+  test_save_preserves_symlink(temp.path);
   test_search_files(temp.path);
   test_search_excludes(temp.path);
+  test_project_build_plan(temp.path);
+  test_header_switch(temp.path);
+  test_line_diff();
   test_incremental_line_index();
   test_incremental_line_index_stress();
   test_emoji_graphemes();
+  test_word_boundaries();
   test_dap_start_failure();
   test_dap_configuration_order();
   test_dap_restart_discards_old_events();
   test_dap_evaluation_epoch();
   test_dap_frame_request_epochs();
   test_dap_adapter_exit();
+  test_dap_continue_clears_frames();
+  test_dap_lifecycle_edges();
+  test_lsp_framing_resync();
+  test_lsp_call_hierarchy();
+  test_lsp_completion_parsing();
+  test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   test_vt_terminal();
   test_frame_pacer();

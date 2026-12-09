@@ -28,6 +28,7 @@ const char* key_name(Key k) {
     case Key::F3: return "f3";
     case Key::F5: return "f5";
     case Key::F6: return "f6";
+    case Key::F7: return "f7";
     case Key::F8: return "f8";
     case Key::F9: return "f9";
     case Key::F10: return "f10";

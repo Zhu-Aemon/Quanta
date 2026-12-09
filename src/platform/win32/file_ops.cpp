@@ -28,4 +28,19 @@ void replace_file(const std::string& temp, const std::string& target) {
                            "（错误 " + std::to_string(error) + "）");
 }
 
+void sync_file(const std::string& path) {
+  HANDLE file = ::CreateFileW(widen(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                              nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    throw std::runtime_error("打开文件做持久化失败: " + path + "（错误 " +
+                             std::to_string(::GetLastError()) + "）");
+  if (!::FlushFileBuffers(file)) {
+    const DWORD error = ::GetLastError();
+    ::CloseHandle(file);
+    throw std::runtime_error("刷盘失败: " + path + "（错误 " + std::to_string(error) + "）");
+  }
+  ::CloseHandle(file);
+}
+
 }  // namespace platform

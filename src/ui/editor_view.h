@@ -56,6 +56,8 @@ class EditorView {
   void draw_status_bar(Painter& p, double x, double y, double w, double h);
 
   void insert_text(std::string_view s);
+  /// 粘贴：多光标 + 多行剪贴板时按行分发（VS Code 行为），其余情况等同 insert_text。
+  void paste_text(std::string_view text);
   /// Workspace 直接修改文档前调用，确保格式化/LSP 编辑也能恢复视图。
   void prepare_edit() { remember_view(); }
   /// 键入单个可见字符：括号和引号自动成对，掠过已有闭合符。
@@ -310,6 +312,9 @@ class EditorView {
 
   double width_between(size_t begin, size_t end) const;
   size_t column_at(int row, double x) const;
+  /// 字节列 ↔ 视觉列（CJK 两格、Tab 按缩进展开）：矩形选择按视觉列对齐才不会被中文弄歪。
+  size_t visual_column_at_byte(int row, size_t byte_col) const;
+  size_t byte_column_at_visual(int row, size_t visual) const;
   size_t offset_at(size_t begin, size_t end, double x) const;
   core::Document& doc_;
   Theme owned_theme_;

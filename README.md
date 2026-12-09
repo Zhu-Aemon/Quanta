@@ -35,7 +35,7 @@
 - 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / HTML / XML / CSS / Markdown / Shell
 - 括号匹配与彩虹括号、代码折叠、缩进参考线、空白字符显示、自动换行
 - 多光标（`Ctrl+D` 选择所有出现、上下加光标）、列选区、矩形粘贴
-- 查找替换（正则 / 全词 / 大小写 / 保留大小写）、项目内搜索替换（读 `search.exclude` 排除规则）、快速打开（`Ctrl+P`）
+- 查找替换（正则 / 全词 / 大小写 / 保留大小写）、项目内搜索替换（侧栏带包含 / 排除文件过滤，叠加 `search.exclude` 规则）、快速打开（`Ctrl+P`）
 - 行操作：删除 / 上下移动 / 复制、排序、大小写转换、注释切换（行 / 块）、修剪尾随空白
 - 撤销重做、光标历史前进后退、自动保存、文件历史、与磁盘比较（内置 diff 视图）
 - Emmet 展开、代码片段、Markdown 预览
@@ -43,6 +43,8 @@
 ### 语言智能（LSP）
 
 - 接入 `clangd`（C/C++）与 `pylsp`（Python）：补全、悬停文档、定义 / 声明 / 类型定义 / 实现跳转、重命名符号、代码操作、诊断
+- 调用层级（`Shift+Alt+H`）：查一个函数被谁调用、又调用了谁，选中直接跳到调用点
+- 类型层级（`Shift+Alt+T`）：查一个类型继承了谁、又被谁继承，选中跳到类型定义
 - 诊断汇总进「问题」面板，`F8` / `Shift+F8` 在问题间跳转；大纲视图（`Ctrl+Shift+O`）按符号导航
 - 面包屑、语义高亮、内联错误波浪线
 
@@ -51,6 +53,8 @@
 - Python：`debugpy`；C/C++：`gdb --interpreter=dap`
 - 断点（`F9`）、单步（`F10` / `F11`）、继续（`F5`）、监视表达式、调用栈、变量树、调试控制台
 - 编译当前文件（一键调 `g++`）、运行当前文件、运行任务、端口面板
+- 项目构建：`F7` 按工作区的 `CMakeLists.txt` / `Makefile` 构建整个工程（`Ctrl+F7` 清理重建），
+  编译错误直接进问题面板；`Alt+O` 在同名头文件/源文件之间切换
 - **Python 交互（REPL）** 与 **发送到 IPython**：选中代码直接进 IPython，适合边看行情边试因子
 
 ### 工作区
@@ -65,7 +69,8 @@
 - 5 套内置主题：**Quanta Light**（默认）/ Quanta Dark / Monokai / Solarized Light / Solarized Dark
 - 主题、语言、快捷键全部是可扩展的独立模块（见下文）
 - 禅模式、可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧
-- 正文字体用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体），界面图标用自带的 Bootstrap Icons 子集字体
+- 代码区、终端、差异视图用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体），菜单/侧栏/设置页等界面文字用随仓库带的 Allo 比例字体（© Josh Puckett，基于 Inter），
+  界面图标用自带的 Bootstrap Icons 子集字体
 
 <div align="center">
   <img src="assets/screenshot-light.png" width="880" alt="Quanta 亮色主题">
@@ -85,7 +90,7 @@
 | --- | --- |
 | 编译 | `g++` 13+（C++20）、`cmake` 3.20+、`pkg-config` |
 | 运行 | `libcairo2`、`libX11`、`libXext`（窗口缩放的同步协议）、`libjpeg`、`libwebp` |
-| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`zenity` 或 `kdialog`（「打开文件夹」用系统选择器） |
+| 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`xdg-desktop-portal`（或 `zenity` / `kdialog`）——打开文件、保存、选文件夹用系统选择器 |
 
 Debian / Ubuntu / LMDE：
 
@@ -153,7 +158,7 @@ cmake --build build -j"$(nproc)"
 }
 ```
 
-### 搜索排除与保留大小写
+### 搜索过滤与保留大小写
 
 项目搜索会读工作区里的 `.vscode/settings.json`（和 VS Code 共用同一份规则）：
 
@@ -166,6 +171,11 @@ cmake --build build -j"$(nproc)"
 
 `**` 跨目录、`*` 段内任意字符、`?` 段内单字符；不含 `/` 的模式按文件名匹配（`build` 会命中
 任意层的 build）；末尾 `/` 只排除目录；`!` 前缀可以把更窄的路径重新包含。
+
+搜索侧栏固定显示 **包含 / 排除** 两个过滤框（VS Code 的 files to include / exclude），逗号或空格
+分隔多条 glob，例如包含 `*.cpp, src/`、排除 `build, *.min.js`；排除框会叠加在上面的
+`search.exclude` 之上而不是替换它。四个选项按钮 `Aa / ab / .* / AB` 鼠标悬停有文字说明：
+默认不区分大小写（和 VS Code、和查找栏一致），点亮 `Aa` 才区分；快捷键 `Alt+C / Alt+W / Alt+R / Alt+P`。
 
 替换保留大小写：查找栏第二行的 **AB** 按钮或 `Alt+P`（全大写命中替换成全大写，首字母大写的
 命中把替换串首字母大写）；「在文件中替换」用菜单 **编辑 → 全局替换保留大小写（开关）** 或
@@ -308,6 +318,7 @@ cmake --build build -j"$(nproc)"
 
 - [Bootstrap Icons](https://github.com/twbs/icons) — `assets/fonts/QuantaIcons.ttf` 取自 1.13.1 版并做了子集化（MIT，许可见 [assets/fonts/LICENSE](assets/fonts/LICENSE)）
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — 编辑器等宽字体，中英文混排（OFL）
+- Allo — 界面比例字体（© Josh Puckett，基于 [Inter](https://github.com/rsms/inter)；OFL，许可见 [assets/fonts/Allo-OFL.txt](assets/fonts/Allo-OFL.txt)）
 - [cairo](https://www.cairographics.org/) — 整个自绘界面的 2D 绘图引擎（LGPL/MPL）
 
 ## 许可证

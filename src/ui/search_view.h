@@ -37,7 +37,12 @@ class SearchView {
   void text(std::string_view s);
   bool key(const KeyEvent& ev);
   void backspace();
-  const std::string& query() const { return query_; }
+  const std::string& query() const { return query_.text; }
+  /// 「包含的文件 / 排除的文件」过滤框：逗号或空格分隔的 VS Code 风格 glob。
+  std::vector<std::string> include_globs() const;
+  std::vector<std::string> exclude_globs() const;
+  const std::string& include_text() const { return files_in_.text; }
+  const std::string& exclude_text() const { return files_out_.text; }
   bool caret_view_rect(double& x, double& y, double& h) const;
 
   void set_results(std::vector<Hit> hits, std::string note, bool truncated = false,
@@ -70,28 +75,45 @@ class SearchView {
   static constexpr double kInputH = 28;
 
  private:
+  /// 一个可编辑的单行输入框：搜索关键字、包含、排除各一份，编辑逻辑共用。
+  struct TextEdit {
+    std::string text;
+    size_t cursor = 0;
+    size_t anchor = 0;
+    double scroll = 0;
+  };
+  /// 焦点在哪个输入框上；键盘、IME 光标定位、点击都按它分发。
+  enum class Field { Query, Include, Exclude };
+
   double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
   double input_h() const { return lh_ <= 21 ? kInputH : std::round(lh_ + 10.0); }
+  double filter_h() const { return lh_ <= 21 ? 24.0 : std::round(lh_ + 8.0); }
   Rect input_rect() const;
+  Rect field_rect(Field field) const;
+  TextEdit& edit(Field field);
+  const TextEdit& edit(Field field) const;
+  bool field_at(double x, double y, Field& out) const;
   Rect option_rect(int index) const;
   double row_h() const { return lh_ * 2 + 2; }
   int visible_results() const;
   void ensure_selected_visible();
   double measure(std::string_view text) const;
-  size_t offset_at(double x) const;
-  bool has_selection() const { return cursor_ != anchor_; }
-  void selection_range(size_t& begin, size_t& end) const;
-  void replace_selection(std::string_view text);
-  void move_cursor(size_t pos, bool selecting);
+  size_t offset_at(Field field, double x) const;
+  static bool has_selection(const TextEdit& e) { return e.cursor != e.anchor; }
+  static void selection_range(const TextEdit& e, size_t& begin, size_t& end);
+  void replace_selection(TextEdit& e, std::string_view text);
+  static void move_cursor(TextEdit& e, size_t pos, bool selecting);
+  bool edit_key(TextEdit& e, const KeyEvent& ev);
+  void draw_field(Painter& p, const Theme& t, Field field, const char* placeholder, bool mono);
 
   std::vector<Hit> hits_;
-  std::string query_;
   std::string note_;
   std::string error_;
   Rect area_;
-  size_t cursor_ = 0;
-  size_t anchor_ = 0;
-  double input_scroll_ = 0;
+  TextEdit query_;
+  TextEdit files_in_;
+  TextEdit files_out_;
+  Field field_ = Field::Query;
   bool dragging_ = false;
   Clipboard* clipboard_ = nullptr;
   bool visible_ = false;

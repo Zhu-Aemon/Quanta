@@ -11,6 +11,14 @@
 
 namespace core {
 
+/// 一次批量替换中的一个非重叠区间 [begin, end) → text。
+/// 用于「全部替换」和多光标：只重建一次行索引，也只占一步撤销。
+struct Edit {
+  size_t begin = 0;
+  size_t end = 0;
+  std::string text;
+};
+
 /// 一个打开的文件：整块 UTF-8 缓冲 + 行首索引。
 /// 编辑是一次 O(n) 的重建行索引，对几十万字符的源码足够；
 /// 撤销用整块快照，不做增量日志（M0 阶段够用）。
@@ -56,6 +64,9 @@ class Document {
   /// 平台可注入同卷系统替换；未注入时使用标准 rename 与备份回滚。
   using Replacer = std::function<void(const std::string& temp, const std::string& target)>;
   static void set_replacer(Replacer replacer);
+  /// 落盘后的持久化钩子（fsync / FlushFileBuffers）；由平台入口注入。
+  using Syncer = std::function<void(const std::string& path)>;
+  static void set_syncer(Syncer syncer);
   /// 行尾风格："\n"（LF）或 "\r\n"（CRLF）。内部一律按 "\n" 存，落盘时再还原。
   const std::string& eol() const { return eol_; }
   void set_eol(std::string eol);
@@ -73,6 +84,9 @@ class Document {
   void erase(size_t offset, size_t len);
   /// 用 with 替换 [begin, end)，只占一步撤销。
   void splice(size_t begin, size_t end, std::string_view with);
+  /// 一次性应用多个互不重叠的编辑：单次重建行索引、单步撤销。
+  /// 有重叠/越界时返回 false 且不改动文档。
+  bool apply_edits(std::vector<Edit> edits);
   void save();
   void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
   /// 磁盘上的文件被别人改过了吗（用来在编辑器里自动重载）。
@@ -101,6 +115,8 @@ class Document {
   void snapshot();
   std::string encode_bytes(std::string bytes) const;
   void checkpoint();
+  /// 编辑组内第一次真实修改时补落快照（begin_edit_group 不再立即 checkpoint）。
+  void group_checkpoint_if_needed();
   void mark_changed();
   void reset_history();
   void record_saved_baseline();
@@ -139,6 +155,10 @@ class Document {
   std::chrono::steady_clock::time_point erase_at_{};
   int edit_group_depth_ = 0;
   bool edit_group_typing_ = false;
+  /// 编辑组里是否已经有真实修改；空组不能落撤销快照，否则 Ctrl+Z 会「按了没反应」。
+  bool edit_group_dirty_ = false;
+  /// 组的快照延迟到第一次真实修改时才落，避免空操作清掉重做栈。
+  bool edit_group_needs_checkpoint_ = false;
 };
 
 }  // namespace core

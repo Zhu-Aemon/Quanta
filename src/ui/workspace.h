@@ -159,6 +159,10 @@ class Workspace {
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
+  /// 非 ASCII 路径的 ASCII 影子：gdb 的 DAP 与 MinGW 的 ld 只认系统代码页路径。
+  void setup_ascii_alias(const std::string& real_root);
+  std::string to_shadow_path(const std::string& path) const;
+  std::string from_shadow_path(const std::string& path) const;
   void debug_on_variables(const std::vector<core::DapVar>& vars);
   void debug_show_value(const std::string& value);
   /// 添加一条监视表达式（调试中立即求值），并清空/刷新监视区。
@@ -174,6 +178,12 @@ class Workspace {
   void debug_output(const std::string& text);
   void debug_log(const std::string& text);
   bool debugging() const { return debug_active_; }
+  /// 当前标签的光标字节偏移；没有标签返回 0。状态栏/回归测试用。
+  size_t caret_offset();
+  /// 跳到别处之前记下当前位置，Ctrl+Alt+- 回退；导航命令与回归测试共用。
+  void remember_cursor();
+  void cursor_undo();
+  void cursor_redo();
   void repl_tick();
   bool repl_active() const { return repl_on_; }
   int repl_fd() const { return repl_ ? repl_->fd() : -1; }
@@ -205,6 +215,10 @@ class Workspace {
   std::function<std::string(const std::string&)> pick_save_file;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
+  /// 探测外部工具是否可用（「工具 --version」）；由平台入口注入，ui 层不直接跑进程。
+  std::function<bool(const std::string&)> tool_checker;
+  /// 为非 ASCII 目录创建纯 ASCII 影子路径（Windows junction）；由平台入口注入。
+  std::function<std::string(const std::string&)> ascii_alias_factory;
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
@@ -242,6 +256,10 @@ class Workspace {
 
   /// 编译当前文件；run=true 时编译成功接着跑。
   void run_current(bool compile_only);
+  /// F7：按工作区的 CMakeLists.txt / Makefile 构建整个项目。
+  void build_project();
+  /// Ctrl+Shift+F7：清理后重新构建项目。
+  void rebuild_project();
   void stop_process();
   bool process_running() const;
   int process_fd() const;
@@ -384,6 +402,8 @@ class Workspace {
   void load_image_preview(Tab& t, const std::string& path);
   void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
   void close_active();
+  /// 点击标签时同步「键盘焦点在哪一侧」：分屏下否则会出现选中 A 却改 B。
+  void focus_tab(int index);
   /// 关一组标签：其中有未保存的就先弹确认，不让内容默默丢掉。
   void close_tabs(std::vector<int> idxs);
   /// 真的删标签（不确认）：从后往前删，下标不会错位。
@@ -457,13 +477,10 @@ class Workspace {
   void apply_open_folder(const std::string& path);
   /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
   void sync_sidebar_roots();
-  /// 跳到别处之前先记下当前位置，Ctrl+U 回退。
-  void remember_cursor();
-  void cursor_undo();
-  void cursor_redo();
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
+  void run_project_build(bool clean);
   bool start_prelaunch_task(const std::string& name);
   bool start_task_chain(const std::string& name);
   bool start_next_task();
@@ -594,6 +611,16 @@ class Workspace {
   void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
   void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
   void on_lsp_references(int id, std::vector<core::LspLocation> locations);
+  /// 调用层级：prepare 光标符号 → 选方向 → 列出调用者/被调用者。
+  void show_call_hierarchy();
+  void request_calls(bool incoming);
+  void on_lsp_call_hierarchy(int id, std::vector<core::LspCallItem> items);
+  void on_lsp_calls(int id, std::vector<core::LspCall> calls);
+  /// 类型层级：prepare 光标符号 → 选父类型/子类型 → 列出结果。
+  void show_type_hierarchy();
+  void request_types(bool super);
+  void on_lsp_type_hierarchy(int id, std::vector<core::LspCallItem> items);
+  void on_lsp_types(int id, std::vector<core::LspCallItem> items);
   bool completion_key(const KeyEvent& ev);
   void accept_completion();
   void close_completion();
@@ -619,6 +646,8 @@ class Workspace {
   /// F6 / Shift+F6：在编辑器、侧栏、终端之间循环焦点。
   void focus_cycle(int dir);
   void find_references();
+  /// Alt+O：在 .cpp/.h 之间切换；同名候选多个时用 Picker 选择。
+  void switch_header_source();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
   void show_code_actions();
@@ -729,15 +758,23 @@ class Workspace {
   bool exc_caught_ = false;    // 已捕获异常处停下
   int debug_row_ = -1;
   std::string debug_path_;         // 当前堆栈帧路径，仅用于停住位置与内联值
+  std::string alias_real_root_;    // 启用非 ASCII 影子时的真实根
+  std::string alias_shadow_root_;  // 影子根；空表示没启用
+  /// 最近一次编译的真实目录：影子目录里编译出的相对诊断路径要按它还原。
+  std::string last_compile_real_dir_;
   std::string debug_source_path_;  // 本次启动的源文件，重启始终回到这里
   std::string debug_build_dir_;
 
   ProcessHost* repl_ = nullptr;
   bool repl_on_ = false;
+  /// REPL 是否持有键盘焦点：只有显式打开/点击输入行时才抢键，否则编辑器正常输入。
+  bool repl_focus_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
   int last_exit_ = -2;
+  /// 项目构建结束后给一次成功/失败提示（区别于普通运行输出）。
+  bool build_after_exit_ = false;
   /// F5 的前置任务或编译成功后，再继续启动调试会话。
   bool debug_after_build_ = false;
   /// 续跑调试时跳过已经完成的 preLaunchTask，后续自动编译也不能把它重新触发。
@@ -788,6 +825,8 @@ class Workspace {
   bool session_focus_right_ = false;
   size_t recovery_sig_ = static_cast<size_t>(-1);
   double recovery_ms_ = 0;
+  /// 用户明确丢弃未保存内容时，写设置要跳过 recovery，避免下次启动复活。
+  bool suppress_recovery_ = false;
   /// 全局记忆（跨工作区，存在 ~/.config/quanta/state.json）
   std::string last_workspace_;
   std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个
@@ -826,6 +865,16 @@ class Workspace {
   bool refs_pending_ = false;
   int refs_request_ = -1;
   double refs_sent_ms_ = 0;
+  bool call_pending_ = false;
+  int call_request_ = -1;
+  double call_sent_ms_ = 0;
+  bool call_incoming_ = true;
+  core::LspCallItem call_item_;
+  bool type_pending_ = false;
+  int type_request_ = -1;
+  double type_sent_ms_ = 0;
+  bool type_super_ = true;
+  core::LspCallItem type_item_;
   bool syms_pending_ = false;
   int syms_request_ = -1;
   double syms_sent_ms_ = 0;
@@ -892,6 +941,7 @@ class Workspace {
     std::string query;
     std::vector<std::string> roots;
     std::vector<std::string> excludes;  // .vscode/settings.json 的 search.exclude / files.exclude
+    std::vector<std::string> includes;  // 搜索侧栏「包含的文件」过滤框
     std::vector<core::SearchDocument> documents;
     core::SearchOptions options;
     size_t preview_bytes = 120;
@@ -943,9 +993,14 @@ class Workspace {
   double last_y_ = -1;
   std::vector<size_t> find_hits_;
   std::vector<size_t> find_lens_;
+  std::vector<std::string> find_texts_;  // 每个命中当时的文本，用于编辑后校验偏移是否还有效
   std::vector<std::vector<std::string>> find_groups_;
   bool find_truncated_ = false;
   size_t find_cur_ = static_cast<size_t>(-1);
+  /// 命中表对应的文档版本；文档被编辑/撤销后必须重算，否则「替换」会按旧偏移改错位置。
+  unsigned find_version_ = 0;
+  /// 大文件查找防抖到期时间；0 表示没有待处理的重算。
+  double find_refresh_due_ = 0;
   // “查找选区内”的范围：打开查找时抓一次，避免搜索跳到命中后选区被改掉。
   size_t find_scope_begin_ = 0;
   size_t find_scope_end_ = 0;

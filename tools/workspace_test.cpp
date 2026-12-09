@@ -7,15 +7,19 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "core/file.h"
+#include "core/json.h"
 #include "core/paths.h"
 #include "core/shell.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
+#include "platform/path_alias.h"
 #include "platform/process.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
@@ -34,6 +38,22 @@ void check(bool ok, const char* what) {
   std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
   if (!ok) ++g_failed;
 }
+
+/// 外部工具缺失时跳过相关用例，而不是把环境缺件报成产品缺陷（CI runner 不一定装了 gdb）。
+bool tool_available(std::string_view command) {
+  static std::mutex mu;
+  static std::map<std::string, bool> cache;
+  std::lock_guard<std::mutex> lock(mu);
+  const std::string key(command);
+  const auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  const bool ok = platform::exec(key + " --version").code == 0;
+  cache[key] = ok;
+  return ok;
+}
+
+bool gdb_available() { return tool_available(std::string(core::shell::kGdb)); }
+bool python_available() { return tool_available(std::string(core::shell::kPython)); }
 
 // Windows 的 _putenv_s 传空串等于删除，POSIX 上必须显式 unsetenv，否则空值会照样生效
 void set_env(const char* name, const char* value) {
@@ -201,6 +221,10 @@ void test_named_recovery(const fs::path& root) {
     workspace.open_path(source.string());
     workspace.text("// recovered\n");
     workspace.save_settings();
+    const std::string settings_text = read_file(root / ".quanta" / "settings.json");
+    check(settings_text.find("recovered") == std::string::npos,
+          "未保存文本不再内嵌进 settings.json");
+    check(fs::exists(root / ".quanta" / "recovery"), "恢复快照写到独立目录");
   }
   {
     ui::Workspace workspace(ui::Theme{});
@@ -217,6 +241,11 @@ void test_named_recovery(const fs::path& root) {
   }
   check(read_file(root / ".quanta" / "settings.json").find("\"recovery\":[]") != std::string::npos,
         "文档保存后清空过期恢复快照");
+  size_t leftover = 0;
+  std::error_code leftover_ec;
+  for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", leftover_ec))
+    if (entry.is_regular_file()) ++leftover;
+  check(!leftover_ec && leftover == 0, "过期恢复快照文件也被清理");
 }
 
 void test_deleted_source_recovery(const fs::path& root) {
@@ -587,16 +616,12 @@ void test_global_replace_preserve_case(const fs::path& root) {
   enter.key = ui::Key::Enter;
   workspace.key(enter);
 
-  // 全局替换沿用侧栏搜索的选项：先打开搜索视图把大小写敏感关掉。
+  // 全局替换沿用侧栏搜索的选项；默认就不区分大小写，不需要再按 Alt+C。
   ui::KeyEvent search;
   search.ctrl = true;
   search.shift = true;
   search.code = 'f';
   workspace.key(search);
-  ui::KeyEvent alt_c;
-  alt_c.alt = true;
-  alt_c.code = 'c';
-  workspace.key(alt_c);
 
   ui::KeyEvent replace;
   replace.ctrl = true;
@@ -884,6 +909,13 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
 #else
   constexpr const char* kNoWrite = "/proc/quanta-no-write";
 #endif
+  const auto saved_env = [](const char* name) {
+    const char* value = std::getenv(name);
+    return std::string(value ? value : "");
+  };
+  const std::string saved_tmpdir = saved_env("TMPDIR");
+  const std::string saved_temp = saved_env("TEMP");
+  const std::string saved_tmp = saved_env("TMP");
   set_env("TMPDIR", kNoWrite);
   set_env("TEMP", kNoWrite);
   set_env("TMP", kNoWrite);
@@ -909,9 +941,10 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
   check(code == 0, "Workspace 编译不依赖系统临时目录");
   check(fs::exists(root / ".quanta" / core::shell::exe_name("compile-temp")),
         "Workspace 在项目目录生成真实可执行文件");
-  set_env("TMPDIR", "");
-  set_env("TEMP", "");
-  set_env("TMP", "");
+  // 恢复原始 TEMP/TMP：后面的用例（含非 ASCII 影子目录）依赖真实的临时目录。
+  set_env("TMPDIR", saved_tmpdir.c_str());
+  set_env("TEMP", saved_temp.c_str());
+  set_env("TMP", saved_tmp.c_str());
 }
 
 void test_workspace_f5_gdb(const fs::path& root) {
@@ -920,6 +953,8 @@ void test_workspace_f5_gdb(const fs::path& root) {
     std::printf("SKIP macOS SSH/CI 非交互会话无 debugserver 权限，设 QUANTA_TEST_CXX_DAP=1 可测 lldb-dap\n");
     return;
   }
+#else
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过 C++ 调试回归\n"); return; }
 #endif
   const fs::path source = root / "workspace-f5.cpp";
   write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
@@ -980,6 +1015,78 @@ void test_workspace_f5_gdb(const fs::path& root) {
   check(stepped && restarted, "Workspace 单步后重启回到原始启动文件");
   check(continued && terminated, "Workspace F5 继续后程序正常退出");
   check(!workspace.debugging(), "Workspace 调试退出后状态正确复位");
+  dap.stop();
+}
+
+void test_workspace_chinese_path_debug(const fs::path& root) {
+  if (!gdb_available()) {
+    std::printf("SKIP 未安装 gdb，跳过中文路径调试回归\n");
+    return;
+  }
+  const fs::path project = root / "中文调试";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "int main() {\n  int value = 42;\n  return value - 43;\n}\n");
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  workspace.ascii_alias_factory = [](const std::string& dir) {
+    return platform::ascii_alias_dir(dir);
+  };
+  bool stopped = false;
+  bool terminated = false;
+  int stack_line = 0;
+  std::string dap_log;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    stopped = true;
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) stack_line = frames.front().line;
+    workspace.debug_on_stack(frames);
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+  dap.on_log = [&](const std::string& text) {
+    dap_log += text;
+    workspace.debug_log(text);
+  };
+
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(2);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  for (int i = 0; i < 3000 && !terminated && stack_line == 0; ++i) {
+    workspace.poll_process();
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (!stopped || stack_line != 2)
+    std::printf("DEBUG chinese: stopped=%d stack_line=%d log=%s\n", stopped ? 1 : 0, stack_line,
+                dap_log.c_str());
+  check(stopped && stack_line == 2, "中文目录下 F5 命中源码断点（走 ASCII 影子路径）");
+  check(fs::exists(project / ".quanta" / core::shell::exe_name("main")),
+        "影子目录里编译出的程序落在真实目录");
+  if (stopped) {
+    workspace.debug_start_or_continue();
+    for (int i = 0; i < 1500 && !terminated; ++i) {
+      workspace.poll_process();
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(terminated, "中文目录调试继续后正常退出");
+  }
   dap.stop();
 }
 
@@ -1549,6 +1656,7 @@ void test_process_lifecycle(const fs::path& root) {
 }
 
 void test_python_run_and_repl(const fs::path& root) {
+  if (!python_available()) { std::printf("SKIP 未安装 python，跳过 Python 运行/REPL 回归\n"); return; }
   const fs::path source = root / "python-run.py";
   const fs::path cwd_source = root / "python-cwd.py";
   write_file(source, "value = 1\nprint('PYTHON_RUN_OK')\n");
@@ -1782,12 +1890,114 @@ void test_python_lsp_uses_project_environment(const fs::path& root) {
         "Python LSP 使用项目 venv 并以工作区根而不是嵌套文件目录启动");
 }
 
+void test_call_hierarchy_flow(const fs::path& root) {
+  const fs::path project = root / "call-hierarchy";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "int compute() { return 1; }\nint main() { return compute(); }\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient cpp;
+  cpp.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&cpp, nullptr);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.lsp_tick();  // 启动服务器（initialize）
+  workspace.lsp_tick();  // didOpen
+  const auto frame = [scripted](std::string_view body) {
+    scripted->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                          std::string(body);
+  };
+  ui::KeyEvent show;
+  show.shift = true;
+  show.alt = true;
+  show.code = 'h';
+  workspace.key(show);
+  check(scripted->outgoing.find("prepareCallHierarchy") != std::string::npos,
+        "Shift+Alt+H 向语言服务器查询光标处符号");
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"compute","kind":12,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}]})json");
+  cpp.pump();
+  PositionPainter direction_painter;
+  workspace.draw(direction_painter);
+  bool saw_title = false;
+  for (const auto& entry : direction_painter.entries)
+    if (entry.text.find("调用层级") != std::string::npos) saw_title = true;
+  check(saw_title, "调用层级先让用户选择查询方向");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(scripted->outgoing.find("callHierarchy/incomingCalls") != std::string::npos,
+        "选择方向后查询调用者");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"from":{"name":"main","kind":12,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":1,"character":0},"end":{"line":4,"character":1}}},"fromRanges":[{"start":{"line":1,"character":20},"end":{"line":1,"character":29}}]}]})json");
+  cpp.pump();
+  PositionPainter caller_painter;
+  workspace.draw(caller_painter);
+  bool saw_caller = false;
+  for (const auto& entry : caller_painter.entries)
+    if (entry.text.find("main") != std::string::npos) saw_caller = true;
+  check(saw_caller, "调用者列表展示符号名与位置");
+}
+
+void test_type_hierarchy_flow(const fs::path& root) {
+  const fs::path project = root / "type-hierarchy";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "struct Base {};\nstruct Derived : Base {};\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient cpp;
+  cpp.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&cpp, nullptr);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  workspace.lsp_tick();
+  const auto frame = [scripted](std::string_view body) {
+    scripted->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                          std::string(body);
+  };
+  ui::KeyEvent show;
+  show.shift = true;
+  show.alt = true;
+  show.code = 't';
+  workspace.key(show);
+  check(scripted->outgoing.find("prepareTypeHierarchy") != std::string::npos,
+        "Shift+Alt+T 向语言服务器查询类型层级");
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"name":"Derived","kind":5,"uri":"file:///tmp/ws/a.cpp","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":6}}}]})json");
+  cpp.pump();
+  PositionPainter direction_painter;
+  workspace.draw(direction_painter);
+  bool saw_title = false;
+  for (const auto& entry : direction_painter.entries)
+    if (entry.text.find("类型层级") != std::string::npos) saw_title = true;
+  check(saw_title, "类型层级先让用户选择父类型或子类型");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(scripted->outgoing.find("typeHierarchy/supertypes") != std::string::npos,
+        "选择方向后查询父类型");
+  frame(R"json({"jsonrpc":"2.0","id":3,"result":[{"name":"Base","kind":5,"uri":"file:///tmp/ws/b.cpp","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":6}}}]})json");
+  cpp.pump();
+  PositionPainter super_painter;
+  workspace.draw(super_painter);
+  bool saw_base = false;
+  for (const auto& entry : super_painter.entries)
+    if (entry.text.find("Base") != std::string::npos) saw_base = true;
+  check(saw_base, "父类型列表展示类型名与位置");
+}
+
 void test_workspace_conditional_logpoint(const fs::path& root) {
 #ifdef __APPLE__
   if (!std::getenv("QUANTA_TEST_CXX_DAP")) {
     std::printf("SKIP macOS 非交互会话跳过条件断点/日志点实机测试\n");
     return;
   }
+#else
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过条件断点回归\n"); return; }
 #endif
   const fs::path source = root / "conditional-log.cpp";
   write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
@@ -1869,6 +2079,8 @@ void test_workspace_step_in_out(const fs::path& root) {
     std::printf("SKIP macOS 非交互会话跳过步入/步出实机测试\n");
     return;
   }
+#else
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过单步回归\n"); return; }
 #endif
   const fs::path source = root / "step-in-out.cpp";
   write_file(source,
@@ -1941,6 +2153,8 @@ void test_workspace_watch_and_frames(const fs::path& root) {
     std::printf("SKIP macOS 非交互会话跳过监视与栈帧实机测试\n");
     return;
   }
+#else
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过监视/调用栈回归\n"); return; }
 #endif
   const fs::path source = root / "watch-frames.cpp";
   write_file(source,
@@ -2295,6 +2509,204 @@ void test_lsp_start_failure_backoff(const fs::path& root) {
   for (int i = 0; i < 50; ++i) workspace.lsp_tick();
   check(python_transport.starts == 1, "pylsp 使用独立的启动失败退避状态");
   check(cpp_transport.starts == 1, "切换语言不会清除已有退避状态");
+}
+
+void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
+  if (!tool_available("clangd")) {
+    std::printf("SKIP 未安装 clangd，跳过真实 clangd 集成回归\n");
+    return;
+  }
+  const fs::path project = root / "real-clangd";
+  const fs::path source = project / "main.cpp";
+  const std::string code =
+      "int add(int a, int b) { return a + b; }\n"
+      "int main() { int value = add(1, 2); return value; }\n";
+  write_file(source, code);
+  const std::string call_line = code.substr(code.find('\n') + 1);
+  const size_t call_at = call_line.find("add(");
+  if (call_at == std::string::npos) {
+    check(false, "真实 clangd 用例源码里找不到调用点");
+    return;
+  }
+
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  bool have_definition = false;
+  core::LspLocation definition;
+  std::string hover;
+  bool have_completion = false;
+  std::vector<core::LspCompletion> completions;
+  std::string signature;
+  bool have_signature = false;
+  std::vector<core::LspLocation> references;
+  bool have_references = false;
+  bool have_items = false;
+  std::vector<core::LspCallItem> items;
+  bool have_incoming = false;
+  std::vector<core::LspCall> incoming;
+  bool have_rename = false;
+  core::Json rename_edit;
+  client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
+    if (!locations.empty()) {
+      definition = locations.front();
+      have_definition = true;
+    }
+  };
+  client.on_hover = [&](int, std::string text) { hover = std::move(text); };
+  client.on_completion = [&](int, std::vector<core::LspCompletion> items) {
+    completions = std::move(items);
+    have_completion = true;
+  };
+  client.on_signature = [&](int, std::string text) {
+    signature = std::move(text);
+    have_signature = true;
+  };
+  client.on_references = [&](int, std::vector<core::LspLocation> locations) {
+    references = std::move(locations);
+    have_references = true;
+  };
+  client.on_call_hierarchy = [&](int, std::vector<core::LspCallItem> value) {
+    items = std::move(value);
+    have_items = true;
+  };
+  client.on_incoming_calls = [&](int, std::vector<core::LspCall> value) {
+    incoming = std::move(value);
+    have_incoming = true;
+  };
+  client.on_rename = [&](int, core::Json edit) {
+    rename_edit = std::move(edit);
+    have_rename = true;
+  };
+  if (!client.start("clangd --background-index=false --log=error", project.string())) {
+    check(false, "真实 clangd 启动失败");
+    return;
+  }
+  const std::string path = core::from_path(fs::absolute(source));
+  client.did_open(path, code);
+  const core::LspPosition call_pos{1, static_cast<int>(call_at)};
+  // clangd 的 AST 是异步构建的：刚 didOpen 就请求可能拿到空结果，重试几次再判定。
+  for (int attempt = 0; attempt < 8 && !have_definition; ++attempt) {
+    client.definition(path, call_pos);
+    for (int i = 0; i < 60 && !have_definition; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!have_definition) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  if (!have_definition)
+    std::printf("DEBUG clangd definition: have=%d path=%s line=%d\n", have_definition ? 1 : 0,
+                definition.path.c_str(), definition.range.start.line);
+  check(have_definition && fs::path(definition.path).filename() == "main.cpp" &&
+            definition.range.start.line == 0,
+        "真实 clangd：跳转到 add 的定义");
+
+  // 悬停与引用：等 AST 就绪后应该稳定返回。
+  client.hover(path, core::LspPosition{0, 5});
+  for (int i = 0; i < 200 && hover.empty(); ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(hover.find("add") != std::string::npos, "真实 clangd：悬停显示 add 的签名");
+  client.references(path, core::LspPosition{0, 5});
+  for (int i = 0; i < 300 && !have_references; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_references && references.size() >= 2, "真实 clangd：引用同时包含定义与调用点");
+
+  const size_t value_at = call_line.rfind("value");
+  if (value_at != std::string::npos) {
+    client.completion(path, core::LspPosition{1, static_cast<int>(value_at + 2)});
+    for (int i = 0; i < 300 && !have_completion; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    bool has_value = false;
+    for (const auto& item : completions)
+      if (item.label == "value" && item.insert_text == "value") has_value = true;
+    check(have_completion && has_value,
+          "真实 clangd：补全列表包含 value，且插入文本已去掉前导空格");
+  }
+  client.signature_help(path, core::LspPosition{1, static_cast<int>(call_at + 4)});
+  for (int i = 0; i < 300 && !have_signature; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_signature && signature.find("add") != std::string::npos,
+        "真实 clangd：签名帮助返回 add 的参数");
+
+  client.rename(path, core::LspPosition{0, 4}, "add2");
+  for (int i = 0; i < 300 && !have_rename; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const std::string rename_text = rename_edit.is_null() ? std::string() : rename_edit.dump();
+  check(have_rename && rename_text.find("add2") != std::string::npos,
+        "真实 clangd：重命名返回包含新名字的 WorkspaceEdit");
+
+  client.prepare_call_hierarchy(path, call_pos);
+  for (int i = 0; i < 500 && !have_items; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_items && !items.empty() && items.front().name == "add",
+        "真实 clangd：prepareCallHierarchy 认出 add");
+  if (!items.empty()) {
+    client.incoming_calls(items.front());
+    for (int i = 0; i < 500 && !have_incoming; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    bool main_calls_it = false;
+    for (const core::LspCall& call : incoming)
+      if (call.item.name == "main") main_calls_it = true;
+    check(have_incoming && main_calls_it, "真实 clangd：incomingCalls 里能看到 main 调用 add");
+  }
+  client.stop();
+}
+
+void test_real_clang_format(const fs::path& root) {
+  if (!tool_available("clang-format")) {
+    std::printf("SKIP 未安装 clang-format，跳过真实格式化回归\n");
+    return;
+  }
+  const fs::path project = root / "real-format";
+  const fs::path source = project / "messy.cpp";
+  write_file(source, "int  main(){int x=1;return x;}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  workspace.set_formatter([](const std::string& path, const std::string& text, int first,
+                             int last) -> std::string {
+    std::string tool = "clang-format -i ";
+    if (first > 0 && last >= first)
+      tool = "clang-format -i --lines=" + std::to_string(first) + ":" + std::to_string(last) + " ";
+    std::error_code ec;
+    static int sequence = 0;
+    const fs::path tmp =
+        fs::temp_directory_path(ec) /
+        ("quanta-fmt-test-" + std::to_string(++sequence) + "-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".cpp");
+    if (ec || !core::write_all(core::from_path(tmp), text)) return {};
+    const platform::ExecResult result =
+        platform::exec(tool + core::shell::quote(core::from_path(tmp)));
+    std::string formatted;
+    if (result.code == 0) formatted = core::read_all(core::from_path(tmp));
+    fs::remove(tmp, ec);
+    (void)path;
+    return formatted;
+  });
+  ui::KeyEvent format;
+  format.ctrl = true;
+  format.shift = true;
+  format.code = 'i';
+  workspace.key(format);
+  save(workspace);
+  const std::string formatted = read_file(source);
+  check(formatted.find("int main()") != std::string::npos &&
+            formatted.find("int x = 1") != std::string::npos,
+        "真实 clang-format：格式化文档结果写回编辑器并保存");
 }
 
 void test_lsp_manual_restart(const fs::path& root) {
@@ -2883,9 +3295,13 @@ void test_disk_reload_safety(const fs::path& root) {
     workspace.save_settings();
     check(read_file(dirty) == "external while dirty\n",
           "脏文档保护不会擅自覆盖外部文件");
-    check(read_file(root / ".quanta" / "settings.json").find("local unsaved") !=
-              std::string::npos,
-          "未保存内容仍保留在恢复快照中");
+    bool recovered = false;
+    std::error_code recovery_ec;
+    for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", recovery_ec))
+      if (entry.is_regular_file() &&
+          read_file(entry.path()).find("local unsaved") != std::string::npos)
+        recovered = true;
+    check(recovered, "未保存内容仍保留在恢复快照中");
   }
 
   const fs::path warned = root / "disk-warning.txt";
@@ -4121,6 +4537,42 @@ void test_modal_drag_isolation(const fs::path& root) {
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
+
+  // 搜索页会抢输入焦点，但侧栏边界拖拽不能被它吃掉。
+  ui::KeyEvent sidebar_search;
+  sidebar_search.ctrl = true;
+  sidebar_search.shift = true;
+  sidebar_search.code = 'f';
+  workspace.key(sidebar_search);
+  workspace.mouse_down(340, 400, false);
+  workspace.mouse_move(400, 400);
+  workspace.mouse_up(400, 400);
+  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* search_width = saved.find("sidebar_width");
+  check(search_width && search_width->is_number() && search_width->number() == 352,
+        "搜索页聚焦时仍然能拖侧栏宽度");
+}
+
+void test_tab_context_reveal(const fs::path& root) {
+  const fs::path source = root / "tab-menu.cpp";
+  write_file(source, "int main() {}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  PositionPainter painter;
+  workspace.draw(painter);  // 先走一遍布局，标签框才有坐标
+  painter.entries.clear();
+  workspace.right_click(340, 45);
+  workspace.draw(painter);
+  const auto shown = [&](std::string_view needle) {
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+
+  check(shown("在文件管理器中显示") && shown("在文件树中定位"),
+        "标签右键菜单能直接在文件管理器中显示");
 }
 
 void test_modal_right_click_isolation(const fs::path& root) {
@@ -4767,10 +5219,11 @@ void test_timeline_commit_diff_click(const fs::path& root) {
     if (cmd.find(" log ") != std::string::npos) {
       return "abc1234\t2026-12-08\tsecond\ndef5678\t2026-12-07\tfirst\n";
     }
-    if (cmd.find("show 'abc1234^:./sub/demo.cpp'") != std::string::npos) return "int old_line = 1;\n";
-    if (cmd.find("show 'abc1234:./sub/demo.cpp'") != std::string::npos) return "int new_line = 2;\n";
-    if (cmd.find("show 'def5678^:./sub/demo.cpp'") != std::string::npos) return "";
-    if (cmd.find("show 'def5678:./sub/demo.cpp'") != std::string::npos) return "int init_line = 0;\n";
+    // shell_quote 在 Windows 用双引号、POSIX 用单引号，断言不能依赖引号字符。
+    if (cmd.find("abc1234^:./sub/demo.cpp") != std::string::npos) return "int old_line = 1;\n";
+    if (cmd.find("abc1234:./sub/demo.cpp") != std::string::npos) return "int new_line = 2;\n";
+    if (cmd.find("def5678^:./sub/demo.cpp") != std::string::npos) return "";
+    if (cmd.find("def5678:./sub/demo.cpp") != std::string::npos) return "int init_line = 0;\n";
     return {};
   });
   workspace.open_folder(dir.string());
@@ -4828,6 +5281,316 @@ void test_timeline_commit_diff_click(const fs::path& root) {
   };
   check(before_x > 0 && click_diff_close() && !shown("def5678  demo.cpp"),
         "点击 DiffView 标题栏关闭按钮可关闭差异视图");
+}
+
+void test_header_source_switch(const fs::path& root) {
+  const fs::path project = root / "header-nav";
+  const fs::path source = project / "demo.cpp";
+  write_file(source, "int demo() { return 1; }\n");
+  write_file(project / "demo.h", "int demo();\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  ui::KeyEvent alt_o;
+  alt_o.alt = true;
+  alt_o.code = 'o';
+  workspace.key(alt_o);
+  check(workspace.title().find("demo.h") != std::string::npos,
+        "Alt+O 从源文件切到同名头文件");
+  workspace.key(alt_o);
+  check(workspace.title().find("demo.cpp") != std::string::npos,
+        "Alt+O 再切回同名源文件");
+}
+
+void test_quit_discard_clears_recovery(const fs::path& root) {
+  const fs::path project = root / "quit-recovery";
+  const fs::path file = project / "a.txt";
+  write_file(file, "one\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path(file.string());
+  workspace.text("X");
+  workspace.lsp_tick();  // 记录新版本、安排 1 秒后落盘
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  workspace.lsp_tick();  // 真正写 settings.json 的热退出快照
+  const fs::path settings = project / ".quanta" / "settings.json";
+  const auto recovery_count = [&settings] {
+    std::ifstream in(settings);
+    if (!in) return static_cast<size_t>(999);
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    std::string err;
+    const core::Json json = core::Json::parse(text, &err);
+    const core::Json* recovery = json.find("recovery");
+    return recovery && recovery->array_items() ? recovery->array_items()->size()
+                                               : static_cast<size_t>(0);
+  };
+  check(recovery_count() == 1, "脏文档的热退出快照已经落盘");
+  workspace.request_quit();
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  workspace.key(down);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(workspace.quit(), "选择「不保存，直接退出」后程序退出");
+  check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
+}
+
+void test_cursor_history_cjk_column(const fs::path& root) {
+  const fs::path file = root / "cursor-history.txt";
+  write_file(file, "中文 abc\n第二行\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  constexpr size_t kLineEnd = 10;  // 「中文 abc」= 6 + 1 + 3 字节
+  ui::KeyEvent end;
+  end.key = ui::Key::End;
+  workspace.key(end);
+  check(workspace.caret_offset() == kLineEnd, "End 后光标在中文行行尾");
+  workspace.remember_cursor();
+  ui::KeyEvent home;
+  home.key = ui::Key::Home;
+  workspace.key(home);
+  check(workspace.caret_offset() == 0, "Home 回到行首");
+  workspace.cursor_undo();
+  check(workspace.caret_offset() == kLineEnd,
+        "返回上一位置按字节列恢复，中文行不会再错位到行中");
+}
+
+void test_find_debounce_large_file(const fs::path& root) {
+  const fs::path file = root / "large-find.txt";
+  std::string body;
+  body.reserve(340 * 1024);
+  while (body.size() < 320 * 1024) body += "needle filler line\n";
+  write_file(file, body);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  ui::KeyEvent open_find;
+  open_find.ctrl = true;
+  open_find.code = 'f';
+  workspace.key(open_find);
+  workspace.text("needle");
+  const auto has_count_status = [&workspace] {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      const std::string& text = entry.text;
+      const size_t slash = text.find('/');
+      if (slash == std::string::npos || slash == 0 || slash + 1 >= text.size()) continue;
+      bool digits = true;
+      for (size_t i = 0; i < text.size() && digits; ++i)
+        if (i != slash && (text[i] < '0' || text[i] > '9')) digits = false;
+      if (digits) return true;
+    }
+    return false;
+  };
+  check(!has_count_status(), "大文件查找输入后先防抖，不立即全量扫描");
+  std::this_thread::sleep_for(std::chrono::milliseconds(130));
+  workspace.lsp_tick();
+  check(has_count_status(), "防抖到期后给出命中计数");
+}
+
+void test_find_replace_after_undo(const fs::path& root) {
+  const fs::path file = root / "find-stale.txt";
+  write_file(file, "foo foo\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  workspace.text("abc");  // 先制造一步可撤销的编辑
+  ui::KeyEvent open_replace;
+  open_replace.ctrl = true;
+  open_replace.code = 'h';
+  workspace.key(open_replace);
+  workspace.text("foo");
+  ui::KeyEvent tab;
+  tab.key = ui::Key::Tab;
+  workspace.key(tab);
+  workspace.text("bar");
+  // 查找栏开着时撤销前面的插入：命中表记录的旧偏移全部失效。
+  ui::KeyEvent undo;
+  undo.ctrl = true;
+  undo.code = 'z';
+  workspace.key(undo);
+  check(read_file(file) == "foo foo\n", "未保存的插入还没有写盘");
+  PositionPainter painter;
+  workspace.draw(painter);
+  bool clicked = false;
+  for (const auto& entry : painter.entries) {
+    if (entry.text != "替换") continue;
+    workspace.mouse_down(entry.x + 2,
+                         entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+    clicked = true;
+    break;
+  }
+  check(clicked, "查找栏渲染出替换按钮");
+  save(workspace);
+  const std::string after = read_file(file);
+  check(after == "foo bar\n" || after == "bar foo\n",
+        "命中偏移失效后替换落在真实匹配上，而不是按旧偏移改坏正文");
+  check(after.find("foo") != std::string::npos, "替换没有波及无关文本");
+}
+
+void test_ctrl_k_chord_does_not_leak(const fs::path& root) {
+  const fs::path file = root / "chord.txt";
+  write_file(file, "abc\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  ui::KeyEvent k;
+  k.ctrl = true;
+  k.code = 'k';
+  workspace.key(k);
+  ui::KeyEvent f6;
+  f6.key = ui::Key::F6;
+  workspace.key(f6);  // 走一条早退分支，旧实现会把 chord 留到下一次按键
+  ui::KeyEvent f;
+  f.ctrl = true;
+  f.code = 'f';
+  workspace.key(f);
+  // 查找栏真的打开时，随后输入的字符进查询框；组合前缀残留则不会打开查找。
+  workspace.text("QQQ");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  save(workspace);
+  check(read_file(file).find("QQQ") == std::string::npos,
+        "Ctrl+K 后按 F6 不会让下一次 Ctrl+F 误触组合命令");
+}
+
+void test_sidebar_search_escape_returns_to_editor(const fs::path& root) {
+  const fs::path file = root / "search-esc.txt";
+  write_file(file, "hello\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  workspace.key(search);
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  workspace.text("Z");
+  save(workspace);
+  check(read_file(file).find('Z') != std::string::npos,
+        "Esc 关闭侧栏搜索后键盘焦点回到编辑器");
+}
+
+void test_repl_focus_scoped_to_input(const fs::path& root) {
+  const fs::path file = root / "repl-focus.txt";
+  write_file(file, "abc\n");
+  RecordingProcessHost repl;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_repl_host(&repl);
+  workspace.open_path(file.string());
+  workspace.toggle_repl();
+  check(workspace.repl_active(), "显式打开 REPL");
+  workspace.text("Z");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(repl.input.find('Z') != std::string::npos,
+        "显式打开 REPL 后按键进入 REPL 输入");
+  // 点击编辑区：焦点必须还给编辑器，之后的键入不能再被 REPL 吞掉。
+  workspace.mouse_down(700, 300, false);
+  workspace.text("Y");
+  save(workspace);
+  check(read_file(file).find('Y') != std::string::npos && repl.input.find('Y') == std::string::npos,
+        "点击编辑区后输入进入文档而不是 REPL");
+  // 发送到 REPL 不应抢焦点。
+  ui::KeyEvent send;
+  send.ctrl = true;
+  send.alt = true;
+  send.key = ui::Key::Enter;
+  workspace.key(send);
+  workspace.text("Q");
+  save(workspace);
+  check(read_file(file).find('Q') != std::string::npos && repl.input.find('Q') == std::string::npos,
+        "发送到 REPL 后编辑器仍持有键盘焦点");
+}
+
+void test_project_build_command(const fs::path& root) {
+  const fs::path cmake_project = root / "build-project";
+  write_file(cmake_project / "CMakeLists.txt", "project(demo)\n");
+  RecordingProcessHost process;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_process_host(&process);
+  workspace.open_folder(cmake_project.string());
+  ui::KeyEvent f7;
+  f7.key = ui::Key::F7;
+  workspace.key(f7);
+  check(process.commands.size() == 1 &&
+            process.commands.front().find("cmake -S ") != std::string::npos &&
+            process.commands.front().find("cmake --build ") != std::string::npos,
+        "F7 在 CMake 工程里启动项目构建");
+  process.exit_code = 0;
+  process.alive = false;
+  workspace.poll_process();
+  ToastPainter toast;
+  workspace.draw(toast);
+  bool success_noted = false;
+  for (const std::string& text : toast.texts)
+    if (text.find("构建成功") != std::string::npos) success_noted = true;
+  check(success_noted, "构建进程退出码 0 时给出成功提示");
+
+  // 清理重建：已有 build/CMakeCache.txt 时走 --clean-first。
+  write_file(cmake_project / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Ninja\n");
+  RecordingProcessHost rebuild;
+  ui::Workspace rebuild_ws(ui::Theme{});
+  rebuild_ws.set_process_host(&rebuild);
+  rebuild_ws.open_folder(cmake_project.string());
+  ui::KeyEvent ctrl_f7;
+  ctrl_f7.key = ui::Key::F7;
+  ctrl_f7.ctrl = true;
+  rebuild_ws.key(ctrl_f7);
+  check(rebuild.commands.size() == 1 &&
+            rebuild.commands.front().find("--clean-first") != std::string::npos,
+        "Ctrl+F7 清理并重新构建已配置的 CMake 工程");
+
+  const fs::path plain = root / "build-project-empty";
+  write_file(plain / "readme.txt", "nothing\n");
+  RecordingProcessHost none;
+  ui::Workspace empty_ws(ui::Theme{});
+  empty_ws.set_metrics(8, 16, 20, 15);
+  empty_ws.resize(1280, 860);
+  empty_ws.set_process_host(&none);
+  empty_ws.open_folder(plain.string());
+  ui::KeyEvent build;
+  build.key = ui::Key::F7;
+  empty_ws.key(build);
+  PositionPainter painter;
+  empty_ws.draw(painter);
+  bool hint = false;
+  for (const auto& entry : painter.entries)
+    if (entry.text.find("CMakeLists.txt") != std::string::npos) hint = true;
+  check(none.commands.empty() && hint, "没有构建文件时 F7 明确提示而不是静默无反应");
+
+  const fs::path make_project = root / "build-project-make";
+  write_file(make_project / "Makefile", "all:\n\ttrue\n");
+  RecordingProcessHost make_proc;
+  ui::Workspace make_ws(ui::Theme{});
+  make_ws.set_process_host(&make_proc);
+  make_ws.open_folder(make_project.string());
+  make_ws.key(build);
+  check(make_proc.commands.size() == 1 &&
+            make_proc.commands.front().find("make -C ") != std::string::npos,
+        "F7 在 Makefile 工程里启动 make");
 }
 
 void test_cairo_ui_font_split() {
@@ -5567,6 +6330,12 @@ void test_terminal_macos_cmd_and_arrow_keys() {
 
 int main() {
   core::Document::set_replacer(platform::replace_file);
+  core::Document::set_syncer(platform::sync_file);
+  // 截图输出目录：不同机器构建目录可能叫 build 或 build/agent，测试自己保证存在。
+  {
+    std::error_code ec;
+    std::filesystem::create_directories("build/agent", ec);
+  }
   TempDir temp;
   const std::string config = (temp.path / "config").string();
   set_env("XDG_CONFIG_HOME", config.c_str());
@@ -5587,6 +6356,7 @@ int main() {
   test_local_regex_replace(temp.path);
   test_cpp_compile_uses_workspace_temp(temp.path);
   test_workspace_f5_gdb(temp.path);
+  test_workspace_chinese_path_debug(temp.path);
   test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
   test_launch_language_selection(temp.path);
@@ -5599,6 +6369,8 @@ int main() {
   test_python_run_and_repl(temp.path);
   test_python_debugpy_integration(temp.path);
   test_python_lsp_uses_project_environment(temp.path);
+  test_call_hierarchy_flow(temp.path);
+  test_type_hierarchy_flow(temp.path);
   test_workspace_conditional_logpoint(temp.path);
   test_workspace_step_in_out(temp.path);
   test_workspace_watch_and_frames(temp.path);
@@ -5609,6 +6381,8 @@ int main() {
   test_lsp_restart_resync();
   test_lsp_start_failure_backoff(temp.path);
   test_lsp_manual_restart(temp.path);
+  test_real_clangd_symbols_and_call_hierarchy(temp.path);
+  test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
   test_workspace_edit_syncs_cursor(temp.path);
@@ -5642,6 +6416,7 @@ int main() {
   test_terminal_tab_clicks();
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
+  test_tab_context_reveal(temp.path);
   test_modal_right_click_isolation(temp.path);
   test_settings_single_click(temp.path);
   test_settings_apply_and_persist(temp.path);
@@ -5653,6 +6428,15 @@ int main() {
   test_reopen_same_file(temp.path);
   test_native_path_pickers(temp.path);
   test_timeline_commit_diff_click(temp.path);
+  test_project_build_command(temp.path);
+  test_find_replace_after_undo(temp.path);
+  test_find_debounce_large_file(temp.path);
+  test_cursor_history_cjk_column(temp.path);
+  test_quit_discard_clears_recovery(temp.path);
+  test_ctrl_k_chord_does_not_leak(temp.path);
+  test_sidebar_search_escape_returns_to_editor(temp.path);
+  test_repl_focus_scoped_to_input(temp.path);
+  test_header_source_switch(temp.path);
   test_control_rendering(temp.path);
   test_debug_panel_rendering();
   test_font_face_lifecycle_stress();

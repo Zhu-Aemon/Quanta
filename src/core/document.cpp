@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,8 @@ namespace core {
 
 namespace {
 constexpr size_t kUndoLimit = 200;
+/// 撤销栈总字节上限：内存换安全，但不允许一个超大文件把内存吃穿。
+constexpr size_t kUndoBytes = 32u * 1024u * 1024u;
 constexpr size_t kHistoryLimit = 20;
 
 std::string read_file(const std::string& path) {
@@ -31,6 +34,7 @@ std::filesystem::file_time_type mtime_of(const std::string& path) {
 
 Document::Writer g_writer;
 Document::Replacer g_replacer;
+Document::Syncer g_syncer;
 
 void write_direct(const std::string& path, const std::string& text) {
   std::ofstream out(to_path(path), std::ios::binary | std::ios::trunc);
@@ -89,17 +93,32 @@ void write_file(const std::string& path, const std::string& text) {
       throw std::runtime_error("文件只读: " + path);
   }
 
-  const std::string temp = sidecar_path(path, "write");
+  // 目标是符号链接时写到真实文件：直接 rename 会把链接本身换成普通文件，破坏用户目录结构。
+  std::string target = path;
+  if (exists) {
+    std::error_code link_ec;
+    if (fs::is_symlink(to_path(path), link_ec) && !link_ec) {
+      const auto resolved = fs::canonical(to_path(path), link_ec);
+      if (!link_ec) target = from_path(resolved);
+    }
+  }
+
+  const std::string temp = sidecar_path(target, "write");
   try {
     if (g_writer)
       g_writer(temp, text);
     else
       write_direct(temp, text);
+    // 写入被截断/磁盘满时 ofstream 不一定报错：提交前核对实际长度。
+    const auto written = fs::file_size(to_path(temp), ec);
+    if (ec || written != text.size())
+      throw std::runtime_error("写入长度不一致，已放弃保存: " + path);
+    if (g_syncer) g_syncer(temp);
     if (exists) {
       fs::permissions(to_path(temp), permissions, fs::perm_options::replace, ec);
       if (ec) throw std::runtime_error("保留文件权限失败: " + path);
     }
-    commit_file(temp, path);
+    commit_file(temp, target);
   } catch (...) {
     fs::remove(to_path(temp), ec);
     throw;
@@ -172,6 +191,17 @@ std::string strip_utf8_bom(std::string text, bool& has_bom) {
   return text;
 }
 
+/// 含 NUL 或大量控制字符的按二进制处理，不猜编码（二进制被误判成 GBK 后保存会毁文件）。
+bool looks_binary(std::string_view bytes) {
+  if (bytes.find('\0') != std::string_view::npos) return true;
+  size_t control = 0;
+  for (const char raw : bytes) {
+    const unsigned char c = static_cast<unsigned char>(raw);
+    if (c < 0x09 || (c > 0x0D && c < 0x20)) ++control;
+  }
+  return !bytes.empty() && control * 100 > bytes.size();
+}
+
 /// 128 位非加密双通道哈希：用来判断用户手动改回原样时是否已与磁盘基线一致，
 /// 不必为大文件在内存里长期保留第二份完整文本。
 std::pair<uint64_t, uint64_t> hash128(std::string_view s) {
@@ -193,23 +223,26 @@ void Document::set_writer(Writer writer) { g_writer = std::move(writer); }
 
 void Document::set_replacer(Replacer replacer) { g_replacer = std::move(replacer); }
 
+void Document::set_syncer(Syncer syncer) { g_syncer = std::move(syncer); }
+
 Document Document::open(const std::string& path) {
   Document d;
   d.path_ = path;
   d.mtime_ = mtime_of(path);
   d.text_ = strip_utf8_bom(read_file(path), d.utf8_bom_);
   // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）。
+  // 只有「解码再编码能逐字节还原」才接受，否则老文件/二进制会被误判并在保存时转码损坏。
   if (!utf8_valid(d.text_)) {
     bool decoded = false;
-    if (codec_) {
+    if (codec_ && !looks_binary(d.text_)) {
       std::string conv = codec_("GB18030", d.text_, true);
-      if (!conv.empty()) {
+      if (!conv.empty() && codec_("GB18030", conv, false) == d.text_) {
         d.text_ = std::move(conv);
         d.encoding_ = "GBK";
         decoded = true;
       }
     }
-    // 没有转换器或转换失败也不能把非法字节交给字体和 LSP。
+    // 没有转换器、转换失败或不像文本：坏字节换成 U+FFFD，不能交给字体和 LSP。
     if (!decoded) d.text_ = sanitize_utf8(d.text_);
   }
   // 记住原来的行尾风格，落盘时照原样写回；内存里统一用 "\n"。
@@ -221,21 +254,33 @@ Document Document::open(const std::string& path) {
 
 void Document::set_encoding(std::string enc) {
   if (enc == encoding_) return;
-  if (path_.empty() || read_only_ || !codec_) {
+  // 有未保存改动时只换「保存时用哪个编码」，绝不能重读磁盘把内存内容盖掉。
+  if (path_.empty() || read_only_ || !codec_ || dirty()) {
+    encoding_ = std::move(enc);
+    update_dirty();
+    return;
+  }
+  std::string raw;
+  try {
+    raw = read_file(path_);
+  } catch (const std::exception&) {
+    // 文件已经不在或读不了：只记下用户选择的编码，不制造空文档。
     encoding_ = std::move(enc);
     return;
   }
-  const std::string raw = strip_utf8_bom(read_file(path_), utf8_bom_);
+  bool has_bom = false;
+  const std::string content = strip_utf8_bom(raw, has_bom);
   std::string text;
   if (enc != "UTF-8") {
-    std::string conv = codec_(enc == "GBK" ? "GB18030" : enc, raw, true);
-    if (conv.empty() && !raw.empty()) return;  // 转不回来就维持原编码，别把内容弄坏
+    std::string conv = codec_(enc == "GBK" ? "GB18030" : enc, content, true);
+    if (conv.empty() && !content.empty()) return;  // 转不回来就维持原编码，也保留原 BOM 标志
     text = std::move(conv);
   } else {
-    text = sanitize_utf8(raw);  // 按 UTF-8 打开别的编码：坏字节显示成 U+FFFD
+    text = sanitize_utf8(content);  // 按 UTF-8 打开别的编码：坏字节显示成 U+FFFD
   }
-  text_ = normalize_eol(std::move(text), eol_);
+  utf8_bom_ = has_bom;  // 只有解码成功才提交，失败路径不能污染 BOM 状态
   encoding_ = std::move(enc);
+  text_ = normalize_eol(std::move(text), eol_);
   reset_history();
   rebuild_lines();
   ++version_;
@@ -330,9 +375,15 @@ size_t Document::offset(int row, size_t col) const {
 }
 
 void Document::checkpoint() {
+  // 内容没变就不产生撤销步，也不清重做栈（空组/空 splice 不该让 Ctrl+Z 卡住一次）。
+  if (!undo_.empty() && undo_.back() == text_) return;
   undo_.push_back(text_);
   undo_states_.push_back(current_state_);
-  if (undo_.size() > kUndoLimit) {
+  // 撤销栈按「步数 + 字节」双上限裁剪：十万行文件上 200 份全文快照会吃光内存。
+  size_t total = 0;
+  for (const std::string& snapshot : undo_) total += snapshot.size();
+  while (undo_.size() > 1 && (undo_.size() > kUndoLimit || total > kUndoBytes)) {
+    total -= undo_.front().size();
     undo_.erase(undo_.begin());
     undo_states_.erase(undo_states_.begin());
   }
@@ -395,7 +446,9 @@ void Document::begin_edit_group(bool coalesce_typing) {
     const auto now = std::chrono::steady_clock::now();
     const bool continuing = coalesce_typing && typing_group_ &&
                             now - typing_at_ < std::chrono::milliseconds(500);
-    if (!continuing) checkpoint();
+    // 快照延迟到组内第一次真实修改：空组既不该多一步撤销，也不该清掉重做栈。
+    edit_group_dirty_ = false;
+    edit_group_needs_checkpoint_ = !continuing;
     edit_group_typing_ = coalesce_typing;
     if (!coalesce_typing) {
       typing_group_ = false;
@@ -406,10 +459,23 @@ void Document::begin_edit_group(bool coalesce_typing) {
 
 void Document::end_edit_group() {
   if (edit_group_depth_ > 0) --edit_group_depth_;
-  if (edit_group_depth_ == 0 && !edit_group_typing_) {
-    typing_group_ = false;
-    erase_group_ = false;
+  if (edit_group_depth_ == 0) {
+    edit_group_needs_checkpoint_ = false;
+    edit_group_dirty_ = false;
+    if (!edit_group_typing_) {
+      typing_group_ = false;
+      erase_group_ = false;
+    }
   }
+}
+
+void Document::group_checkpoint_if_needed() {
+  if (edit_group_depth_ <= 0) return;
+  if (edit_group_needs_checkpoint_) {
+    edit_group_needs_checkpoint_ = false;
+    checkpoint();
+  }
+  edit_group_dirty_ = true;
 }
 
 void Document::insert(size_t offset, std::string_view s) {
@@ -419,7 +485,11 @@ void Document::insert(size_t offset, std::string_view s) {
   const bool single = s.size() == 1 && s[0] != '\n' && s[0] != '\r';
   const bool continuing = single && typing_group_ && at == typing_end_ &&
                           now - typing_at_ < std::chrono::milliseconds(500);
-  if (edit_group_depth_ == 0 && !continuing) checkpoint();
+  if (edit_group_depth_ > 0) {
+    group_checkpoint_if_needed();
+  } else if (!continuing) {
+    checkpoint();
+  }
   typing_group_ = single;
   typing_end_ = at + s.size();
   typing_at_ = now;
@@ -436,7 +506,11 @@ void Document::erase(size_t offset, size_t len) {
   const bool continuing = len == 1 && erase_group_ &&
                           (offset == erase_next_ || offset + 1 == erase_next_) &&
                           now - erase_at_ < std::chrono::milliseconds(500);
-  if (edit_group_depth_ == 0 && !continuing) checkpoint();
+  if (edit_group_depth_ > 0) {
+    group_checkpoint_if_needed();
+  } else if (!continuing) {
+    checkpoint();
+  }
   typing_group_ = false;
   erase_group_ = len == 1;
   erase_next_ = offset;
@@ -450,11 +524,47 @@ void Document::erase(size_t offset, size_t len) {
 void Document::splice(size_t begin, size_t end, std::string_view with) {
   begin = std::min(begin, text_.size());
   end = std::min(std::max(end, begin), text_.size());
+  if (begin == end && with.empty()) return;  // 空操作不碰撤销栈
   end_undo_group();
-  if (edit_group_depth_ == 0) checkpoint();
+  if (edit_group_depth_ > 0) {
+    group_checkpoint_if_needed();
+  } else {
+    checkpoint();
+  }
   update_lines(begin, end, with);
   text_.replace(begin, end - begin, with);
   mark_changed();
+}
+
+bool Document::apply_edits(std::vector<Edit> edits) {
+  if (edits.empty()) return true;
+  std::stable_sort(edits.begin(), edits.end(),
+                   [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+  size_t cursor = 0;
+  size_t removed = 0;
+  size_t added = 0;
+  std::string out;
+  out.reserve(text_.size());
+  for (const Edit& edit : edits) {
+    if (edit.begin > edit.end || edit.begin < cursor || edit.end > text_.size()) return false;
+    out.append(text_, cursor, edit.begin - cursor);
+    out += edit.text;
+    cursor = edit.end;
+    removed += edit.end - edit.begin;
+    added += edit.text.size();
+  }
+  out.append(text_, cursor, std::string::npos);
+  if (removed == 0 && added == 0) return true;
+  if (edit_group_depth_ > 0) {
+    group_checkpoint_if_needed();
+  } else {
+    end_undo_group();
+    checkpoint();
+  }
+  text_ = std::move(out);
+  rebuild_lines();
+  mark_changed();
+  return true;
 }
 
 bool Document::undo() {
@@ -491,16 +601,27 @@ void Document::snapshot() {
   if (history_dir_.empty() || path_.empty()) return;
   std::error_code ec;
   std::filesystem::create_directories(history_dir_, ec);
-  if (ec) return;
+  if (ec) {
+    std::fprintf(stderr, "本地历史目录创建失败，跳过快照: %s\n", history_dir_.c_str());
+    return;
+  }
   const std::string old = read_all(path_);
   if (old.empty()) return;  // 新文件第一次保存，没有旧版本可存
   const std::string stamp = std::to_string(static_cast<long long>(std::time(nullptr)));
   // 自动保存可能在一秒内触发多次；只追加序号，时间线仍能按秒解析文件名。
-  for (int suffix = 0; suffix < 10000; ++suffix) {
+  bool saved = false;
+  for (int suffix = 0; suffix < 64 && !saved; ++suffix) {
     const std::string name = stamp + (suffix == 0 ? "" : "-" + std::to_string(suffix)) + ".txt";
     const std::filesystem::path target = to_path(history_dir_) / name;
-    if (std::filesystem::exists(target, ec)) continue;
-    if (write_all(from_path(target), old)) break;
+    if (std::filesystem::exists(target, ec)) {
+      ec.clear();
+      continue;
+    }
+    if (write_all(from_path(target), old)) saved = true;
+  }
+  if (!saved) {
+    // 快照只是本地历史，失败不能挡住保存本身；但必须留下痕迹，不能静默重试上万次。
+    std::fprintf(stderr, "本地历史快照写入失败，已跳过本次: %s\n", path_.c_str());
   }
   std::vector<std::filesystem::path> files;
   for (const auto& entry : std::filesystem::directory_iterator(history_dir_, ec)) {
@@ -550,7 +671,8 @@ bool Document::disk_missing() const {
 
 void Document::reload() {
   if (path_.empty() || read_only_) return;
-  const std::string raw = strip_utf8_bom(read_file(path_), utf8_bom_);
+  bool has_bom = false;
+  const std::string raw = strip_utf8_bom(read_file(path_), has_bom);
   std::string text;
   if (encoding_ == "UTF-8") {
     text = sanitize_utf8(raw);
@@ -560,6 +682,7 @@ void Document::reload() {
     if (text.empty() && !raw.empty())
       throw std::runtime_error("无法按 " + encoding_ + " 解码，保留当前内容: " + path_);
   }
+  utf8_bom_ = has_bom;  // 解码成功后才提交，失败时保持原状态
   text_ = normalize_eol(std::move(text), eol_);
   reset_history();
   rebuild_lines();

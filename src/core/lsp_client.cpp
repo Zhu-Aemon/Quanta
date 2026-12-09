@@ -153,6 +153,39 @@ Json make_position(LspPosition p) {
   return j;
 }
 
+LspCallItem parse_call_item(const Json& v) {
+  LspCallItem item;
+  item.raw = v;
+  if (const Json* name = v.find("name")) item.name = name->str();
+  if (const Json* detail = v.find("detail")) item.detail = detail->str();
+  if (const Json* kind = v.find("kind")) item.kind = static_cast<int>(kind->number());
+  if (const Json* uri = v.find("uri")) item.path = uri_to_path(uri->str());
+  if (const Json* range = v.find("range")) item.range = read_range(*range);
+  return item;
+}
+
+/// incomingCalls 的每条是 {"from": item, "fromRanges": [...]}；outgoing 用 "to"。
+std::vector<LspCall> parse_calls(const Json& result, const char* key) {
+  std::vector<LspCall> calls;
+  if (!result.is_array()) return calls;
+  for (size_t i = 0; i < result.size(); ++i) {
+    const Json& entry = result[i];
+    const Json* item = entry.find(key);
+    if (!item) continue;
+    LspCall call;
+    call.item = parse_call_item(*item);
+    if (call.item.name.empty() && call.item.path.empty()) continue;
+    if (const Json* ranges = entry.find("fromRanges")) {
+      if (ranges->is_array()) {
+        for (size_t k = 0; k < ranges->size(); ++k)
+          call.call_ranges.push_back(read_range((*ranges)[k]));
+      }
+    }
+    calls.push_back(std::move(call));
+  }
+  return calls;
+}
+
 Json text_document(const std::string& path) {
   Json j = Json::object();
   j.set("uri", Json(path_to_uri(path)));
@@ -376,6 +409,44 @@ int LspClient::references(const std::string& path, LspPosition pos) {
   return send_request("textDocument/references", std::move(params));
 }
 
+int LspClient::prepare_call_hierarchy(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/prepareCallHierarchy", std::move(params));
+}
+
+int LspClient::incoming_calls(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("callHierarchy/incomingCalls", std::move(params));
+}
+
+int LspClient::outgoing_calls(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("callHierarchy/outgoingCalls", std::move(params));
+}
+
+int LspClient::prepare_type_hierarchy(const std::string& path, LspPosition pos) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  params.set("position", make_position(pos));
+  return send_request("textDocument/prepareTypeHierarchy", std::move(params));
+}
+
+int LspClient::supertypes(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("typeHierarchy/supertypes", std::move(params));
+}
+
+int LspClient::subtypes(const LspCallItem& item) {
+  Json params = Json::object();
+  params.set("item", item.raw);
+  return send_request("typeHierarchy/subtypes", std::move(params));
+}
+
 int LspClient::workspace_symbols(const std::string& query) {
   Json params = Json::object();
   params.set("query", Json(query));
@@ -440,16 +511,53 @@ void LspClient::pump() {
 }
 
 void LspClient::drain() {
+  constexpr size_t kMaxMessage = 64u * 1024u * 1024u;  // 单条消息上限，防止垃圾长度把缓冲撑爆
+  constexpr size_t kMaxBuffer = 96u * 1024u * 1024u;
   for (;;) {
+    // 协议流前面混进日志（stderr 合并、第三方库写 stdout）时先丢到第一个帧头。
+    if (buffer_.rfind("Content-Length:", 0) != 0) {
+      const size_t at = buffer_.find("Content-Length:");
+      if (at == std::string::npos) {
+        if (buffer_.size() > 4096) buffer_.erase(0, buffer_.size() - 32);
+        return;  // 可能是半个头，等更多数据
+      }
+      if (on_log && at > 0) on_log("丢弃协议流前的非帧数据 " + std::to_string(at) + " 字节");
+      buffer_.erase(0, at);
+    }
     const size_t sep = buffer_.find("\r\n\r\n");
-    if (sep == std::string::npos) return;
+    if (sep == std::string::npos) {
+      if (buffer_.size() > kMaxBuffer) {
+        buffer_.clear();
+        if (on_log) on_log("LSP 头部过长，丢弃缓冲区");
+      }
+      return;
+    }
     const std::string header = buffer_.substr(0, sep);
     const size_t pos = header.find("Content-Length:");
     if (pos == std::string::npos) {
       buffer_.erase(0, sep + 4);  // 头不对，丢一帧继续
       continue;
     }
-    const size_t length = static_cast<size_t>(std::strtoul(header.c_str() + pos + 15, nullptr, 10));
+    const std::string digits = header.substr(pos + 15);
+    size_t length = 0;
+    bool valid = !digits.empty();
+    for (const char ch : digits) {
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+      if (ch < '0' || ch > '9') {
+        valid = false;
+        break;
+      }
+      if (length > kMaxMessage / 10) {
+        valid = false;
+        break;
+      }
+      length = length * 10 + static_cast<size_t>(ch - '0');
+    }
+    if (!valid || length > kMaxMessage) {
+      if (on_log) on_log("LSP Content-Length 非法，丢弃当前帧头");
+      buffer_.erase(0, sep + 4);
+      continue;
+    }
     const size_t body_start = sep + 4;
     if (buffer_.size() < body_start + length) return;  // 等更多数据
     const std::string body = buffer_.substr(body_start, length);
@@ -560,15 +668,31 @@ void LspClient::handle_response(int id, const Json& result) {
     if (result.is_object()) {
       if (const Json* l = result.find("items")) list = l;
     }
+    // clangd 给局部变量的 label 可能带前导空格（用于对齐），展示和插入都要去掉。
+    const auto trim = [](std::string text) {
+      const size_t begin = text.find_first_not_of(" \t\r\n");
+      if (begin == std::string::npos) return std::string();
+      const size_t end = text.find_last_not_of(" \t\r\n");
+      return text.substr(begin, end - begin + 1);
+    };
     if (list->is_array()) {
       for (size_t i = 0; i < list->size() && i < 300; ++i) {
         const Json& c = (*list)[i];
         LspCompletion item;
-        if (const Json* l = c.find("label")) item.label = l->str();
+        if (const Json* l = c.find("label")) item.label = trim(l->str());
         if (const Json* t = c.find("insertText")) item.insert_text = t->str();
+        if (item.insert_text.empty()) {
+          // 新版服务器只给 textEdit.newText，insertText 可能缺失。
+          if (const Json* te = c.find("textEdit")) {
+            if (const Json* value = te->find("newText"))
+              item.insert_text = value->str();
+            else if (const Json* value = te->find("text"))
+              item.insert_text = value->str();
+          }
+        }
+        if (item.insert_text.empty()) item.insert_text = item.label;
         if (const Json* d = c.find("detail")) item.detail = d->str();
         if (const Json* k = c.find("kind")) item.kind = static_cast<int>(k->number());
-        if (item.insert_text.empty()) item.insert_text = item.label;
         if (!item.label.empty()) items.push_back(std::move(item));
       }
     }
@@ -685,6 +809,48 @@ void LspClient::handle_response(int id, const Json& result) {
       }
     }
     if (on_signature) on_signature(id, text);
+    return;
+  }
+
+  if (kind == "textDocument/prepareCallHierarchy") {
+    std::vector<LspCallItem> items;
+    if (result.is_array()) {
+      for (size_t i = 0; i < result.size(); ++i) {
+        LspCallItem item = parse_call_item(result[i]);
+        if (!item.name.empty() && !item.path.empty()) items.push_back(std::move(item));
+      }
+    }
+    if (on_call_hierarchy) on_call_hierarchy(id, std::move(items));
+    return;
+  }
+
+  if (kind == "callHierarchy/incomingCalls" || kind == "callHierarchy/outgoingCalls") {
+    const bool incoming = kind == "callHierarchy/incomingCalls";
+    std::vector<LspCall> calls = parse_calls(result, incoming ? "from" : "to");
+    if (incoming) {
+      if (on_incoming_calls) on_incoming_calls(id, std::move(calls));
+    } else if (on_outgoing_calls) {
+      on_outgoing_calls(id, std::move(calls));
+    }
+    return;
+  }
+
+  if (kind == "textDocument/prepareTypeHierarchy" || kind == "typeHierarchy/supertypes" ||
+      kind == "typeHierarchy/subtypes") {
+    std::vector<LspCallItem> items;
+    if (result.is_array()) {
+      for (size_t i = 0; i < result.size(); ++i) {
+        LspCallItem item = parse_call_item(result[i]);
+        if (!item.name.empty() && !item.path.empty()) items.push_back(std::move(item));
+      }
+    }
+    if (kind == "textDocument/prepareTypeHierarchy") {
+      if (on_type_hierarchy) on_type_hierarchy(id, std::move(items));
+    } else if (kind == "typeHierarchy/supertypes") {
+      if (on_supertypes) on_supertypes(id, std::move(items));
+    } else if (on_subtypes) {
+      on_subtypes(id, std::move(items));
+    }
     return;
   }
 

@@ -52,7 +52,11 @@ void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& w
   height = std::max(1, height);
   teardown_device();
   const int screen = DefaultScreen(dpy_);
-  if (!blit_gc_) blit_gc_ = XCreateGC(dpy_, win_, 0, nullptr);
+  if (!blit_gc_) {
+    XGCValues gcv{};
+    gcv.graphics_exposures = False;
+    blit_gc_ = XCreateGC(dpy_, win_, GCGraphicsExposures, &gcv);
+  }
   Visual* vis = DefaultVisual(dpy_, screen);
   const int depth = DefaultDepth(dpy_, screen);
   if ((depth == 24 || depth == 32) && ImageByteOrder(dpy_) == LSBFirst &&

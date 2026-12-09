@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace platform {
 namespace {
@@ -24,6 +25,8 @@ struct Subprocess::State {
   HANDLE thread = nullptr;
   HANDLE in_write = nullptr;
   HANDLE out_read = nullptr;
+  // 适配器真正跑的是 cmd.exe 的子进程；Job Object 保证停止时整棵进程树一起退出。
+  HANDLE job = nullptr;
 };
 
 Subprocess::Subprocess() : state_(std::make_unique<State>()) {}
@@ -70,18 +73,46 @@ bool Subprocess::start(const std::string& command, const std::string& cwd) {
   ::SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
   ::SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
 
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES;
-  si.hStdInput = in_read;
-  si.hStdOutput = out_write;
-  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);  // LSP 的 stderr 别污染协议流
+  // 只把管道两头交给子进程：默认的 bInheritHandles=TRUE 会把本进程所有可继承句柄
+  // （文件、socket、其它子进程句柄）一起泄漏给 clangd/gdb/debugpy。
+  HANDLE inherit[3] = {in_read, out_write, nullptr};
+  DWORD inherit_count = 2;
+  HANDLE err = ::GetStdHandle(STD_ERROR_HANDLE);
+  DWORD err_flags = 0;
+  if (err != nullptr && err != INVALID_HANDLE_VALUE &&
+      ::GetHandleInformation(err, &err_flags) && (err_flags & HANDLE_FLAG_INHERIT) != 0) {
+    inherit[inherit_count++] = err;
+  } else {
+    err = nullptr;
+  }
+
+  SIZE_T attr_size = 0;
+  ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+  std::vector<unsigned char> attr_storage(attr_size);
+  auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
+  bool extended = attr_size > 0 &&
+                  ::InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) != FALSE;
+  if (extended) {
+    extended = ::UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit,
+                                           inherit_count * sizeof(HANDLE), nullptr, nullptr) != FALSE;
+  }
+
+  STARTUPINFOEXW six{};
+  six.StartupInfo.cb = sizeof(six);
+  six.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  six.StartupInfo.hStdInput = in_read;
+  six.StartupInfo.hStdOutput = out_write;
+  six.StartupInfo.hStdError = err;  // 父进程没有可继承 stderr 时给空，别给一个无效句柄
+  six.lpAttributeList = extended ? attrs : nullptr;
 
   std::wstring cmdline = widen("cmd.exe /d /s /c \"" + command + "\"");
   const std::wstring wcwd = widen(cwd);
   PROCESS_INFORMATION pi{};
-  const BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
-                                   wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+  DWORD flags = CREATE_NO_WINDOW;
+  if (extended) flags |= EXTENDED_STARTUPINFO_PRESENT;
+  const BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, flags, nullptr,
+                                   wcwd.empty() ? nullptr : wcwd.c_str(), &six.StartupInfo, &pi);
+  if (extended) ::DeleteProcThreadAttributeList(attrs);
   ::CloseHandle(in_read);
   ::CloseHandle(out_write);
   if (!ok) {
@@ -93,6 +124,18 @@ bool Subprocess::start(const std::string& command, const std::string& cwd) {
   s.thread = pi.hThread;
   s.in_write = in_write;
   s.out_read = out_read;
+  // 把 cmd.exe 和它拉起的 clangd/gdb/debugpy 放进同一个 Job：关闭 Job 时整棵树一起结束。
+  if (HANDLE job = ::CreateJobObjectW(nullptr, nullptr)) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    const BOOL configured =
+        ::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    if (configured && ::AssignProcessToJobObject(job, pi.hProcess)) {
+      s.job = job;
+    } else {
+      ::CloseHandle(job);
+    }
+  }
   return true;
 }
 
@@ -132,9 +175,15 @@ std::string Subprocess::read_available() {
 void Subprocess::stop() {
   State& s = *state_;
   close_pipes(s);
+  if (s.job != nullptr) {
+    // 先结束整棵进程树，再等 cmd.exe 句柄；否则 clangd/gdb 子进程会留下来。
+    ::TerminateJobObject(s.job, 1);
+    ::CloseHandle(s.job);
+    s.job = nullptr;
+  }
   if (s.process != nullptr) {
     ::TerminateProcess(s.process, 1);
-    ::WaitForSingleObject(s.process, 2000);
+    ::WaitForSingleObject(s.process, 1000);
     ::CloseHandle(s.process);
     s.process = nullptr;
   }

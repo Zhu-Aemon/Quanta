@@ -64,6 +64,74 @@ inline size_t codepoint_count(const std::string& t, size_t begin, size_t end) {
   return n;
 }
 
+/// 词字符：ASCII 字母/数字/下划线，以及所有非 ASCII 码点（中文/日文/Emoji 算一个词）。
+/// 以前按字节判 isalnum，中文的每个字节都被当成标点，Ctrl+Backspace 会跨行整段删掉。
+inline bool word_codepoint(char32_t cp) {
+  if (cp >= 0x80) return true;
+  const char c = static_cast<char>(cp);
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+inline size_t prev_codepoint_view(std::string_view t, size_t i) {
+  if (i == 0) return 0;
+  --i;
+  while (i > 0 && (static_cast<unsigned char>(t[i]) & 0xC0) == 0x80) --i;
+  return i;
+}
+
+inline size_t next_codepoint_view(std::string_view t, size_t i) {
+  if (i >= t.size()) return t.size();
+  const size_t n = utf8_len(static_cast<unsigned char>(t[i]));
+  return i + n > t.size() ? t.size() : i + n;
+}
+
+/// 向前找词边界：先吞掉词前分隔符，再整词回退。
+/// cross_lines=false（删除用）遇到换行立即停，避免一次 Ctrl+Backspace 吞掉整段多行；
+/// 光标导航传 true，可以像普通编辑器一样跨行到上一行末尾。
+inline size_t prev_word_boundary(std::string_view text, size_t pos, bool cross_lines = false) {
+  pos = std::min(pos, text.size());
+  bool in_word = false;
+  while (pos > 0) {
+    const size_t before = prev_codepoint_view(text, pos);
+    const char32_t cp = codepoint_at(text, before);
+    if (cp == '\n') {
+      if (!cross_lines || in_word) break;
+      pos = before;
+      continue;
+    }
+    if (!word_codepoint(cp)) {
+      if (in_word) break;
+      pos = before;
+      continue;
+    }
+    in_word = true;
+    pos = before;
+  }
+  return pos;
+}
+
+/// 向后找词边界；cross_lines 语义同 prev_word_boundary。
+inline size_t next_word_boundary(std::string_view text, size_t pos, bool cross_lines = false) {
+  pos = std::min(pos, text.size());
+  bool in_word = false;
+  while (pos < text.size()) {
+    const char32_t cp = codepoint_at(text, pos);
+    if (cp == '\n') {
+      if (!cross_lines || in_word) break;
+      pos = next_codepoint_view(text, pos);
+      continue;
+    }
+    if (!word_codepoint(cp)) {
+      if (in_word) break;
+      pos = next_codepoint_view(text, pos);
+      continue;
+    }
+    in_word = true;
+    pos = next_codepoint_view(text, pos);
+  }
+  return pos;
+}
+
 /// 基础 emoji 字素簇：区域指示符成对，修饰符/键帽跟随前字符，ZWJ 连接后字符。
 /// 不试图实现完整 Unicode 分段，但覆盖常见 emoji 序列且始终向前推进。
 inline size_t emoji_grapheme_end(std::string_view text, size_t pos) {

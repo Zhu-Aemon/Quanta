@@ -52,8 +52,8 @@ cmake -B build -S . -DQUANTA_BUILD_TESTS=ON            # 可选：平台层自�
 ```
 
 Windows 上跑自测时把 `TEMP`/`TMP` 指向纯 ASCII 目录（例如 `mklink /J C:\qtest-tmp <仓库>\build\tmp`
-后用 `C:\qtest-tmp`）。测试的临时目录建在 `TEMP` 下，而 gdb 18.1 的 DAP 不认中文路径，
-否则 F5 调试相关回归会误报失败。`QUANTA_TEST_PYTHON` 用相对路径（如
+后用 `C:\qtest-tmp`）。测试的临时目录建在 `TEMP` 下；中文路径的编译/调试回归靠 ASCII 影子目录
+覆盖（见第 9 节），不再依赖 ASCII 临时目录。`QUANTA_TEST_PYTHON` 用相对路径（如
 `build/agent/dap-venv/bin/python.exe`）：`getenv` 按系统代码页返回，中文绝对路径会变成乱码。
 
 版本号不手写、不提交：CMake 默认从 `git describe` 推导；CI 在 tag 构建时直接用
@@ -161,11 +161,24 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 
 - Windows 平台层已可用（Win32 窗口 + ConPTY 终端 + 剪贴板 + 端口扫描）；IME 组字窗/候选窗已跟随
   光标定位，仍建议用真实微软拼音/搜狗做一次端到端确认。
+- Windows 非 ASCII 路径（中文/Emoji）已用 %TEMP% 下的 ASCII junction 影子目录绕过：
+  单文件编译用相对名，gdb 在影子目录里跑 DAP，栈帧/诊断路径映射回真实文件。
+  影子目录建不了时会退回旧行为并明确提示。
 - Windows 长路径未支持：未声明 `longPathAware`、也没给 Win32 调用加 `\\?\` 前缀。实测
   `LongPathsEnabled=0` 时 269 字符目录创建失败；长路径下打开/保存会直接报错。（2026-12-05 探针）
-- gdb 18.1 的 DAP 不认非 ASCII 路径：中文目录下 F5 调试的 `launch` 报 `Illegal byte sequence`，
-  同一路径从命令行传参给 gdb 却正常。debugpy 与纯 Python 路径未复现，但中文目录的 Python 调试也未单独验收。
+  注意：只在 `core::to_path` 里加 `\\?\` 不够——libstdc++ 的 `remove_all` 在 `\\?\` 长目录上会
+  死循环，需要平台层自己的遍历/删除实现。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
+- 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
+  查找高亮按命中表二分到可见行。语法高亮仍是全量重扫，是剩余的主要性能瓶颈；
+  大文件（>256KB）查找有 90ms 防抖，但扫描本身仍跑在 UI 线程。
+- POSIX 子进程已把 stderr 分流到 /dev/null、忽略 SIGPIPE、写管道有 250ms 上限、停止时先 SIGTERM
+  再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux 实机只做到
+  CI 构建，这些行为还没有自动化测试覆盖。
+- 撤销栈是整文本快照，按 200 步 + 32MB 裁剪；本地历史写失败会打印 stderr，但不影响保存。
+- 热退出恢复快照在 `.quanta/recovery/<hash>.txt`（settings.json 只存索引）；旧版内嵌格式仍能读。
+- 保存是「写临时文件 → 核对长度 → fsync → 原子替换」；目标是符号链接时写真实目标，
+  保留链接本身。没有实现目录 fsync（Windows 无对应语义）。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 插件机制刻意未做。
 

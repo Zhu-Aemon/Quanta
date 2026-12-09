@@ -83,6 +83,14 @@ jobs:
           file frame.png
           file frame.png | grep -q 'PNG image data, 1280 x 860'
 
+      - name: 核心与界面自测
+        timeout-minutes: 15
+        run: |
+          cmake -B build-tests -S . -DCMAKE_BUILD_TYPE=Debug -DQUANTA_BUILD_TESTS=ON
+          cmake --build build-tests --target quanta_core_test quanta_ui_test -j"$(nproc)"
+          ./build-tests/quanta_core_test
+          ./build-tests/quanta_ui_test
+
       - name: 保存渲染结果
         if: always()
         uses: actions/upload-artifact@v7
@@ -142,6 +150,9 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gdb
+            # clangd：真实 LSP 集成回归（定义/引用/调用层级）需要它
+            mingw-w64-ucrt-x86_64-clang-tools-extra
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
@@ -171,14 +182,34 @@ jobs:
           # PNG 的 IHDR 里就是 4 字节宽 + 4 字节高（大端），不依赖外部工具
           python -c "import struct,sys;d=open('frame.png','rb').read(33);w,h=struct.unpack('>II',d[16:24]);print(f'PNG {w}x{h}');sys.exit(0 if (w,h)==(1280,860) else 1)"
 
-      - name: 平台层自测
-        # 自测里有真实系统对话框，runner 偶尔没有可交互桌面会卡住；超时后继续打包，
-        # 让 tag 构建不被环境问题拖死（失败在 job 结论里照旧可见）。
-        timeout-minutes: 10
+      - name: 构建测试
+        timeout-minutes: 20
         run: |
-          cmake -B build -S . -DQUANTA_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH=/tmp/ghostty-vt-win/ghostty-vt-1.0.2-x86_64-windows-gnu
-          cmake --build build --target quanta_platform_test
-          ./build/quanta_platform_test.exe
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DQUANTA_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH=/tmp/ghostty-vt-win/ghostty-vt-1.0.2-x86_64-windows-gnu
+          cmake --build build --target quanta_core_test quanta_ui_test quanta_platform_test quanta_workspace_test
+
+      - name: 核心与界面自测
+        timeout-minutes: 5
+        run: |
+          ./build/quanta_core_test.exe
+          ./build/quanta_ui_test.exe
+
+      - name: 平台层自测
+        # runner 上没有可交互桌面，真实系统对话框的自动化点不动（会挂满超时）；
+        # 用 QUANTA_SKIP_NATIVE_DIALOGS 跳过那几条，其余用例照跑。
+        timeout-minutes: 5
+        env:
+          QUANTA_SKIP_NATIVE_DIALOGS: '1'
+        run: ./build/quanta_platform_test.exe
+
+      - name: 工作区/编辑器回归
+        # 真实 gdb + debugpy + 文件树/搜索/任务链；缺工具时测试内部会打印 SKIP。
+        timeout-minutes: 20
+        run: |
+          python -m pip install --quiet --disable-pip-version-check debugpy
+          export QUANTA_TEST_PYTHON="$(cygpath -w "$(command -v python)")"
+          echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
+          ./build/quanta_workspace_test.exe
 
       - name: 打包 Windows 便携版
         if: always() && startsWith(github.ref, 'refs/tags/v')

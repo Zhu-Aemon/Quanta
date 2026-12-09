@@ -1,20 +1,22 @@
 // 平台层自测：进程管道 / ConPTY / 端口 / 编码转换 / 同步 exec。
 // 这些是不依赖窗口的部分，可以在没有交互桌面的会话里跑。
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
-#include <chrono>
 
 #include "core/dap_client.h"
 #include "core/file.h"
 #include "core/shell.h"
 #include "platform/encoding.h"
 #include "platform/file_ops.h"
+#include "platform/path_alias.h"
 #include "platform/exec.h"
 #include "platform/ports.h"
 #include "platform/process.h"
@@ -24,6 +26,8 @@
 #include "platform/win32/drop_files.h"
 
 namespace {
+
+namespace fs = std::filesystem;
 
 int g_failed = 0;
 
@@ -128,6 +132,89 @@ void test_subprocess_exit_state() {
   check(disconnects == 1, "真实适配器退出触发 on_disconnect");
   check(!dap.running(), "适配器退出后 DAP 不再报告运行中");
   dap.stop();
+}
+
+void test_subprocess_tree_kill() {
+  platform::Subprocess s;
+  const bool started = s.start(
+      "python -u -c \"import subprocess,sys,time;p=subprocess.Popen([sys.executable,'-c',"
+      "'import time;time.sleep(60)']);print(p.pid,flush=True);time.sleep(60)\"",
+      "");
+  check(started, "进程树清理测试启动");
+  if (!started) return;
+  std::string out;
+  for (int i = 0; i < 500; ++i) {
+    out += s.read_available();
+    if (!out.empty()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const unsigned long child_pid = out.empty() ? 0 : std::strtoul(out.c_str(), nullptr, 10);
+  check(child_pid != 0, "拿到子进程派生的孙进程 pid");
+  if (child_pid == 0) {
+    s.stop();
+    return;
+  }
+  HANDLE child = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(child_pid));
+  check(child != nullptr, "孙进程句柄可打开");
+  s.stop();
+  const DWORD waited = child ? ::WaitForSingleObject(child, 3000) : WAIT_FAILED;
+  if (child) ::CloseHandle(child);
+  check(waited == WAIT_OBJECT_0, "停止适配器时 Job Object 连孙进程一起结束");
+}
+
+void test_ascii_alias_dir() {
+  std::error_code ec;
+  const fs::path base = fs::temp_directory_path() / "quanta-alias-test";
+  fs::remove_all(base, ec);
+  fs::create_directories(base / "中文目录", ec);
+  check(!ec, "创建含中文的测试目录");
+  const fs::path real = base / "中文目录";
+  const std::string alias = platform::ascii_alias_dir(real.string());
+  check(!alias.empty(), "为非 ASCII 目录创建 ASCII 影子路径");
+  if (alias.empty()) return;
+  bool all_ascii = true;
+  for (const char ch : alias)
+    if (static_cast<unsigned char>(ch) >= 0x80) all_ascii = false;
+  check(all_ascii, "影子路径本身是纯 ASCII");
+  check(platform::ascii_alias_dir(real.string()) == alias, "同一目录复用同一个影子路径");
+
+  {
+    std::ofstream out(fs::path(alias) / "probe.txt", std::ios::binary);
+    out << "alias-ok";
+  }
+  check(fs::exists(real / "probe.txt"), "通过影子路径写入能落到真实目录");
+  const std::string mapped = platform::alias_to_real(alias + "/probe.txt");
+  check(fs::exists(fs::path(mapped)), "影子路径能还原成可访问的真实路径");
+  check(platform::alias_to_real("C:/definitely/not/an/alias") == "C:/definitely/not/an/alias",
+        "非影子路径原样返回");
+  platform::exec("cmd /c rmdir \"" + alias + "\"");
+  fs::remove_all(base, ec);
+}
+
+void test_sync_file() {
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path() / "quanta-sync-test";
+  fs::create_directories(dir, ec);
+  const fs::path file = dir / "sync.txt";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "sync-me";
+  }
+  bool threw = false;
+  try {
+    platform::sync_file(core::from_path(file));
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  check(!threw, "sync_file 能刷普通文件");
+  bool missing_rejected = false;
+  try {
+    platform::sync_file(core::from_path(dir / "missing.txt"));
+  } catch (const std::exception&) {
+    missing_rejected = true;
+  }
+  check(missing_rejected, "sync_file 对不存在的文件明确报错");
+  fs::remove_all(dir, ec);
 }
 
 void test_conpty() {
@@ -312,13 +399,124 @@ struct NativeDialogWatch {
   std::wstring wanted;
   std::wstring title;
   std::atomic<bool> observed{false};
+  std::atomic<bool> finished{false};  // 平台调用已经返回，监听线程不要继续等
   std::wstring select_path;
   std::wstring controls;
   HWND action_button = nullptr;
   bool folder = false;
   bool save = false;
   bool give_up = false;
+  bool clicked = false;  // 已经点过确定/取消，别每轮重复点
 };
+
+/// 文件对话框在另一个线程的模态循环里创建，只能靠枚举窗口把它找出来。
+/// 不能只按标题匹配：Windows 10 的 IFileOpenDialog 顶层窗口 GetWindowTextW 为空
+/// （标题画在 DirectUI 内部），按 "打开文件" 永远找不到，监听线程会一直空转到超时。
+HWND find_dialog_window(const std::wstring& wanted) {
+  struct Scan {
+    const std::wstring* wanted;
+    HWND fallback;
+    HWND exact;
+  } scan{&wanted, nullptr, nullptr};
+  ::EnumWindows(
+      [](HWND hwnd, LPARAM data) -> BOOL {
+        auto& scan = *reinterpret_cast<Scan*>(data);
+        if (!::IsWindowVisible(hwnd)) return TRUE;
+        DWORD process = 0;
+        ::GetWindowThreadProcessId(hwnd, &process);
+        if (process != ::GetCurrentProcessId()) return TRUE;
+        wchar_t cls[64]{};
+        ::GetClassNameW(hwnd, cls, 64);
+        if (std::wstring_view(cls) != L"#32770") return TRUE;
+        if (!scan.fallback) scan.fallback = hwnd;
+        wchar_t text[256]{};
+        ::GetWindowTextW(hwnd, text, 256);
+        if (*scan.wanted == text) {
+          scan.exact = hwnd;
+          return FALSE;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&scan));
+  return scan.exact ? scan.exact : scan.fallback;
+}
+
+/// 对话框里再弹「覆盖确认 / 路径不存在」这类嵌套模态时，主线程会一直等它，
+/// 自动化就再也点不动了；发现别的 #32770 先按掉。
+void dismiss_nested_modal(HWND dialog) {
+  struct Scan {
+    HWND dialog;
+    HWND found;
+  } scan{dialog, nullptr};
+  ::EnumWindows(
+      [](HWND hwnd, LPARAM data) -> BOOL {
+        auto& scan = *reinterpret_cast<Scan*>(data);
+        if (hwnd == scan.dialog || !::IsWindowVisible(hwnd)) return TRUE;
+        DWORD process = 0;
+        ::GetWindowThreadProcessId(hwnd, &process);
+        if (process != ::GetCurrentProcessId()) return TRUE;
+        wchar_t cls[64]{};
+        ::GetClassNameW(hwnd, cls, 64);
+        if (std::wstring_view(cls) != L"#32770") return TRUE;
+        scan.found = hwnd;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&scan));
+  if (!scan.found) return;
+  ::PostMessageW(scan.found, WM_CLOSE, 0, 0);
+}
+
+HWND find_dialog_edit(HWND dialog) {
+  HWND combo = ::FindWindowExW(dialog, nullptr, L"ComboBoxEx32", nullptr);
+  HWND inner = combo ? ::FindWindowExW(combo, nullptr, L"ComboBox", nullptr) : nullptr;
+  HWND edit = inner ? ::FindWindowExW(inner, nullptr, L"Edit", nullptr) : nullptr;
+  if (!edit) edit = ::FindWindowExW(dialog, nullptr, L"Edit", nullptr);
+  if (!edit) {
+    ::EnumChildWindows(
+        dialog,
+        [](HWND child, LPARAM data) -> BOOL {
+          wchar_t name[128]{};
+          ::GetClassNameW(child, name, 128);
+          if (std::wstring_view(name) != L"Edit") return TRUE;
+          *reinterpret_cast<HWND*>(data) = child;
+          return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&edit));
+  }
+  return edit;
+}
+
+void collect_dialog_controls(HWND dialog, NativeDialogWatch& state) {
+  struct Ack {
+    NativeDialogWatch* state;
+  } ack{&state};
+  ::EnumChildWindows(
+      dialog,
+      [](HWND child, LPARAM data) -> BOOL {
+        auto& ack = *reinterpret_cast<Ack*>(data);
+        wchar_t name[128]{};
+        wchar_t text[256]{};
+        ::GetClassNameW(child, name, 128);
+        ::GetWindowTextW(child, text, 256);
+        ack.state->controls += name;
+        ack.state->controls += L"[";
+        ack.state->controls += text;
+        ack.state->controls += L"];";
+        const std::wstring_view label(text);
+        const bool action =
+            ack.state->save ? label.find(L"保存") != std::wstring_view::npos ||
+                                  label.find(L"Save") != std::wstring_view::npos
+            : ack.state->folder
+                ? label.find(L"选择") != std::wstring_view::npos ||
+                      label.find(L"Select") != std::wstring_view::npos
+                : label.find(L"打开") != std::wstring_view::npos ||
+                      label.find(L"Open") != std::wstring_view::npos;
+        if (std::wstring_view(name) == L"Button" && action && ack.state->action_button == nullptr)
+          ack.state->action_button = child;
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&ack));
+}
 
 std::string drive_native_dialog(bool folder, bool save, bool& observed,
                                 std::wstring& observed_title, std::wstring select_path = {},
@@ -326,99 +524,70 @@ std::string drive_native_dialog(bool folder, bool save, bool& observed,
   NativeDialogWatch state{save ? L"另存为" : folder ? L"打开文件夹" : L"打开文件",
                           {},
                           false,
+                          false,
                           std::move(select_path),
                           {},
                           nullptr,
                           folder,
                           save,
+                          false,
                           false};
+  // 全程只 PostMessage：SendMessage 会被对话框里的嵌套模态卡住，主线程跟着一起挂死。
   std::thread watcher([&] {
-    for (int attempt = 0; attempt < 100 && !state.observed.load(); ++attempt) {
-      state.give_up = attempt == 99;
-      ::EnumWindows(
-          [](HWND hwnd, LPARAM userdata) -> BOOL {
-            auto& state = *reinterpret_cast<NativeDialogWatch*>(userdata);
-            DWORD process = 0;
-            ::GetWindowThreadProcessId(hwnd, &process);
-            if (process != ::GetCurrentProcessId()) return TRUE;
-            wchar_t title[256]{};
-            ::GetWindowTextW(hwnd, title, 256);
-            if (state.wanted != title) return TRUE;
-            state.title = title;
-            WPARAM command = IDCANCEL;
-            if (!state.select_path.empty()) {
-              state.controls.clear();
-              state.action_button = nullptr;
-              ::EnumChildWindows(
-                  hwnd,
-                  [](HWND child, LPARAM data) -> BOOL {
-                    auto& state = *reinterpret_cast<NativeDialogWatch*>(data);
-                    wchar_t name[128]{};
-                    wchar_t text[256]{};
-                    ::GetClassNameW(child, name, 128);
-                    ::GetWindowTextW(child, text, 256);
-                    state.controls += name;
-                    state.controls += L"[";
-                    state.controls += text;
-                    state.controls += L"];";
-                    const std::wstring_view label(text);
-                    const bool action =
-                        state.save ? label.find(L"保存") != std::wstring_view::npos ||
-                                         label.find(L"Save") != std::wstring_view::npos
-                                   : state.folder
-                                       ? label.find(L"选择") != std::wstring_view::npos ||
-                                             label.find(L"Select") != std::wstring_view::npos
-                                       : label.find(L"打开") != std::wstring_view::npos ||
-                                             label.find(L"Open") != std::wstring_view::npos;
-                    if (std::wstring_view(name) == L"Button" && action)
-                      state.action_button = child;
-                    return TRUE;
-                  },
-                  reinterpret_cast<LPARAM>(&state));
-              HWND combo = ::FindWindowExW(hwnd, nullptr, L"ComboBoxEx32", nullptr);
-              HWND inner = combo ? ::FindWindowExW(combo, nullptr, L"ComboBox", nullptr) : nullptr;
-              HWND edit = inner ? ::FindWindowExW(inner, nullptr, L"Edit", nullptr) : nullptr;
-              if (!edit) edit = ::FindWindowExW(hwnd, nullptr, L"Edit", nullptr);
-              if (!edit) {
-                ::EnumChildWindows(
-                    hwnd,
-                    [](HWND child, LPARAM data) -> BOOL {
-                      wchar_t name[128]{};
-                      ::GetClassNameW(child, name, 128);
-                      if (std::wstring_view(name) != L"Edit") return TRUE;
-                      *reinterpret_cast<HWND*>(data) = child;
-                      return FALSE;
-                    },
-                    reinterpret_cast<LPARAM>(&edit));
-              }
-              if (!edit && !state.give_up) return TRUE;
-              if (edit) {
-                ::SetWindowTextW(edit, state.select_path.c_str());
-                command = IDOK;
-              }
-            }
-            state.observed.store(true);
-            if (command == IDOK) {
-              std::this_thread::sleep_for(std::chrono::milliseconds(100));
-              if (state.action_button)
-                ::SendMessageW(state.action_button, BM_CLICK, 0, 0);
-              else
-                ::SendMessageW(hwnd, WM_COMMAND, IDOK, 0);
-              std::this_thread::sleep_for(std::chrono::milliseconds(300));
-              if (::IsWindow(hwnd)) ::PostMessageW(hwnd, WM_COMMAND, IDCANCEL, 0);
-            } else {
-              ::PostMessageW(hwnd, WM_COMMAND, command, 0);
-            }
-            return FALSE;
-          },
-          reinterpret_cast<LPARAM>(&state));
+    const auto start = std::chrono::steady_clock::now();
+    HWND dialog = nullptr;
+    while (true) {
+      if (!::IsWindow(dialog)) dialog = find_dialog_window(state.wanted);
+      if (::IsWindow(dialog)) {
+        state.observed.store(true);
+        if (state.title.empty()) {
+          wchar_t title[256]{};
+          ::GetWindowTextW(dialog, title, 256);
+          state.title = title;
+        }
+        dismiss_nested_modal(dialog);
+        if (!state.clicked && ::IsWindow(dialog)) {
+          if (state.select_path.empty()) {
+            // Vista 起的 IFileDialog 对 WM_COMMAND IDCANCEL 不一定买账，WM_CLOSE 实测可靠。
+            ::PostMessageW(dialog, WM_CLOSE, 0, 0);
+            state.clicked = true;
+          } else if (HWND edit = find_dialog_edit(dialog)) {
+            collect_dialog_controls(dialog, state);
+            // 直接写文件名框，再点「打开」；点按钮同样只 post，不阻塞。
+            ::SetWindowTextW(edit, state.select_path.c_str());
+            if (state.action_button)
+              ::PostMessageW(state.action_button, BM_CLICK, 0, 0);
+            else
+              ::PostMessageW(dialog, WM_COMMAND, IDOK, 0);
+            state.clicked = true;
+          }
+        }
+      }
+      if (dialog && !::IsWindow(dialog)) break;
+      if (state.finished.load()) break;  // 对话框调用已经返回，没必要再等
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - start)
+                               .count();
+      // 点了确定还关不掉：强制关窗，让测试以失败收场而不是把 CI 挂满 10 分钟。
+      if (dialog && ::IsWindow(dialog) && elapsed > 8000)
+        ::PostMessageW(dialog, WM_CLOSE, 0, 0);
+      if (elapsed > 20000) {
+        state.give_up = true;
+        std::fflush(stdout);
+        std::fprintf(stderr, "     原生对话框 %s在 20 秒内没关掉，直接退出（避免挂满 CI 超时）\n",
+                     dialog ? "" : "根本没找到（窗口不可见或桌面不可交互）");
+        std::fflush(stderr);
+        std::_Exit(2);
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+    if (dialog && ::IsWindow(dialog)) ::PostMessageW(dialog, WM_CLOSE, 0, 0);
   });
   std::string result =
       folder ? platform::pick_folder_dialog(nullptr, {})
              : platform::pick_file_dialog(
                    nullptr, save, core::from_path(std::filesystem::path(select_path)));
+  state.finished.store(true);
   watcher.join();
   observed = state.observed.load();
   observed_title = state.title;
@@ -427,16 +596,24 @@ std::string drive_native_dialog(bool folder, bool save, bool& observed,
 }
 
 void test_native_dialogs() {
+  // GitHub runner 上没有可交互桌面，原生对话框自动化跑不通会把 job 拖满 10 分钟；
+  // CI 里用环境变量跳过，Windows 真机上仍然照常跑。
+  if (const char* skip = std::getenv("QUANTA_SKIP_NATIVE_DIALOGS"); skip && *skip == '1') {
+    std::printf("SKIP 原生对话框用例（QUANTA_SKIP_NATIVE_DIALOGS=1）\n");
+    return;
+  }
   namespace fs = std::filesystem;
   bool observed = false;
   std::wstring title;
   const std::string file = drive_native_dialog(false, false, observed, title);
-  check(observed && title == L"打开文件" && file.empty(),
+  // Windows 10 的 IFileOpenDialog 顶层窗口标题为空（标题在 DirectUI 内部绘制），
+  // 所以这里只断言窗口确实出现过；标题有值时必须匹配。
+  check(observed && (title.empty() || title == L"打开文件") && file.empty(),
         "真实原生打开文件窗口出现且取消返回空结果");
   observed = false;
   title.clear();
   const std::string folder = drive_native_dialog(true, false, observed, title);
-  check(observed && title == L"打开文件夹" && folder.empty(),
+  check(observed && (title.empty() || title == L"打开文件夹") && folder.empty(),
         "真实原生打开文件夹窗口出现且取消返回空结果");
 
   const fs::path target = fs::current_path() / "build" / "agent" /
@@ -513,6 +690,9 @@ int main() {
   test_process_stdin();
   test_subprocess_lsp();
   test_subprocess_exit_state();
+  test_subprocess_tree_kill();
+  test_ascii_alias_dir();
+  test_sync_file();
   test_conpty();
   test_ports();
   test_gdb_dap();

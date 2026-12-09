@@ -13,6 +13,7 @@
 #include <chrono>
 #include <clocale>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -218,6 +219,7 @@ ui::Key key_from_keysym(KeySym sym) {
     case XK_F3: return ui::Key::F3;
     case XK_F5: return ui::Key::F5;
     case XK_F6: return ui::Key::F6;
+  case XK_F7: return ui::Key::F7;
     case XK_F8: return ui::Key::F8;
     case XK_F9: return ui::Key::F9;
     case XK_F10: return ui::Key::F10;
@@ -306,6 +308,8 @@ void locate_assets() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 语言服务器/调试适配器退出后继续写管道会收到 SIGPIPE；默认动作会直接杀进程。
+  std::signal(SIGPIPE, SIG_IGN);
   locate_assets();
   const platform::CliArgs cli = platform::parse_cli_args(argc, argv, QUANTA_VERSION);
   if (cli.exited) return cli.exit_code;
@@ -798,7 +802,7 @@ int main(int argc, char** argv) {
         running = false;
       }
       if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
-          ev.type != SelectionRequest) {
+          ev.type != SelectionRequest && ev.type != NoExpose && ev.type != GraphicsExpose) {
         dirty = true;
         if (ev.type == KeyPress || ev.type == ButtonPress || ev.type == ButtonRelease ||
             ev.type == ConfigureNotify) {

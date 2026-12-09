@@ -49,6 +49,9 @@ set(QUANTA_CORE_SOURCES
   src/core/dap_client.cpp
   src/core/search.cpp
   src/core/vt_terminal.cpp
+  src/core/build.cpp
+  src/core/header_switch.cpp
+  src/core/diff.cpp
 )
 
 set(QUANTA_UI_SOURCES
@@ -140,6 +143,7 @@ if(WIN32)
     src/platform/win32/ports.cpp
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
+    src/platform/win32/path_alias.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/app_host.cpp
@@ -174,6 +178,7 @@ elseif(APPLE)
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/posix/path_alias.cpp
     src/platform/app_host.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm)
@@ -216,6 +221,7 @@ else()
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/posix/path_alias.cpp
     src/platform/app_host.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
@@ -253,7 +259,10 @@ if(QUANTA_BUILD_TESTS)
     src/core/lsp_client.cpp
     src/core/dap_client.cpp
     src/core/search.cpp
-    src/core/vt_terminal.cpp)
+    src/core/vt_terminal.cpp
+    src/core/build.cpp
+    src/core/header_switch.cpp
+    src/core/diff.cpp)
   target_include_directories(quanta_core_test PRIVATE src)
   target_link_libraries(quanta_core_test PRIVATE ghostty-vt::ghostty-vt-static)
   target_compile_options(quanta_core_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -278,6 +287,7 @@ if(QUANTA_BUILD_TESTS)
     src/core/highlight.cpp
     src/core/search.cpp
     src/core/vt_terminal.cpp
+    src/core/diff.cpp
     src/core/languages/languages.cpp
     src/core/languages/cpp.cpp
     src/core/languages/python.cpp
@@ -304,6 +314,7 @@ if(QUANTA_BUILD_TESTS AND WIN32)
     src/platform/win32/ports.cpp
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
+    src/platform/win32/path_alias.cpp
     src/platform/win32/dialogs.cpp)
   target_include_directories(quanta_platform_test PRIVATE src)
   target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid)
@@ -321,7 +332,8 @@ if(QUANTA_BUILD_TESTS)
       src/platform/win32/exec.cpp
       src/platform/win32/ports.cpp
       src/platform/win32/encoding.cpp
-      src/platform/win32/file_ops.cpp)
+      src/platform/win32/file_ops.cpp
+      src/platform/win32/path_alias.cpp)
   else()
     set(QUANTA_TEST_PLATFORM_SOURCES ${QUANTA_POSIX_SOURCES})
   endif()

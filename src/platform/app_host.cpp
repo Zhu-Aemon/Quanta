@@ -14,6 +14,7 @@
 #include "platform/encoding.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
+#include "platform/path_alias.h"
 #include "platform/ports.h"
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
@@ -114,9 +115,12 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
     return to_utf8 ? iconv_to_utf8(enc, data) : iconv_from_utf8(enc, data);
   });
   core::Document::set_replacer(replace_file);
+  core::Document::set_syncer(sync_file);
 
   ws.set_renderer_name(renderer_name);
   ws.set_cpp_debugger(cpp_dap_command, warn_non_ascii_dap);
+  ws.tool_checker = [](const std::string& name) { return exec(name + " --version").code == 0; };
+  ws.ascii_alias_factory = [](const std::string& dir) { return ascii_alias_dir(dir); };
 
   ws.set_port_lister([] { return list_listen_ports(); });
   ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
