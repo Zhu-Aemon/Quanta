@@ -4089,6 +4089,42 @@ void test_modal_drag_isolation(const fs::path& root) {
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
+
+  // 搜索页会抢输入焦点，但侧栏边界拖拽不能被它吃掉。
+  ui::KeyEvent sidebar_search;
+  sidebar_search.ctrl = true;
+  sidebar_search.shift = true;
+  sidebar_search.code = 'f';
+  workspace.key(sidebar_search);
+  workspace.mouse_down(340, 400, false);
+  workspace.mouse_move(400, 400);
+  workspace.mouse_up(400, 400);
+  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json* search_width = saved.find("sidebar_width");
+  check(search_width && search_width->is_number() && search_width->number() == 352,
+        "搜索页聚焦时仍然能拖侧栏宽度");
+}
+
+void test_tab_context_reveal(const fs::path& root) {
+  const fs::path source = root / "tab-menu.cpp";
+  write_file(source, "int main() {}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  PositionPainter painter;
+  workspace.draw(painter);  // 先走一遍布局，标签框才有坐标
+  painter.entries.clear();
+  workspace.right_click(340, 45);
+  workspace.draw(painter);
+  const auto shown = [&](std::string_view needle) {
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+
+  check(shown("在文件管理器中显示") && shown("在文件树中定位"),
+        "标签右键菜单能直接在文件管理器中显示");
 }
 
 void test_modal_right_click_isolation(const fs::path& root) {
@@ -4867,6 +4903,7 @@ int main() {
   test_terminal_tab_clicks();
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
+  test_tab_context_reveal(temp.path);
   test_modal_right_click_isolation(temp.path);
   test_settings_single_click(temp.path);
   test_settings_apply_and_persist(temp.path);

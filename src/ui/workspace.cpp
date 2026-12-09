@@ -5090,6 +5090,14 @@ void Workspace::right_click(double x, double y) {
                          }
                        }});
       if (!tabs_[i].doc->path().empty())
+        items.push_back({"在文件管理器中显示", [this, idx] {
+                           if (idx >= static_cast<int>(tabs_.size())) return;
+                           const std::string path =
+                               absolute_path(tabs_[static_cast<size_t>(idx)].doc->path());
+                           if (open_externally)
+                             open_externally(core::from_path(to_path(path).parent_path()));
+                         }});
+      if (!tabs_[i].doc->path().empty())
         items.push_back({"复制路径", [this, idx] {
                            if (clipboard_) clipboard_->set(absolute_path(tabs_[static_cast<size_t>(idx)].doc->path()));
                          }});
@@ -7060,7 +7068,9 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  if (search_view_.visible() && search_view_.focus()) {
+  // 搜索框有焦点时仍然要让侧栏边界拖拽照常生效，否则在搜索页上拉不动宽度。
+  if (search_view_.visible() && search_view_.focus() && !side_drag_ && !panel_drag_ &&
+      !split_drag_) {
     search_view_.mouse_move(x, y);
     move_redraw_ = true;
     return;
@@ -7331,7 +7341,9 @@ void Workspace::mouse_up(double x, double y) {
     dialog_.mouse_up();
     return;
   }
-  if (search_view_.visible() && search_view_.focus()) {
+  // 正在拖侧栏/面板/分屏时先让拖拽收尾，搜索框焦点不能把 mouse_up 吞掉。
+  if (search_view_.visible() && search_view_.focus() && !side_drag_ && !panel_drag_ &&
+      !split_drag_ && !ed_scroll_drag_) {
     search_view_.mouse_up();
     return;
   }
