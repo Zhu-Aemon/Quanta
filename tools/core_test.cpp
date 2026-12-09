@@ -1163,6 +1163,34 @@ void test_lsp_type_hierarchy() {
   raw->alive_ = false;
 }
 
+void test_lsp_completion_parsing() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCompletion> items;
+  client.on_completion = [&](int, std::vector<core::LspCompletion> value) {
+    items = std::move(value);
+  };
+  const auto frame = [raw](std::string_view body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+                     std::string(body);
+  };
+  check(client.start("mock", "."), "补全解析测试启动");
+  client.completion("a.cpp", {0, 0});
+  frame(R"json({"jsonrpc":"2.0","id":2,"result":[{"label":" value","insertText":"value","detail":"int"},{"label":"std::vector","textEdit":{"newText":"std::vector"}},{"label":"  restrict"}]})json");
+  client.pump();
+  check(items.size() == 3, "补全条目数量正确");
+  if (items.size() == 3) {
+    check(items[0].label == "value" && items[0].insert_text == "value",
+          "补全 label 的前导空格被去掉，insertText 不变");
+    check(items[1].insert_text == "std::vector", "补全从 textEdit.newText 取插入文本");
+    check(items[2].label == "restrict" && items[2].insert_text == "restrict",
+          "缺 insertText 时用去掉空格的 label 兜底");
+  }
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1437,6 +1465,7 @@ int main() {
   test_dap_lifecycle_edges();
   test_lsp_framing_resync();
   test_lsp_call_hierarchy();
+  test_lsp_completion_parsing();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

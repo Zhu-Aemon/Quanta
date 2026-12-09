@@ -668,15 +668,31 @@ void LspClient::handle_response(int id, const Json& result) {
     if (result.is_object()) {
       if (const Json* l = result.find("items")) list = l;
     }
+    // clangd 给局部变量的 label 可能带前导空格（用于对齐），展示和插入都要去掉。
+    const auto trim = [](std::string text) {
+      const size_t begin = text.find_first_not_of(" \t\r\n");
+      if (begin == std::string::npos) return std::string();
+      const size_t end = text.find_last_not_of(" \t\r\n");
+      return text.substr(begin, end - begin + 1);
+    };
     if (list->is_array()) {
       for (size_t i = 0; i < list->size() && i < 300; ++i) {
         const Json& c = (*list)[i];
         LspCompletion item;
-        if (const Json* l = c.find("label")) item.label = l->str();
+        if (const Json* l = c.find("label")) item.label = trim(l->str());
         if (const Json* t = c.find("insertText")) item.insert_text = t->str();
+        if (item.insert_text.empty()) {
+          // 新版服务器只给 textEdit.newText，insertText 可能缺失。
+          if (const Json* te = c.find("textEdit")) {
+            if (const Json* value = te->find("newText"))
+              item.insert_text = value->str();
+            else if (const Json* value = te->find("text"))
+              item.insert_text = value->str();
+          }
+        }
+        if (item.insert_text.empty()) item.insert_text = item.label;
         if (const Json* d = c.find("detail")) item.detail = d->str();
         if (const Json* k = c.find("kind")) item.kind = static_cast<int>(k->number());
-        if (item.insert_text.empty()) item.insert_text = item.label;
         if (!item.label.empty()) items.push_back(std::move(item));
       }
     }

@@ -2501,6 +2501,10 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
   bool have_definition = false;
   core::LspLocation definition;
   std::string hover;
+  bool have_completion = false;
+  std::vector<core::LspCompletion> completions;
+  std::string signature;
+  bool have_signature = false;
   std::vector<core::LspLocation> references;
   bool have_references = false;
   bool have_items = false;
@@ -2514,6 +2518,14 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
     }
   };
   client.on_hover = [&](int, std::string text) { hover = std::move(text); };
+  client.on_completion = [&](int, std::vector<core::LspCompletion> items) {
+    completions = std::move(items);
+    have_completion = true;
+  };
+  client.on_signature = [&](int, std::string text) {
+    signature = std::move(text);
+    have_signature = true;
+  };
   client.on_references = [&](int, std::vector<core::LspLocation> locations) {
     references = std::move(locations);
     have_references = true;
@@ -2562,6 +2574,27 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   check(have_references && references.size() >= 2, "真实 clangd：引用同时包含定义与调用点");
+
+  const size_t value_at = call_line.rfind("value");
+  if (value_at != std::string::npos) {
+    client.completion(path, core::LspPosition{1, static_cast<int>(value_at + 2)});
+    for (int i = 0; i < 300 && !have_completion; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    bool has_value = false;
+    for (const auto& item : completions)
+      if (item.label == "value" && item.insert_text == "value") has_value = true;
+    check(have_completion && has_value,
+          "真实 clangd：补全列表包含 value，且插入文本已去掉前导空格");
+  }
+  client.signature_help(path, core::LspPosition{1, static_cast<int>(call_at + 4)});
+  for (int i = 0; i < 300 && !have_signature; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_signature && signature.find("add") != std::string::npos,
+        "真实 clangd：签名帮助返回 add 的参数");
 
   client.prepare_call_hierarchy(path, call_pos);
   for (int i = 0; i < 500 && !have_items; ++i) {
