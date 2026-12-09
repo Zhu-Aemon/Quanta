@@ -807,6 +807,7 @@ class Workspace {
     std::string query;
     std::vector<std::string> roots;
     std::vector<std::string> excludes;  // .vscode/settings.json 的 search.exclude / files.exclude
+    std::vector<std::string> includes;  // 搜索侧栏「包含的文件」过滤框
     std::vector<core::SearchDocument> documents;
     core::SearchOptions options;
     size_t preview_bytes = 120;

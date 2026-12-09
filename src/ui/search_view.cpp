@@ -16,6 +16,26 @@ std::string elide(Painter& p, std::string text, double avail) {
   return text + "...";
 }
 
+/// 过滤框里用逗号或空白分隔多条 glob：`*.cpp, *.h src/`.
+std::vector<std::string> split_patterns(const std::string& text) {
+  std::vector<std::string> out;
+  std::string current;
+  for (const char c : text) {
+    if (c == ',' || c == ' ' || c == '\t') {
+      if (!current.empty()) out.push_back(std::move(current));
+      current.clear();
+    } else {
+      current.push_back(c);
+    }
+  }
+  if (!current.empty()) out.push_back(std::move(current));
+  return out;
+}
+
+/// 四个开关按钮的名字：鼠标指上去必须能看懂，光有 Aa/ab/.*/AB 谁也猜不出来。
+const char* kOptionTips[4] = {
+    "区分大小写（Alt+C）", "全词匹配（Alt+W）", "正则表达式（Alt+R）", "替换时保留大小写（Alt+P）"};
+
 }  // namespace
 
 void SearchView::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -34,30 +54,112 @@ double SearchView::measure(std::string_view text) const {
   return width;
 }
 
-void SearchView::selection_range(size_t& begin, size_t& end) const {
-  begin = std::min(cursor_, anchor_);
-  end = std::max(cursor_, anchor_);
+SearchView::TextEdit& SearchView::edit(Field field) {
+  switch (field) {
+    case Field::Include: return files_in_;
+    case Field::Exclude: return files_out_;
+    case Field::Query: break;
+  }
+  return query_;
 }
 
-void SearchView::replace_selection(std::string_view text) {
+const SearchView::TextEdit& SearchView::edit(Field field) const {
+  switch (field) {
+    case Field::Include: return files_in_;
+    case Field::Exclude: return files_out_;
+    case Field::Query: break;
+  }
+  return query_;
+}
+
+void SearchView::selection_range(const TextEdit& e, size_t& begin, size_t& end) {
+  begin = std::min(e.cursor, e.anchor);
+  end = std::max(e.cursor, e.anchor);
+}
+
+void SearchView::replace_selection(TextEdit& e, std::string_view text) {
   size_t begin = 0;
   size_t end = 0;
-  selection_range(begin, end);
-  query_.replace(begin, end - begin, text);
-  cursor_ = begin + text.size();
-  anchor_ = cursor_;
+  selection_range(e, begin, end);
+  e.text.replace(begin, end - begin, text);
+  e.cursor = begin + text.size();
+  e.anchor = e.cursor;
+  e.scroll = 0;
   scroll_ = 0;
   selected_ = -1;
 }
 
-void SearchView::move_cursor(size_t pos, bool selecting) {
-  cursor_ = std::min(pos, query_.size());
-  if (!selecting) anchor_ = cursor_;
+void SearchView::move_cursor(TextEdit& e, size_t pos, bool selecting) {
+  e.cursor = std::min(pos, e.text.size());
+  if (!selecting) e.anchor = e.cursor;
 }
 
 void SearchView::text(std::string_view s) {
   if (!focus_ || s.empty()) return;
-  replace_selection(s);
+  replace_selection(edit(field_), s);
+  if (field_ != Field::Query) options_changed_ = true;  // 过滤条件变了要重搜
+}
+
+std::vector<std::string> SearchView::include_globs() const {
+  return split_patterns(files_in_.text);
+}
+
+std::vector<std::string> SearchView::exclude_globs() const {
+  return split_patterns(files_out_.text);
+}
+
+/// 编辑键：方向键、Home/End、退格、Delete 对任意输入框都适用。
+bool SearchView::edit_key(TextEdit& e, const KeyEvent& ev) {
+  switch (ev.key) {
+    case Key::Left:
+    case Key::Right:
+    case Key::Home:
+    case Key::End: {
+      if (has_selection(e) && !ev.shift) {
+        size_t begin = 0;
+        size_t end = 0;
+        selection_range(e, begin, end);
+        if (ev.key == Key::Home)
+          move_cursor(e, 0, false);
+        else if (ev.key == Key::End)
+          move_cursor(e, e.text.size(), false);
+        else
+          move_cursor(e, ev.key == Key::Left ? begin : end, false);
+        return true;
+      }
+      size_t target = e.cursor;
+      if (ev.key == Key::Home)
+        target = 0;
+      else if (ev.key == Key::End)
+        target = e.text.size();
+      else if (ev.key == Key::Left)
+        target = core::prev_codepoint(e.text, target);
+      else
+        target = core::next_codepoint(e.text, target);
+      move_cursor(e, target, ev.shift);
+      return true;
+    }
+    case Key::Backspace:
+    case Key::Delete:
+      if (has_selection(e)) {
+        replace_selection(e, "");
+      } else if (ev.key == Key::Backspace && e.cursor > 0) {
+        const size_t begin = core::prev_codepoint(e.text, e.cursor);
+        e.text.erase(begin, e.cursor - begin);
+        e.cursor = begin;
+        e.anchor = begin;
+        e.scroll = 0;
+        scroll_ = 0;
+        selected_ = -1;
+      } else if (ev.key == Key::Delete && e.cursor < e.text.size()) {
+        e.text.erase(e.cursor, core::next_codepoint(e.text, e.cursor) - e.cursor);
+        e.scroll = 0;
+        scroll_ = 0;
+        selected_ = -1;
+      }
+      return true;
+    default: return false;
+  }
 }
 
 bool SearchView::key(const KeyEvent& ev) {
@@ -81,18 +183,22 @@ bool SearchView::key(const KeyEvent& ev) {
   }
   if (ev.ctrl) {
     const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
+    TextEdit& e = edit(field_);
     if (code == 'a') {
-      anchor_ = 0;
-      cursor_ = query_.size();
+      e.anchor = 0;
+      e.cursor = e.text.size();
       return true;
     }
     if (code == 'c' || code == 'x') {
-      if (clipboard_ && has_selection()) {
+      if (clipboard_ && has_selection(e)) {
         size_t begin = 0;
         size_t end = 0;
-        selection_range(begin, end);
-        clipboard_->set(std::string_view(query_).substr(begin, end - begin));
-        if (code == 'x') replace_selection("");
+        selection_range(e, begin, end);
+        clipboard_->set(std::string_view(e.text).substr(begin, end - begin));
+        if (code == 'x') {
+          replace_selection(e, "");
+          if (field_ != Field::Query) options_changed_ = true;
+        }
       }
       return true;
     }
@@ -109,7 +215,10 @@ bool SearchView::key(const KeyEvent& ev) {
             clean.push_back(pasted[i]);
           }
         }
-        if (!clean.empty()) replace_selection(clean);
+        if (!clean.empty()) {
+          replace_selection(e, clean);
+          if (field_ != Field::Query) options_changed_ = true;
+        }
       }
       return true;
     }
@@ -132,52 +241,13 @@ bool SearchView::key(const KeyEvent& ev) {
       ensure_selected_visible();
       return true;
     }
-    case Key::Left:
-    case Key::Right:
-    case Key::Home:
-    case Key::End: {
-      if (has_selection() && !ev.shift) {
-        size_t begin = 0;
-        size_t end = 0;
-        selection_range(begin, end);
-        if (ev.key == Key::Home)
-          move_cursor(0, false);
-        else if (ev.key == Key::End)
-          move_cursor(query_.size(), false);
-        else
-          move_cursor(ev.key == Key::Left ? begin : end, false);
-        return true;
-      }
-      size_t target = cursor_;
-      if (ev.key == Key::Home)
-        target = 0;
-      else if (ev.key == Key::End)
-        target = query_.size();
-      else if (ev.key == Key::Left)
-        target = core::prev_codepoint(query_, target);
-      else
-        target = core::next_codepoint(query_, target);
-      move_cursor(target, ev.shift);
+    default: {
+      TextEdit& e = edit(field_);
+      const std::string before = e.text;
+      if (!edit_key(e, ev)) return false;
+      if (field_ != Field::Query && e.text != before) options_changed_ = true;
       return true;
     }
-    case Key::Backspace:
-    case Key::Delete:
-      if (has_selection()) {
-        replace_selection("");
-      } else if (ev.key == Key::Backspace && cursor_ > 0) {
-        const size_t begin = core::prev_codepoint(query_, cursor_);
-        query_.erase(begin, cursor_ - begin);
-        cursor_ = begin;
-        anchor_ = begin;
-        scroll_ = 0;
-        selected_ = -1;
-      } else if (ev.key == Key::Delete && cursor_ < query_.size()) {
-        query_.erase(cursor_, core::next_codepoint(query_, cursor_) - cursor_);
-        scroll_ = 0;
-        selected_ = -1;
-      }
-      return true;
-    default: return false;
   }
 }
 
@@ -189,13 +259,14 @@ void SearchView::backspace() {
 
 bool SearchView::caret_view_rect(double& x, double& y, double& h) const {
   if (!visible_ || !focus_) return false;
-  const Rect box = input_rect();
-  const double caret = measure(std::string_view(query_).substr(0, cursor_));
+  const TextEdit& e = edit(field_);
+  const Rect box = field_rect(field_);
+  const double caret = measure(std::string_view(e.text).substr(0, e.cursor));
   const double view_w = std::max(1.0, box.w - 18);
-  double scroll = input_scroll_;
+  double scroll = e.scroll;
   if (caret < scroll) scroll = caret;
   if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
-  scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(query_) - view_w + 2));
+  scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(e.text) - view_w + 2));
   x = box.x + 9 - scroll + caret + 1;
   y = box.y + 6;
   h = box.h - 12;
@@ -235,12 +306,29 @@ void SearchView::clear_results() {
   selected_ = -1;
 }
 
-Rect SearchView::input_rect() const {
-  return Rect{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24), input_h()};
+Rect SearchView::field_rect(Field field) const {
+  const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
+                   input_h()};
+  if (field == Field::Query) return query;
+  const Rect include{query.x, query.bottom() + 6, query.w, filter_h()};
+  if (field == Field::Include) return include;
+  return Rect{query.x, include.bottom() + 4, query.w, filter_h()};
+}
+
+Rect SearchView::input_rect() const { return field_rect(Field::Query); }
+
+bool SearchView::field_at(double x, double y, Field& out) const {
+  for (const Field field : {Field::Query, Field::Include, Field::Exclude}) {
+    const Rect box = field_rect(field);
+    if (x < box.x || x >= box.right() || y < box.y || y >= box.bottom()) continue;
+    out = field;
+    return true;
+  }
+  return false;
 }
 
 Rect SearchView::option_rect(int index) const {
-  const double y = input_rect().bottom() + 8;
+  const double y = field_rect(Field::Exclude).bottom() + 8;
   return Rect{area_.right() - 12 - 28 - (3 - index) * 34, y, 28, 22};
 }
 
@@ -262,6 +350,47 @@ void SearchView::ensure_selected_visible() {
     scroll_ = selected_ - visible_results() + 1;
 }
 
+void SearchView::draw_field(Painter& p, const Theme& t, Field field, const char* placeholder,
+                            bool mono) {
+  const Rect box = field_rect(field);
+  const bool focused = focus_ && field_ == field;
+  TextEdit& e = edit(field);
+  p.fill_rounded(box, 6, t.elevated);
+  p.frame_rounded(box, 6, focused ? t.accent : t.border, 1);
+  const double lh = p.line_height();
+  const double asc = p.ascent();
+  const double base = box.y + (box.h - lh) / 2 + asc;
+  p.save();
+  p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
+  if (e.text.empty()) {
+    p.text(box.x + 11, base, placeholder, t.text_tertiary);
+    if (focused) p.fill({box.x + 10, box.y + 6, 1, box.h - 12}, t.accent);
+    p.restore();
+    return;
+  }
+  UiFontScope font(p, !mono);
+  const std::string_view text = e.text;
+  const double caret = p.text_width(text.substr(0, e.cursor));
+  const double view_w = std::max(1.0, box.w - 18);
+  if (focused) {
+    if (caret < e.scroll) e.scroll = caret;
+    if (caret > e.scroll + view_w - 2) e.scroll = caret - view_w + 2;
+  }
+  e.scroll = std::clamp(e.scroll, 0.0, std::max(0.0, p.text_width(e.text) - view_w + 2));
+  const double text_x = box.x + 9 - e.scroll;
+  if (focused && has_selection(e)) {
+    size_t begin = 0;
+    size_t end = 0;
+    selection_range(e, begin, end);
+    const double selection_x = text_x + p.text_width(text.substr(0, begin));
+    p.fill({selection_x, box.y + 4, p.text_width(text.substr(begin, end - begin)), box.h - 8},
+           t.selection);
+  }
+  p.text(text_x, base, e.text, t.text_primary);
+  if (focused) p.fill({text_x + caret + 1, box.y + 6, 1, box.h - 12}, t.accent);
+  p.restore();
+}
+
 void SearchView::draw(Painter& p, const Theme& t) {
   if (!visible_) return;
   UiFontScope ui_font(p);
@@ -276,44 +405,12 @@ void SearchView::draw(Painter& p, const Theme& t) {
   p.text(area_.x + 12, area_.y + (hh - lh) / 2 + asc, "搜索", t.text_primary);
   p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
 
-  const Rect box = input_rect();
-  p.fill_rounded(box, 6, t.elevated);
-  p.frame_rounded(box, 6, focus_ ? t.accent : t.border, 1);
-  const double base = box.y + (box.h - lh) / 2 + asc;
-  if (query_.empty()) {
-    p.save();
-    p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
-    p.text(box.x + 11, base, "输入关键字后回车", t.text_tertiary);
-    if (focus_) p.fill({box.x + 10, box.y + 6, 1, box.h - 12}, t.accent);
-    p.restore();
-  } else {
-    UiFontScope mono(p, false);
-    const std::string_view text = query_;
-    const double caret = p.text_width(text.substr(0, cursor_));
-    const double view_w = std::max(1.0, box.w - 18);
-    if (focus_) {
-      if (caret < input_scroll_) input_scroll_ = caret;
-      if (caret > input_scroll_ + view_w - 2) input_scroll_ = caret - view_w + 2;
-    }
-    input_scroll_ =
-        std::clamp(input_scroll_, 0.0, std::max(0.0, p.text_width(query_) - view_w + 2));
-    const double text_x = box.x + 9 - input_scroll_;
-    p.save();
-    p.clip({box.x + 2, box.y + 1, std::max(1.0, box.w - 4), box.h - 2});
-    if (focus_ && has_selection()) {
-      size_t begin = 0;
-      size_t end = 0;
-      selection_range(begin, end);
-      const double selection_x = text_x + p.text_width(text.substr(0, begin));
-      p.fill({selection_x, box.y + 4, p.text_width(text.substr(begin, end - begin)), box.h - 8},
-             t.selection);
-    }
-    p.text(text_x, base, query_, t.text_primary);
-    if (focus_) p.fill({text_x + caret + 1, box.y + 6, 1, box.h - 12}, t.accent);
-    p.restore();
-  }
+  draw_field(p, t, Field::Query, "输入关键字后回车", false);
+  draw_field(p, t, Field::Include, "包含：*.cpp, src/", true);
+  draw_field(p, t, Field::Exclude, "排除：build, *.min.js", true);
 
-  const double opt_base = option_rect(0).y + (22 - lh) / 2 + asc;
+  const Rect option = option_rect(0);
+  const double opt_base = option.y + (22 - lh) / 2 + asc;
   p.text(area_.x + 12, opt_base, "选项", t.text_tertiary);
   const auto option_button = [&](int index, std::string_view label, bool enabled) {
     const Rect rect = option_rect(index);
@@ -325,96 +422,107 @@ void SearchView::draw(Painter& p, const Theme& t) {
     p.text(rect.x + (rect.w - p.text_width(label)) / 2, opt_base, label,
            enabled ? t.text_primary : t.text_secondary);
   };
-  option_button(0, "Aa", !options_.case_sensitive);
+  // 亮着 = 该选项生效，和 VS Code 一致：Aa 亮着才区分大小写。
+  option_button(0, "Aa", options_.case_sensitive);
   option_button(1, "ab", options_.whole_word);
   option_button(2, ".*", options_.regex);
   option_button(3, "AB", options_.preserve_case);
 
   const double list_top = option_rect(0).bottom() + 10;
   const double text_avail = std::max(40.0, area_.w - 24);
-  if (query_.empty()) {
-    p.text(area_.x + 12, list_top + lh, elide(p, "支持子串匹配，最多 200 条", text_avail),
+  if (query_.text.empty()) {
+    p.text(area_.x + 12, list_top + lh, elide(p, "上面两行是文件过滤：包含 / 排除", text_avail),
            t.text_tertiary);
     p.text(area_.x + 12, list_top + lh * 2,
-           elide(p, "排除规则：search.exclude", text_avail), t.text_tertiary);
+           elide(p, "逗号分隔，支持 * ? ** 和 ! 反选", text_avail), t.text_tertiary);
     p.text(area_.x + 12, list_top + lh * 3,
-           elide(p, "（.vscode/settings.json）", text_avail), t.text_tertiary);
-    p.restore();
-    return;
-  }
-  if (hits_.empty()) {
+           elide(p, "排除还会叠加 search.exclude", text_avail), t.text_tertiary);
+  } else if (hits_.empty()) {
     const std::string msg = !error_.empty() ? "正则错误：" + error_
                             : searching_ ? "正在搜索：" + note_
                             : note_.empty() ? "回车开始搜索" : "没有匹配：" + note_;
     p.text(area_.x + 12, list_top + lh, elide(p, msg, text_avail),
            error_.empty() ? t.text_tertiary : t.syntax_error);
-    p.restore();
-    return;
-  }
+  } else {
+    const std::string head = truncated_
+                                 ? "前 " + std::to_string(hits_.size()) + " 条（已达显示上限）"
+                                 : std::to_string(hits_.size()) + " 条结果";
+    p.text(area_.x + 12, list_top + asc, elide(p, head, area_.w - 24), t.text_secondary);
 
-  const std::string head = truncated_
-                               ? "前 " + std::to_string(hits_.size()) + " 条（已达显示上限）"
-                               : std::to_string(hits_.size()) + " 条结果";
-  p.text(area_.x + 12, list_top + asc, elide(p, head, area_.w - 24), t.text_secondary);
+    const double body = area_.bottom() - (list_top + lh + 6);
+    const int rows = std::max(1, static_cast<int>(body / row_h()));
+    const int max_scroll = std::max(0, static_cast<int>(hits_.size()) - rows);
+    scroll_ = std::clamp(scroll_, 0, max_scroll);
 
-  const double body = area_.bottom() - (list_top + lh + 6);
-  const int rows = std::max(1, static_cast<int>(body / row_h()));
-  const int max_scroll = std::max(0, static_cast<int>(hits_.size()) - rows);
-  scroll_ = std::clamp(scroll_, 0, max_scroll);
-
-  p.save();
-  p.clip(Rect{area_.x, list_top + lh + 6, area_.w, body});
-  double y = list_top + lh + 6;
-  for (int i = scroll_; i < static_cast<int>(hits_.size()) && y < area_.bottom(); ++i) {
-    if (i == selected_)
-      p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
-                     ui_active_row(t));
-    else if (i == hot_)
-      p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
-                     ui_hover(t));
-    const Hit& h = hits_[static_cast<size_t>(i)];
-    const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
-    p.text(area_.x + 12, y + asc, loc, t.text_primary);
-    if (row_h() > lh + 2) {
-      UiFontScope mono(p, false);
-      const std::string shown = elide(p, h.text, area_.w - 24 - 4);
-      const double baseline = y + lh + asc - 2;
-      if (h.length == 0 || h.preview_col == std::string::npos ||
-          h.preview_col > shown.size() || h.length > shown.size() - h.preview_col) {
-        p.text(area_.x + 12, baseline, shown, t.text_secondary);
-      } else {
-        const std::string_view prefix(shown.data(), h.preview_col);
-        const std::string_view match(shown.data() + h.preview_col, h.length);
-        const std::string_view suffix(shown.data() + h.preview_col + h.length,
-                                      shown.size() - h.preview_col - h.length);
-        double x = area_.x + 12;
-        p.text(x, baseline, prefix, t.text_secondary);
-        x += p.text_width(prefix);
-        p.fill({x, y + lh - 1, p.text_width(match), lh + 1}, t.selection);
-        p.text(x, baseline, match, t.accent);
-        x += p.text_width(match);
-        p.text(x, baseline, suffix, t.text_secondary);
+    p.save();
+    p.clip(Rect{area_.x, list_top + lh + 6, area_.w, body});
+    double y = list_top + lh + 6;
+    for (int i = scroll_; i < static_cast<int>(hits_.size()) && y < area_.bottom(); ++i) {
+      if (i == selected_)
+        p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
+                       ui_active_row(t));
+      else if (i == hot_)
+        p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
+                       ui_hover(t));
+      const Hit& h = hits_[static_cast<size_t>(i)];
+      const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
+      p.text(area_.x + 12, y + asc, loc, t.text_primary);
+      if (row_h() > lh + 2) {
+        UiFontScope mono(p, false);
+        const std::string shown = elide(p, h.text, area_.w - 24 - 4);
+        const double baseline = y + lh + asc - 2;
+        if (h.length == 0 || h.preview_col == std::string::npos ||
+            h.preview_col > shown.size() || h.length > shown.size() - h.preview_col) {
+          p.text(area_.x + 12, baseline, shown, t.text_secondary);
+        } else {
+          const std::string_view prefix(shown.data(), h.preview_col);
+          const std::string_view m(shown.data() + h.preview_col, h.length);
+          const std::string_view suffix(shown.data() + h.preview_col + h.length,
+                                        shown.size() - h.preview_col - h.length);
+          double x = area_.x + 12;
+          p.text(x, baseline, prefix, t.text_secondary);
+          x += p.text_width(prefix);
+          p.fill({x, y + lh - 1, p.text_width(m), lh + 1}, t.selection);
+          p.text(x, baseline, m, t.accent);
+          x += p.text_width(m);
+          p.text(x, baseline, suffix, t.text_secondary);
+        }
       }
+      y += row_h();
     }
-    y += row_h();
+    p.restore();
   }
-  p.restore();
+
+  // 悬停提示：按钮上只有 Aa / ab / .* / AB，不写清楚没人知道是什么。
+  if (hot_option_ >= 0 && hot_option_ < 4) {
+    const char* tip = kOptionTips[hot_option_];
+    const Rect opt = option_rect(hot_option_);
+    const double tip_w = p.text_width(tip) + 16;
+    const double tip_h = lh + 10;
+    const double tip_x = std::clamp(opt.x + opt.w / 2 - tip_w / 2, area_.x + 4,
+                                    std::max(area_.x + 4, area_.right() - 4 - tip_w));
+    const Rect box{tip_x, opt.bottom() + 6, tip_w, tip_h};
+    p.fill_rounded(box, 5, t.elevated);
+    p.frame_rounded(box, 5, t.border, 1);
+    p.text(box.x + 8, box.y + (tip_h - lh) / 2 + asc, tip, t.text_primary);
+  }
   p.restore();
 }
 
-size_t SearchView::offset_at(double x) const {
-  const Rect box = input_rect();
-  const double target = x - (box.x + 9 - input_scroll_);
+size_t SearchView::offset_at(Field field, double x) const {
+  const TextEdit& e = edit(field);
+  const Rect box = field_rect(field);
+  const double target = x - (box.x + 9 - e.scroll);
   double pen = 0;
   size_t pos = 0;
-  while (pos < query_.size()) {
-    const size_t next = core::next_codepoint(query_, pos);
-    const double width = measure(std::string_view(query_).substr(pos, next - pos));
+  while (pos < e.text.size()) {
+    const size_t next = core::next_codepoint(e.text, pos);
+    const double width = measure(std::string_view(e.text).substr(pos, next - pos));
     if (target < pen + width / 2) return pos;
     pen += width;
     pos = next;
   }
-  return query_.size();
+  return e.text.size();
 }
 
 int SearchView::mouse_down(double x, double y, bool shift) {
@@ -435,10 +543,11 @@ int SearchView::mouse_down(double x, double y, bool shift) {
     set_focus(true);
     return -3;
   }
-  const Rect box = input_rect();
-  if (x >= box.x && x < box.right() && y >= box.y && y < box.bottom()) {
+  Field field = Field::Query;
+  if (field_at(x, y, field)) {
+    field_ = field;
     set_focus(true);
-    move_cursor(offset_at(x), shift);
+    move_cursor(edit(field_), offset_at(field_, x), shift);
     dragging_ = true;
     return -2;
   }
@@ -453,7 +562,7 @@ int SearchView::mouse_down(double x, double y, bool shift) {
 
 void SearchView::mouse_move(double x, double y) {
   if (!visible_) return;
-  if (focus_ && dragging_) move_cursor(offset_at(x), true);
+  if (focus_ && dragging_) move_cursor(edit(field_), offset_at(field_, x), true);
   hot_option_ = -1;
   for (int i = 0; i < 4; ++i) {
     const Rect opt = option_rect(i);

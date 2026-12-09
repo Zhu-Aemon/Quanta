@@ -4502,13 +4502,17 @@ void Workspace::start_search(SearchTarget target, const std::string& query) {
     if (tab.doc->dirty() && !tab.doc->path().empty())
       documents.push_back(core::SearchDocument{absolute_path(tab.doc->path()), tab.doc->text()});
   }
+  // 侧栏两个过滤框叠加在 settings.json 的排除规则之上：用户当场写的优先。
+  std::vector<std::string> excludes = search_excludes();
+  for (std::string& glob : search_view_.exclude_globs()) excludes.push_back(std::move(glob));
+  std::vector<std::string> includes = search_view_.include_globs();
   if (!search_thread_.joinable()) search_thread_ = std::thread(&Workspace::search_worker, this);
   {
     std::lock_guard<std::mutex> lock(search_mu_);
     // 队列只保留最新请求；连续输入时绝不在 UI 线程 join 旧 IO。
-    search_request_ = SearchRequest{generation, target, query, std::move(roots),
-                                    search_excludes(), std::move(documents),
-                                    search_view_.options(), preview_bytes};
+    search_request_ = SearchRequest{generation, target, query,
+                                    std::move(roots),   std::move(excludes), std::move(includes),
+                                    std::move(documents), search_view_.options(), preview_bytes};
     search_ready_ = false;
   }
   search_cv_.notify_one();
@@ -4526,7 +4530,8 @@ void Workspace::search_worker() {
     const uint64_t generation = request.generation;
     const auto cancelled = [this, generation] { return search_generation_ != generation; };
     std::vector<std::string> paths =
-        core::list_search_files(request.roots, 5000, cancelled, request.excludes);
+        core::list_search_files(request.roots, 5000, cancelled, request.excludes,
+                                request.includes);
     if (!cancelled()) {
       for (const core::SearchDocument& document : request.documents) {
         if (std::find(paths.begin(), paths.end(), document.path) == paths.end())

@@ -582,16 +582,12 @@ void test_global_replace_preserve_case(const fs::path& root) {
   enter.key = ui::Key::Enter;
   workspace.key(enter);
 
-  // 全局替换沿用侧栏搜索的选项：先打开搜索视图把大小写敏感关掉。
+  // 全局替换沿用侧栏搜索的选项；默认就不区分大小写，不需要再按 Alt+C。
   ui::KeyEvent search;
   search.ctrl = true;
   search.shift = true;
   search.code = 'f';
   workspace.key(search);
-  ui::KeyEvent alt_c;
-  alt_c.alt = true;
-  alt_c.code = 'c';
-  workspace.key(alt_c);
 
   ui::KeyEvent replace;
   replace.ctrl = true;

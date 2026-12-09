@@ -33,7 +33,8 @@ struct SearchDocument {
 };
 
 struct SearchOptions {
-  bool case_sensitive = true;
+  /// 默认不区分大小写：和 VS Code、和编辑器内查找栏（FindBar）保持一致。
+  bool case_sensitive = false;
   bool whole_word = false;
   bool regex = false;
   /// 替换时按命中文本的大小写形态改写替换串（全大写/全小写/首字母大写）。
@@ -52,11 +53,16 @@ bool glob_match(std::string_view pattern, std::string_view rel_path);
 bool path_excluded(std::string_view rel_path, bool is_dir,
                    const std::vector<std::string>& globs);
 
+/// 「包含的文件」规则：非空时只有命中至少一条的路径才参与搜索，`!` 前缀表示重新排除，
+/// 末尾 `/` 表示整棵子树（`src/` 等价于 `src/**`）。空列表表示不限制。
+bool path_included(std::string_view rel_path, const std::vector<std::string>& globs);
+
 /// 目录遍历也放在调用方指定的线程里；取消回调用于新查询作废旧任务。
 std::vector<std::string> list_search_files(const std::vector<std::string>& roots,
                                            size_t file_budget = 5000,
                                            const SearchCancel& cancelled = {},
-                                           const std::vector<std::string>& excludes = {});
+                                           const std::vector<std::string>& excludes = {},
+                                           const std::vector<std::string>& includes = {});
 
 /// 纯文件搜索：不读编辑器状态、不碰 UI，可在后台线程运行。
 SearchResult search_files(const std::vector<std::string>& paths, const std::string& query,

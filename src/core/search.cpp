@@ -124,10 +124,34 @@ bool path_excluded(std::string_view rel_path, bool is_dir,
   return excluded;
 }
 
+bool path_included(std::string_view rel_path, const std::vector<std::string>& globs) {
+  bool included = globs.empty();
+  for (const std::string& raw : globs) {
+    std::string_view pattern = trim_ascii(raw);
+    if (pattern.empty()) continue;
+    bool negate = false;
+    if (pattern.front() == '!') {
+      negate = true;
+      pattern.remove_prefix(1);
+    }
+    // 末尾斜杠表示整棵子树：用户写 `src/` 是想搜这个目录下的所有文件。
+    std::string subtree;
+    if (!pattern.empty() && pattern.back() == '/') {
+      subtree.assign(pattern);
+      subtree += "**";
+      pattern = subtree;
+    }
+    if (pattern.empty()) continue;
+    if (glob_match(pattern, rel_path)) included = !negate;
+  }
+  return included;
+}
+
 std::vector<std::string> list_search_files(const std::vector<std::string>& roots,
                                            size_t file_budget,
                                            const SearchCancel& cancelled,
-                                           const std::vector<std::string>& excludes) {
+                                           const std::vector<std::string>& excludes,
+                                           const std::vector<std::string>& includes) {
   namespace fs = std::filesystem;
   static const std::unordered_set<std::string> kSkip{
       "node_modules", "__pycache__", ".git", ".svn", ".hg", ".cache", "venv", ".venv"};
@@ -162,7 +186,10 @@ std::vector<std::string> list_search_files(const std::vector<std::string>& roots
         continue;
       }
       if (!entry.is_regular_file(ec)) continue;
-      if (path_excluded(relative_name(entry.path(), base), false, excludes)) continue;
+      const std::string rel_name = relative_name(entry.path(), base);
+      if (path_excluded(rel_name, false, excludes)) continue;
+      // 包含规则只过滤文件，不剪枝目录：命中的文件可能在任意深度的子目录里。
+      if (!path_included(rel_name, includes)) continue;
       out.push_back(from_path(entry.path()));
       --left;
     }

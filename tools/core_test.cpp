@@ -220,8 +220,12 @@ void test_search_files(const fs::path& dir) {
         "尚未落盘的新文件也能被全局搜索");
   const fs::path words = root / "words.txt";
   write_bytes(words, "Target\ntarget\ntargeter\n");
-  const core::SearchResult sensitive = core::search_files({words.string()}, "target", root_for);
-  check(sensitive.hits.size() == 2, "搜索默认保持大小写敏感且允许词内命中");
+  const core::SearchResult loose = core::search_files({words.string()}, "target", root_for);
+  check(loose.hits.size() == 3, "搜索默认不区分大小写，与 VS Code 和查找栏一致");
+  const core::SearchOptions sensitive_options{true, false};
+  const core::SearchResult sensitive =
+      core::search_files({words.string()}, "target", root_for, 200, 120, {}, {}, sensitive_options);
+  check(sensitive.hits.size() == 2, "打开 Aa 后区分大小写且允许词内命中");
   const core::SearchOptions whole{true, true};
   const core::SearchResult whole_result =
       core::search_files({words.string()}, "target", root_for, 200, 120, {}, {}, whole);
@@ -376,6 +380,16 @@ void test_search_excludes(const fs::path& dir) {
   write_bytes(root / "build" / "skip.cpp", "target\n");
   write_bytes(root / "logs" / "old.log", "target\n");
   write_bytes(root / "logs" / "keep.txt", "target\n");
+  check(core::path_included("src/a/b.cpp", {"src/"}) && !core::path_included("test/a.cpp", {"src/"}),
+        "包含规则末尾斜杠匹配整棵子树");
+  check(core::path_included("a.cpp", {"*.cpp", "!b*.cpp"}) &&
+            !core::path_included("b.cpp", {"*.cpp", "!b*.cpp"}),
+        "包含规则的 ! 前缀可以再排除");
+  check(core::path_included("a.py", {}), "包含规则为空时不限制任何文件");
+  const std::vector<std::string> only_cpp =
+      core::list_search_files({root.string()}, 5000, {}, {}, {"*.cpp"});
+  check(only_cpp.size() == 2 && only_cpp[0].find("build") != std::string::npos,
+        "包含规则只保留命中的文件但不剪枝目录");
   const std::vector<std::string> all = core::list_search_files({root.string()});
   const std::vector<std::string> filtered =
       core::list_search_files({root.string()}, 5000, {}, {"**/build", "*.log"});
