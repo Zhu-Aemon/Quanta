@@ -108,13 +108,14 @@ struct MacApp {
   QuantaWindowDelegate* win_delegate = nil;
   QuantaMenuTarget* menu_target = nil;
 
-  IOSurfaceRef io_surfs[2]{nullptr, nullptr};
-  void* io_base[2]{nullptr, nullptr};
-  int io_stride[2]{0, 0};
-  cairo_surface_t* io_cairo[2]{nullptr, nullptr};
-  cairo_t* io_cr[2]{nullptr, nullptr};
-  std::unique_ptr<ui::CairoPainter> io_painters[2];
-  ui::Rect surf_dirty[2]{};
+  static constexpr int kMaxSurfs = 4;
+  IOSurfaceRef io_surfs[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
+  void* io_base[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
+  int io_stride[kMaxSurfs]{0, 0, 0, 0};
+  cairo_surface_t* io_cairo[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
+  cairo_t* io_cr[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
+  std::unique_ptr<ui::CairoPainter> io_painters[kMaxSurfs];
+  ui::Rect surf_dirty[kMaxSurfs]{};
   int front_idx = 0;
   bool has_presented = false;
   int width = 0;
@@ -153,19 +154,9 @@ struct MacApp {
 
 static MacApp* g_app = nullptr;
 
-static void teardown_device(MacApp& app) {
-  for (int i = 0; i < 2; ++i) app.io_painters[i].reset();
-  if (app.view) {
-    NSView* v = reinterpret_cast<NSView*>(app.view);
-    if (v.layer) {
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      v.layer.contents = nil;
-      [CATransaction commit];
-      [CATransaction flush];
-    }
-  }
-  for (int i = 0; i < 2; ++i) {
+static void teardown_surfaces(MacApp& app) {
+  for (int i = 0; i < MacApp::kMaxSurfs; ++i) app.io_painters[i].reset();
+  for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
     if (app.io_cr[i]) {
       cairo_destroy(app.io_cr[i]);
       app.io_cr[i] = nullptr;
@@ -186,20 +177,26 @@ static void teardown_device(MacApp& app) {
   app.has_presented = false;
 }
 
-static void make_device(MacApp& app, int width, int height, double scale) {
-  width = std::max(1, width);
-  height = std::max(1, height);
-  scale = std::max(1.0, scale);
-  const int pw = std::max(1, static_cast<int>(std::lround(width * scale)));
-  const int ph = std::max(1, static_cast<int>(std::lround(height * scale)));
-  const int want_px = app.ws ? app.ws->font_px() : kFontPx;
-  if (app.io_surfs[0] && app.io_surfs[1] && app.width == width && app.height == height &&
-      app.px_width == pw && app.px_height == ph && app.painter_font_px == want_px) {
-    return;
+static void teardown_device(MacApp& app) {
+  if (app.view) {
+    NSView* v = reinterpret_cast<NSView*>(app.view);
+    if (v.layer) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      v.layer.contents = nil;
+      [CATransaction commit];
+      [CATransaction flush];
+    }
   }
-  teardown_device(app);
+  teardown_surfaces(app);
+}
 
-  // 双缓冲 IOSurface 直绑 CALayer.contents：WindowServer GPU 直接合成，零 CGImage/CGBlt 整帧拷贝。
+static bool init_surface_slot(MacApp& app, int i) {
+  if (i < 0 || i >= MacApp::kMaxSurfs) return false;
+  if (app.io_surfs[i]) return true;
+  const int pw = app.px_width;
+  const int ph = app.px_height;
+  if (pw <= 0 || ph <= 0) return false;
   CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CFDataRef icc = srgb ? CGColorSpaceCopyICCData(srgb) : nullptr;
   const int bytes_per_row = ((pw * 4 + 63) / 64) * 64;
@@ -211,36 +208,52 @@ static void make_device(MacApp& app, int width, int height, double scale) {
     (id)kIOSurfaceAllocSize : @(static_cast<size_t>(bytes_per_row) * static_cast<size_t>(ph)),
     (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
   };
-  for (int i = 0; i < 2; ++i) {
-    app.io_surfs[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-    if (!app.io_surfs[i]) {
-      if (icc) CFRelease(icc);
-      if (srgb) CGColorSpaceRelease(srgb);
-      teardown_device(app);
-      return;
-    }
-    if (icc) IOSurfaceSetValue(app.io_surfs[i], CFSTR("IOSurfaceColorSpace"), icc);
-    IOSurfaceLock(app.io_surfs[i], 0, nullptr);
-    app.io_base[i] = IOSurfaceGetBaseAddress(app.io_surfs[i]);
-    app.io_stride[i] = static_cast<int>(IOSurfaceGetBytesPerRow(app.io_surfs[i]));
-    IOSurfaceUnlock(app.io_surfs[i], 0, nullptr);
-    app.io_cairo[i] = cairo_image_surface_create_for_data(
-        static_cast<unsigned char*>(app.io_base[i]), CAIRO_FORMAT_ARGB32, pw, ph,
-        app.io_stride[i]);
-    cairo_surface_set_device_scale(app.io_cairo[i], scale, scale);
-    app.io_cr[i] = cairo_create(app.io_cairo[i]);
-    app.io_painters[i] = std::make_unique<ui::CairoPainter>(app.io_cr[i], width, height, want_px);
-    app.surf_dirty[i] = ui::Rect{0, 0, static_cast<double>(width), static_cast<double>(height)};
+  app.io_surfs[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+  if (!app.io_surfs[i]) {
+    if (icc) CFRelease(icc);
+    if (srgb) CGColorSpaceRelease(srgb);
+    return false;
   }
+  if (icc) IOSurfaceSetValue(app.io_surfs[i], CFSTR("IOSurfaceColorSpace"), icc);
   if (icc) CFRelease(icc);
   if (srgb) CGColorSpaceRelease(srgb);
+  IOSurfaceLock(app.io_surfs[i], 0, nullptr);
+  app.io_base[i] = IOSurfaceGetBaseAddress(app.io_surfs[i]);
+  app.io_stride[i] = static_cast<int>(IOSurfaceGetBytesPerRow(app.io_surfs[i]));
+  IOSurfaceUnlock(app.io_surfs[i], 0, nullptr);
+  app.io_cairo[i] = cairo_image_surface_create_for_data(
+      static_cast<unsigned char*>(app.io_base[i]), CAIRO_FORMAT_ARGB32, pw, ph, app.io_stride[i]);
+  cairo_surface_set_device_scale(app.io_cairo[i], app.scale, app.scale);
+  app.io_cr[i] = cairo_create(app.io_cairo[i]);
+  app.io_painters[i] =
+      std::make_unique<ui::CairoPainter>(app.io_cr[i], app.width, app.height, app.painter_font_px);
+  app.surf_dirty[i] = ui::Rect{0, 0, static_cast<double>(app.width), static_cast<double>(app.height)};
+  return true;
+}
 
+static void make_device(MacApp& app, int width, int height, double scale) {
+  width = std::max(1, width);
+  height = std::max(1, height);
+  scale = std::max(1.0, scale);
+  const int pw = std::max(1, static_cast<int>(std::lround(width * scale)));
+  const int ph = std::max(1, static_cast<int>(std::lround(height * scale)));
+  const int want_px = app.ws ? app.ws->font_px() : kFontPx;
+  if (app.io_surfs[0] && app.io_surfs[1] && app.width == width && app.height == height &&
+      app.px_width == pw && app.px_height == ph && app.painter_font_px == want_px) {
+    return;
+  }
+  // 缩放字体或改窗口大小时保留旧 layer.contents 直至新帧提交，不在中间刷出空白帧。
+  teardown_surfaces(app);
   app.width = width;
   app.height = height;
   app.px_width = pw;
   app.px_height = ph;
   app.scale = scale;
   app.painter_font_px = want_px;
+  if (!init_surface_slot(app, 0) || !init_surface_slot(app, 1)) {
+    teardown_surfaces(app);
+    return;
+  }
   if (app.ws && app.io_painters[0]) {
     app.ws->set_metrics(app.io_painters[0]->advance(), app.io_painters[0]->advance_wide(),
                         app.io_painters[0]->line_height(), app.io_painters[0]->ascent());
@@ -409,13 +422,37 @@ static void stop_app_loop() {
 }
 @end
 
+static void schedule_pacer_wake(MacApp& app, int delay_ms);
+
 static void render_frame(MacApp& app) {
   if (!app.ws || !app.view) return;
   const NSRect bounds = app.view.bounds;
   const double scale = app.window ? app.window.backingScaleFactor : 1.0;
   make_device(app, static_cast<int>(bounds.size.width), static_cast<int>(bounds.size.height),
               scale);
-  const int back_idx = 1 - app.front_idx;
+
+  // 绝不覆盖 WindowServer 正在合成/扫描的 IOSurface：只选 IOSurfaceIsInUse == false 的空闲槽位，
+  // 必要时按需懒分配最多第 3/4 个槽位（解决 60–120Hz 滚动时双缓冲竞态造成的整窗闪烁）。
+  int back_idx = -1;
+  for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
+    if (i != app.front_idx && app.io_surfs[i] && !IOSurfaceIsInUse(app.io_surfs[i])) {
+      back_idx = i;
+      break;
+    }
+  }
+  if (back_idx < 0) {
+    for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
+      if (!app.io_surfs[i] && init_surface_slot(app, i)) {
+        back_idx = i;
+        break;
+      }
+    }
+  }
+  if (back_idx < 0) {
+    app.dirty = true;
+    schedule_pacer_wake(app, 4);
+    return;
+  }
   if (!app.io_surfs[back_idx] || !app.io_painters[back_idx] || !app.io_cairo[back_idx]) return;
 
   IOSurfaceLock(app.io_surfs[back_idx], 0, nullptr);
@@ -439,7 +476,9 @@ static void render_frame(MacApp& app) {
   IOSurfaceUnlock(app.io_surfs[back_idx], 0, nullptr);
 
   app.surf_dirty[back_idx] = ui::Rect{};
-  unite_rect(app.surf_dirty[app.front_idx], dmg);
+  for (int i = 0; i < MacApp::kMaxSurfs; ++i) {
+    if (i != back_idx && app.io_surfs[i]) unite_rect(app.surf_dirty[i], dmg);
+  }
   app.front_idx = back_idx;
   app.has_presented = true;
   sync_title(app);
@@ -645,14 +684,8 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   const NSEventModifierFlags flags = [event modifierFlags];
   const double dy = [event scrollingDeltaY];
   const double dx = [event scrollingDeltaX];
-  if ((flags & NSEventModifierFlagCommand) != 0 || (flags & NSEventModifierFlagControl) != 0) {
-    if (std::abs(dy) > 0.1) {
-      g_app->ws->zoom(dy > 0 ? 1 : -1);
-      g_app->dirty = true;
-      render_frame(*g_app);
-    }
-    return;
-  }
+  // macOS 上按住 Cmd+触控板滑动不应劫持为字体缩放（Cmd+Tab/Cmd+W 顺手轻触极易误缩），
+  // 缩放统一走 Cmd+= / Cmd+- / Cmd+0。
   if ([event hasPreciseScrollingDeltas]) {
     auto* cur_p = g_app->io_painters[g_app->front_idx].get();
     const double lh = cur_p ? std::max(12.0, cur_p->line_height()) : 20.0;
@@ -1092,15 +1125,18 @@ int main(int argc, char** argv) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     build_native_macos_menu(app);
 
-    const ui::assets::Blob logo = ui::assets::icon_logo_64();
-    if (logo.data && logo.size > 0) {
-      NSData* data = [NSData dataWithBytesNoCopy:const_cast<unsigned char*>(logo.data)
-                                          length:logo.size
-                                    freeWhenDone:NO];
-      NSImage* icon = [[NSImage alloc] initWithData:data];
-      if (icon) {
-        [NSApp setApplicationIconImage:icon];
-        [icon release];
+    // 仅在直接运行裸二进制（非 .app 包）时用内嵌图设置图标；.app 包保留 Quanta.icns 高清多分辨率图标。
+    if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIconFile"]) {
+      const ui::assets::Blob logo = ui::assets::icon_logo_64();
+      if (logo.data && logo.size > 0) {
+        NSData* data = [NSData dataWithBytesNoCopy:const_cast<unsigned char*>(logo.data)
+                                            length:logo.size
+                                      freeWhenDone:NO];
+        NSImage* icon = [[NSImage alloc] initWithData:data];
+        if (icon) {
+          [NSApp setApplicationIconImage:icon];
+          [icon release];
+        }
       }
     }
 

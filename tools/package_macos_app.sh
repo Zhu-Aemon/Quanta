@@ -25,20 +25,50 @@ mkdir -p "$MACOS_DIR" "$RES_DIR" "$FW_DIR"
 cp "$BIN" "$MACOS_DIR/quanta"
 chmod 755 "$MACOS_DIR/quanta"
 
-# 生成 .icns 应用图标
-ICONSET="$(mktemp -d "${TMPDIR:-/tmp}/quanta-iconset.XXXXXX")/Quanta.iconset"
+# 生成 .icns 应用图标（按 macOS Squircle 留白规范在 1024x1024 画布居中留出 ~9% 透明边距，并生成全套 Retina 尺寸）
+ICONSET_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/quanta-iconset.XXXXXX")"
+ICONSET="$ICONSET_ROOT/Quanta.iconset"
 mkdir -p "$ICONSET"
-cp "$ROOT_DIR/assets/logo-32.png"  "$ICONSET/icon_16x16@2x.png"
-cp "$ROOT_DIR/assets/logo-32.png"  "$ICONSET/icon_32x32.png"
-cp "$ROOT_DIR/assets/logo-64.png"  "$ICONSET/icon_32x32@2x.png"
-cp "$ROOT_DIR/assets/logo-128.png" "$ICONSET/icon_128x128.png"
-cp "$ROOT_DIR/assets/logo-256.png" "$ICONSET/icon_128x128@2x.png"
-cp "$ROOT_DIR/assets/logo-256.png" "$ICONSET/icon_256x256.png"
-cp "$ROOT_DIR/assets/logo-512.png" "$ICONSET/icon_256x256@2x.png"
-cp "$ROOT_DIR/assets/logo-512.png" "$ICONSET/icon_512x512.png"
-sips -z 16 16 "$ROOT_DIR/assets/logo-32.png" --out "$ICONSET/icon_16x16.png" >/dev/null
+BASE_1024="$ICONSET_ROOT/icon_1024.png"
+swift - "$ROOT_DIR/assets/logo-512.png" "$BASE_1024" <<'SWIFT'
+import AppKit
+import Foundation
+
+let srcPath = CommandLine.arguments[1]
+let dstPath = CommandLine.arguments[2]
+guard let src = NSImage(contentsOfFile: srcPath) else { exit(1) }
+let canvas = 1024
+let inset = 90  // 1024 - 2*90 = 844 (符合 macOS Big Sur+ 应用图标 ~82.4% 视觉网格尺寸)
+guard let rep = NSBitmapImageRep(
+  bitmapDataPlanes: nil, pixelsWide: canvas, pixelsHigh: canvas,
+  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+) else { exit(1) }
+NSGraphicsContext.saveGraphicsState()
+if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+  NSGraphicsContext.current = ctx
+  ctx.imageInterpolation = .high
+  NSColor.clear.setFill()
+  NSRect(x: 0, y: 0, width: canvas, height: canvas).fill()
+  src.draw(in: NSRect(x: inset, y: inset, width: canvas - inset * 2, height: canvas - inset * 2),
+           from: .zero, operation: .sourceOver, fraction: 1.0)
+}
+NSGraphicsContext.restoreGraphicsState()
+guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
+try png.write(to: URL(fileURLWithPath: dstPath))
+SWIFT
+cp "$BASE_1024" "$ICONSET/icon_512x512@2x.png"
+sips -z 512 512 "$BASE_1024" --out "$ICONSET/icon_512x512.png" >/dev/null
+cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
+sips -z 256 256 "$BASE_1024" --out "$ICONSET/icon_256x256.png" >/dev/null
+cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
+sips -z 128 128 "$BASE_1024" --out "$ICONSET/icon_128x128.png" >/dev/null
+sips -z 64  64  "$BASE_1024" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+sips -z 32  32  "$BASE_1024" --out "$ICONSET/icon_32x32.png" >/dev/null
+cp "$ICONSET/icon_32x32.png" "$ICONSET/icon_16x16@2x.png"
+sips -z 16  16  "$BASE_1024" --out "$ICONSET/icon_16x16.png" >/dev/null
 iconutil -c icns "$ICONSET" -o "$RES_DIR/Quanta.icns"
-rm -rf "$(dirname "$ICONSET")"
+rm -rf "$ICONSET_ROOT"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
