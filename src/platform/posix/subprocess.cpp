@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <poll.h>
 #include <utility>
@@ -77,7 +78,12 @@ bool Subprocess::start(const std::string& command, const std::string& cwd) {
   if (pid == 0) {
     ::dup2(s.in_[0], STDIN_FILENO);
     ::dup2(s.out_[1], STDOUT_FILENO);
-    ::dup2(s.out_[1], STDERR_FILENO);
+    // stderr 不能并进协议流：clangd/gdb 的日志会破坏 Content-Length 组帧。
+    const int devnull = ::open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDERR_FILENO);
+      ::close(devnull);
+    }
     ::close(s.in_[0]);
     ::close(s.in_[1]);
     ::close(s.out_[0]);
@@ -100,6 +106,8 @@ void Subprocess::write(std::string_view data) {
   State& s = *state_;
   if (s.in_[1] < 0) return;
   size_t sent = 0;
+  // 对端不读时不能无限等：超过 deadline 丢弃本帧（协议层之后会靠超时恢复）。
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
   while (sent < data.size()) {
     const ssize_t n = ::write(s.in_[1], data.data() + sent, data.size() - sent);
     if (n > 0) {
@@ -108,9 +116,13 @@ void Subprocess::write(std::string_view data) {
     }
     if (n < 0 && errno == EINTR) continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      // 管道满：短暂等待可写，避免丢消息
+      if (std::chrono::steady_clock::now() >= deadline) return;
       ::usleep(1000);
       continue;
+    }
+    if (n < 0 && errno == EPIPE) {
+      ::close(s.in_[1]);
+      s.in_[1] = -1;
     }
     return;  // 对端关掉了，丢弃
   }
@@ -149,8 +161,24 @@ void Subprocess::stop() {
     if (!s.reaped) {
       ::kill(-s.pid, SIGTERM);
       ::kill(s.pid, SIGTERM);
-      int status = 0;
-      ::waitpid(s.pid, &status, 0);
+      // 等不到就升级 SIGKILL：不能让 UI 线程在 waitpid 上无限阻塞。
+      bool exited = false;
+      for (int i = 0; i < 60; ++i) {
+        int status = 0;
+        const pid_t got = ::waitpid(s.pid, &status, WNOHANG);
+        if (got == s.pid || got < 0) {
+          exited = true;
+          break;
+        }
+        ::usleep(5000);
+      }
+      if (!exited) {
+        ::kill(-s.pid, SIGKILL);
+        ::kill(s.pid, SIGKILL);
+        int status = 0;
+        ::waitpid(s.pid, &status, 0);
+      }
+      s.reaped = true;
     }
     s.pid = -1;
     s.reaped = false;

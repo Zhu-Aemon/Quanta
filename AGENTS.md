@@ -168,8 +168,9 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - 批量替换/多光标批量编辑对每个命中各做一次全文 splice 与视觉行重建；查找栏每次按键在 UI 线程
   扫全文件；语法高亮仍是全量重扫。超大文件上这三处是已知性能瓶颈。
-- POSIX 子进程把 stderr 并进 LSP/DAP 协议流、未忽略 SIGPIPE、停止时阻塞 `waitpid` 无超时；
-  Linux CI 只做构建与 core/ui 测试，这几条还没有自动化覆盖。
+- POSIX 子进程已把 stderr 分流到 /dev/null、忽略 SIGPIPE、写管道有 250ms 上限、停止时先 SIGTERM
+  再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux 实机只做到
+  CI 构建，这些行为还没有自动化测试覆盖。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 插件机制刻意未做。
 

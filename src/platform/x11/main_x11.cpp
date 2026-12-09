@@ -10,6 +10,7 @@
 #include <poll.h>
 
 #include <clocale>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -399,6 +400,8 @@ void locate_assets() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 语言服务器/调试适配器退出后继续写管道会收到 SIGPIPE；默认动作会直接杀进程。
+  std::signal(SIGPIPE, SIG_IGN);
   locate_assets();
   std::vector<std::string> files;
   std::string png;
