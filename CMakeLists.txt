@@ -54,13 +54,12 @@ set(QUANTA_CORE_SOURCES
   src/core/diff.cpp
 )
 
-set(QUANTA_UI_SOURCES
+set(QUANTA_UI_WIDGET_SOURCES
   src/ui/themes/themes.cpp
   src/ui/themes/quanta_light.cpp
   src/ui/themes/quanta_dark.cpp
   src/ui/themes/monokai.cpp
   src/ui/themes/solarized.cpp
-  src/ui/cairo_painter.cpp
   src/ui/editor_view.cpp
   src/ui/keymap.cpp
   src/ui/menu_bar.cpp
@@ -82,11 +81,13 @@ set(QUANTA_UI_SOURCES
   src/ui/snippets.cpp
   src/ui/emmet.cpp
   src/ui/md_preview.cpp
+)
+
+set(QUANTA_WORKSPACE_SOURCES
+  src/ui/cairo_painter.cpp
   src/ui/workspace.cpp
 )
 
-# core/ui 要用 cairo（ui/cairo_painter.cpp）与 jpeg/webp（ui/workspace.cpp 的图片预览），
-# 字体走 fontconfig；这些在 Windows 上从 MSYS2 的 ucrt64 环境里拿（pkg-config）。
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
@@ -96,7 +97,6 @@ if(NOT ghostty-vt_FOUND)
   message(FATAL_ERROR
     "未找到 libghostty-vt（需 1.0+）：请先安装或通过 -DCMAKE_PREFIX_PATH=<路径> 指定包含 lib/cmake/ghostty-vt 的目录")
 endif()
-set(QUANTA_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads ghostty-vt::ghostty-vt-static)
 
 # 把随仓字体与应用图标编进二进制，单文件拷贝到无资源无字体裸机也能完整运行。
 add_executable(quanta_embed tools/embed_assets.cpp)
@@ -131,11 +131,36 @@ add_custom_command(
   COMMENT "打包随仓字体与图标资源为 C++ 数据")
 add_library(quanta_assets STATIC "${QUANTA_EMBEDDED_CPP}")
 target_include_directories(quanta_assets PRIVATE src)
-list(APPEND QUANTA_LIBS quanta_assets)
+
+# 把 QUANTA_VERSION 隔离到极小的 version.cpp 中，git 脏状态/提交变化时无需重编任何业务目标。
+add_library(quanta_version STATIC src/core/version.cpp)
+target_include_directories(quanta_version PUBLIC src)
+target_compile_definitions(quanta_version PRIVATE QUANTA_VERSION="${QUANTA_VERSION}")
+
+# 各层共享静态库只编译一遍，同时对纯 C++ 库启用 PCH 加速增量/全量编译。
+add_library(quanta_core STATIC ${QUANTA_CORE_SOURCES})
+target_include_directories(quanta_core PUBLIC src)
+target_link_libraries(quanta_core PUBLIC ghostty-vt::ghostty-vt-static quanta_version)
+target_compile_options(quanta_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_precompile_headers(quanta_core PRIVATE
+  <algorithm> <array> <cctype> <cstdint> <cstdio> <filesystem> <functional>
+  <map> <memory> <optional> <regex> <set> <string> <string_view> <unordered_map> <vector>)
+
+add_library(quanta_ui_widgets STATIC ${QUANTA_UI_WIDGET_SOURCES})
+target_include_directories(quanta_ui_widgets PUBLIC src)
+target_link_libraries(quanta_ui_widgets PUBLIC quanta_core)
+target_compile_options(quanta_ui_widgets PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_precompile_headers(quanta_ui_widgets PRIVATE
+  <algorithm> <chrono> <cmath> <cstdint> <cstdio> <filesystem> <functional>
+  <memory> <set> <string> <string_view> <vector>)
+
+set(QUANTA_GRAPHICS_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads quanta_assets)
 
 if(WIN32)
   enable_language(RC)
-  set(QUANTA_PLATFORM_SOURCES
+  list(APPEND QUANTA_GRAPHICS_LIBS jpeg webp)
+  set(QUANTA_OS_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32)
+  set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/win32/process_win32.cpp
     src/platform/win32/subprocess.cpp
     src/platform/win32/shell_win32.cpp
@@ -146,13 +171,8 @@ if(WIN32)
     src/platform/win32/path_alias.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
-    src/platform/app_host.cpp
-    src/platform/win32/main_win32.cpp
-  )
-  list(APPEND QUANTA_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 jpeg webp)
-  # Windows 上没有 pkg-config 的 iconv（UCRT 自带 MultiByteToWideChar，encoding.cpp 直接用它）
-  add_executable(quanta WIN32 ${QUANTA_CORE_SOURCES} ${QUANTA_UI_SOURCES} ${QUANTA_PLATFORM_SOURCES})
-  target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    src/platform/app_host.cpp)
+  set(QUANTA_ENTRY_SOURCES src/platform/win32/main_win32.cpp)
 elseif(APPLE)
   enable_language(OBJCXX)
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
@@ -164,13 +184,12 @@ elseif(APPLE)
   find_library(CARBON_FRAMEWORK Carbon REQUIRED)
   find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
   find_library(ICONV_LIBRARY iconv REQUIRED)
-  list(APPEND QUANTA_LIBS
-    PkgConfig::FREETYPE PkgConfig::LIBJPEG PkgConfig::LIBWEBP
+  list(APPEND QUANTA_GRAPHICS_LIBS PkgConfig::FREETYPE PkgConfig::LIBJPEG PkgConfig::LIBWEBP)
+  set(QUANTA_OS_LIBS
     "${ICONV_LIBRARY}"
     "${COCOA_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${IOSURFACE_FRAMEWORK}"
     "${CARBON_FRAMEWORK}" "${COREGRAPHICS_FRAMEWORK}")
-
-  set(QUANTA_POSIX_SOURCES
+  set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
     src/platform/posix/shell.cpp
@@ -182,38 +201,26 @@ elseif(APPLE)
     src/platform/app_host.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm)
-
-  add_executable(quanta
-    ${QUANTA_CORE_SOURCES}
-    ${QUANTA_UI_SOURCES}
-    ${QUANTA_POSIX_SOURCES}
+  set(QUANTA_ENTRY_SOURCES
     src/platform/macos/macos_surface.mm
     src/platform/macos/macos_menu.mm
     src/platform/macos/main_macos.mm)
-  target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
-  add_custom_target(quanta_app
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_macos_app.sh"
-            "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${QUANTA_VERSION}"
-    DEPENDS quanta
-    COMMENT "打包 macOS Quanta.app")
 else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
   pkg_check_modules(Xext REQUIRED IMPORTED_TARGET xext)
   pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
-  list(APPEND QUANTA_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO PkgConfig::FREETYPE util webp)
-
   # libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
   # 发布包挑发行版；webp 的 soname 稳定，继续动态。
   find_library(JPEG_STATIC_LIB NAMES libjpeg.a jpeg)
   if(JPEG_STATIC_LIB AND JPEG_STATIC_LIB MATCHES "\\.a$")
-    list(APPEND QUANTA_LIBS "${JPEG_STATIC_LIB}")
+    set(QUANTA_JPEG_LIB "${JPEG_STATIC_LIB}")
   else()
-    list(APPEND QUANTA_LIBS jpeg)
+    set(QUANTA_JPEG_LIB jpeg)
   endif()
-
-  # 除了 main_x11.cpp，其余平台源文件回归测试也要用，单独列成变量
-  set(QUANTA_POSIX_SOURCES
+  list(APPEND QUANTA_GRAPHICS_LIBS PkgConfig::FREETYPE "${QUANTA_JPEG_LIB}" webp)
+  set(QUANTA_OS_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO util)
+  set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
     src/platform/posix/shell.cpp
@@ -226,126 +233,60 @@ else()
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp)
-
-  add_executable(quanta
-    ${QUANTA_CORE_SOURCES}
-    ${QUANTA_UI_SOURCES}
-    ${QUANTA_POSIX_SOURCES}
+  set(QUANTA_ENTRY_SOURCES
     src/platform/x11/x11_surface.cpp
     src/platform/x11/main_x11.cpp)
-  target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
-target_include_directories(quanta PRIVATE src)
-target_link_libraries(quanta PRIVATE ${QUANTA_LIBS})
+add_library(quanta_workspace STATIC ${QUANTA_WORKSPACE_SOURCES})
+target_link_libraries(quanta_workspace PUBLIC quanta_ui_widgets ${QUANTA_GRAPHICS_LIBS})
+target_compile_options(quanta_workspace PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_precompile_headers(quanta_workspace PRIVATE
+  <algorithm> <atomic> <chrono> <cmath> <cstdint> <cstdio> <filesystem>
+  <functional> <map> <memory> <mutex> <optional> <set> <string> <string_view> <thread> <vector>)
+
+add_library(quanta_platform_shared STATIC ${QUANTA_PLATFORM_SHARED_SOURCES})
+target_include_directories(quanta_platform_shared PUBLIC src)
+target_link_libraries(quanta_platform_shared PUBLIC quanta_workspace ${QUANTA_OS_LIBS})
+target_compile_options(quanta_platform_shared PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+if(WIN32)
+  add_executable(quanta WIN32 ${QUANTA_ENTRY_SOURCES})
+else()
+  add_executable(quanta ${QUANTA_ENTRY_SOURCES})
+endif()
+target_link_libraries(quanta PRIVATE quanta_platform_shared)
+target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(NOT WIN32 AND NOT APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
   target_link_options(quanta PRIVATE -s)
 endif()
 
-# 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig；
-# 发布包里 assets 与可执行文件同级时，平台层用 QUANTA_ASSET_DIR 覆盖它。
-target_compile_definitions(quanta PRIVATE
-  QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
-  QUANTA_VERSION="${QUANTA_VERSION}")
+if(APPLE)
+  add_custom_target(quanta_app
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_macos_app.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${QUANTA_VERSION}"
+    DEPENDS quanta
+    COMMENT "打包 macOS Quanta.app")
+endif()
 
 # 核心、UI 与平台层自测，只在显式开 QUANTA_BUILD_TESTS 时构建，发布包不受影响。
 option(QUANTA_BUILD_TESTS "构建核心、UI 与平台层自测程序" OFF)
 if(QUANTA_BUILD_TESTS)
-  add_executable(quanta_core_test
-    tools/core_test.cpp
-    src/core/document.cpp
-    src/core/fs_tree.cpp
-    src/core/json.cpp
-    src/core/lsp_client.cpp
-    src/core/dap_client.cpp
-    src/core/search.cpp
-    src/core/vt_terminal.cpp
-    src/core/build.cpp
-    src/core/header_switch.cpp
-    src/core/diff.cpp)
-  target_include_directories(quanta_core_test PRIVATE src)
-  target_link_libraries(quanta_core_test PRIVATE ghostty-vt::ghostty-vt-static)
+  add_executable(quanta_core_test tools/core_test.cpp)
+  target_link_libraries(quanta_core_test PRIVATE quanta_core)
   target_compile_options(quanta_core_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
-  add_executable(quanta_ui_test
-    tools/ui_test.cpp
-    src/ui/diff_view.cpp
-    src/ui/menu_bar.cpp
-    src/ui/file_dialog.cpp
-    src/ui/find_bar.cpp
-    src/ui/picker.cpp
-    src/ui/popup.cpp
-    src/ui/problems.cpp
-    src/ui/search_view.cpp
-    src/ui/sidebar.cpp
-    src/ui/terminal.cpp
-    src/ui/editor_view.cpp
-    src/ui/snippets.cpp
-    src/ui/emmet.cpp
-    src/core/document.cpp
-    src/core/fs_tree.cpp
-    src/core/highlight.cpp
-    src/core/search.cpp
-    src/core/vt_terminal.cpp
-    src/core/diff.cpp
-    src/core/languages/languages.cpp
-    src/core/languages/cpp.cpp
-    src/core/languages/python.cpp
-    src/core/languages/javascript.cpp
-    src/core/languages/json.cpp
-    src/core/languages/shell.cpp
-    src/core/languages/html.cpp
-    src/core/languages/css.cpp
-    src/core/languages/markdown.cpp
-    src/core/languages/plain.cpp)
-  target_include_directories(quanta_ui_test PRIVATE src)
-  target_link_libraries(quanta_ui_test PRIVATE ghostty-vt::ghostty-vt-static)
+  add_executable(quanta_ui_test tools/ui_test.cpp)
+  target_link_libraries(quanta_ui_test PRIVATE quanta_ui_widgets)
   target_compile_options(quanta_ui_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
-endif()
-if(QUANTA_BUILD_TESTS AND WIN32)
-  add_executable(quanta_platform_test
-    tools/platform_test_win32.cpp
-    src/core/dap_client.cpp
-    src/core/json.cpp
-    src/platform/win32/process_win32.cpp
-    src/platform/win32/subprocess.cpp
-    src/platform/win32/shell_win32.cpp
-    src/platform/win32/exec.cpp
-    src/platform/win32/ports.cpp
-    src/platform/win32/encoding.cpp
-    src/platform/win32/file_ops.cpp
-    src/platform/win32/path_alias.cpp
-    src/platform/win32/dialogs.cpp)
-  target_include_directories(quanta_platform_test PRIVATE src)
-  target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid)
-  target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
-endif()
 
-# 工作区回归和平台无关：Windows 用 Win32 平台层，Linux 用 posix/x11 平台层。
-# 之前整段包在 AND WIN32 里，导致 Linux 上两套回归根本不构建，X11 行为只能靠手测。
-if(QUANTA_BUILD_TESTS)
   if(WIN32)
-    set(QUANTA_TEST_PLATFORM_SOURCES
-      src/platform/win32/process_win32.cpp
-      src/platform/win32/subprocess.cpp
-      src/platform/win32/shell_win32.cpp
-      src/platform/win32/exec.cpp
-      src/platform/win32/ports.cpp
-      src/platform/win32/encoding.cpp
-      src/platform/win32/file_ops.cpp
-      src/platform/win32/path_alias.cpp)
-  else()
-    set(QUANTA_TEST_PLATFORM_SOURCES ${QUANTA_POSIX_SOURCES})
+    add_executable(quanta_platform_test tools/platform_test_win32.cpp)
+    target_link_libraries(quanta_platform_test PRIVATE quanta_platform_shared uuid)
+    target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
   endif()
-  add_executable(quanta_workspace_test
-    tools/workspace_test.cpp
-    ${QUANTA_CORE_SOURCES}
-    ${QUANTA_UI_SOURCES}
-    ${QUANTA_TEST_PLATFORM_SOURCES})
-  target_include_directories(quanta_workspace_test PRIVATE src)
-  target_link_libraries(quanta_workspace_test PRIVATE ${QUANTA_LIBS})
+
+  add_executable(quanta_workspace_test tools/workspace_test.cpp)
+  target_link_libraries(quanta_workspace_test PRIVATE quanta_platform_shared)
   target_compile_options(quanta_workspace_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
-  target_compile_definitions(quanta_workspace_test PRIVATE
-    QUANTA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
-    QUANTA_VERSION="${QUANTA_VERSION}")
 endif()

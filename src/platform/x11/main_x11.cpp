@@ -24,6 +24,7 @@
 
 #include "core/frame_pacer.h"
 #include "core/shell.h"
+#include "core/version.h"
 #include "platform/app_host.h"
 #include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
@@ -311,7 +312,7 @@ int main(int argc, char** argv) {
   // 语言服务器/调试适配器退出后继续写管道会收到 SIGPIPE；默认动作会直接杀进程。
   std::signal(SIGPIPE, SIG_IGN);
   locate_assets();
-  const platform::CliArgs cli = platform::parse_cli_args(argc, argv, QUANTA_VERSION);
+  const platform::CliArgs cli = platform::parse_cli_args(argc, argv, core::app_version());
   if (cli.exited) return cli.exit_code;
 
   // 首帧按 --theme（缺省亮色）画；打开工作区后 apply_settings 会切到配置文件里的主题

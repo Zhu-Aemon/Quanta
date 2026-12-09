@@ -21,6 +21,7 @@
 
 #include "core/frame_pacer.h"
 #include "core/shell.h"
+#include "core/version.h"
 #include "platform/app_host.h"
 #include "platform/win32/clipboard_win32.h"
 #include "platform/win32/dialogs.h"
@@ -493,7 +494,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   for (int i = 1; i < argc && argv; ++i) raw_args.push_back(to_utf8(argv[i]));
   if (argv) ::LocalFree(argv);
 
-  const platform::CliArgs cli = platform::parse_cli_args(raw_args, QUANTA_VERSION);
+  const platform::CliArgs cli = platform::parse_cli_args(raw_args, core::app_version());
   if (cli.exited) return cli.exit_code;
 
   const ui::Theme& theme = ui::resolve_theme(cli.theme_name);

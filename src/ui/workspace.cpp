@@ -773,7 +773,7 @@ void Workspace::set_native_menu(bool on) {
 void Workspace::show_about() {
   std::vector<Picker::Item> items;
   items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
-  items.push_back({"版本", core::kVersion, {}});
+  items.push_back({"版本", core::app_version(), {}});
   items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
   items.push_back({"渲染", renderer_name_, {}});
   items.push_back({"语言服务", "clangd / pylsp", {}});

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "core/frame_pacer.h"
+#include "core/version.h"
 #include "platform/app_host.h"
 #include "platform/macos/clipboard_macos.h"
 #include "platform/macos/dialogs.h"
@@ -679,7 +680,7 @@ int main(int argc, char** argv) {
     setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", 1);
   }
   std::setlocale(LC_ALL, "");
-  const platform::CliArgs cli = platform::parse_cli_args(argc, argv, QUANTA_VERSION);
+  const platform::CliArgs cli = platform::parse_cli_args(argc, argv, core::app_version());
   if (cli.exited) return cli.exit_code;
 
   const ui::Theme theme = ui::resolve_theme(cli.theme_name);
