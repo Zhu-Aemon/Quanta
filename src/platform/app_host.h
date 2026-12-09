@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 #include "platform/process.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
+#include "platform/watch.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -44,6 +46,10 @@ struct HostServices {
   core::LspClient lsp_py;
   core::DapClient dap;
   std::unordered_map<int, std::unique_ptr<Shell>> shells;
+  // 目录监听：有变化就尽早刷新，轮询仍保留作为兜底（POSIX 侧暂无实现）。
+  DirectoryWatcher watcher;
+  std::string watched_roots_key;
+  std::atomic<bool> fs_changed{false};
 
   bool has_activity(const ui::Workspace& ws) const;
 };

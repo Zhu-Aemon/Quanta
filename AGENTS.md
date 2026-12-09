@@ -164,10 +164,16 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - Windows 非 ASCII 路径（中文/Emoji）已用 %TEMP% 下的 ASCII junction 影子目录绕过：
   单文件编译用相对名，gdb 在影子目录里跑 DAP，栈帧/诊断路径映射回真实文件。
   影子目录建不了时会退回旧行为并明确提示。
-- Windows 长路径未支持：未声明 `longPathAware`、也没给 Win32 调用加 `\\?\` 前缀。实测
-  `LongPathsEnabled=0` 时 269 字符目录创建失败；长路径下打开/保存会直接报错。（2026-12-05 探针）
-  注意：只在 `core::to_path` 里加 `\\?\` 不够——libstdc++ 的 `remove_all` 在 `\\?\` 长目录上会
-  死循环，需要平台层自己的遍历/删除实现。
+- Windows 长路径已支持：`core::io_path` 给超长绝对路径加 `\\?\` 前缀，平台层用
+  FindFirstFileW 实现目录枚举、remove_tree/copy_tree 做递归删除/复制；文件树、搜索、
+  快速打开、打开/保存、树内删除/复制/重命名都走这套。编译/调试对非 ASCII 或超长工程
+  自动建 ASCII junction 影子目录（mklink 目标可带 `\\?\`），gdb 在短路径里跑；LSP 的
+  进程 cwd 用影子目录，initialize rootUri/文件 URI 仍用真实路径（LspClient::start 第三个参数）。
+  不要对 `\\?\` 路径用 std::filesystem::directory_iterator/remove_all（libstdc++ 会返回
+  错误内容或死循环）。未验证：原生文件对话框在超长工程路径下的行为。
+- 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
+  变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
+  atomic 标志，不能在里面碰 UI。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
   查找高亮按命中表二分到可见行。语法高亮仍是全量重扫，是剩余的主要性能瓶颈；

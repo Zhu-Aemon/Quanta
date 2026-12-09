@@ -72,24 +72,22 @@ std::vector<std::string> Workspace::list_project_files() const {
   if (roots.empty()) roots.push_back(fs::current_path(ec).string());
   const int budget = 5000 / static_cast<int>(roots.size());
   for (const std::string& root : roots) {
-    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec),
-        end;
     int left = budget;
-    for (; it != end && left > 0; it.increment(ec)) {
-      if (ec) {
-        ec.clear();
-        continue;
+    // 目录枚举走平台实现：长路径/\\?\ 也能列，不会卡在 libstdc++ 的迭代器上。
+    std::vector<std::string> pending{root};
+    while (!pending.empty() && left > 0) {
+      const std::string dir = std::move(pending.back());
+      pending.pop_back();
+      for (const core::DirEntry& entry : core::list_dir(dir)) {
+        if (entry.dir) {
+          if (kSkip.count(entry.name) != 0) continue;
+          pending.push_back(core::join_path(dir, entry.name));
+          continue;
+        }
+        out.push_back(core::join_path(dir, entry.name));
+        if (--left == 0) break;
       }
-      const fs::directory_entry& e = *it;
-      if (e.is_directory(ec)) {
-        if (kSkip.count(e.path().filename().string()) != 0) it.disable_recursion_pending();
-        continue;
-      }
-      if (!e.is_regular_file(ec)) continue;
-      out.push_back(e.path().string());
-      --left;
     }
-    ec.clear();
   }
   std::sort(out.begin(), out.end());
   return out;
@@ -116,7 +114,7 @@ std::string Workspace::root_for(const std::string& path) const {
 std::vector<std::string> Workspace::search_excludes() const {
   std::vector<std::string> globs;
   for (const std::string& root : workspace_roots()) {
-    std::ifstream in(to_path(root + "/.vscode/settings.json"));
+    std::ifstream in(io_path(root + "/.vscode/settings.json"));
     if (!in) continue;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::string err;
@@ -620,7 +618,7 @@ void Workspace::undo_global_replace() {
 void Workspace::prompt_new(const std::string& dir, bool folder) {
   prompt_.open(folder ? "新建文件夹" : "新建文件", "", [this, dir, folder](const std::string& name) {
     if (name.empty()) return;
-    const std::filesystem::path p = to_path(dir) / to_path(name);
+    const std::filesystem::path p = io_path(dir) / to_path(name);
     std::error_code ec;
     if (folder) {
       std::filesystem::create_directories(p, ec);
@@ -649,9 +647,15 @@ void Workspace::confirm_delete(const std::string& path, double x, double y) {
   if (!root_dir_.empty() && path == root_dir_) return;  // 工作区根目录不给删
   const std::string name = from_path(to_path(path).filename());
   ctx_.open(x, y, {{"删除 " + name, [this, path, name] {
-                      std::error_code ec;
-                      std::filesystem::remove_all(to_path(path), ec);
-                      if (ec) notify("删除失败：" + name);
+                      bool ok = false;
+                      if (remove_tree) {
+                        ok = remove_tree(path);
+                      } else {
+                        std::error_code ec;
+                        std::filesystem::remove_all(to_path(path), ec);
+                        ok = !ec;
+                      }
+                      if (!ok) notify("删除失败：" + name);
                       sidebar_.reload();
                     }},
                    {"取消", [] {}}});
@@ -666,9 +670,15 @@ void Workspace::confirm_delete_many(const std::vector<std::string>& paths, doubl
                 int failed = 0;
                 for (const std::string& p : paths) {
                   if (!root_dir_.empty() && p == root_dir_) continue;
-                  std::error_code ec;
-                  std::filesystem::remove_all(to_path(p), ec);
-                  if (ec) ++failed;
+                  bool ok = false;
+                  if (remove_tree) {
+                    ok = remove_tree(p);
+                  } else {
+                    std::error_code ec;
+                    std::filesystem::remove_all(to_path(p), ec);
+                    ok = !ec;
+                  }
+                  if (!ok) ++failed;
                 }
                 if (failed) notify(std::to_string(failed) + " 个项目删除失败");
                 sidebar_.clear_selection();
@@ -708,10 +718,10 @@ void Workspace::tree_paste() {
   std::string path;
   bool is_dir = false;
   if (!sidebar_.focused_target(path, is_dir)) return;
-  const std::filesystem::path dir = is_dir ? to_path(path) : to_path(path).parent_path();
+  const std::filesystem::path dir = is_dir ? io_path(path) : io_path(path).parent_path();
   int failed = 0;
   for (const std::string& source_path : sources) {
-    const std::filesystem::path source = to_path(source_path);
+    const std::filesystem::path source = io_path(source_path);
     std::error_code ec;
     // 词法路径看不出符号链接别名；复制到真实自身或子目录会造成递归嵌套。
     if (std::filesystem::is_directory(source, ec) && path_within(dir, source)) {
@@ -730,13 +740,17 @@ void Workspace::tree_paste() {
       continue;
     }
     ec.clear();
-    if (clip_cut_)
+    if (clip_cut_) {
       std::filesystem::rename(source, dst, ec);
-    else
+    } else if (copy_tree) {
+      if (!copy_tree(source_path, from_path(dst)))
+        ec = std::make_error_code(std::errc::io_error);
+    } else {
       std::filesystem::copy(source, dst,
                             std::filesystem::copy_options::recursive |
                                 std::filesystem::copy_options::overwrite_existing,
                             ec);
+    }
     if (ec) {
       ++failed;
       continue;
@@ -803,9 +817,9 @@ void Workspace::prompt_rename(const std::string& path) {
   const std::string name = from_path(to_path(path).filename());
   prompt_.open("重命名", name, [this, path](const std::string& to) {
     if (to.empty()) return;
-    const std::filesystem::path dst = to_path(path).parent_path() / to_path(to);
+    const std::filesystem::path dst = io_path(path).parent_path() / to_path(to);
     std::error_code ec;
-    std::filesystem::rename(to_path(path), dst, ec);
+    std::filesystem::rename(io_path(path), dst, ec);
     if (ec) {
       notify("重命名失败：" + to);
       return;
@@ -1180,7 +1194,7 @@ void Workspace::compare_with_saved() {
   Tab* t = active();
   if (!t) return;
   const std::string path = absolute_path(t->doc->path());
-  std::ifstream in(to_path(path));
+  std::ifstream in(io_path(path));
   if (!in) {
     panel_.set_visible(true);
     panel_.append("文件还没保存到磁盘，没有可比较的版本\n");
@@ -1197,7 +1211,7 @@ void Workspace::compare_with_saved() {
 
 void Workspace::compare_files(const std::string& left, const std::string& right) {
   auto slurp = [](const std::string& p) {
-    std::ifstream in(to_path(p), std::ios::binary);
+    std::ifstream in(io_path(p), std::ios::binary);
     if (!in) return std::string();
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   };

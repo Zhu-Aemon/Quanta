@@ -218,14 +218,14 @@ void Workspace::paste_clipboard() {
     namespace fs = std::filesystem;
     std::error_code ec;
     const std::string base = root_dir_.empty() ? fs::current_path(ec).string() : root_dir_;
-    fs::create_directories(fs::path(base) / "assets", ec);
+    fs::create_directories(io_path(base) / "assets", ec);
     std::time_t now = std::time(nullptr);
     std::tm tm{};
     core::localtime_of(now, tm);
     char stamp[32] = {};
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
     const std::string name = std::string("paste-") + stamp + ".png";
-    const fs::path full = fs::path(base) / "assets" / name;
+    const fs::path full = io_path(base) / "assets" / name;
     std::ofstream out(full, std::ios::binary);
     if (!out) return;
     out.write(png.data(), static_cast<std::streamsize>(png.size()));
@@ -2386,8 +2386,8 @@ void Workspace::mouse_up(double x, double y) {
     std::string dst;
     bool is_dir = false;
     if (sidebar_.hit(x, y, dst, is_dir)) {
-      const std::filesystem::path src = to_path(tree_drag_path_);
-      const std::filesystem::path target = is_dir ? to_path(dst) : to_path(dst).parent_path();
+      const std::filesystem::path src = io_path(tree_drag_path_);
+      const std::filesystem::path target = is_dir ? io_path(dst) : io_path(dst).parent_path();
       std::error_code ec;
       if (std::filesystem::is_directory(src, ec) && path_within(target, src)) {
         notify("不能把目录移动到它自己或子目录中");

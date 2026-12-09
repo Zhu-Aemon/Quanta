@@ -231,10 +231,11 @@ std::string language_of(const std::string& path) {
   return "plaintext";
 }
 
-bool LspClient::start(const std::string& command, const std::string& root_dir) {
+bool LspClient::start(const std::string& command, const std::string& root_dir,
+                      const std::string& uri_root) {
   if (!transport_) throw std::runtime_error("LspClient 没有绑定传输层");
   stop();
-  root_dir_ = root_dir;
+  root_dir_ = uri_root.empty() ? root_dir : uri_root;
   initialized_ = false;
   requests_.clear();
   docs_.clear();

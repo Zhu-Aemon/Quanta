@@ -116,11 +116,16 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   });
   core::Document::set_replacer(replace_file);
   core::Document::set_syncer(sync_file);
+  core::set_dir_lister(list_dir);
 
   ws.set_renderer_name(renderer_name);
   ws.set_cpp_debugger(cpp_dap_command, warn_non_ascii_dap);
   ws.tool_checker = [](const std::string& name) { return exec(name + " --version").code == 0; };
   ws.ascii_alias_factory = [](const std::string& dir) { return ascii_alias_dir(dir); };
+  ws.remove_tree = [](const std::string& path) { return remove_tree(path); };
+  ws.copy_tree = [](const std::string& source, const std::string& target) {
+    return copy_tree(source, target);
+  };
 
   ws.set_port_lister([] { return list_listen_ports(); });
   ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
@@ -184,7 +189,7 @@ void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& f
   if (files.empty()) {
     std::error_code ec;
     const std::string last = ws.last_workspace();
-    if (!last.empty() && std::filesystem::is_directory(core::to_path(last), ec)) {
+    if (!last.empty() && std::filesystem::is_directory(core::io_path(last), ec)) {
       ws.open_folder(last);
     } else {
       const std::string cwd = core::from_path(std::filesystem::current_path(ec));
@@ -282,6 +287,22 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     dirty = true;
     non_term_dirty = true;
   }
+  // 目录监听：根目录一变就重启 watcher；通知到了就绕过 2s 节流立刻检查。
+  {
+    const std::vector<std::string> roots = ws.workspace_roots();
+    std::string key;
+    for (const std::string& root : roots) {
+      key += root;
+      key.push_back('\n');
+    }
+    if (key != svc.watched_roots_key) {
+      svc.watcher.stop();
+      svc.watched_roots_key = key;
+      if (roots.size() == 1)
+        svc.watcher.start(roots.front(), [&svc] { svc.fs_changed.store(true); });
+    }
+  }
+  if (svc.fs_changed.exchange(false)) ws.force_disk_refresh();
   if (ws.disk_tick()) {
     dirty = true;
     non_term_dirty = true;

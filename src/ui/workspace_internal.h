@@ -18,6 +18,7 @@
 namespace ui::ws_detail {
 
 using core::from_path;
+using core::io_path;
 using core::shell::env_prefix;
 using core::shell::quote;
 using core::to_path;
@@ -42,7 +43,8 @@ inline std::string shell_quote(const std::string& s) {
 
 inline void ensure_dir(const std::filesystem::path& dir) {
   std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
+  // 长路径必须走 io_path，否则 .quanta 输出目录建不出来。
+  std::filesystem::create_directories(core::io_path(core::from_path(dir)), ec);
 }
 
 inline double now_ms() {
@@ -188,7 +190,7 @@ inline std::string lower_ext(const std::string& path) {
 inline std::string python_launcher(const std::string& root) {
   const std::string folder = from_path(
       std::filesystem::absolute(to_path(root.empty() ? "." : root)).lexically_normal());
-  std::ifstream in(to_path(folder + "/.vscode/settings.json"));
+  std::ifstream in(io_path(folder + "/.vscode/settings.json"));
   if (in) {
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::string err;

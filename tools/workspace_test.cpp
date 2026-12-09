@@ -1018,14 +1018,24 @@ void test_workspace_f5_gdb(const fs::path& root) {
   dap.stop();
 }
 
-void test_workspace_chinese_path_debug(const fs::path& root) {
+void run_path_debug_case(const fs::path& root, const std::string& dir_name,
+                         const std::string& label) {
   if (!gdb_available()) {
-    std::printf("SKIP 未安装 gdb，跳过中文路径调试回归\n");
+    std::printf("SKIP 未安装 gdb，跳过%s调试回归\n", label.c_str());
     return;
   }
-  const fs::path project = root / "中文调试";
-  const fs::path source = project / "main.cpp";
-  write_file(source, "int main() {\n  int value = 42;\n  return value - 43;\n}\n");
+  const std::string project_dir = core::from_path(root) + "/" + dir_name;
+  const std::string source = project_dir + "/main.cpp";
+  const std::string code = "int main() {\n  int value = 42;\n  return value - 43;\n}\n";
+  std::error_code ec;
+  fs::create_directories(core::io_path(project_dir), ec);
+  check(!ec && core::write_all(source, code), (label + "：源文件写入").c_str());
+  if (ec) return;
+#ifdef _WIN32
+  const std::string alias = platform::ascii_alias_dir(project_dir);
+  check(!alias.empty(), (label + "：平台能创建 ASCII 影子目录").c_str());
+#endif
+
   platform::ProcessHost process;
   core::DapClient dap;
   dap.attach(std::make_unique<platform::Subprocess>());
@@ -1062,7 +1072,7 @@ void test_workspace_chinese_path_debug(const fs::path& root) {
     workspace.debug_log(text);
   };
 
-  workspace.open_path(source.string());
+  workspace.open_path(source);
   workspace.toggle_breakpoint_at(2);
   ui::KeyEvent start;
   start.key = ui::Key::F5;
@@ -1073,11 +1083,13 @@ void test_workspace_chinese_path_debug(const fs::path& root) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   if (!stopped || stack_line != 2)
-    std::printf("DEBUG chinese: stopped=%d stack_line=%d log=%s\n", stopped ? 1 : 0, stack_line,
-                dap_log.c_str());
-  check(stopped && stack_line == 2, "中文目录下 F5 命中源码断点（走 ASCII 影子路径）");
-  check(fs::exists(project / ".quanta" / core::shell::exe_name("main")),
-        "影子目录里编译出的程序落在真实目录");
+    std::printf("DEBUG %s: stopped=%d stack_line=%d log=%s\n", label.c_str(),
+                stopped ? 1 : 0, stack_line, dap_log.c_str());
+  check(stopped && stack_line == 2,
+        (label + "：F5 命中源码断点（走 ASCII 影子路径）").c_str());
+  check(fs::exists(core::io_path(project_dir + "/.quanta/" +
+                                 core::shell::exe_name("main"))),
+        (label + "：编译出的程序落在真实目录").c_str());
   if (stopped) {
     workspace.debug_start_or_continue();
     for (int i = 0; i < 1500 && !terminated; ++i) {
@@ -1085,9 +1097,50 @@ void test_workspace_chinese_path_debug(const fs::path& root) {
       dap.pump();
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    check(terminated, "中文目录调试继续后正常退出");
+    check(terminated, (label + "：继续后程序正常退出").c_str());
   }
   dap.stop();
+  // 清理必须走平台 remove_tree：长路径 std::filesystem 清理会卡死，还会拖垮 TempDir。
+  platform::remove_tree(project_dir);
+}
+
+void test_workspace_long_path_lsp(const fs::path& root) {
+  if (!tool_available("clangd")) {
+    std::printf("SKIP 未安装 clangd，跳过超长路径 LSP 回归\n");
+    return;
+  }
+  const std::string project_dir = core::from_path(root) + "/" + std::string(240, 'N');
+  const std::string source = project_dir + "/main.cpp";
+  std::error_code ec;
+  fs::create_directories(core::io_path(project_dir), ec);
+  check(!ec && core::write_all(source, "int main() { return 0; }\n"),
+        "超长路径 LSP 用例源码写入");
+  if (ec) return;
+
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.ascii_alias_factory = [](const std::string& dir) {
+    return platform::ascii_alias_dir(dir);
+  };
+  workspace.open_path(source);
+  for (int i = 0; i < 800 && !client.running(); ++i) {
+    client.pump();
+    workspace.lsp_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(client.running(), "超长路径工作区能拉起 clangd（cwd 走 ASCII 影子）");
+  client.stop();
+  platform::remove_tree(project_dir);
+}
+
+void test_workspace_chinese_path_debug(const fs::path& root) {
+  run_path_debug_case(root, "中文调试", "中文目录");
+}
+
+void test_workspace_long_path_debug(const fs::path& root) {
+  run_path_debug_case(root, std::string(240, 'K'), "超长路径");
 }
 
 void test_debug_adapter_crash_recovery(const fs::path& root) {
@@ -2511,17 +2564,21 @@ void test_lsp_start_failure_backoff(const fs::path& root) {
   check(cpp_transport.starts == 1, "切换语言不会清除已有退避状态");
 }
 
-void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
+void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
+                                                      const std::string& project_name) {
   if (!tool_available("clangd")) {
     std::printf("SKIP 未安装 clangd，跳过真实 clangd 集成回归\n");
     return;
   }
-  const fs::path project = root / "real-clangd";
+  const fs::path project = root / project_name;
   const fs::path source = project / "main.cpp";
   const std::string code =
       "int add(int a, int b) { return a + b; }\n"
       "int main() { int value = add(1, 2); return value; }\n";
-  write_file(source, code);
+  std::error_code project_ec;
+  fs::create_directories(core::io_path(core::from_path(project)), project_ec);
+  check(!project_ec && core::write_all(core::from_path(source), code), "真实 clangd 用例源码写入");
+  if (project_ec) return;
   const std::string call_line = code.substr(code.find('\n') + 1);
   const size_t call_at = call_line.find("add(");
   if (call_at == std::string::npos) {
@@ -2577,7 +2634,12 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
     rename_edit = std::move(edit);
     have_rename = true;
   };
-  if (!client.start("clangd --background-index=false --log=error", project.string())) {
+  // 长路径工程：clangd 的 cwd 也走短路径影子，否则 CreateProcess 起不来。
+  std::string launch_cwd = core::from_path(project);
+  const std::string project_alias = platform::ascii_alias_dir(launch_cwd);
+  if (!project_alias.empty()) launch_cwd = project_alias;
+  if (!client.start("clangd --background-index=false --log=error", launch_cwd,
+                    core::from_path(project))) {
     check(false, "真实 clangd 启动失败");
     return;
   }
@@ -2663,6 +2725,7 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
     check(have_incoming && main_calls_it, "真实 clangd：incomingCalls 里能看到 main 调用 add");
   }
   client.stop();
+  platform::remove_tree(core::from_path(project));
 }
 
 void test_real_clang_format(const fs::path& root) {
@@ -3350,6 +3413,19 @@ void test_disk_reload_safety(const fs::path& root) {
     save(workspace);
     check(read_file(deleted) == "local before delete\noriginal\n",
           "外部删除后保存可用未丢失内容重建文件");
+  }
+
+  const fs::path forced = root / "disk-forced.txt";
+  write_file(forced, "one\n");
+  {
+    ui::Workspace workspace(ui::Theme{});
+    workspace.open_path(forced.string());
+    workspace.disk_tick();
+    check(!workspace.disk_tick(), "2s 内第二次 disk_tick 被节流");
+    write_external(forced, "two\n");
+    workspace.force_disk_refresh();
+    check(workspace.disk_tick(), "目录监听触发后强制刷新绕过 2s 节流");
+    check(read_file(forced) == "two\n", "强制刷新后载入磁盘新内容");
   }
 }
 
@@ -5428,6 +5504,24 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
 }
 
+void test_long_path_tree_listing(const fs::path& root) {
+  std::error_code ec;
+  const std::string long_dir = core::from_path(root) + "/" + std::string(240, 'M');
+  fs::create_directories(core::io_path(long_dir), ec);
+  check(!ec, "长路径目录可创建（文件树场景）");
+  if (ec) {
+    platform::remove_tree(long_dir);
+    return;
+  }
+  check(core::write_all(long_dir + "/child.txt", "x"), "长路径目录里能写文件");
+  const core::FsNode node = core::fs_root(long_dir);
+  bool found = false;
+  for (const core::FsNode& child : node.children)
+    if (child.name == "child.txt" && !child.dir) found = true;
+  check(found, "文件树能列出超长路径目录内容");
+  check(platform::remove_tree(long_dir), "remove_tree 能清理长路径目录");
+}
+
 void test_cursor_history_cjk_column(const fs::path& root) {
   const fs::path file = root / "cursor-history.txt";
   write_file(file, "中文 abc\n第二行\n");
@@ -6416,8 +6510,10 @@ void test_terminal_macos_cmd_and_arrow_keys() {
 }  // namespace
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
   core::Document::set_replacer(platform::replace_file);
   core::Document::set_syncer(platform::sync_file);
+  core::set_dir_lister(platform::list_dir);
   // 截图输出目录：不同机器构建目录可能叫 build 或 build/agent，测试自己保证存在。
   {
     std::error_code ec;
@@ -6444,6 +6540,7 @@ int main() {
   test_cpp_compile_uses_workspace_temp(temp.path);
   test_workspace_f5_gdb(temp.path);
   test_workspace_chinese_path_debug(temp.path);
+  test_workspace_long_path_debug(temp.path);
   test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
   test_launch_language_selection(temp.path);
@@ -6468,7 +6565,8 @@ int main() {
   test_lsp_restart_resync();
   test_lsp_start_failure_backoff(temp.path);
   test_lsp_manual_restart(temp.path);
-  test_real_clangd_symbols_and_call_hierarchy(temp.path);
+  test_real_clangd_symbols_and_call_hierarchy(temp.path, "real-clangd");
+  test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
@@ -6520,6 +6618,8 @@ int main() {
   test_find_replace_after_undo(temp.path);
   test_find_debounce_large_file(temp.path);
   test_cursor_history_cjk_column(temp.path);
+  test_long_path_tree_listing(temp.path);
+  test_workspace_long_path_lsp(temp.path);
   test_quit_discard_clears_recovery(temp.path);
   test_ctrl_k_chord_does_not_leak(temp.path);
   test_sidebar_search_escape_returns_to_editor(temp.path);

@@ -31,4 +31,38 @@ void sync_file(const std::string& path) {
   ::close(fd);
 }
 
+std::vector<core::DirEntry> list_dir(const std::string& path) {
+  std::vector<core::DirEntry> out;
+  std::error_code ec;
+  std::filesystem::directory_iterator it(core::to_path(path), ec);
+  if (ec) return out;
+  for (; it != std::filesystem::directory_iterator(); it.increment(ec)) {
+    if (ec) {
+      ec.clear();
+      continue;
+    }
+    core::DirEntry entry;
+    entry.name = core::from_path(it->path().filename());
+    entry.dir = it->is_directory(ec);
+    ec.clear();
+    if (!entry.name.empty()) out.push_back(std::move(entry));
+  }
+  return out;
+}
+
+bool remove_tree(const std::string& path) {
+  std::error_code ec;
+  std::filesystem::remove_all(core::to_path(path), ec);
+  return !ec;
+}
+
+bool copy_tree(const std::string& source, const std::string& target) {
+  std::error_code ec;
+  std::filesystem::copy(core::to_path(source), core::to_path(target),
+                        std::filesystem::copy_options::recursive |
+                            std::filesystem::copy_options::overwrite_existing,
+                        ec);
+  return !ec;
+}
+
 }  // namespace platform

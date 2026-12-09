@@ -746,7 +746,7 @@ std::vector<Picker::Item> Workspace::workspace_symbol_items() {
     if (budget <= 0) break;
     const std::string ext = std::filesystem::path(path).extension().string();
     if (kCodeExt.count(ext) == 0) continue;
-    std::ifstream in(to_path(path));
+    std::ifstream in(io_path(path));
     if (!in) continue;
     std::error_code ec;
     const std::string rel = std::filesystem::relative(path, root, ec).string();
@@ -1077,7 +1077,7 @@ void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locatio
   const core::LspLocation& loc = locations.front();
   if (peek_pending_) {
     peek_pending_ = false;
-    std::ifstream in(to_path(loc.path));
+    std::ifstream in(io_path(loc.path));
     if (!in) return;
     std::string text;
     const int target = std::max(0, loc.range.start.line);
@@ -1599,8 +1599,15 @@ bool Workspace::lsp_tick() {
     const bool cpp = c == lsp_cpp_;
     const std::string cmd = cpp ? "clangd --background-index=false --log=error"
                                 : python_launcher(root) + " -m pylsp";
+    // 语言服务器的 cwd 也走 ASCII 影子：clangd/pylsp 的 CreateProcess 不认超长/中文 cwd，
+    // 但文件本身仍用真实路径的 URI，响应里的路径也按真实路径映射。
+    std::string launch_root = root;
+    if (ascii_alias_factory && !root.empty()) {
+      const std::string alias = ascii_alias_factory(root);
+      if (!alias.empty()) launch_root = alias;
+    }
     state.retry_ms = now_ms() + 30000;  // 进程立即退出时也不能每个 tick 都重新拉起。
-    if (!c->start(cmd, root.empty() ? "." : root)) {
+    if (!c->start(cmd, launch_root.empty() ? "." : launch_root, root)) {
       if (!state.notified) {
         notify(std::string("语言服务器不可用：") + (cpp ? "clangd" : "pylsp") +
                "，30 秒后重试；编辑功能不受影响");

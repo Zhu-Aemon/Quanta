@@ -27,7 +27,7 @@ using namespace ws_detail;
 namespace {
 
 std::string read_binary(const std::string& path) {
-  std::ifstream in(to_path(path), std::ios::binary);
+  std::ifstream in(io_path(path), std::ios::binary);
   if (!in) return {};
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -98,7 +98,7 @@ bool decode_webp(const std::string& path, std::vector<unsigned char>& out, int& 
 
 // 含 NUL 的前 4KB 就当二进制——VS Code 也不把这种文件塞进文本缓冲区
 static bool looks_binary(const std::string& path) {
-  std::ifstream in(to_path(path), std::ios::binary);
+  std::ifstream in(io_path(path), std::ios::binary);
   if (!in) return false;
   char buf[4096];
   in.read(buf, sizeof buf);
@@ -139,7 +139,7 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
   });
   // 自定义键位读不到就当没配置，内置快捷键照常
   {
-    std::ifstream in(to_path(keybindings_path()));
+    std::ifstream in(io_path(keybindings_path()));
     if (in) {
       const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       std::string err;
@@ -660,7 +660,7 @@ void Workspace::apply_settings_now() {
 
 
 void Workspace::load_global_state() {
-  std::ifstream in(to_path(global_state_path()));
+  std::ifstream in(io_path(global_state_path()));
   if (!in) return;
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::string err;
@@ -681,7 +681,7 @@ void Workspace::load_global_state() {
 
 
 void Workspace::save_global_state() {
-  const std::filesystem::path p = to_path(global_state_path());
+  const std::filesystem::path p = io_path(global_state_path());
   std::error_code ec;
   std::filesystem::create_directories(p.parent_path(), ec);
   std::ofstream out(p, std::ios::trunc);
@@ -741,7 +741,7 @@ void Workspace::show_recent_workspaces() {
 
 void Workspace::load_settings() {
   const std::string path = root_dir_ + "/.quanta/settings.json";
-  std::ifstream in(to_path(path));
+  std::ifstream in(io_path(path));
   if (!in) return;
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::string err;
@@ -821,7 +821,7 @@ void Workspace::load_settings() {
 
 void Workspace::save_settings() {
   if (root_dir_.empty()) return;
-  const std::filesystem::path dir = to_path(root_dir_) / ".quanta";
+  const std::filesystem::path dir = io_path(root_dir_) / ".quanta";
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   std::ofstream out(dir / "settings.json", std::ios::trunc);
@@ -864,10 +864,12 @@ void Workspace::save_settings() {
   }
   saved.set("recovery", std::move(recovery));
   // 不再引用的旧快照立即清掉（丢弃修改时这里会把整个目录清空）。
+  // 目录可能很长：用平台目录枚举，不能对 \\?\ 路径用 std::filesystem 迭代器。
   std::error_code rec_ec;
-  for (const auto& item : std::filesystem::directory_iterator(recovery_dir, rec_ec)) {
-    if (item.is_regular_file(rec_ec) && keep_recovery.count(item.path().filename().string()) == 0)
-      std::filesystem::remove(item.path(), rec_ec);
+  for (const core::DirEntry& entry : core::list_dir(from_path(recovery_dir))) {
+    if (!entry.dir && keep_recovery.count(entry.name) == 0)
+      std::filesystem::remove(io_path(core::join_path(from_path(recovery_dir), entry.name)),
+                              rec_ec);
   }
   core::Json cursors = core::Json::array();
   core::Json session = core::Json::array();
@@ -1723,6 +1725,8 @@ void Workspace::consume_dialog_result() {
   if (callback) callback(saved);
 }
 
+
+void Workspace::force_disk_refresh() { disk_check_ms_ = 0; }
 
 bool Workspace::disk_tick() {
   const double now = now_ms();

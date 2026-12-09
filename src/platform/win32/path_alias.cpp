@@ -123,8 +123,17 @@ std::string alias_base_dir() {
 
 /// 用 cmd 的 mklink /J 建 junction：不需要管理员权限，也兼容没开开发者模式的机器。
 bool make_junction(const std::string& link, const std::string& target) {
+  // 目标可能是超长路径：mklink 也认 \\?\ 前缀。
+  std::wstring target_wide = widen(target);
+  std::replace(target_wide.begin(), target_wide.end(), L'/', L'\\');
+  if (target_wide.size() >= 240 && target_wide.rfind(L"\\\\?\\", 0) != 0) {
+    if (target_wide.rfind(L"\\\\", 0) == 0)
+      target_wide = L"\\\\?\\UNC\\" + target_wide.substr(2);
+    else
+      target_wide = L"\\\\?\\" + target_wide;
+  }
   const std::wstring command = L"cmd.exe /d /s /c mklink /J \"" + widen(link) + L"\" \"" +
-                               widen(target) + L"\"";
+                               target_wide + L"\"";
   std::wstring mutable_command = command;
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -151,9 +160,11 @@ bool make_junction(const std::string& link, const std::string& target) {
 }  // namespace
 
 std::string ascii_alias_dir(const std::string& dir) {
-  if (dir.empty() || ascii_only(dir)) return {};
+  if (dir.empty()) return {};
   const std::string real = normalize(dir);
   if (real.empty()) return {};
+  // 短 ASCII 路径不需要影子；非 ASCII 或超长路径才建 junction。
+  if (ascii_only(real) && real.size() < 235) return {};
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const auto& [alias, target] : g_aliases)
     if (equals_ignore_case(target, real)) return alias;
@@ -170,7 +181,7 @@ std::string ascii_alias_dir(const std::string& dir) {
   std::snprintf(suffix, sizeof(suffix), "%016llx", static_cast<unsigned long long>(hash));
   const std::string alias = base + "/quanta-alias-" + suffix;
   if (!directory_exists(alias) && !make_junction(alias, real)) {
-    std::fprintf(stderr, "无法为含非 ASCII 字符的目录创建 ASCII 影子路径: %s -> %s（临时根 %s）\n",
+    std::fprintf(stderr, "无法为非 ASCII/超长目录创建 ASCII 影子路径: %s -> %s（临时根 %s）\n",
                  dir.c_str(), alias.c_str(), base.c_str());
     return {};
   }

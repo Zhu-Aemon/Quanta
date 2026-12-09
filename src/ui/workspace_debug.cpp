@@ -435,7 +435,8 @@ void Workspace::set_logpoint() {
 void Workspace::setup_ascii_alias(const std::string& real_root) {
   alias_real_root_.clear();
   alias_shadow_root_.clear();
-  if (!ascii_alias_factory || real_root.empty() || !has_non_ascii(real_root)) return;
+  // 平台决定是否需要影子：非 ASCII 或超长路径都会建，短 ASCII 返回空。
+  if (!ascii_alias_factory || real_root.empty()) return;
   const std::string shadow = ascii_alias_factory(real_root);
   if (shadow.empty()) return;
   const std::string real_full = slash_path(absolute_path(real_root));
@@ -497,7 +498,7 @@ void Workspace::debug_start_or_continue() {
   std::vector<std::string> cfg_args;
   std::vector<std::pair<std::string, std::string>> cfg_env;
   {
-    std::ifstream in(to_path(lroot + "/.vscode/launch.json"));
+    std::ifstream in(io_path(lroot + "/.vscode/launch.json"));
     if (in) {
       std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       std::string err;
@@ -596,10 +597,10 @@ void Workspace::debug_start_or_continue() {
                   : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
-    const bool missing = !std::filesystem::exists(to_path(program));
+    const bool missing = !std::filesystem::exists(io_path(program));
     const bool stale =
-        !missing && std::filesystem::last_write_time(to_path(path), bec) >
-                        std::filesystem::last_write_time(to_path(program), bec);
+        !missing && std::filesystem::last_write_time(io_path(path), bec) >
+                        std::filesystem::last_write_time(io_path(program), bec);
     if (missing || stale) {
       const std::string qp = shell_quote(path);
       if (process_running()) {
@@ -1392,7 +1393,7 @@ void Workspace::run_project_build(bool clean) {
 void Workspace::run_task() {
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string file = root + "/.vscode/tasks.json";
-  std::ifstream in(to_path(file));
+  std::ifstream in(io_path(file));
   if (!in) {
     panel_.set_visible(true);
     panel_.clear();
@@ -1476,7 +1477,7 @@ bool Workspace::start_task_chain(const std::string& name) {
     return false;
   }
   const std::string root = root_dir_.empty() ? "." : root_dir_;
-  std::ifstream in(to_path(root + "/.vscode/tasks.json"));
+  std::ifstream in(io_path(root + "/.vscode/tasks.json"));
   if (!in) {
     panel_.append("找不到 .vscode/tasks.json，无法执行任务：" + name + "\n");
     layout_views();

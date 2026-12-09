@@ -1409,6 +1409,29 @@ void test_save_preserves_symlink(const fs::path& dir) {
   check(read_bytes(target) == "base!", "编辑写入的是链接目标的真实文件");
 }
 
+void test_long_path_file_io(const fs::path& dir) {
+  // 单个 240 字符目录名，让完整路径超过 Windows MAX_PATH；所有 I/O 走 core::io_path。
+  const std::string long_dir = core::from_path(dir) + "/" + std::string(240, 'L');
+  std::error_code ec;
+  fs::create_directories(core::io_path(long_dir), ec);
+  check(!ec, "超长路径目录可创建");
+  if (ec) {
+    fs::remove(core::io_path(long_dir), ec);
+    return;
+  }
+  const std::string file = long_dir + "/long.txt";
+  check(core::write_all(file, "long-path"), "超长路径文件可写");
+  check(core::read_all(file) == "long-path", "超长路径文件可读");
+  core::Document doc = core::Document::open(file);
+  check(doc.text() == "long-path", "编辑器可打开超长路径文件");
+  doc.insert(0, "X");
+  doc.save();
+  check(core::read_all(file) == "Xlong-path", "编辑器可保存超长路径文件");
+  fs::remove(core::io_path(file), ec);
+  fs::remove(core::io_path(long_dir), ec);
+  check(!ec, "超长路径测试目录可清理");
+}
+
 void test_json_comments_preserve_strings() {
   std::string error;
   const core::Json value = core::Json::parse(R"({
@@ -1574,6 +1597,7 @@ int main() {
   test_history_failure_does_not_block_save(temp.path);
   test_silent_short_write_rejected(temp.path);
   test_save_preserves_symlink(temp.path);
+  test_long_path_file_io(temp.path);
   test_search_files(temp.path);
   test_search_excludes(temp.path);
   test_project_build_plan(temp.path);

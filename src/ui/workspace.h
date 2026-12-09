@@ -220,6 +220,10 @@ class Workspace {
   std::function<bool(const std::string&)> tool_checker;
   /// 为非 ASCII 目录创建纯 ASCII 影子路径（Windows junction）；由平台入口注入。
   std::function<std::string(const std::string&)> ascii_alias_factory;
+  /// 递归删除文件/目录（长路径安全）；未注入时退回 std::filesystem。
+  std::function<bool(const std::string&)> remove_tree;
+  /// 递归复制文件/目录（长路径安全）；未注入时退回 std::filesystem。
+  std::function<bool(const std::string&, const std::string&)> copy_tree;
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
@@ -241,6 +245,10 @@ class Workspace {
   bool toast_tick();
   /// 每两秒看一眼磁盘：重载外部修改的文档，并同步可见文件树。
   bool disk_tick();
+  /// 目录监听报告有变化：下一次 disk_tick 立即检查，不再等 2s 节流。
+  void force_disk_refresh();
+  /// 工作区所有根（第一个根 + 追加的文件夹）；目录监听需要。
+  std::vector<std::string> workspace_roots() const;
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
   void scm_refresh();
@@ -533,8 +541,6 @@ class Workspace {
   void run_sidebar_search();
   void open_search_hit(int index);
   std::vector<std::string> list_project_files() const;
-  /// 工作区所有根（第一个根 + 追加的文件夹）。
-  std::vector<std::string> workspace_roots() const;
   /// 各根 .vscode/settings.json 里启用的 search.exclude / files.exclude 规则。
   std::vector<std::string> search_excludes() const;
   /// 某文件属于哪个根（多根时取最长的匹配前缀）。

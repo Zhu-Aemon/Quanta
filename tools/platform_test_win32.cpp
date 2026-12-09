@@ -16,6 +16,7 @@
 #include "core/shell.h"
 #include "platform/encoding.h"
 #include "platform/file_ops.h"
+#include "platform/watch.h"
 #include "platform/path_alias.h"
 #include "platform/exec.h"
 #include "platform/ports.h"
@@ -189,6 +190,55 @@ void test_ascii_alias_dir() {
         "非影子路径原样返回");
   platform::exec("cmd /c rmdir \"" + alias + "\"");
   fs::remove_all(base, ec);
+}
+
+void test_long_path_list_and_remove() {
+  std::error_code ec;
+  const fs::path base = fs::temp_directory_path() / "quanta-long-io";
+  const std::string long_dir = core::from_path(base) + "/" + std::string(240, 'P');
+  // 清理上一轮可能残留的超长目录：std::filesystem::remove_all 对超长路径会卡死，
+  // 这里用平台自己的 remove_tree。
+  platform::remove_tree(long_dir);
+  fs::create_directories(base, ec);
+  fs::create_directories(core::io_path(long_dir), ec);
+  check(!ec, "平台长路径目录可创建");
+  if (ec) return;
+  check(core::write_all(long_dir + "/child.txt", "x"), "长路径子文件可写");
+  const std::vector<core::DirEntry> entries = platform::list_dir(long_dir);
+  bool found = false;
+  for (const core::DirEntry& entry : entries)
+    if (entry.name == "child.txt" && !entry.dir) found = true;
+  check(found && entries.size() == 1, "平台 list_dir 能列出超长路径目录内容");
+  check(platform::remove_tree(long_dir), "平台 remove_tree 能删除超长路径目录");
+  check(!fs::exists(core::io_path(long_dir), ec), "remove_tree 之后目录不存在");
+  // 不能用 remove_all：路径里只要还有超长项，libstdc++ 就可能卡死。
+  fs::remove(base, ec);
+}
+
+void test_directory_watcher() {
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path() / "quanta-watch-test";
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  platform::DirectoryWatcher watcher;
+  std::atomic<int> events{0};
+  const bool started = watcher.start(core::from_path(dir), [&] { ++events; });
+  check(started, "目录监听可以启动");
+  if (!started) return;
+  check(watcher.running(), "目录监听线程在运行");
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // 等 ReadDirectoryChangesW 挂上
+  check(core::write_all(core::from_path(dir / "a.txt"), "x"), "监听测试写文件");
+  for (int i = 0; i < 100 && events.load() == 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  check(events.load() > 0, "新建文件会触发目录监听");
+  const int before = events.load();
+  check(core::write_all(core::from_path(dir / "a.txt"), "yy"), "监听测试改文件");
+  for (int i = 0; i < 100 && events.load() == before; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  check(events.load() > before, "修改文件会触发目录监听");
+  watcher.stop();
+  check(!watcher.running(), "stop 之后监听线程退出");
+  platform::remove_tree(core::from_path(dir));
 }
 
 void test_sync_file() {
@@ -693,6 +743,8 @@ int main() {
   test_subprocess_tree_kill();
   test_ascii_alias_dir();
   test_sync_file();
+  test_long_path_list_and_remove();
+  test_directory_watcher();
   test_conpty();
   test_ports();
   test_gdb_dap();

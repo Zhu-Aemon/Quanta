@@ -174,6 +174,7 @@ if(WIN32)
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
     src/platform/win32/path_alias.cpp
+    src/platform/win32/watch.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/app_host.cpp)
@@ -203,6 +204,7 @@ elseif(APPLE)
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
     src/platform/posix/path_alias.cpp
+    src/platform/posix/watch.cpp
     src/platform/app_host.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm)
@@ -234,6 +236,7 @@ else()
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
     src/platform/posix/path_alias.cpp
+    src/platform/posix/watch.cpp
     src/platform/app_host.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
@@ -287,7 +290,7 @@ if(QUANTA_BUILD_TESTS)
 
   if(WIN32)
     add_executable(quanta_platform_test tools/platform_test_win32.cpp)
-    target_link_libraries(quanta_platform_test PRIVATE quanta_platform_shared uuid)
+    target_link_libraries(quanta_platform_test PRIVATE quanta_platform_shared uuid Threads::Threads)
     target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
   endif()
 
