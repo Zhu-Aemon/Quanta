@@ -811,9 +811,8 @@ int main(int argc, char** argv) {
 
   @autoreleasepool {
     core::Document::set_replacer(platform::replace_file);
-    core::Document::set_encoder([](const std::string& enc, std::string_view data, bool to_utf8) {
-      return to_utf8 ? platform::iconv_to_utf8(enc, std::string(data))
-                     : platform::iconv_from_utf8(enc, std::string(data));
+    core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
+      return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
     });
 
     MacApp app;
@@ -826,6 +825,14 @@ int main(int argc, char** argv) {
     }
 
     app.ws = std::make_unique<ui::Workspace>(theme);
+    app.ws->on_zoom = [&app] {
+      const NSRect b = app.view ? app.view.bounds : NSMakeRect(0, 0, kDefaultW, kDefaultH);
+      const double sc = app.window ? app.window.backingScaleFactor : 1.0;
+      make_device(app, static_cast<int>(b.size.width), static_cast<int>(b.size.height), sc);
+    };
+    app.ws->on_fullscreen = [&app] {
+      if (app.window) [app.window toggleFullScreen:nil];
+    };
     app.ws->open_externally = [](const std::string& dir) {
       const std::string quoted = core::shell::quote(dir);
       const std::string cmd = "open " + quoted + " >/dev/null 2>&1 &";
