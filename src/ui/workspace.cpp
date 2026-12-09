@@ -1964,14 +1964,14 @@ void Workspace::mouse_move(double x, double y) {
   // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < work_bottom() - bottom_h_) {
-    if (Tab* t = pane_tab_at(x, y); t && !t->is_virtual()) {
+    if (Tab* t = pane_tab_at(x, y); t && !t->is_virtual() && t->image.empty()) {
       const double lx = x - (split_on() && !split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_x_ + 1
                                  : editor_x_);
       const double ly = y - (split_on() && split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_y_ + 1
                                  : editor_top_);
-      if (lx >= 0 && ly >= 0 && ly < t->view->body_height() &&
+      if (lx >= t->view->gutter_width() && ly >= 0 && ly < t->view->body_height() &&
           !t->view->on_scrollbar(lx, ly) && !t->view->on_minimap(lx, ly))
         cur = 3;
     }

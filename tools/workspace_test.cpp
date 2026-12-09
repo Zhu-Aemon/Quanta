@@ -5350,6 +5350,13 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   workspace.key(esc);
   check(workspace.tab_count() == 1 && workspace.active_tab_index() == 0,
         "按 Esc 可关闭当前 Diff 标签页并切回代码标签");
+
+  int last_cursor = -1;
+  workspace.on_cursor = [&](int c) { last_cursor = c; };
+  workspace.mouse_move(48 + 240 + 120, 200);
+  check(last_cursor == 3, "编辑器正文区域显示 I 形文本光标");
+  workspace.mouse_move(48 + 240 + 20, 200);
+  check(last_cursor == 0, "编辑器行号与折叠栏区域恢复普通指针光标");
 }
 
 void test_header_source_switch(const fs::path& root) {
