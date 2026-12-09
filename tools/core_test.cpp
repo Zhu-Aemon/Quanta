@@ -1315,6 +1315,34 @@ void test_apply_edits_batch() {
         "同位置插入按稳定顺序应用");
 }
 
+void test_undo_byte_budget() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, std::string(1024 * 1024, 'a'));  // 1MB 基线
+  for (int i = 0; i < 40; ++i) doc.splice(0, 1, i % 2 ? "b" : "c");
+  int undo_steps = 0;
+  while (doc.undo() && undo_steps < 200) ++undo_steps;
+  check(undo_steps > 0 && undo_steps < 41,
+        "撤销栈按 32MB 字节上限裁剪，不会无限保存整文件快照");
+}
+
+void test_history_failure_does_not_block_save(const fs::path& dir) {
+  const fs::path file = dir / "history-fail.txt";
+  write_bytes(file, "base");
+  core::Document doc = core::Document::open(file.string());
+  const fs::path blocker = dir / "history-blocker";
+  write_bytes(blocker, "not a dir");
+  // 父路径是普通文件：create_directories 必失败，但保存本身不能被拖住。
+  doc.set_history_dir((blocker / "sub").string());
+  doc.insert(doc.text().size(), "!");
+  bool threw = false;
+  try {
+    doc.save();
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  check(!threw && read_bytes(file) == "base!", "历史目录不可用时保存仍然成功");
+}
+
 void test_json_comments_preserve_strings() {
   std::string error;
   const core::Json value = core::Json::parse(R"({
@@ -1350,6 +1378,8 @@ int main() {
   test_encoding_switch_keeps_dirty_edits(temp.path);
   test_empty_edit_group_keeps_history();
   test_apply_edits_batch();
+  test_undo_byte_budget();
+  test_history_failure_does_not_block_save(temp.path);
   test_search_files(temp.path);
   test_search_excludes(temp.path);
   test_project_build_plan(temp.path);

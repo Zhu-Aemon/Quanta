@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,8 @@ namespace core {
 
 namespace {
 constexpr size_t kUndoLimit = 200;
+/// 撤销栈总字节上限：内存换安全，但不允许一个超大文件把内存吃穿。
+constexpr size_t kUndoBytes = 32u * 1024u * 1024u;
 constexpr size_t kHistoryLimit = 20;
 
 std::string read_file(const std::string& path) {
@@ -358,7 +361,11 @@ void Document::checkpoint() {
   if (!undo_.empty() && undo_.back() == text_) return;
   undo_.push_back(text_);
   undo_states_.push_back(current_state_);
-  if (undo_.size() > kUndoLimit) {
+  // 撤销栈按「步数 + 字节」双上限裁剪：十万行文件上 200 份全文快照会吃光内存。
+  size_t total = 0;
+  for (const std::string& snapshot : undo_) total += snapshot.size();
+  while (undo_.size() > 1 && (undo_.size() > kUndoLimit || total > kUndoBytes)) {
+    total -= undo_.front().size();
     undo_.erase(undo_.begin());
     undo_states_.erase(undo_states_.begin());
   }
@@ -576,16 +583,27 @@ void Document::snapshot() {
   if (history_dir_.empty() || path_.empty()) return;
   std::error_code ec;
   std::filesystem::create_directories(history_dir_, ec);
-  if (ec) return;
+  if (ec) {
+    std::fprintf(stderr, "本地历史目录创建失败，跳过快照: %s\n", history_dir_.c_str());
+    return;
+  }
   const std::string old = read_all(path_);
   if (old.empty()) return;  // 新文件第一次保存，没有旧版本可存
   const std::string stamp = std::to_string(static_cast<long long>(std::time(nullptr)));
   // 自动保存可能在一秒内触发多次；只追加序号，时间线仍能按秒解析文件名。
-  for (int suffix = 0; suffix < 10000; ++suffix) {
+  bool saved = false;
+  for (int suffix = 0; suffix < 64 && !saved; ++suffix) {
     const std::string name = stamp + (suffix == 0 ? "" : "-" + std::to_string(suffix)) + ".txt";
     const std::filesystem::path target = to_path(history_dir_) / name;
-    if (std::filesystem::exists(target, ec)) continue;
-    if (write_all(from_path(target), old)) break;
+    if (std::filesystem::exists(target, ec)) {
+      ec.clear();
+      continue;
+    }
+    if (write_all(from_path(target), old)) saved = true;
+  }
+  if (!saved) {
+    // 快照只是本地历史，失败不能挡住保存本身；但必须留下痕迹，不能静默重试上万次。
+    std::fprintf(stderr, "本地历史快照写入失败，已跳过本次: %s\n", path_.c_str());
   }
   std::vector<std::filesystem::path> files;
   for (const auto& entry : std::filesystem::directory_iterator(history_dir_, ec)) {

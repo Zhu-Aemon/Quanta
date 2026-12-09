@@ -172,6 +172,7 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - POSIX 子进程已把 stderr 分流到 /dev/null、忽略 SIGPIPE、写管道有 250ms 上限、停止时先 SIGTERM
   再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux 实机只做到
   CI 构建，这些行为还没有自动化测试覆盖。
+- 撤销栈是整文本快照，按 200 步 + 32MB 裁剪；本地历史写失败会打印 stderr，但不影响保存。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 插件机制刻意未做。
 
