@@ -2584,6 +2584,50 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
   client.stop();
 }
 
+void test_real_clang_format(const fs::path& root) {
+  if (!tool_available("clang-format")) {
+    std::printf("SKIP 未安装 clang-format，跳过真实格式化回归\n");
+    return;
+  }
+  const fs::path project = root / "real-format";
+  const fs::path source = project / "messy.cpp";
+  write_file(source, "int  main(){int x=1;return x;}\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(source.string());
+  workspace.set_formatter([](const std::string& path, const std::string& text, int first,
+                             int last) -> std::string {
+    std::string tool = "clang-format -i ";
+    if (first > 0 && last >= first)
+      tool = "clang-format -i --lines=" + std::to_string(first) + ":" + std::to_string(last) + " ";
+    std::error_code ec;
+    static int sequence = 0;
+    const fs::path tmp =
+        fs::temp_directory_path(ec) /
+        ("quanta-fmt-test-" + std::to_string(++sequence) + "-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".cpp");
+    if (ec || !core::write_all(core::from_path(tmp), text)) return {};
+    const platform::ExecResult result =
+        platform::exec(tool + core::shell::quote(core::from_path(tmp)));
+    std::string formatted;
+    if (result.code == 0) formatted = core::read_all(core::from_path(tmp));
+    fs::remove(tmp, ec);
+    (void)path;
+    return formatted;
+  });
+  ui::KeyEvent format;
+  format.ctrl = true;
+  format.shift = true;
+  format.code = 'i';
+  workspace.key(format);
+  save(workspace);
+  const std::string formatted = read_file(source);
+  check(formatted.find("int main()") != std::string::npos &&
+            formatted.find("int x = 1") != std::string::npos,
+        "真实 clang-format：格式化文档结果写回编辑器并保存");
+}
+
 void test_lsp_manual_restart(const fs::path& root) {
   const fs::path source = root / "lsp-restart.cpp";
   write_file(source, "int main() {}\n");
@@ -5515,6 +5559,7 @@ int main() {
   test_lsp_start_failure_backoff(temp.path);
   test_lsp_manual_restart(temp.path);
   test_real_clangd_symbols_and_call_hierarchy(temp.path);
+  test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
   test_workspace_edit_syncs_cursor(temp.path);
