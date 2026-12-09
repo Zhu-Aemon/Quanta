@@ -44,7 +44,8 @@
 - 真实 pylsp（Python LSP）回归：定义/悬停/引用/补全全过。顺带修了组帧兼容性：
   服务器在 Content-Length 后带 Content-Type 等额外头（pylsp 就是）时不再被判非法长度。
 - 代码操作请求现在带 CodeActionContext.diagnostics（只取与本行相交的诊断），initialize
-  声明 workspace.applyEdit；真实 clangd quickfix 的 applyFix 命令端到端仍待验证。
+  声明 CodeAction literal 与 workspace.applyEdit；真实 clangd 的 insert ';' quickfix 已端到端验证
+  （Ctrl+. → 应用 → 保存）。
 - 恢复快照改为独立文件 `.quanta/recovery/<hash>.txt`：settings.json 不再内嵌脏文档全文；
   旧格式（内嵌 text）仍可读取，保存/丢弃后自动清理过期快照。
 - 真实 clang-format 回归：Ctrl+Shift+I 走完整「临时文件 → clang-format -i → 读回 → 写回文档 →

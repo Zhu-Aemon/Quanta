@@ -1305,6 +1305,64 @@ void test_launch_json_comments(const fs::path& root) {
 }
 
 
+void test_real_clangd_quickfix(const fs::path& root) {
+  if (!tool_available("clangd")) {
+    std::printf("SKIP 未安装 clangd，跳过真实 quickfix 回归\n");
+    return;
+  }
+  const fs::path project = root / "real-quickfix";
+  const fs::path source = project / "bad.cpp";
+  std::error_code ec;
+  fs::create_directories(core::io_path(core::from_path(project)), ec);
+  check(!ec && core::write_all(core::from_path(source), "int main() { int x = 0 retrun 1; }\n"),
+        "真实 quickfix 用例源码写入");
+  if (ec) return;
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  for (int i = 0; i < 300; ++i) {
+    client.pump();
+    workspace.lsp_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ui::KeyEvent actions;
+  actions.ctrl = true;
+  actions.code = '.';
+  workspace.key(actions);
+  for (int i = 0; i < 200; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  PositionPainter painter;
+  workspace.draw(painter);
+  const bool has_quickfix = std::any_of(painter.entries.begin(), painter.entries.end(),
+                                        [](const auto& entry) {
+                                          return entry.text.find("insert ';'") != std::string::npos;
+                                        });
+  check(has_quickfix, "真实 clangd：Ctrl+. 列出 insert ';' quickfix");
+  if (has_quickfix) {
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    for (int i = 0; i < 100; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ui::KeyEvent save_key;
+    save_key.ctrl = true;
+    save_key.code = 's';
+    workspace.key(save_key);
+    check(read_file(source) == "int main() { int x = 0; retrun 1; }\n",
+          "真实 clangd：应用 quickfix 后分号写回文档");
+  }
+  client.stop();
+  platform::remove_tree(core::from_path(project));
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -6085,6 +6143,7 @@ int main() {
   test_real_clangd_symbols_and_call_hierarchy(temp.path, "real-clangd");
   test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
   test_real_pylsp_symbols(temp.path);
+  test_real_clangd_quickfix(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

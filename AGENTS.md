@@ -173,8 +173,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   错误内容或死循环）。未验证：原生文件对话框在超长工程路径下的行为。
 - LSP 组帧支持 Content-Length 后带 Content-Type 等额外头（pylsp 会带）；真实 clangd /
   pylsp 回归覆盖定义、悬停、引用、补全（缺工具自动 SKIP）。代码操作请求会带
-  CodeActionContext.diagnostics（与本行相交的诊断），initialize 也声明 workspace.applyEdit；
-  真实 clangd quickfix 的 applyFix 命令端到端仍待验证。
+  CodeActionContext.diagnostics（与本行相交的诊断），initialize 声明 CodeAction literal 与
+  workspace.applyEdit；真实 clangd 的 insert ';' quickfix 已端到端验证（Ctrl+. → 应用 → 保存）。
 - 真实调试回归：gdb（中文/超长路径）与 debugpy 覆盖断点、局部变量、求值、继续退出；
   gdb 的 DAP 不支持 attach，debugpy 的 attach 需要目标进程配合，暂未实现 attach。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，

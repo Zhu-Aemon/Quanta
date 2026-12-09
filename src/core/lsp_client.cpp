@@ -259,6 +259,19 @@ bool LspClient::start(const std::string& command, const std::string& root_dir,
   td.set("declaration", Json::object());
   td.set("typeDefinition", Json::object());
   td.set("implementation", Json::object());
+  // 声明 CodeAction literal 支持，服务器才会返回带 edit 的 CodeAction 对象，
+  // 而不是退化成需要 executeCommand + applyEdit 的 Command 形式。
+  Json code_action = Json::object();
+  Json literal_support = Json::object();
+  Json action_kind = Json::object();
+  Json action_kinds = Json::array();
+  for (const char* kind : {"quickfix", "refactor", "refactor.extract", "refactor.inline",
+                           "refactor.rewrite", "source", "source.organizeImports"})
+    action_kinds.push(Json(kind));
+  action_kind.set("valueSet", std::move(action_kinds));
+  literal_support.set("codeActionKind", std::move(action_kind));
+  code_action.set("codeActionLiteralSupport", std::move(literal_support));
+  td.set("codeAction", std::move(code_action));
   caps.set("textDocument", std::move(td));
   // 服务器只有在客户端声明支持时才走 workspace/applyEdit（clangd 的 quickfix 命令依赖它）。
   Json workspace = Json::object();
