@@ -415,6 +415,7 @@ void Workspace::init_commands() {
   commands_ = {
       {"run.buildProject", [this] { build_project(); }},
       {"run.rebuildProject", [this] { rebuild_project(); }},
+      {"debug.selectConfiguration", [this] { choose_debug_configuration(); }},
       {"debug.attachPython", [this] {
          prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678", [this](const std::string& text) {
            if (!text.empty()) debug_attach_python(text);
@@ -741,6 +742,7 @@ void Workspace::build_menus() {
 
   Menu run{"运行", {}};
   run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
+  run.entries.push_back({"选择调试配置…", "", [this] { choose_debug_configuration(); }});
   run.entries.push_back({"附加到 Python 调试端口…", "", [this] {
                            prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
                                         [this](const std::string& text) {
@@ -2309,6 +2311,53 @@ void Workspace::debug_attach_python(const std::string& endpoint) {
   lsp_dirty_ = true;
 }
 
+void Workspace::choose_debug_configuration() {
+  const Tab* t = active();
+  std::string root = root_dir_;
+  if (root.empty() && t && !t->doc->path().empty())
+    root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+  if (root.empty()) {
+    notify("没有工作区，无法读取 .vscode/launch.json");
+    return;
+  }
+  std::ifstream in(io_path(root + "/.vscode/launch.json"));
+  if (!in) {
+    notify("没有找到 .vscode/launch.json");
+    return;
+  }
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json json = core::Json::parse(text, &err);
+  const core::Json* list = json.find("configurations");
+  if (!err.empty() || !list || !list->array_items() || list->array_items()->empty()) {
+    notify("launch.json 没有可用配置");
+    return;
+  }
+  std::vector<Picker::Item> items;
+  int unnamed = 0;
+  for (const core::Json& cfg : *list->array_items()) {
+    if (!cfg.is_object()) continue;
+    const core::Json* name = cfg.find("name");
+    const core::Json* type = cfg.find("type");
+    Picker::Item item;
+    item.label = name && name->is_string() && !name->str().empty()
+                     ? name->str()
+                     : "未命名配置 " + std::to_string(++unnamed);
+    item.detail = type && type->is_string() ? type->str() : "未指定 type";
+    const std::string chosen = item.label;
+    item.run = [this, chosen] {
+      debug_config_name_ = chosen;
+      debug_start_or_continue();
+    };
+    items.push_back(std::move(item));
+  }
+  if (items.empty()) {
+    notify("launch.json 没有可用配置");
+    return;
+  }
+  picker_.open("选择调试配置", std::move(items));
+}
+
 void Workspace::debug_start_or_continue() {
   if (debug_active_ && dap_) {
     if (debug_paused_) {
@@ -2363,7 +2412,19 @@ void Workspace::debug_start_or_continue() {
       const core::Json* list = json.find("configurations");
       if (list && list->array_items() && !list->array_items()->empty()) {
         const core::Json* selected = &list->array_items()->front();
+        bool named_selected = false;
+        if (!debug_config_name_.empty()) {
+          for (const core::Json& candidate : *list->array_items()) {
+            const core::Json* name = candidate.find("name");
+            if (name && name->is_string() && name->str() == debug_config_name_) {
+              selected = &candidate;
+              named_selected = true;
+              break;
+            }
+          }
+        }
         // 兼容常见的多语言 launch.json；旧配置没写 type 时仍沿用第一项。
+        if (!named_selected)
         for (const core::Json& candidate : *list->array_items()) {
           const core::Json* type = candidate.find("type");
           if (!type || !type->is_string()) continue;

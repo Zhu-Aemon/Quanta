@@ -70,6 +70,7 @@
   用相对路径编译并让 gdb 在影子目录里跑；栈帧/诊断路径映射回真实文件。GitHub runner 与
   中文目录都验证过（GDB DAP 断点、继续、正常退出）。中文/超长路径的真实 gdb 用例还会检查
   局部变量 `value` 与求值 `value + 1 == 43`；真实 debugpy 用例检查局部变量与 `value + 10 == 11`。
+- 运行菜单「选择调试配置…」列出 launch.json 全部配置，选中后 F5 使用该配置。
 - Python attach：platform::TcpTransport 直连 `debugpy.listen` 的 DAP 端口，真实目标断点/
   求值回归通过；运行菜单提供「附加到 Python 调试端口…」；launch.json 的
   `request: attach` + `connect.port` 也会走 attach。

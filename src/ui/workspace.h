@@ -160,6 +160,8 @@ class Workspace {
   void debug_restart();
   /// 附加到已经运行 debugpy.listen 的 Python 进程（host:port）。
   void debug_attach_python(const std::string& endpoint);
+  /// 从 launch.json 选择配置，下一次 F5 使用它。
+  void choose_debug_configuration();
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
@@ -743,6 +745,7 @@ class Workspace {
   /// 最近一次编译的真实目录：影子目录里编译出的相对诊断路径要按它还原。
   std::string last_compile_real_dir_;
   std::string debug_source_path_;  // 本次启动的源文件，重启始终回到这里
+  std::string debug_config_name_;  // 用户显式选择的 launch.json 配置名
   std::string debug_build_dir_;
 
   ProcessHost* repl_ = nullptr;

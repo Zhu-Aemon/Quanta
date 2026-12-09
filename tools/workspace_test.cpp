@@ -1633,6 +1633,49 @@ void test_workspace_file_symbols_uses_lsp(const fs::path& root) {
   client.stop();
 }
 
+void test_debug_configuration_picker(const fs::path& root) {
+  const fs::path project = root / "debug-config-picker";
+  const fs::path source = project / "main.py";
+  write_file(source, "print('picker')\n");
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations": [
+      {"name":"first","type":"debugpy","program":"${workspaceFolder}/first-target.py","args":["first-arg"]},
+      {"name":"second","type":"debugpy","program":"${workspaceFolder}/second-target.py","args":["second-arg"]}
+    ]
+  })");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::DapClient dap;
+  dap.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.choose_debug_configuration();
+  PositionPainter list_painter;
+  workspace.draw(list_painter);
+  const auto has_entry = [&](const std::string& text) {
+    return std::any_of(list_painter.entries.begin(), list_painter.entries.end(),
+                       [&](const auto& entry) { return entry.text.find(text) != std::string::npos; });
+  };
+  check(has_entry("first") && has_entry("second"), "选择调试配置列出 launch.json 的全部配置");
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  workspace.key(down);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  const std::string response =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+  scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+  dap.pump();
+  check(scripted->outgoing.find("second-target.py") != std::string::npos &&
+            scripted->outgoing.find("second-arg") != std::string::npos &&
+            scripted->outgoing.find("first-target.py") == std::string::npos,
+        "选择配置后 F5 使用该配置而不是第一个");
+  dap.stop();
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -6449,6 +6492,7 @@ int main() {
   test_launch_json_comments(temp.path);
   test_launch_env_file(temp.path);
   test_launch_language_selection(temp.path);
+  test_debug_configuration_picker(temp.path);
   test_launch_unicode_workspace_path(temp.path);
   test_prelaunch_task(temp.path);
   test_task_dependencies(temp.path);
