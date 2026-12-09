@@ -57,12 +57,8 @@ void Workspace::editor_key(const KeyEvent& ev) {
     return;
   }
   EditorView& v = *t->view;
-  if (ev.alt && ev.code == 'z') {
-    const bool next = !v.word_wrap();
-    v.set_word_wrap(next);
-    if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-      tabs_[static_cast<size_t>(split_tab_)].view->set_word_wrap(next);
-    }
+  if (ev.alt && (ev.code == 'z' || ev.code == 'Z')) {
+    toggle_word_wrap();
     return;
   }
   if (ev.alt && ev.shift && ev.code == 'f') {
@@ -599,6 +595,10 @@ void Workspace::key(const KeyEvent& raw_ev) {
     return;
   }
   if (diff_.visible()) {
+    if (ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'z' || ev.code == 'Z')) {
+      toggle_word_wrap();
+      return;
+    }
     diff_.key(ev);
     return;
   }

@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "core/highlight.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
@@ -14,7 +15,10 @@ namespace ui {
 class DiffView {
  public:
   /// 打开比较；title 用于标题栏展示。两边内容都按 LF 切行。
-  void open(std::string title, const std::string& old_text, const std::string& new_text);
+  void open(std::string title, const std::string& old_text, const std::string& new_text,
+            core::Lang lang = core::Lang::Plain);
+  void open(std::string title, const std::string& old_text, const std::string& new_text,
+            core::Lang lang_a, core::Lang lang_b);
   void close() { visible_ = false; }
   bool visible() const { return visible_; }
 
@@ -32,11 +36,18 @@ class DiffView {
  private:
   enum class Kind { Same, Del, Add, Change };
   struct Row {
+    struct TokSpan {
+      size_t begin = 0;
+      size_t end = 0;
+      core::Tok tok = core::Tok::Plain;
+    };
     Kind kind = Kind::Same;
     int a = -1;  // 左侧行号（0 基），-1 表示空行
     int b = -1;
     std::string text_a;
     std::string text_b;
+    std::vector<TokSpan> spans_a;
+    std::vector<TokSpan> spans_b;
   };
   struct VisualRow {
     int row = 0;
@@ -47,7 +58,8 @@ class DiffView {
     bool head = true;
   };
 
-  void build(const std::string& old_text, const std::string& new_text);
+  void build(const std::string& old_text, const std::string& new_text, core::Lang lang_a,
+             core::Lang lang_b);
   void rebuild_wrap(double code_w);
   int total_rows() const;
   double title_height() const;
@@ -70,8 +82,6 @@ class DiffView {
   int added_ = 0;
   int removed_ = 0;
   int max_line_ = 1;
-  Rect wrap_box_;
-  bool hot_wrap_ = false;
   Rect close_box_;
   bool hot_close_ = false;
 

@@ -5249,8 +5249,18 @@ void test_timeline_commit_diff_click(const fs::path& root) {
   };
 
   check(click_entry("abc1234  2026-12-08") && shown("abc1234  demo.cpp") && shown("old_line") &&
-            shown("new_line"),
-        "打开文件夹后点击时间线 git 提交会弹出前后版本 DiffView");
+            shown("new_line") && !shown("Word Wrap"),
+        "打开文件夹后点击时间线 git 提交会弹出前后版本 DiffView 且不展示独立 Word Wrap 按钮");
+  ui::KeyEvent alt_z;
+  alt_z.alt = true;
+  alt_z.code = 'z';
+  workspace.key(alt_z);
+  const std::string saved_cfg = read_file(dir / ".quanta" / "settings.json");
+  const core::Json parsed_cfg = core::Json::parse(saved_cfg);
+  const core::Json* wrap_cfg = parsed_cfg.find("word_wrap");
+  check(wrap_cfg && wrap_cfg->is_bool() && wrap_cfg->boolean(),
+        "在 DiffView 中按 Alt+Z 统一切换全局 Word Wrap 设置");
+  workspace.key(alt_z);
   check(click_entry("def5678  2026-12-07") && shown("def5678  demo.cpp") && shown("init_line") &&
             !shown("old_line"),
         "打开 DiffView 时点击时间线另一条提交会切换到对应 diff");

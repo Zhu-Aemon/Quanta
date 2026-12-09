@@ -45,6 +45,7 @@ class Settings {
   int font_px() const { return font_px_; }
   void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
   bool wrap() const { return wrap_; }
+  void set_wrap(bool on) { wrap_ = on; }
   bool auto_save() const { return auto_save_; }
   bool use_tabs() const { return use_tabs_; }
   bool smooth_scroll() const { return smooth_scroll_; }

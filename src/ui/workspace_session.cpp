@@ -179,17 +179,7 @@ void Workspace::init_commands() {
       {"view.zoomOut", [this] { zoom(-1); }},
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
-      {"view.wordWrap", [this] {
-         if (diff_.visible()) {
-           diff_.set_word_wrap(!diff_.word_wrap());
-         } else if (Tab* t = active()) {
-           const bool next = !t->view->word_wrap();
-           t->view->set_word_wrap(next);
-           if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-             tabs_[static_cast<size_t>(split_tab_)].view->set_word_wrap(next);
-           }
-         }
-       }},
+      {"view.wordWrap", [this] { toggle_word_wrap(); }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
   };
 }
@@ -447,18 +437,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"切换空白字符显示", "", [this] {
                             if (Tab* t = active()) t->view->toggle_render_whitespace();
                           }});
-  view.entries.push_back({"自动换行 (Word Wrap)", "Alt+Z", [this] {
-                            if (diff_.visible()) {
-                              diff_.set_word_wrap(!diff_.word_wrap());
-                            } else if (Tab* t = active()) {
-                              const bool next = !t->view->word_wrap();
-                              t->view->set_word_wrap(next);
-                              if (split_on() && split_tab_ >= 0 &&
-                                  split_tab_ < static_cast<int>(tabs_.size())) {
-                                tabs_[static_cast<size_t>(split_tab_)].view->set_word_wrap(next);
-                              }
-                            }
-                          }});
+  view.entries.push_back({"自动换行 (Word Wrap)", "Alt+Z", [this] { toggle_word_wrap(); }});
   view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
   view.entries.push_back({"代码折叠", "", [this] { toggle_folds(); }});
   view.entries.push_back({"", "", {}, true});
@@ -604,6 +583,15 @@ void Workspace::toggle_minimap() {
 void Workspace::toggle_folds() {
   folds_on_ = !folds_on_;
   for (auto& tab : tabs_) tab.view->set_folds(folds_on_);
+}
+
+
+void Workspace::toggle_word_wrap() {
+  const bool next = !settings_.wrap();
+  settings_.set_wrap(next);
+  for (Tab& tab : tabs_) tab.view->set_word_wrap(next);
+  diff_.set_word_wrap(next);
+  if (!root_dir_.empty()) save_settings();
 }
 
 

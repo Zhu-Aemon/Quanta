@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "core/file.h"
+#include "core/highlight.h"
 #include "core/search.h"
 #include "core/time.h"
 
@@ -1188,7 +1189,7 @@ void Workspace::compare_with_saved() {
   }
   const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   diff_.open(std::filesystem::path(path).filename().string() + "  (磁盘 ↔ 编辑区)", disk,
-             t->doc->text());
+             t->doc->text(), core::lang_of(path));
 }
 
 
@@ -1200,7 +1201,7 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
   };
   diff_.open(std::filesystem::path(left).filename().string() + " ↔ " +
                  std::filesystem::path(right).filename().string(),
-             slurp(left), slurp(right));
+             slurp(left), slurp(right), core::lang_of(left), core::lang_of(right));
   lsp_dirty_ = true;
 }
 
@@ -1300,7 +1301,7 @@ void Workspace::show_commit_diff(const std::string& sha, const std::string& full
   const std::string after =
       git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel));
   const std::string name = core::from_path(to_path(full).filename());
-  diff_.open(sha + "  " + name + "  (提交对比)", before, after);
+  diff_.open(sha + "  " + name + "  (提交对比)", before, after, core::lang_of(full));
 }
 
 

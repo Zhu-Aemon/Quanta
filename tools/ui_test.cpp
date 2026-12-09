@@ -2676,6 +2676,7 @@ void test_diff_view_clip_and_scroll() {
       double baseline = 0;
       std::string text;
       ui::Rect clip_now;
+      ui::Color color;
     };
     int width() const override { return 800; }
     int height() const override { return 400; }
@@ -2693,8 +2694,8 @@ void test_diff_view_clip_and_scroll() {
     void fill(ui::Rect, ui::Color) override {}
     void frame(ui::Rect, ui::Color, double) override {}
     void image(ui::Rect, const unsigned char*, int, int) override {}
-    void text(double x, double baseline, std::string_view t, ui::Color) override {
-      entries.push_back({x, baseline, std::string(t), current_clip});
+    void text(double x, double baseline, std::string_view t, ui::Color c) override {
+      entries.push_back({x, baseline, std::string(t), current_clip, c});
     }
     double text_width(std::string_view t) const override {
       return static_cast<double>(t.size()) * 8.0;
@@ -2763,16 +2764,13 @@ void test_diff_view_clip_and_scroll() {
     if (e.text.rfind("LLLL", 0) == 0) scrolled_code_x = e.x;
   check(scrolled_code_x < left_code_x, "DiffView 支持水平滚动查看长行右侧内容");
 
-  double wrap_x = 0;
-  double wrap_y = 0;
+  bool has_wrap_button = false;
   for (const auto& e : p2.entries) {
-    if (e.text == "Word Wrap") {
-      wrap_x = e.x + 2;
-      wrap_y = e.baseline - 4;
-    }
+    if (e.text == "Word Wrap") has_wrap_button = true;
   }
-  check(wrap_x > 0 && diff.mouse_down(wrap_x, wrap_y) && diff.word_wrap(),
-        "DiffView 点击标题栏 Word Wrap 按钮可开启自动折行");
+  check(!has_wrap_button, "DiffView 标题栏不再单独显示 Word Wrap 按钮");
+
+  diff.set_word_wrap(true);
   DiffPainter p3;
   diff.draw(p3, theme);
   int left_slices = 0;
@@ -2787,13 +2785,30 @@ void test_diff_view_clip_and_scroll() {
   }
   check(left_slices >= 3 && line120_nums == 1,
         "DiffView 开启 Word Wrap 后长行折成多行且仅首行显示行号");
-  ui::KeyEvent alt_z;
-  alt_z.alt = true;
-  alt_z.code = 'z';
-  check(diff.key(alt_z) && !diff.word_wrap(), "DiffView 按 Alt+Z 可关闭 Word Wrap");
+  diff.set_word_wrap(false);
 
   check(diff.mouse_down(close_x, close_y) && !diff.visible(),
         "DiffView 点击标题栏关闭按钮可退出对比");
+
+  ui::DiffView hl_diff;
+  hl_diff.set_metrics(8, 16, 20, 14);
+  hl_diff.place({0, 0, 800, 400});
+  hl_diff.open("sample.cpp  (提交对比)", "int x = 1; // old\n",
+               "return \"ok\";\n", core::Lang::Cpp);
+  DiffPainter p4;
+  hl_diff.draw(p4, theme);
+  auto same_color = [](ui::Color a, ui::Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b;
+  };
+  bool got_kw = false;
+  bool got_comment = false;
+  bool got_str = false;
+  for (const auto& e : p4.entries) {
+    if (e.text == "int" && same_color(e.color, theme.syntax_keyword)) got_kw = true;
+    if (e.text == "// old" && same_color(e.color, theme.syntax_comment)) got_comment = true;
+    if (e.text == "\"ok\"" && same_color(e.color, theme.syntax_string)) got_str = true;
+  }
+  check(got_kw && got_comment && got_str, "DiffView 支持按文件语言进行语法高亮着色");
 }
 
 void test_editor_precise_fractional_scroll() {

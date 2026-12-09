@@ -11,6 +11,21 @@ namespace ui {
 namespace {
 
 constexpr double kTitleH = 28;
+constexpr size_t kHighlightByteLimit = 2 * 1024 * 1024;
+
+Color tok_color(const Theme& t, core::Tok tok) {
+  switch (tok) {
+    case core::Tok::Keyword: return t.syntax_keyword;
+    case core::Tok::Type: return t.syntax_type;
+    case core::Tok::String: return t.syntax_string;
+    case core::Tok::Comment: return t.syntax_comment;
+    case core::Tok::Number: return t.syntax_number;
+    case core::Tok::Preproc: return t.syntax_preproc;
+    case core::Tok::Function: return t.syntax_function;
+    case core::Tok::Plain: break;
+  }
+  return t.syntax_plain;
+}
 
 bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
@@ -106,6 +121,95 @@ std::vector<std::pair<size_t, size_t>> slice_wrapped(const std::string& text, do
   return slices;
 }
 
+template <class RowSpan>
+std::vector<std::vector<RowSpan>> highlight_lines(const std::vector<std::string>& lines,
+                                                  core::Lang lang) {
+  std::vector<std::vector<RowSpan>> per_line(lines.size());
+  if (lang == core::Lang::Plain || lines.empty()) return per_line;
+  size_t total_bytes = lines.size();
+  for (const std::string& l : lines) total_bytes += l.size();
+  if (total_bytes > kHighlightByteLimit) return per_line;
+
+  std::string joined;
+  joined.reserve(total_bytes);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (i > 0) joined.push_back('\n');
+    joined += lines[i];
+  }
+  std::vector<core::Span> spans;
+  core::highlight(joined, lang, spans);
+  if (spans.empty()) return per_line;
+
+  size_t line_idx = 0;
+  size_t line_start = 0;
+  size_t line_end = lines[0].size();
+  for (const core::Span& s : spans) {
+    if (s.tok == core::Tok::Plain || s.begin >= s.end) continue;
+    while (line_idx + 1 < lines.size() && s.begin > line_end) {
+      line_start = line_end + 1;
+      ++line_idx;
+      line_end = line_start + lines[line_idx].size();
+    }
+    size_t idx = line_idx;
+    size_t ls = line_start;
+    size_t le = line_end;
+    while (idx < lines.size()) {
+      const size_t cb = std::max(s.begin, ls);
+      const size_t ce = std::min(s.end, le);
+      if (cb < ce) per_line[idx].push_back({cb - ls, ce - ls, s.tok});
+      if (s.end <= le || idx + 1 >= lines.size()) break;
+      ls = le + 1;
+      ++idx;
+      le = ls + lines[idx].size();
+    }
+  }
+  return per_line;
+}
+
+template <class RowSpan>
+void draw_highlighted_slice(Painter& p, const Theme& t, double origin_x, double clip_left,
+                            double clip_right, double baseline, std::string_view full_line,
+                            const std::vector<RowSpan>& spans, size_t slice_off,
+                            size_t slice_len, double adv, double adv_wide) {
+  if (slice_len == 0) return;
+  const size_t slice_end = std::min(full_line.size(), slice_off + slice_len);
+  if (slice_off >= slice_end) return;
+  if (spans.empty()) {
+    p.text(origin_x, baseline, full_line.substr(slice_off, slice_end - slice_off),
+           t.syntax_plain);
+    return;
+  }
+
+  size_t sp_idx = 0;
+  while (sp_idx < spans.size() && spans[sp_idx].end <= slice_off) ++sp_idx;
+  auto tok_at = [&](size_t pos) -> core::Tok {
+    while (sp_idx < spans.size() && spans[sp_idx].end <= pos) ++sp_idx;
+    if (sp_idx < spans.size() && spans[sp_idx].begin <= pos && pos < spans[sp_idx].end)
+      return spans[sp_idx].tok;
+    return core::Tok::Plain;
+  };
+
+  size_t pos = slice_off;
+  double pen = 0;
+  while (pos < slice_end && origin_x + pen < clip_right) {
+    const core::Tok tok = tok_at(pos);
+    size_t end = pos;
+    double run_w = 0;
+    while (end < slice_end && tok_at(end) == tok) {
+      const size_t n = std::min(core::utf8_len(static_cast<unsigned char>(full_line[end])),
+                                slice_end - end);
+      run_w += core::utf8_wide(full_line, end) ? adv_wide : adv;
+      end += std::max<size_t>(1, n);
+    }
+    const double x = origin_x + pen;
+    if (x + run_w > clip_left) {
+      p.text(x, baseline, full_line.substr(pos, end - pos), tok_color(t, tok));
+    }
+    pen += run_w;
+    pos = end;
+  }
+}
+
 }  // namespace
 
 void DiffView::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -134,13 +238,18 @@ void DiffView::set_word_wrap(bool on) {
   clamp_scroll();
 }
 
-void DiffView::open(std::string title, const std::string& old_text, const std::string& new_text) {
+void DiffView::open(std::string title, const std::string& old_text, const std::string& new_text,
+                    core::Lang lang) {
+  open(std::move(title), old_text, new_text, lang, lang);
+}
+
+void DiffView::open(std::string title, const std::string& old_text, const std::string& new_text,
+                    core::Lang lang_a, core::Lang lang_b) {
   title_ = std::move(title);
-  build(old_text, new_text);
+  build(old_text, new_text, lang_a, lang_b);
   scroll_ = 0;
   scroll_x_ = 0;
   hot_close_ = false;
-  hot_wrap_ = false;
   wrap_dirty_ = true;
   visible_ = true;
   // 若首个差异离顶部很远，打开时直接滚到首个差异前几行，省得先翻几页白板。
@@ -160,13 +269,23 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   }
 }
 
-void DiffView::build(const std::string& old_text, const std::string& new_text) {
+void DiffView::build(const std::string& old_text, const std::string& new_text,
+                     core::Lang lang_a, core::Lang lang_b) {
   rows_.clear();
   added_ = 0;
   removed_ = 0;
   max_line_ = 1;
   const std::vector<std::string> a = split_lines(old_text);
   const std::vector<std::string> b = split_lines(new_text);
+  std::vector<std::string> exp_a;
+  exp_a.reserve(a.size());
+  for (const std::string& s : a) exp_a.push_back(expand_tabs(s));
+  std::vector<std::string> exp_b;
+  exp_b.reserve(b.size());
+  for (const std::string& s : b) exp_b.push_back(expand_tabs(s));
+  auto per_line_a = highlight_lines<Row::TokSpan>(exp_a, lang_a);
+  auto per_line_b = highlight_lines<Row::TokSpan>(exp_b, lang_b);
+
   max_line_ = std::max<int>({1, static_cast<int>(a.size()), static_cast<int>(b.size())});
   // 行级 LCS 对齐（core 里可单测）：中间插入一行不会再让后半段全部标成改动。
   for (const core::DiffLine& line : core::line_diff(a, b)) {
@@ -189,8 +308,14 @@ void DiffView::build(const std::string& old_text, const std::string& new_text) {
     }
     row.a = line.a;
     row.b = line.b;
-    if (line.a >= 0) row.text_a = expand_tabs(a[static_cast<size_t>(line.a)]);
-    if (line.b >= 0) row.text_b = expand_tabs(b[static_cast<size_t>(line.b)]);
+    if (line.a >= 0) {
+      row.text_a = std::move(exp_a[static_cast<size_t>(line.a)]);
+      row.spans_a = std::move(per_line_a[static_cast<size_t>(line.a)]);
+    }
+    if (line.b >= 0) {
+      row.text_b = std::move(exp_b[static_cast<size_t>(line.b)]);
+      row.spans_b = std::move(per_line_b[static_cast<size_t>(line.b)]);
+    }
     rows_.push_back(std::move(row));
   }
 }
@@ -274,10 +399,6 @@ void DiffView::scroll(double rows, bool horizontal) {
 
 bool DiffView::mouse_down(double x, double y) {
   if (!visible_) return false;
-  if (inside(wrap_box_, x, y)) {
-    set_word_wrap(!wrap_);
-    return true;
-  }
   if (inside(close_box_, x, y)) {
     close();
     return true;
@@ -287,16 +408,12 @@ bool DiffView::mouse_down(double x, double y) {
 
 void DiffView::mouse_move(double x, double y) {
   if (!visible_) return;
-  hot_wrap_ = inside(wrap_box_, x, y);
   hot_close_ = inside(close_box_, x, y);
 }
 
 bool DiffView::key(const KeyEvent& ev) {
   if (!visible_) return false;
-  if (ev.alt && (ev.code == 'z' || ev.code == 'Z')) {
-    set_word_wrap(!wrap_);
-    return true;
-  }
+  if (ev.alt && (ev.code == 'z' || ev.code == 'Z')) return false;
   if (ev.key == Key::Escape) {
     close();
     return true;
@@ -337,13 +454,12 @@ void DiffView::draw(Painter& p, const Theme& t) {
   p.fill(area_, t.window);
   p.frame(area_, t.hairline, 1);
 
-  // 标题条：标题、Word Wrap 开关、增删统计与关闭按钮
+  // 标题条：标题、增删统计与关闭按钮（Word Wrap 由全局设置统一控制，不单独铺按钮）
   const double th = title_height();
   p.fill({area_.x, area_.y, area_.w, th}, t.panel);
   p.fill({area_.x, area_.y + th - 1, area_.w, 1}, t.hairline);
   close_box_ = Rect{area_.right() - 28, area_.y + 4, 20, th - 8};
   if (hot_close_) p.fill_rounded(close_box_, 4, ui_hover(t));
-  wrap_box_ = Rect{};
   {
     UiFontScope ui_font(p);
     const double title_base = area_.y + (th - lh_) / 2 + asc_;
@@ -354,21 +470,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
     const double stats_w = p.text_width(stats);
     const double stats_x = close_box_.x - 10 - stats_w;
     p.text(stats_x, title_base, stats, t.text_secondary);
-
-    constexpr std::string_view kWrapLabel = "Word Wrap";
-    const double wrap_w = p.text_width(kWrapLabel) + 18.0;
-    const double wrap_h = std::max(20.0, th - 10.0);
-    wrap_box_ = Rect{stats_x - 12 - wrap_w, area_.y + (th - wrap_h) / 2, wrap_w, wrap_h};
-    if (wrap_box_.x > area_.x + 120) {
-      const Color bg = wrap_ ? ui_active_row(t) : (hot_wrap_ ? ui_hover(t) : t.elevated);
-      p.fill_rounded(wrap_box_, 5, bg);
-      p.frame_rounded(wrap_box_, 5, wrap_ ? t.accent : t.border.with_alpha(0.75), 1);
-      p.text(wrap_box_.x + 9, title_base, kWrapLabel, wrap_ ? t.text_primary : t.text_secondary);
-    } else {
-      wrap_box_ = Rect{};
-    }
-    const double title_right = (wrap_box_.w > 0 ? wrap_box_.x : stats_x) - 10;
-    text_fit(p, area_.x + 12, title_right, title_base, title_, t.text_primary);
+    text_fit(p, area_.x + 12, stats_x - 10, title_base, title_, t.text_primary);
   }
 
   const double top = area_.y + th;
@@ -440,18 +542,23 @@ void DiffView::draw(Painter& p, const Theme& t) {
     p.clip(left_code);
     for (int i = scroll_; i < end; ++i) {
       const double y = top + (i - scroll_) * lh_;
-      std::string_view sv;
+      const Row* rp = nullptr;
+      size_t off = 0;
+      size_t len = 0;
       if (wrap_) {
         const VisualRow& vr = wrapped_[static_cast<size_t>(i)];
-        const Row& r = rows_[static_cast<size_t>(vr.row)];
-        if (r.a < 0 || vr.a_len == 0) continue;
-        sv = std::string_view(r.text_a).substr(vr.a_off, vr.a_len);
+        rp = &rows_[static_cast<size_t>(vr.row)];
+        off = vr.a_off;
+        len = vr.a_len;
       } else {
-        const Row& r = rows_[static_cast<size_t>(i)];
-        if (r.a < 0 || r.text_a.empty()) continue;
-        sv = r.text_a;
+        rp = &rows_[static_cast<size_t>(i)];
+        off = 0;
+        len = rp->text_a.size();
       }
-      p.text(left_pane.x + gutter_w + code_pad - scroll_x_, y + pad_top + asc_, sv, t.syntax_plain);
+      if (rp->a < 0 || len == 0) continue;
+      draw_highlighted_slice(p, t, left_pane.x + gutter_w + code_pad - scroll_x_, left_code.x,
+                             left_code.right(), y + pad_top + asc_, rp->text_a, rp->spans_a, off,
+                             len, adv_, adv_wide_);
     }
     p.restore();
   }
@@ -464,18 +571,23 @@ void DiffView::draw(Painter& p, const Theme& t) {
     p.clip(right_code);
     for (int i = scroll_; i < end; ++i) {
       const double y = top + (i - scroll_) * lh_;
-      std::string_view sv;
+      const Row* rp = nullptr;
+      size_t off = 0;
+      size_t len = 0;
       if (wrap_) {
         const VisualRow& vr = wrapped_[static_cast<size_t>(i)];
-        const Row& r = rows_[static_cast<size_t>(vr.row)];
-        if (r.b < 0 || vr.b_len == 0) continue;
-        sv = std::string_view(r.text_b).substr(vr.b_off, vr.b_len);
+        rp = &rows_[static_cast<size_t>(vr.row)];
+        off = vr.b_off;
+        len = vr.b_len;
       } else {
-        const Row& r = rows_[static_cast<size_t>(i)];
-        if (r.b < 0 || r.text_b.empty()) continue;
-        sv = r.text_b;
+        rp = &rows_[static_cast<size_t>(i)];
+        off = 0;
+        len = rp->text_b.size();
       }
-      p.text(right_pane.x + gutter_w + code_pad - scroll_x_, y + pad_top + asc_, sv, t.syntax_plain);
+      if (rp->b < 0 || len == 0) continue;
+      draw_highlighted_slice(p, t, right_pane.x + gutter_w + code_pad - scroll_x_, right_code.x,
+                             right_code.right(), y + pad_top + asc_, rp->text_b, rp->spans_b, off,
+                             len, adv_, adv_wide_);
     }
     p.restore();
   }

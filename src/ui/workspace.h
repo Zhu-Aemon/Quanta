@@ -545,6 +545,8 @@ class Workspace {
   /// 视图菜单里的「缩略图」：对所有标签一起开关。
   void toggle_minimap();
   void toggle_folds();
+  /// 统一开关自动换行：同步设置项、所有编辑器标签与差异视图。
+  void toggle_word_wrap();
   void pick_theme();
   void tab_mouse_down(double x, double y);
   void editor_key(const KeyEvent& ev);
