@@ -1090,6 +1090,37 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
   platform::remove_tree(project_dir);
 }
 
+void test_workspace_long_path_lsp(const fs::path& root) {
+  if (!tool_available("clangd")) {
+    std::printf("SKIP 未安装 clangd，跳过超长路径 LSP 回归\n");
+    return;
+  }
+  const std::string project_dir = core::from_path(root) + "/" + std::string(240, 'N');
+  const std::string source = project_dir + "/main.cpp";
+  std::error_code ec;
+  fs::create_directories(core::io_path(project_dir), ec);
+  check(!ec && core::write_all(source, "int main() { return 0; }\n"),
+        "超长路径 LSP 用例源码写入");
+  if (ec) return;
+
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.ascii_alias_factory = [](const std::string& dir) {
+    return platform::ascii_alias_dir(dir);
+  };
+  workspace.open_path(source);
+  for (int i = 0; i < 800 && !client.running(); ++i) {
+    client.pump();
+    workspace.lsp_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(client.running(), "超长路径工作区能拉起 clangd（cwd 走 ASCII 影子）");
+  client.stop();
+  platform::remove_tree(project_dir);
+}
+
 void test_workspace_chinese_path_debug(const fs::path& root) {
   run_path_debug_case(root, "中文调试", "中文目录");
 }
@@ -2498,17 +2529,21 @@ void test_lsp_start_failure_backoff(const fs::path& root) {
   check(cpp_transport.starts == 1, "切换语言不会清除已有退避状态");
 }
 
-void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
+void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
+                                                      const std::string& project_name) {
   if (!tool_available("clangd")) {
     std::printf("SKIP 未安装 clangd，跳过真实 clangd 集成回归\n");
     return;
   }
-  const fs::path project = root / "real-clangd";
+  const fs::path project = root / project_name;
   const fs::path source = project / "main.cpp";
   const std::string code =
       "int add(int a, int b) { return a + b; }\n"
       "int main() { int value = add(1, 2); return value; }\n";
-  write_file(source, code);
+  std::error_code project_ec;
+  fs::create_directories(core::io_path(core::from_path(project)), project_ec);
+  check(!project_ec && core::write_all(core::from_path(source), code), "真实 clangd 用例源码写入");
+  if (project_ec) return;
   const std::string call_line = code.substr(code.find('\n') + 1);
   const size_t call_at = call_line.find("add(");
   if (call_at == std::string::npos) {
@@ -2564,7 +2599,12 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
     rename_edit = std::move(edit);
     have_rename = true;
   };
-  if (!client.start("clangd --background-index=false --log=error", project.string())) {
+  // 长路径工程：clangd 的 cwd 也走短路径影子，否则 CreateProcess 起不来。
+  std::string launch_cwd = core::from_path(project);
+  const std::string project_alias = platform::ascii_alias_dir(launch_cwd);
+  if (!project_alias.empty()) launch_cwd = project_alias;
+  if (!client.start("clangd --background-index=false --log=error", launch_cwd,
+                    core::from_path(project))) {
     check(false, "真实 clangd 启动失败");
     return;
   }
@@ -2650,6 +2690,7 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
     check(have_incoming && main_calls_it, "真实 clangd：incomingCalls 里能看到 main 调用 add");
   }
   client.stop();
+  platform::remove_tree(core::from_path(project));
 }
 
 void test_real_clang_format(const fs::path& root) {
@@ -5660,7 +5701,8 @@ int main() {
   test_lsp_restart_resync();
   test_lsp_start_failure_backoff(temp.path);
   test_lsp_manual_restart(temp.path);
-  test_real_clangd_symbols_and_call_hierarchy(temp.path);
+  test_real_clangd_symbols_and_call_hierarchy(temp.path, "real-clangd");
+  test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
@@ -5712,6 +5754,7 @@ int main() {
   test_find_debounce_large_file(temp.path);
   test_cursor_history_cjk_column(temp.path);
   test_long_path_tree_listing(temp.path);
+  test_workspace_long_path_lsp(temp.path);
   test_quit_discard_clears_recovery(temp.path);
   test_ctrl_k_chord_does_not_leak(temp.path);
   test_sidebar_search_escape_returns_to_editor(temp.path);

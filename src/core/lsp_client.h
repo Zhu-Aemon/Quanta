@@ -91,7 +91,10 @@ class LspClient {
  public:
   void attach(LspTransport* transport) { transport_ = transport; }
   void attach(std::unique_ptr<LspTransport> transport) { owned_ = std::move(transport); transport_ = owned_.get(); }
-  bool start(const std::string& command, const std::string& root_dir);
+  /// root_dir 同时是进程 cwd 与 initialize 的 rootUri；需要单独指定 URI 根时传 uri_root
+  /// （例如长路径工程把 cwd 换成短影子目录，但文件 URI 仍用真实路径）。
+  bool start(const std::string& command, const std::string& root_dir,
+             const std::string& uri_root = {});
   void stop();
   bool running() const { return transport_ && transport_->alive(); }
   int fd() const { return transport_ ? transport_->fd() : -1; }

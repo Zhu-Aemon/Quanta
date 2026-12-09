@@ -167,9 +167,10 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - Windows 长路径已支持：`core::io_path` 给超长绝对路径加 `\\?\` 前缀，平台层用
   FindFirstFileW 实现目录枚举、remove_tree/copy_tree 做递归删除/复制；文件树、搜索、
   快速打开、打开/保存、树内删除/复制/重命名都走这套。编译/调试对非 ASCII 或超长工程
-  自动建 ASCII junction 影子目录（mklink 目标可带 `\\?\`），gdb 在短路径里跑。
+  自动建 ASCII junction 影子目录（mklink 目标可带 `\\?\`），gdb 在短路径里跑；LSP 的
+  进程 cwd 用影子目录，initialize rootUri/文件 URI 仍用真实路径（LspClient::start 第三个参数）。
   不要对 `\\?\` 路径用 std::filesystem::directory_iterator/remove_all（libstdc++ 会返回
-  错误内容或死循环）。未验证：原生对话框/LSP 在超长工程路径下的行为。
+  错误内容或死循环）。未验证：原生文件对话框在超长工程路径下的行为。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
   变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
   atomic 标志，不能在里面碰 UI。
