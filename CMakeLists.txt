@@ -86,6 +86,11 @@ set(QUANTA_UI_WIDGET_SOURCES
 set(QUANTA_WORKSPACE_SOURCES
   src/ui/cairo_painter.cpp
   src/ui/workspace.cpp
+  src/ui/workspace_draw.cpp
+  src/ui/workspace_session.cpp
+  src/ui/workspace_lsp.cpp
+  src/ui/workspace_debug.cpp
+  src/ui/workspace_search.cpp
 )
 
 find_package(PkgConfig REQUIRED)

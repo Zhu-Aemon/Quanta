@@ -1,0 +1,224 @@
+#pragma once
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "core/file.h"
+#include "core/paths.h"
+#include "core/shell.h"
+#include "core/text.h"
+#include "ui/workspace.h"
+
+namespace ui::ws_detail {
+
+using core::from_path;
+using core::shell::env_prefix;
+using core::shell::quote;
+using core::to_path;
+
+inline constexpr double kActivityW = 48;
+inline constexpr double kTabPad = 12;
+inline constexpr double kTabMin = 110;
+inline constexpr double kTabMax = 380;
+inline constexpr int kFoldLineLimit = 20000;  // 再大就为了滚动帧率先不画折叠
+
+inline double baseline_in(double top, double h, double lh, double asc) {
+  return top + (h - lh) / 2 + asc;
+}
+
+inline bool inside(const Rect& r, double x, double y) {
+  return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+}
+
+inline std::string shell_quote(const std::string& s) {
+  return std::string(core::shell::quote(s));
+}
+
+inline void ensure_dir(const std::filesystem::path& dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+}
+
+inline double now_ms() {
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+inline std::string absolute_path(const std::string& p) {
+  if (p.empty()) return {};
+  std::error_code ec;
+  const std::string full =
+      core::from_path(std::filesystem::absolute(to_path(p), ec).lexically_normal());
+  return ec ? p : full;
+}
+
+inline bool has_non_ascii(const std::string& text) {
+  return std::any_of(text.begin(), text.end(),
+                     [](unsigned char c) { return static_cast<unsigned char>(c) >= 0x80; });
+}
+
+inline std::string slash_path(std::string path) {
+  std::replace(path.begin(), path.end(), '\\', '/');
+  return path;
+}
+
+inline bool path_prefix_ci(const std::string& path, const std::string& root) {
+  if (root.empty() || path.size() < root.size()) return false;
+  for (size_t i = 0; i < root.size(); ++i) {
+    char a = path[i];
+    char b = root[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return path.size() == root.size() || path[root.size()] == '/' || path[root.size()] == '\\' ||
+         root.back() == '/';
+}
+
+inline bool same_path(const std::string& a, const std::string& b) {
+  if (a.empty() || b.empty()) return a.empty() && b.empty();
+  std::string full_a = absolute_path(a);
+  std::string full_b = absolute_path(b);
+#ifdef _WIN32
+  std::transform(full_a.begin(), full_a.end(), full_a.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  std::transform(full_b.begin(), full_b.end(), full_b.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+#endif
+  if (full_a == full_b) return true;
+  std::error_code ec;
+  return std::filesystem::equivalent(to_path(full_a), to_path(full_b), ec) && !ec;
+}
+
+inline bool path_within(const std::filesystem::path& target,
+                        const std::filesystem::path& source) {
+  namespace fs = std::filesystem;
+  const auto resolved = [](fs::path path) {
+    std::error_code ec;
+    fs::path full = fs::weakly_canonical(path, ec);
+    if (!ec) return full;
+    ec.clear();
+    return fs::absolute(path, ec).lexically_normal();
+  };
+  fs::path current = resolved(target);
+  const fs::path root = resolved(source);
+  while (!current.empty()) {
+    if (same_path(core::from_path(current), core::from_path(root))) return true;
+    const fs::path parent = current.parent_path();
+    if (parent == current) break;
+    current = parent;
+  }
+
+  std::error_code target_ec;
+  const fs::path physical_target = fs::absolute(target, target_ec).lexically_normal();
+  if (target_ec) return false;
+  std::error_code ec;
+  fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+  const fs::recursive_directory_iterator end;
+  for (; !ec && it != end; it.increment(ec)) {
+    std::error_code type_ec;
+    if (!it->is_directory(type_ec) || type_ec) continue;
+    std::error_code same_ec;
+    if (fs::equivalent(physical_target, it->path(), same_ec) && !same_ec) return true;
+  }
+  return false;
+}
+
+inline bool path_inside(const std::string& path, const std::string& root) {
+  std::error_code ec;
+  const std::filesystem::path full = std::filesystem::absolute(to_path(path), ec).lexically_normal();
+  if (ec) return false;
+  const std::filesystem::path base = std::filesystem::absolute(to_path(root), ec).lexically_normal();
+  if (ec) return false;
+  const std::filesystem::path relative = full.lexically_relative(base);
+  return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
+}
+
+inline void erase_same_path(std::vector<std::string>& paths, const std::string& path) {
+  paths.erase(std::remove_if(paths.begin(), paths.end(),
+                             [&](const std::string& item) { return same_path(item, path); }),
+              paths.end());
+}
+
+inline int byte_to_utf16(const std::string& line, size_t bytes) {
+  int units = 0;
+  for (size_t i = 0; i < bytes && i < line.size();) {
+    const unsigned char c = static_cast<unsigned char>(line[i]);
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) {
+      len = 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      len = 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      len = 4;
+    }
+    i += len;
+    units += len == 4 ? 2 : 1;
+  }
+  return units;
+}
+
+inline size_t utf16_to_byte(const std::string& line, int character) {
+  return core::lsp_utf16_to_byte(line, character);
+}
+
+inline std::string global_state_path() {
+  if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+    return std::string(xdg) + "/quanta/state.json";
+  if (const char* home = std::getenv("HOME")) return std::string(home) + "/.config/quanta/state.json";
+  return ".quanta-state.json";
+}
+
+inline std::string lower_ext(const std::string& path) {
+  const size_t dot = path.rfind('.');
+  if (dot == std::string::npos) return {};
+  std::string ext = path.substr(dot);
+  for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return ext;
+}
+
+inline std::string python_launcher(const std::string& root) {
+  const std::string folder = from_path(
+      std::filesystem::absolute(to_path(root.empty() ? "." : root)).lexically_normal());
+  std::ifstream in(to_path(folder + "/.vscode/settings.json"));
+  if (in) {
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string err;
+    const core::Json settings = core::Json::parse(text, &err);
+    const core::Json* configured = settings.find("python.defaultInterpreterPath");
+    if (err.empty() && configured && configured->is_string() && !configured->str().empty()) {
+      std::string value = configured->str();
+      for (size_t at = value.find("${workspaceFolder}"); at != std::string::npos;
+           at = value.find("${workspaceFolder}"))
+        value.replace(at, std::string("${workspaceFolder}").size(), folder);
+      if (!to_path(value).has_parent_path()) return value;  // 允许直接写 PATH 中的解释器名。
+      if (!to_path(value).is_absolute()) value = from_path(to_path(folder) / to_path(value));
+      return quote(value);
+    }
+  }
+#ifdef _WIN32
+  const std::vector<std::filesystem::path> candidates = {
+      to_path(folder) / ".venv" / "Scripts" / "python.exe",
+      to_path(folder) / ".venv" / "bin" / "python.exe",  // MSYS/MinGW 也使用 POSIX 布局。
+      to_path(folder) / ".venv" / "bin" / "python"};
+#else
+  const std::vector<std::filesystem::path> candidates = {
+      to_path(folder) / ".venv" / "bin" / "python",
+      to_path(folder) / ".venv" / "bin" / "python3"};
+#endif
+  for (const auto& candidate : candidates) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec) && !ec) return quote(from_path(candidate));
+  }
+  return std::string(core::shell::kPython);
+}
+
+}  // namespace ui::ws_detail

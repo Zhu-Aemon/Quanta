@@ -1,0 +1,1581 @@
+#include "ui/workspace_internal.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <unordered_set>
+
+#include "core/file.h"
+#include "core/search.h"
+#include "core/time.h"
+
+namespace ui {
+using namespace ws_detail;
+
+
+namespace {
+/// 取 git 输出里最后一行非空内容，用来做提示语。
+std::string git_last_line(const std::string& out) {
+  std::string last;
+  size_t pos = 0;
+  while (pos <= out.size()) {
+    const size_t nl = out.find('\n', pos);
+    const std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    if (!line.empty() && line.find_first_not_of(" \r\t") != std::string::npos) last = line;
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+  return last;
+}
+}  // namespace
+
+
+/// 单文件与全局替换共用同一套捕获组、美元符和转义展开规则。
+static std::string expand_cached_groups(const std::string& with,
+                                        const std::vector<std::string>& groups) {
+  core::SearchHit hit;
+  hit.groups = groups;
+  return core::expand_search_replacement(with, hit);
+}
+
+
+void Workspace::show_find(bool replace) {
+  std::string seed;
+  find_scope_valid_ = false;
+  if (const Tab* t = active()) {
+    find_scope_valid_ = t->view->selection_bounds(find_scope_begin_, find_scope_end_);
+    std::string sel = t->view->selection_text();
+    // 选区跨行时取第一行、且限长，避免搜索框里塞一整段
+    const size_t nl = sel.find('\n');
+    if (nl != std::string::npos) sel.resize(nl);
+    if (sel.size() > 80) sel.resize(80);
+    seed = sel;
+  }
+  find_.open(replace, seed);
+  find_.place(Rect{editor_x_, editor_top_, content_w(),
+                   static_cast<double>(h_) - menu_h() - tab_h()});
+  refresh_find(true);
+}
+
+
+std::vector<std::string> Workspace::list_project_files() const {
+  namespace fs = std::filesystem;
+  static const std::unordered_set<std::string> kSkip{
+      "node_modules", "__pycache__", ".git", ".svn", ".hg", ".cache", "venv", ".venv"};
+  std::vector<std::string> out;
+  std::error_code ec;
+  std::vector<std::string> roots = workspace_roots();
+  if (roots.empty()) roots.push_back(fs::current_path(ec).string());
+  const int budget = 5000 / static_cast<int>(roots.size());
+  for (const std::string& root : roots) {
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec),
+        end;
+    int left = budget;
+    for (; it != end && left > 0; it.increment(ec)) {
+      if (ec) {
+        ec.clear();
+        continue;
+      }
+      const fs::directory_entry& e = *it;
+      if (e.is_directory(ec)) {
+        if (kSkip.count(e.path().filename().string()) != 0) it.disable_recursion_pending();
+        continue;
+      }
+      if (!e.is_regular_file(ec)) continue;
+      out.push_back(e.path().string());
+      --left;
+    }
+    ec.clear();
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+
+std::vector<std::string> Workspace::workspace_roots() const {
+  std::vector<std::string> all;
+  if (!root_dir_.empty()) all.push_back(root_dir_);
+  all.insert(all.end(), extra_roots_.begin(), extra_roots_.end());
+  return all;
+}
+
+
+std::string Workspace::root_for(const std::string& path) const {
+  std::string best;
+  for (const std::string& r : workspace_roots())
+    if (path_inside(path, r) && r.size() >= best.size()) best = r;
+  if (best.empty()) best = root_dir_.empty() ? "." : root_dir_;
+  return best;
+}
+
+
+std::vector<std::string> Workspace::search_excludes() const {
+  std::vector<std::string> globs;
+  for (const std::string& root : workspace_roots()) {
+    std::ifstream in(to_path(root + "/.vscode/settings.json"));
+    if (!in) continue;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string err;
+    const core::Json json = core::Json::parse(text, &err);
+    if (!err.empty()) continue;  // 用户正在编辑这个文件：下次搜索再读，不打断工作。
+    for (const char* key : {"search.exclude", "files.exclude"}) {
+      const core::Json* table = json.find(key);
+      if (!table || !table->object_items()) continue;
+      for (const auto& [glob, value] : *table->object_items())
+        if (value.is_bool() && value.boolean()) globs.push_back(glob);
+    }
+  }
+  return globs;
+}
+
+
+std::vector<Picker::Item> Workspace::file_items() {
+  static const std::unordered_set<std::string> kBinaryExt{
+      ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".png", ".jpg", ".jpeg", ".gif", ".ico",
+      ".pdf", ".zip", ".gz", ".tar", ".xz", ".pyc", ".xwd", ".bin", ".woff", ".ttf"};
+  std::vector<Picker::Item> items;
+  for (std::string path : list_project_files()) {
+    if (kBinaryExt.count(std::filesystem::path(path).extension().string()) != 0) continue;
+    std::error_code ec;
+    const std::string rel = std::filesystem::relative(path, root_for(path), ec).string();
+    items.push_back(Picker::Item{ec ? path : rel, std::filesystem::path(path).filename().string(),
+                                 [this, path] { open_or_focus(path); }});
+  }
+  return items;
+}
+
+
+void Workspace::quick_open() {
+  quick_mode_ = 0;
+  auto items = file_items();
+  const bool none = items.empty();
+  picker_.open("快速打开", std::move(items));
+  if (none) picker_.set_prompt("工作区里没有可打开的文件，先打开文件夹");
+  picker_.set_prefix_chars(">@#:");
+  picker_.set_on_query([this](const std::string& q) { quick_open_mode(q); });
+}
+
+
+void Workspace::quick_open_mode(const std::string& q) {
+  const char first = q.empty() ? 0 : q.front();
+  const char mode = (first == '>' || first == '@' || first == '#' || first == ':') ? first : 0;
+  if (mode == quick_mode_) return;
+  quick_mode_ = mode;
+  picker_.set_title(mode == '>'   ? "命令"
+                    : mode == '@' ? "符号"
+                    : mode == '#' ? "工作区符号"
+                    : mode == ':' ? "转到行"
+                                  : "快速打开");
+  picker_.set_submit(nullptr);
+  picker_.set_prompt("");
+  switch (mode) {
+    case '>': picker_.set_items(command_items()); break;
+    case '@': picker_.set_items(symbol_items()); break;
+    case '#': picker_.set_items(workspace_symbol_items()); break;
+    case ':': {
+      picker_.set_items({});
+      picker_.set_prompt("输入行号或 行:列 后回车");
+      picker_.set_submit([this](const std::string& text) { goto_line_text(text); });
+      break;
+    }
+    default: picker_.set_items(file_items()); break;
+  }
+}
+
+
+void Workspace::project_search() {
+  // 侧栏内嵌搜索（Ctrl+Shift+F / 活动栏）：切到搜索视图并聚焦输入框。
+  sidebar_open_ = true;
+  side_tab_ = SideTab::Search;
+  layout_views();
+  search_view_.set_focus(true);
+}
+
+
+void Workspace::start_search(SearchTarget target, const std::string& query) {
+  if (query.empty()) return;
+  const uint64_t generation = ++search_generation_;
+  const size_t preview_bytes = target == SearchTarget::Sidebar ? 120 : 300;
+  std::vector<std::string> roots = workspace_roots();
+  for (std::string& root : roots) root = absolute_path(root);
+  std::vector<core::SearchDocument> documents;
+  for (const Tab& tab : tabs_) {
+    // 只快照脏文档；干净文件仍由后台读磁盘，避免无谓复制整个工作区。
+    if (tab.doc->dirty() && !tab.doc->path().empty())
+      documents.push_back(core::SearchDocument{absolute_path(tab.doc->path()), tab.doc->text()});
+  }
+  // 侧栏两个过滤框叠加在 settings.json 的排除规则之上：用户当场写的优先。
+  std::vector<std::string> excludes = search_excludes();
+  for (std::string& glob : search_view_.exclude_globs()) excludes.push_back(std::move(glob));
+  std::vector<std::string> includes = search_view_.include_globs();
+  if (!search_thread_.joinable()) search_thread_ = std::thread(&Workspace::search_worker, this);
+  {
+    std::lock_guard<std::mutex> lock(search_mu_);
+    // 队列只保留最新请求；连续输入时绝不在 UI 线程 join 旧 IO。
+    search_request_ = SearchRequest{generation, target, query,
+                                    std::move(roots),   std::move(excludes), std::move(includes),
+                                    std::move(documents), search_view_.options(), preview_bytes};
+    search_ready_ = false;
+  }
+  search_cv_.notify_one();
+}
+
+
+void Workspace::search_worker() {
+  std::unique_lock<std::mutex> lock(search_mu_);
+  while (true) {
+    search_cv_.wait(lock, [this] { return search_stop_ || search_request_.has_value(); });
+    if (search_stop_) return;
+    SearchRequest request = std::move(search_request_.value());
+    search_request_.reset();
+    lock.unlock();
+
+    const uint64_t generation = request.generation;
+    const auto cancelled = [this, generation] { return search_generation_ != generation; };
+    std::vector<std::string> paths =
+        core::list_search_files(request.roots, 5000, cancelled, request.excludes,
+                                request.includes);
+    if (!cancelled()) {
+      for (const core::SearchDocument& document : request.documents) {
+        if (std::find(paths.begin(), paths.end(), document.path) == paths.end())
+          paths.push_back(document.path);
+      }
+      std::sort(paths.begin(), paths.end());
+      const auto root_for = [&request](const std::string& path) {
+        std::string best;
+        for (const std::string& root : request.roots)
+          if (path_inside(path, root) && root.size() >= best.size()) best = root;
+        return best;
+      };
+      core::SearchResult result = core::search_files(paths, request.query, root_for, 200,
+                                                      request.preview_bytes, cancelled,
+                                                      request.documents, request.options);
+      if (!result.cancelled && !cancelled()) {
+        lock.lock();
+        search_completion_ =
+            SearchCompletion{generation, request.target, request.query, std::move(result)};
+        search_ready_ = true;
+        lock.unlock();
+      }
+    }
+    lock.lock();
+  }
+}
+
+
+void Workspace::run_sidebar_search() {
+  const std::string query = search_view_.query();
+  if (query.empty()) {
+    ++search_generation_;
+    search_view_.clear_results();
+    return;
+  }
+  search_view_.set_searching(query);
+  start_search(SearchTarget::Sidebar, query);
+}
+
+
+bool Workspace::poll_search() {
+  SearchCompletion completion;
+  {
+    // 取结果和清「就绪」必须在同一把锁里，否则 worker 刚写入的新结果会被这里清掉标志。
+    std::lock_guard<std::mutex> lock(search_mu_);
+    if (!search_ready_) return false;
+    completion = std::move(search_completion_);
+    search_ready_ = false;
+  }
+  if (completion.generation != search_generation_ || completion.result.cancelled) return false;
+  if (completion.target == SearchTarget::Replace) {
+    const std::string loading = "在文件中替换：" + completion.query + "（正在搜索）";
+    if (!picker_.active() || picker_.title() != loading) return false;
+    picker_.close();
+    if (!completion.result.error.empty()) {
+      notify("正则错误：" + completion.result.error);
+      return true;
+    }
+    if (completion.result.hits.empty()) {
+      notify("没有可替换的匹配");
+      return true;
+    }
+    const std::vector<core::SearchHit> hits = completion.result.hits;
+    const std::string repl = replace_text_;
+    // 确认框可能停留一会儿，替换语义按发起搜索时的选项定格。
+    const bool preserve_case = search_view_.options().preserve_case;
+    std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
+    if (completion.result.truncated) label += "（已达搜索上限）";
+    ctx_.open(editor_x_ + 40, menu_h() + 30,
+              {{label, [this, hits, repl, preserve_case] {
+                  apply_global_replace(hits, repl, preserve_case);
+                }},
+               {"取消", [] {}}});
+    return true;
+  }
+  if (completion.target == SearchTarget::Sidebar) {
+    // 用户在任务运行期间改了查询，旧结果不能覆盖新输入。
+    if (completion.query != search_view_.query()) return false;
+    search_view_.set_results(std::move(completion.result.hits), completion.query,
+                             completion.result.truncated, completion.result.error);
+    return true;
+  }
+
+  const std::string loading_title = "搜索：" + completion.query + "（正在搜索）";
+  // 浮层已关闭或换成别的命令时，不允许旧搜索把它抢回来。
+  if (!picker_.active() || picker_.title() != loading_title) return false;
+  if (!completion.result.error.empty()) {
+    picker_.open("搜索：" + completion.query + "（无效正则）", {});
+    picker_.set_prompt(completion.result.error);
+    picker_.set_submit([this](const std::string& query) { run_project_search(query); });
+    return true;
+  }
+  std::vector<Picker::Item> items;
+  for (const core::SearchHit& hit : completion.result.hits) {
+    items.push_back(Picker::Item{hit.rel + ":" + std::to_string(hit.line) + "  " + hit.text,
+                                 std::to_string(hit.line),
+                                 [this, path = hit.path, row = hit.line, col = hit.col] {
+                                   open_or_focus(path);
+                                   if (Tab* t = active()) t->view->goto_position(row - 1, col);
+                                 }});
+  }
+  if (items.empty()) {
+    picker_.open("搜索：" + completion.query + "（无结果）", {});
+    picker_.set_submit([this](const std::string& query) { run_project_search(query); });
+    return true;
+  }
+  const std::string count = completion.result.truncated
+                                ? "前 " + std::to_string(items.size()) + " 条，已达上限"
+                                : std::to_string(items.size()) + " 条";
+  picker_.open("搜索：" + completion.query + "（" + count + "）", std::move(items));
+  return true;
+}
+
+
+void Workspace::open_search_hit(int index) {
+  if (index < 0 || index >= static_cast<int>(search_view_.hit_count())) return;
+  // 打开文件会改变侧栏状态，先复制结果并把文本焦点交给编辑器。
+  const SearchView::Hit selected = search_view_.hit(static_cast<size_t>(index));
+  search_view_.set_focus(false);
+  open_or_focus(selected.path);
+  if (Tab* t = active()) t->view->goto_position(selected.line - 1, selected.col);
+}
+
+
+void Workspace::git_pull() {
+  const std::string root = root_dir_;
+  if (!git_run_ || root.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string out = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
+  notify("拉取：" + git_last_line(out));
+  refresh_git_marks();
+  if (scm_.visible()) scm_refresh();
+}
+
+
+void Workspace::git_push() {
+  const std::string root = root_dir_;
+  if (!git_run_ || root.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string out = git_run_("git -C " + shell_quote(root) + " push 2>&1");
+  notify("推送：" + git_last_line(out));
+  refresh_git_marks();
+  if (scm_.visible()) scm_refresh();
+}
+
+
+void Workspace::git_sync() {
+  const std::string root = root_dir_;
+  if (!git_run_ || root.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string pulled = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
+  const std::string pushed = git_run_("git -C " + shell_quote(root) + " push 2>&1");
+  notify("同步：" + git_last_line(pushed.empty() ? pulled : pushed));
+  refresh_git_marks();
+  if (scm_.visible()) scm_refresh();
+}
+
+
+void Workspace::show_branch_picker() {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string out = git_run_(
+      "git -C " + shell_quote(root_dir_) + " branch --format='%(refname:short)'");
+  std::vector<Picker::Item> items;
+  size_t pos = 0;
+  while (pos < out.size()) {
+    size_t eol = out.find('\n', pos);
+    if (eol == std::string::npos) eol = out.size();
+    std::string name = out.substr(pos, eol - pos);
+    pos = eol + 1;
+    if (name.empty() || name == "*") continue;
+    if (name.rfind("* ", 0) == 0) name.erase(0, 2);
+    if (name.empty()) continue;
+    items.push_back({name, "", [this, name] { checkout_branch(name); }});
+  }
+  items.push_back({"＋ 新建分支…", "checkout -b", [this] {
+    prompt_.open("新分支名", "", [this](const std::string& name) {
+      if (name.empty() || !git_run_) return;
+      (void)git_run_("git -C " + shell_quote(root_dir_) + " checkout -b " + shell_quote(name) +
+                     " 2>&1");
+      notify("已创建并切换到分支 " + name);
+      if (scm_.visible()) scm_refresh();
+      sidebar_.reload();
+      lsp_dirty_ = true;
+    });
+  }});
+  picker_.open("切换分支", std::move(items));
+}
+
+
+void Workspace::checkout_branch(const std::string& name) {
+  if (!git_run_) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  (void)git_run_("git -C " + shell_quote(root) + " checkout " + shell_quote(name) + " 2>&1");
+  notify("已切换到分支 " + name);
+  if (scm_.visible()) scm_refresh();
+  sidebar_.reload();
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::show_replace_in_files() {
+  picker_.open("在文件中替换：输入要查找的内容", {});
+  picker_.set_submit([this](const std::string& q) {
+    if (q.empty()) return;
+    replace_query_ = q;
+    picker_.open("在文件中替换：" + q + " → 输入替换内容（留空等于删除）", {});
+    picker_.set_submit([this](const std::string& r) { run_replace_in_files(r); }, true);
+  });
+}
+
+
+void Workspace::run_replace_in_files(const std::string& repl) {
+  if (replace_query_.empty()) return;
+  replace_text_ = repl;
+  picker_.open("在文件中替换：" + replace_query_ + "（正在搜索）", {});
+  start_search(SearchTarget::Replace, replace_query_);
+}
+
+
+void Workspace::toggle_preserve_case() {
+  search_view_.toggle_preserve_case();
+  notify(search_view_.options().preserve_case ? "全局替换将保留每个命中的大小写"
+                                              : "全局替换不保留大小写");
+}
+
+
+void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
+                                     const std::string& repl, bool preserve_case) {
+  std::map<std::string, std::vector<core::SearchHit>> by_path;
+  for (const core::SearchHit& hit : hits) by_path[hit.path].push_back(hit);
+  replace_backups_.clear();
+  size_t changed_files = 0;
+  size_t replacements = 0;
+  size_t failed = 0;
+  const auto set_history = [this](core::Document& doc, const std::string& path) {
+    if (root_dir_.empty()) return;
+    std::error_code ec;
+    std::string key = std::filesystem::relative(path, root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(path).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+  };
+  for (const auto& [path, file_hits] : by_path) {
+    Tab* open = nullptr;
+    for (Tab& tab : tabs_)
+      if (absolute_path(tab.doc->path()) == path) {
+        open = &tab;
+        break;
+      }
+    core::Document disk;
+    core::Document* doc = open ? open->doc.get() : &disk;
+    if (!open) {
+      // 搜索到确认之间文件可能被外部删除；单个文件失败不能中断整个替换。
+      try {
+        disk = core::Document::open(path);
+      } catch (const std::exception&) {
+        ++failed;
+        continue;
+      }
+    }
+    const bool was_dirty = doc->dirty();
+    const std::string before = doc->text();
+    core::ReplaceResult result =
+        core::replace_search_hits(before, file_hits, repl, preserve_case);
+    if (result.replacements == 0) continue;
+    if (open) open->view->prepare_edit();
+    doc->begin_edit_group();
+    doc->splice(0, before.size(), result.text);
+    doc->end_edit_group();
+    if (open) open->view->sync_to_document();
+    if (!open) {
+      set_history(disk, path);
+      try {
+        disk.save();
+      } catch (const std::exception&) {
+        ++failed;
+        continue;
+      }
+    }
+    replace_backups_.push_back(ReplaceBackup{path, before, std::move(result.text),
+                                             open != nullptr, was_dirty});
+    ++changed_files;
+    replacements += result.replacements;
+  }
+  std::string message = "替换完成：" + std::to_string(replacements) + " 处 / " +
+                        std::to_string(changed_files) + " 个文件";
+  if (failed > 0) message += "，" + std::to_string(failed) + " 个文件读取或保存失败";
+  notify(message);
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::undo_global_replace() {
+  if (replace_backups_.empty()) {
+    notify("没有可撤销的全局替换");
+    return;
+  }
+  size_t restored = 0;
+  std::vector<ReplaceBackup> remaining;
+  const auto set_history = [this](core::Document& doc, const std::string& path) {
+    if (root_dir_.empty()) return;
+    std::error_code ec;
+    std::string key = std::filesystem::relative(path, root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(path).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+  };
+  const auto splice_all = [](core::Document& doc, const std::string& text,
+                             EditorView* view = nullptr) {
+    if (view) view->prepare_edit();
+    doc.begin_edit_group();
+    doc.splice(0, doc.text().size(), text);
+    doc.end_edit_group();
+  };
+  for (auto it = replace_backups_.rbegin(); it != replace_backups_.rend(); ++it) {
+    const ReplaceBackup& backup = *it;
+    Tab* open = nullptr;
+    for (Tab& tab : tabs_)
+      if (absolute_path(tab.doc->path()) == backup.path) {
+        open = &tab;
+        break;
+      }
+    bool ok = false;
+    try {
+      if (open && open->doc->text() != backup.after) {
+        remaining.push_back(backup);
+        continue;
+      }
+      if (open && backup.was_open && backup.was_dirty) {
+        splice_all(*open->doc, backup.before, open->view.get());
+        ok = true;
+      } else if (open && backup.was_open) {
+        const core::Document disk = core::Document::open(backup.path);
+        if (disk.text() == backup.before) {
+          open->doc->reload();
+          ok = true;
+        } else if (disk.text() == backup.after) {
+          splice_all(*open->doc, backup.before, open->view.get());
+          set_history(*open->doc, backup.path);
+          open->doc->save();
+          ok = true;
+        }
+      } else {
+        core::Document doc = core::Document::open(backup.path);
+        if (doc.text() == backup.after) {
+          splice_all(doc, backup.before);
+          set_history(doc, backup.path);
+          doc.save();
+          ok = true;
+        }
+      }
+    } catch (const std::exception&) {
+      ok = false;
+    }
+    if (ok && open) open->view->sync_to_document();
+    if (ok)
+      ++restored;
+    else
+      remaining.push_back(backup);
+  }
+  replace_backups_ = std::move(remaining);
+  std::string message = "已撤销 " + std::to_string(restored) + " 个文件的全局替换";
+  if (!replace_backups_.empty())
+    message += "，" + std::to_string(replace_backups_.size()) + " 个文件因后续改动跳过";
+  notify(message);
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::prompt_new(const std::string& dir, bool folder) {
+  prompt_.open(folder ? "新建文件夹" : "新建文件", "", [this, dir, folder](const std::string& name) {
+    if (name.empty()) return;
+    const std::filesystem::path p = to_path(dir) / to_path(name);
+    std::error_code ec;
+    if (folder) {
+      std::filesystem::create_directories(p, ec);
+    } else {
+      std::filesystem::create_directories(p.parent_path(), ec);
+      // 同名新建只打开已有文件；截断空写会把用户没打开过的内容直接清掉。
+      if (!ec && !std::filesystem::exists(p, ec)) {
+        std::ofstream out(p, std::ios::binary);
+        if (!out) {
+          notify("新建文件失败：" + from_path(p));
+          return;
+        }
+      }
+    }
+    if (ec) {
+      notify(folder ? "新建文件夹失败：" + name : "新建文件失败：" + name);
+      return;
+    }
+    sidebar_.reload();
+    if (!folder) open_or_focus(from_path(p));
+  });
+}
+
+
+void Workspace::confirm_delete(const std::string& path, double x, double y) {
+  if (!root_dir_.empty() && path == root_dir_) return;  // 工作区根目录不给删
+  const std::string name = from_path(to_path(path).filename());
+  ctx_.open(x, y, {{"删除 " + name, [this, path, name] {
+                      std::error_code ec;
+                      std::filesystem::remove_all(to_path(path), ec);
+                      if (ec) notify("删除失败：" + name);
+                      sidebar_.reload();
+                    }},
+                   {"取消", [] {}}});
+}
+
+
+void Workspace::confirm_delete_many(const std::vector<std::string>& paths, double x, double y) {
+  if (paths.empty()) return;
+  ctx_.open(x, y,
+            {{"删除 " + std::to_string(paths.size()) + " 个项目",
+              [this, paths] {
+                int failed = 0;
+                for (const std::string& p : paths) {
+                  if (!root_dir_.empty() && p == root_dir_) continue;
+                  std::error_code ec;
+                  std::filesystem::remove_all(to_path(p), ec);
+                  if (ec) ++failed;
+                }
+                if (failed) notify(std::to_string(failed) + " 个项目删除失败");
+                sidebar_.clear_selection();
+                sidebar_.reload();
+              }},
+             {"取消", [] {}}});
+}
+
+
+void Workspace::tree_copy(bool cut) {
+  // 多选时整批进剪贴板，单选沿用原路径
+  const std::vector<std::string>& picked = sidebar_.selection();
+  if (picked.size() > 1) {
+    clip_paths_ = picked;
+    clip_path_.clear();
+    clip_cut_ = cut;
+    return;
+  }
+  clip_paths_.clear();
+  std::string path;
+  bool is_dir = false;
+  if (!sidebar_.focused_target(path, is_dir)) return;
+  clip_path_ = path;
+  clip_cut_ = cut;
+}
+
+
+void Workspace::tree_paste() {
+  std::vector<std::string> sources;
+  if (!clip_paths_.empty()) {
+    sources = clip_paths_;
+  } else if (!clip_path_.empty()) {
+    sources.push_back(clip_path_);
+  } else {
+    return;
+  }
+  std::string path;
+  bool is_dir = false;
+  if (!sidebar_.focused_target(path, is_dir)) return;
+  const std::filesystem::path dir = is_dir ? to_path(path) : to_path(path).parent_path();
+  int failed = 0;
+  for (const std::string& source_path : sources) {
+    const std::filesystem::path source = to_path(source_path);
+    std::error_code ec;
+    // 词法路径看不出符号链接别名；复制到真实自身或子目录会造成递归嵌套。
+    if (std::filesystem::is_directory(source, ec) && path_within(dir, source)) {
+      ++failed;
+      continue;
+    }
+    std::filesystem::path dst = dir / source.filename();
+    if (!clip_cut_) {
+      // 同名时按 “名字 copy”、“名字 copy 2” 递增，不覆盖已有文件。
+      for (int n = 1; std::filesystem::exists(dst); ++n) {
+        const std::string stem = from_path(source.stem());
+        const std::string ext = from_path(source.extension());
+        dst = dir / to_path(stem + " copy" + (n > 1 ? " " + std::to_string(n) : "") + ext);
+      }
+    } else if (same_path(core::from_path(dir), core::from_path(source.parent_path()))) {
+      continue;
+    }
+    ec.clear();
+    if (clip_cut_)
+      std::filesystem::rename(source, dst, ec);
+    else
+      std::filesystem::copy(source, dst,
+                            std::filesystem::copy_options::recursive |
+                                std::filesystem::copy_options::overwrite_existing,
+                            ec);
+    if (ec) {
+      ++failed;
+      continue;
+    }
+    if (clip_cut_) path_renamed(source_path, dst);
+  }
+  if (clip_cut_) {
+    clip_paths_.clear();
+    clip_path_.clear();
+    clip_cut_ = false;
+  }
+  if (failed) notify(std::to_string(failed) + " 个项目无法粘贴到目标位置");
+  sidebar_.reload();
+}
+
+
+void Workspace::path_renamed(const std::string& old_path, const std::filesystem::path& new_path) {
+  const std::string old_full = absolute_path(old_path);
+  const std::string new_full = absolute_path(from_path(new_path));
+  const auto migrated = [&](const std::string& value) {
+    if (value.empty()) return value;
+    const std::string full = absolute_path(value);
+    if (full == old_full) return new_full;
+    const std::filesystem::path relative = to_path(full).lexically_relative(to_path(old_full));
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..") return value;
+    // 目录重命名或移动时，已打开的子文件、断点和最近记录也要一起迁移。
+    return from_path(to_path(new_full) / relative);
+  };
+  if (!lsp_synced_path_.empty() && migrated(lsp_synced_path_) != lsp_synced_path_)
+    close_lsp_document();
+  for (Tab& tab : tabs_)
+    if (!tab.doc->path().empty()) tab.doc->set_path(migrated(tab.doc->path()));
+  const auto migrate_list = [&](std::vector<std::string>& values) {
+    for (std::string& value : values) value = migrated(value);
+  };
+  migrate_list(recent_paths_);
+  migrate_list(recent_files_);
+  migrate_list(closed_paths_);
+  migrate_list(extra_roots_);
+  migrate_list(recent_workspaces_);
+  root_dir_ = migrated(root_dir_);
+  last_workspace_ = migrated(last_workspace_);
+  compare_path_ = migrated(compare_path_);
+  const auto migrate_map = [&](auto& values) {
+    using Map = std::decay_t<decltype(values)>;
+    Map result;
+    for (auto& [key, value] : values) result[migrated(key)] = std::move(value);
+    values = std::move(result);
+  };
+  migrate_map(breakpoints_);
+  migrate_map(bp_conditions_);
+  migrate_map(bp_logs_);
+  std::set<std::string> warnings;
+  for (const std::string& value : disk_warned_) warnings.insert(migrated(value));
+  disk_warned_ = std::move(warnings);
+  refresh_breakpoints();
+  refresh_git_marks();
+  save_settings();
+  save_global_state();
+}
+
+
+void Workspace::prompt_rename(const std::string& path) {
+  const std::string name = from_path(to_path(path).filename());
+  prompt_.open("重命名", name, [this, path](const std::string& to) {
+    if (to.empty()) return;
+    const std::filesystem::path dst = to_path(path).parent_path() / to_path(to);
+    std::error_code ec;
+    std::filesystem::rename(to_path(path), dst, ec);
+    if (ec) {
+      notify("重命名失败：" + to);
+      return;
+    }
+    path_renamed(path, dst);
+    sidebar_.reload();
+  });
+}
+
+
+void Workspace::run_project_search(const std::string& query) {
+  if (query.empty()) return;
+  picker_.open("搜索：" + query + "（正在搜索）", {});
+  picker_.set_submit([this](const std::string& next) { run_project_search(next); });
+  start_search(SearchTarget::Picker, query);
+}
+
+
+void Workspace::goto_line_text(const std::string& text) {
+  size_t at = !text.empty() && text.front() == ':' ? 1 : 0;
+  const auto number = [&](int& value) {
+    const size_t begin = at;
+    value = 0;
+    while (at < text.size() && std::isdigit(static_cast<unsigned char>(text[at])) != 0) {
+      value = value * 10 + (text[at++] - '0');
+      if (value > 10000000) return false;
+    }
+    return at > begin;
+  };
+  int row = 0;
+  int column = 0;
+  if (!number(row) || row < 1) return;
+  if (at < text.size()) {
+    if (text[at++] != ':' || !number(column) || column < 1) return;
+  }
+  if (at != text.size()) return;
+  Tab* t = active();
+  if (!t) return;
+  remember_cursor();
+  const int line = std::min(row - 1, t->doc->line_count() - 1);
+  t->view->goto_character(line, column > 0 ? static_cast<size_t>(column - 1) : 0);
+  picker_.close();
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::show_goto_line() {
+  picker_.open("跳转到行", {});
+  picker_.set_prompt("输入行号或 行:列 后回车");
+  picker_.set_submit([this](const std::string& q) { goto_line_text(q); });
+}
+
+
+void Workspace::remember_cmd(const std::string& title) {
+  auto it = std::find(recent_cmds_.begin(), recent_cmds_.end(), title);
+  if (it != recent_cmds_.end()) recent_cmds_.erase(it);
+  recent_cmds_.insert(recent_cmds_.begin(), title);
+  if (recent_cmds_.size() > 12) recent_cmds_.resize(12);
+}
+
+
+std::vector<Picker::Item> Workspace::command_items() {
+  std::vector<Picker::Item> items;
+  for (const Menu& menu : menu_.menus()) {
+    for (const MenuEntry& e : menu.entries) {
+      if (e.separator || !e.run) continue;
+      const std::string title = menu.title + "：" + e.label;
+      const std::function<void()> run = e.run;
+      items.push_back(Picker::Item{title, e.accel, [this, title, run] {
+                                    remember_cmd(title);
+                                    run();
+                                  }});
+    }
+  }
+  // 最近用过的命令置顶，和 VS Code 的命令面板一致
+  const size_t nr = recent_cmds_.size();
+  auto rank = [this, nr](const std::string& s) {
+    auto it = std::find(recent_cmds_.begin(), recent_cmds_.end(), s);
+    return it == recent_cmds_.end() ? nr : static_cast<size_t>(it - recent_cmds_.begin());
+  };
+  std::stable_sort(items.begin(), items.end(),
+                   [&rank](const Picker::Item& a, const Picker::Item& b) {
+                     return rank(a.label) < rank(b.label);
+                   });
+  return items;
+}
+
+
+void Workspace::show_commands() {
+  if (command_items().empty()) return;
+  picker_.open("命令", command_items());
+}
+
+
+void Workspace::find_action(FindAction a) {
+  switch (a) {
+    case FindAction::Query: {
+      // 大文件里每次按键都全量扫描会卡 UI：先防抖 90ms，由 lsp_tick 重算；
+      // 小文件保持即时反馈（也保住既有测试与手感）。
+      Tab* t = active();
+      if (t && t->doc->text().size() > 256 * 1024) {
+        find_refresh_due_ = now_ms() + 90;
+        lsp_dirty_ = true;
+        break;
+      }
+      find_refresh_due_ = 0;
+      refresh_find(true);
+      break;
+    }
+    case FindAction::Next:
+      find_.remember();
+      find_step(1);
+      break;
+    case FindAction::Prev:
+      find_.remember();
+      find_step(-1);
+      break;
+    case FindAction::ReplaceOne: replace_current(); break;
+    case FindAction::ReplaceAll: replace_all_find(); break;
+    case FindAction::ToggleInSelection:
+      if (find_.in_selection() && !find_scope_valid_) {
+        if (Tab* t = active())
+          find_scope_valid_ = t->view->selection_bounds(find_scope_begin_, find_scope_end_);
+      }
+      refresh_find(false);
+      break;
+    case FindAction::Close:
+      find_refresh_due_ = 0;
+      find_hits_.clear();
+      find_lens_.clear();
+      find_texts_.clear();
+      find_groups_.clear();
+      find_truncated_ = false;
+      find_cur_ = static_cast<size_t>(-1);
+      find_scope_valid_ = false;
+      if (Tab* t = active()) t->view->clear_matches();
+      break;
+    case FindAction::Nothing: break;
+  }
+}
+
+
+void Workspace::refresh_find(bool move_caret) {
+  Tab* t = active();
+  if (!t) return;
+  find_hits_.clear();
+  find_lens_.clear();
+  find_texts_.clear();
+  find_groups_.clear();
+  find_truncated_ = false;
+  find_cur_ = static_cast<size_t>(-1);
+  find_version_ = t->doc->version();
+  if (find_.query().empty()) {
+    t->view->clear_matches();
+    find_.set_status(0, 0);
+    return;
+  }
+  if (find_.regex()) {
+    const std::string error = core::regex_safety_error(find_.query());
+    if (!error.empty()) {
+      t->view->clear_matches();
+      find_.set_status(0, 0);
+      notify("已阻止高风险正则：" + error);
+      return;
+    }
+  }
+  t->view->collect_matches(find_.query(), find_.case_sensitive(), find_.whole_word(), find_.regex(),
+                           find_hits_, find_lens_,
+                           find_.replace_mode() ? &find_groups_ : nullptr,
+                           EditorView::kMaxMatchResults, &find_truncated_);
+  if (find_.in_selection()) {
+    if (!find_scope_valid_) {
+      find_hits_.clear();
+      find_lens_.clear();
+      find_groups_.clear();
+      t->view->clear_matches();
+      find_.set_status(0, 0);
+      return;
+    }
+    std::vector<size_t> in_hits;
+    std::vector<size_t> in_lens;
+    std::vector<std::vector<std::string>> in_groups;
+    for (size_t i = 0; i < find_hits_.size(); ++i) {
+      const size_t match_len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
+      if (find_hits_[i] >= find_scope_begin_ &&
+          find_hits_[i] + match_len <= find_scope_end_) {
+        in_hits.push_back(find_hits_[i]);
+        in_lens.push_back(match_len);
+        if (i < find_groups_.size()) in_groups.push_back(find_groups_[i]);
+      }
+    }
+    find_hits_ = std::move(in_hits);
+    find_lens_ = std::move(in_lens);
+    find_groups_ = std::move(in_groups);
+  }
+  // 记住每个命中当前的文本：文档被编辑后，替换前用它校验旧偏移是否还指向同一个命中。
+  const std::string& current_text = t->doc->text();
+  find_texts_.reserve(find_hits_.size());
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
+    const size_t match_len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
+    find_texts_.push_back(find_hits_[i] + match_len <= current_text.size()
+                              ? current_text.substr(find_hits_[i], match_len)
+                              : std::string());
+  }
+  const size_t len = find_.query().size();
+  if (find_hits_.empty()) {
+    t->view->clear_matches();
+    find_.set_status(0, 0);
+    return;
+  }
+  // 从光标处往后找第一个，找不到再绕回开头
+  size_t idx = 0;
+  const size_t caret = t->view->caret();
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
+    if (find_hits_[i] >= caret) {
+      idx = i;
+      break;
+    }
+  }
+  find_cur_ = idx;
+  const size_t cur_len = idx < find_lens_.size() ? find_lens_[idx] : len;
+  t->view->set_matches(find_hits_, find_lens_, idx);
+  find_.set_status(static_cast<int>(idx) + 1, static_cast<int>(find_hits_.size()),
+                   find_truncated_);
+  if (move_caret) t->view->select_range(find_hits_[idx], find_hits_[idx] + cur_len);
+}
+
+
+/// F3 / Shift+F3：沿上次的查询继续找。查找栏关着时命中已清空，这里重算一遍，
+/// 再按光标位置挑「后面第一个 / 前面最后一个」，到头就绕回另一端。
+void Workspace::find_repeat(int direction) {
+  Tab* t = active();
+  if (!t) return;
+  if (find_.query().empty()) {
+    show_find(false);
+    return;
+  }
+  find_.remember();
+  if (!find_hits_.empty() && find_cur_ != static_cast<size_t>(-1)) {
+    find_step(direction);  // 查找栏开着：在已有命中结果里走一步
+    return;
+  }
+  const size_t caret = t->view->caret();
+  refresh_find(false);  // 只算命中，不动光标
+  if (find_hits_.empty()) return;
+  const size_t n = find_hits_.size();
+  size_t idx = direction > 0 ? 0 : n - 1;
+  if (direction > 0) {
+    for (size_t i = 0; i < n; ++i)
+      if (find_hits_[i] > caret) {
+        idx = i;
+        break;
+      }
+  } else {
+    for (size_t i = n; i-- > 0;)
+      if (find_hits_[i] < caret) {
+        idx = i;
+        break;
+      }
+  }
+  find_cur_ = idx;
+  const size_t len = idx < find_lens_.size() ? find_lens_[idx] : find_.query().size();
+  t->view->set_matches(find_hits_, find_lens_, idx);
+  t->view->select_range(find_hits_[idx], find_hits_[idx] + len);
+  find_.set_status(static_cast<int>(idx) + 1, static_cast<int>(n), find_truncated_);
+}
+
+
+void Workspace::find_step(int direction) {
+  Tab* t = active();
+  if (!t || find_.query().empty()) return;
+  // 文档在查找期间被编辑/撤销过：先重算命中，旧偏移已经不能用来选词了。
+  if (find_version_ != t->doc->version()) refresh_find(false);
+  if (find_hits_.empty()) {
+    refresh_find(true);
+    return;
+  }
+  const size_t n = find_hits_.size();
+  if (direction > 0)
+    find_cur_ = (find_cur_ == static_cast<size_t>(-1)) ? 0 : (find_cur_ + 1) % n;
+  else
+    find_cur_ = (find_cur_ == static_cast<size_t>(-1)) ? n - 1 : (find_cur_ + n - 1) % n;
+  const size_t len = find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
+  t->view->set_matches(find_hits_, find_lens_, find_cur_);
+  t->view->select_range(find_hits_[find_cur_], find_hits_[find_cur_] + len);
+  find_.set_status(static_cast<int>(find_cur_) + 1, static_cast<int>(n), find_truncated_);
+}
+
+
+void Workspace::replace_current() {
+  Tab* t = active();
+  if (!t || find_.query().empty()) {
+    find_step(1);
+    return;
+  }
+  // 查找命中只在查询/选项变化时重算；期间用户可能 Ctrl+Z、删行或注释。
+  // 先校验当前偏移处仍是同一个命中，失效就重算并回到最近的匹配，绝不按旧偏移写。
+  const auto current_valid = [&] {
+    if (find_cur_ >= find_hits_.size() || find_cur_ >= find_texts_.size()) return false;
+    const std::string& text = t->doc->text();
+    const size_t pos = find_hits_[find_cur_];
+    const std::string& want = find_texts_[find_cur_];
+    return pos <= text.size() && want.size() <= text.size() - pos &&
+           text.compare(pos, want.size(), want) == 0;
+  };
+  if (!current_valid()) {
+    const size_t wanted =
+        find_cur_ < find_hits_.size() ? find_hits_[find_cur_] : t->view->cursor_offset();
+    refresh_find(false);
+    if (find_hits_.empty()) {
+      find_.set_status(0, 0);
+      return;
+    }
+    size_t index = find_hits_.size() - 1;  // 没找到更靠后的命中就回到最后一个
+    for (size_t i = 0; i < find_hits_.size(); ++i)
+      if (find_hits_[i] >= wanted) {
+        index = i;
+        break;
+      }
+    find_cur_ = index;
+  }
+  const size_t len =
+      find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
+  std::string with = find_.replacement();
+  if (find_.regex() && find_cur_ < find_groups_.size())
+    with = expand_cached_groups(with, find_groups_[find_cur_]);
+  if (find_.preserve_case()) {
+    const std::string& text = t->doc->text();
+    if (find_hits_[find_cur_] + len <= text.size())
+      with = core::apply_match_case(
+          with, std::string_view(text).substr(find_hits_[find_cur_], len));
+  }
+  t->view->replace_range(find_hits_[find_cur_], find_hits_[find_cur_] + len, with);
+  refresh_find(true);
+}
+
+
+void Workspace::replace_all_find() {
+  Tab* t = active();
+  if (!t || find_.query().empty()) return;
+  refresh_find(false);
+  if (find_hits_.empty()) return;
+  if (find_truncated_) {
+    notify("命中超过 " + std::to_string(EditorView::kMaxMatchResults) +
+           " 个，请缩小查找范围后再全部替换");
+    return;
+  }
+  const std::string& with = find_.replacement();
+  const std::string& original = t->doc->text();
+  std::vector<core::Edit> edits;
+  edits.reserve(find_hits_.size());
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
+    const size_t len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
+    std::string repl = with;
+    if (find_.regex() && i < find_groups_.size())
+      repl = expand_cached_groups(with, find_groups_[i]);
+    if (find_.preserve_case() && find_hits_[i] + len <= original.size())
+      repl = core::apply_match_case(repl, std::string_view(original).substr(find_hits_[i], len));
+    edits.push_back(core::Edit{find_hits_[i], find_hits_[i] + len, std::move(repl)});
+  }
+  // 一次重建整块文本/行索引，只占一步撤销；逐条 splice 在几万个命中时会卡住 UI。
+  if (!t->doc->apply_edits(std::move(edits))) {
+    notify("替换失败：命中范围已失效，请重新查找");
+    return;
+  }
+  t->view->sync_to_document();
+  refresh_find(true);
+}
+
+
+void Workspace::compare_with_saved() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  std::ifstream in(to_path(path));
+  if (!in) {
+    panel_.set_visible(true);
+    panel_.append("文件还没保存到磁盘，没有可比较的版本\n");
+    layout_views();
+    return;
+  }
+  const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  diff_.open(std::filesystem::path(path).filename().string() + "  (磁盘 ↔ 编辑区)", disk,
+             t->doc->text());
+}
+
+
+void Workspace::compare_files(const std::string& left, const std::string& right) {
+  auto slurp = [](const std::string& p) {
+    std::ifstream in(to_path(p), std::ios::binary);
+    if (!in) return std::string();
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  diff_.open(std::filesystem::path(left).filename().string() + " ↔ " +
+                 std::filesystem::path(right).filename().string(),
+             slurp(left), slurp(right));
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::show_file_history() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string full = absolute_path(t->doc->path());
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  std::vector<Picker::Item> items;
+  // 本地快照排在前面：这些是没提交过的保存记录，回到旧版本最快
+  if (!root_dir_.empty() && !t->doc->path().empty()) {
+    std::error_code ec;
+    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    const std::filesystem::path dir =
+        std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
+    std::vector<std::filesystem::path> snaps;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
+    }
+    std::sort(snaps.begin(), snaps.end());
+    for (auto it = snaps.rbegin(); it != snaps.rend(); ++it) {
+      long long secs = 0;
+      try {
+        secs = std::stoll(it->stem().string());
+      } catch (const std::exception&) {
+        continue;
+      }
+      const std::time_t when = static_cast<std::time_t>(secs);
+      std::tm tm_buf{};
+      core::localtime_of(when, tm_buf);
+      char stamp[32] = {0};
+      std::strftime(stamp, sizeof(stamp), "%m-%d %H:%M:%S", &tm_buf);
+      const std::string snapshot_path = it->string();
+      items.push_back({std::string("本地快照  ") + stamp, "保存前的内容",
+                       [this, snapshot_path] { open_path(snapshot_path); }});
+    }
+  }
+  if (!git_run_ && items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("没有可用的 git，也没有本地快照\n");
+    layout_views();
+    return;
+  }
+  std::string out;
+  if (git_run_) {
+    out = git_run_("git -C " + shell_quote(root) +
+                   " log --follow --date=short --format=%h%x09%ad%x09%s -n 50 -- " +
+                   shell_quote(full));
+  }
+  size_t pos = 0;
+  while (pos < out.size()) {
+    size_t eol = out.find('\n', pos);
+    if (eol == std::string::npos) eol = out.size();
+    const std::string line = out.substr(pos, eol - pos);
+    pos = eol + 1;
+    const size_t t1 = line.find('\t');
+    if (t1 == std::string::npos) continue;
+    const size_t t2 = line.find('\t', t1 + 1);
+    if (t2 == std::string::npos) continue;
+    const std::string sha = line.substr(0, t1);
+    const std::string date = line.substr(t1 + 1, t2 - t1 - 1);
+    const std::string subject = line.substr(t2 + 1);
+    Picker::Item item;
+    item.label = sha + "  " + subject;
+    item.detail = date;
+    item.run = [this, sha, full, root] { show_commit_diff(sha, full, root); };
+    items.push_back(std::move(item));
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("这个文件还没有提交历史\n");
+    layout_views();
+    return;
+  }
+  picker_.open("文件历史：" + t->doc->name(), std::move(items));
+}
+
+
+void Workspace::show_commit_diff(const std::string& sha, const std::string& full,
+                                 const std::string& root) {
+  if (!git_run_) return;
+  // git show 要仓库内路径；加 "./" 前缀后即使只打开了子目录也能基于 -C 正确定位文件。
+  std::error_code ec;
+  std::string use_root = root;
+  std::string rel = core::from_path(std::filesystem::relative(to_path(full), to_path(root), ec));
+  if (ec || rel.empty() || rel.rfind("..", 0) == 0) {
+    use_root = core::from_path(to_path(full).parent_path());
+    rel = core::from_path(to_path(full).filename());
+  }
+  std::replace(rel.begin(), rel.end(), '\\', '/');
+  const std::string dir = shell_quote(use_root.empty() ? "." : use_root);
+  const std::string before =
+      git_run_("git -C " + dir + " show " + shell_quote(sha + "^:./" + rel));
+  const std::string after =
+      git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel));
+  const std::string name = core::from_path(to_path(full).filename());
+  diff_.open(sha + "  " + name + "  (提交对比)", before, after);
+}
+
+
+void Workspace::set_git_runner(std::function<std::string(const std::string&)> runner) {
+  git_run_ = std::move(runner);
+}
+
+
+void Workspace::toggle_scm() {
+  if (sidebar_open_ && side_tab_ == SideTab::Scm) {
+    sidebar_open_ = false;
+  } else {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Scm;
+    scm_refresh();
+  }
+  layout_views();
+}
+
+
+void Workspace::refresh_timeline() {
+  std::vector<Sidebar::TimelineItem> items;
+  Tab* t = active();
+  if (t && !t->doc->path().empty()) {
+    const std::string full = absolute_path(t->doc->path());
+    const std::string root = root_for(full);
+    std::error_code ec;
+    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
+    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
+    std::replace(key.begin(), key.end(), '/', '_');
+    const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
+    std::vector<std::filesystem::path> snaps;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
+    }
+    std::sort(snaps.begin(), snaps.end());
+    for (auto it = snaps.rbegin(); it != snaps.rend(); ++it) {
+      long long secs = 0;
+      try {
+        secs = std::stoll(it->stem().string());
+      } catch (const std::exception&) {
+        continue;
+      }
+      const std::time_t when = static_cast<std::time_t>(secs);
+      std::tm tm_buf{};
+      core::localtime_of(when, tm_buf);
+      char stamp[32] = {0};
+      std::strftime(stamp, sizeof(stamp), "%m-%d %H:%M:%S", &tm_buf);
+      Sidebar::TimelineItem item;
+      item.label = std::string("本地 ") + stamp;
+      item.detail = "保存前的内容";
+      item.key = it->string();
+      items.push_back(std::move(item));
+    }
+    if (git_run_) {
+      const std::string out =
+          git_run_("git -C " + shell_quote(root) +
+                   " log --follow --date=short --format=%h%x09%ad%x09%s -n 20 -- " + shell_quote(full));
+      size_t pos = 0;
+      while (pos < out.size()) {
+        size_t eol = out.find('\n', pos);
+        if (eol == std::string::npos) eol = out.size();
+        const std::string line = out.substr(pos, eol - pos);
+        pos = eol + 1;
+        const size_t sep1 = line.find('\t');
+        if (sep1 == std::string::npos) continue;
+        const size_t sep2 = line.find('\t', sep1 + 1);
+        if (sep2 == std::string::npos) continue;
+        Sidebar::TimelineItem item;
+        item.label = line.substr(0, sep1) + "  " + line.substr(sep1 + 1, sep2 - sep1 - 1);
+        item.detail = line.substr(sep2 + 1);
+        item.key = "git:" + line.substr(0, sep1) + "|" + full + "|" + root;
+        items.push_back(std::move(item));
+      }
+    }
+  }
+  sidebar_.set_timeline(std::move(items));
+}
+
+
+void Workspace::scm_refresh() {
+  if (!git_run_) return;
+  const uint64_t generation = ++scm_generation_;
+  if (scm_running_) {
+    scm_pending_ = true;
+    return;
+  }
+  scm_pending_ = false;
+  std::vector<std::string> roots = workspace_roots();
+  if (roots.empty()) roots.push_back(".");
+  if (scm_thread_.joinable()) scm_thread_.join();
+  scm_running_ = true;
+  auto runner = git_run_;
+  scm_thread_ = std::thread([this, roots, generation, runner] {
+    std::string out;
+    for (size_t i = 0; i < roots.size(); ++i) {
+      const std::string cmd = "git -C " + shell_quote(roots[i]) +
+                              (i == 0 ? " status --porcelain=v1 -b" : " status --porcelain=v1");
+      out += runner(cmd);
+      out += "\n@@ROOT\n";
+    }
+    {
+      std::lock_guard<std::mutex> lk(scm_mu_);
+      scm_out_ = std::move(out);
+      scm_result_generation_ = generation;
+    }
+    scm_ready_ = true;
+  });
+}
+
+
+void Workspace::poll_scm() {
+  if (!scm_ready_) return;
+  std::string out;
+  uint64_t generation = 0;
+  {
+    std::lock_guard<std::mutex> lk(scm_mu_);
+    out.swap(scm_out_);
+    generation = scm_result_generation_;
+  }
+  scm_ready_ = false;
+  scm_running_ = false;
+  if (generation == scm_generation_) {
+    std::vector<std::string> roots = workspace_roots();
+    if (roots.empty()) roots.push_back(".");
+    std::map<std::string, char> marks;
+    static const std::string kSep = "\n@@ROOT\n";
+    size_t pos = 0;
+    size_t idx = 0;
+    while (pos <= out.size()) {
+      const size_t cut = out.find(kSep, pos);
+      const std::string porcelain =
+          out.substr(pos, cut == std::string::npos ? std::string::npos : cut - pos);
+      // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
+      if (idx == 0) scm_.set_status(porcelain);
+      const std::string& root = roots[std::min(idx, roots.size() - 1)];
+      for (size_t p0 = 0; p0 < porcelain.size();) {
+        const size_t eol = porcelain.find('\n', p0);
+        const std::string line =
+            porcelain.substr(p0, eol == std::string::npos ? std::string::npos : eol - p0);
+        p0 = eol == std::string::npos ? porcelain.size() : eol + 1;
+        if (line.size() < 4) continue;
+        if (line[0] == '#' || line[1] == '#') continue;
+        char code = 'M';
+        if (line[0] == '?' || line[1] == '?') code = 'U';
+        else if (line[0] == 'A' || line[1] == 'A') code = 'A';
+        else if (line[0] == 'D' || line[1] == 'D') code = 'D';
+        std::string rel = line.substr(3);
+        const size_t arrow = rel.find(" -> ");
+        if (arrow != std::string::npos) rel = rel.substr(arrow + 4);
+        marks[absolute_path(core::from_path(to_path(root) / rel))] = code;
+      }
+      if (cut == std::string::npos) break;
+      pos = cut + kSep.size();
+      ++idx;
+    }
+    sidebar_.set_marks(std::move(marks));
+    lsp_dirty_ = true;
+  }
+  if (scm_pending_) scm_refresh();
+}
+
+
+void Workspace::refresh_git_marks() {
+  ++git_diff_generation_;  // 同一路径也有新旧之分：保存后不能让上一次结果覆盖新状态。
+  Tab* t = active();
+  if (!t) {
+    git_diff_pending_path_.clear();
+    return;
+  }
+  if (!git_run_) {
+    git_diff_pending_path_.clear();
+    t->view->set_git_marks({});
+    return;
+  }
+  git_diff_pending_path_ = absolute_path(t->doc->path());
+  git_diff_pending_root_ = root_for(git_diff_pending_path_);
+  git_diff_pending_generation_ = git_diff_generation_;
+  poll_git_marks();
+}
+
+
+bool Workspace::poll_git_marks() {
+  bool changed = false;
+  if (git_diff_ready_.exchange(false)) {
+    std::string path;
+    uint64_t generation = 0;
+    std::map<int, char> marks;
+    {
+      std::lock_guard<std::mutex> lock(git_diff_mu_);
+      path = std::move(git_diff_result_path_);
+      generation = git_diff_result_generation_;
+      marks = std::move(git_diff_result_marks_);
+    }
+    if (Tab* t = active(); generation == git_diff_generation_ && t &&
+                          absolute_path(t->doc->path()) == path) {
+      t->view->set_git_marks(std::move(marks));
+      changed = true;
+    }
+  }
+  if (git_diff_running_ || git_diff_pending_path_.empty() || !active()) return changed;
+
+  const std::string full = std::move(git_diff_pending_path_);
+  const std::string root = std::move(git_diff_pending_root_);
+  const uint64_t generation = git_diff_pending_generation_;
+  git_diff_pending_path_.clear();
+  git_diff_pending_root_.clear();
+  auto runner = git_run_;
+  if (git_diff_thread_.joinable()) git_diff_thread_.join();
+  git_diff_running_ = true;
+  git_diff_thread_ = std::thread([this, full, root, generation, runner = std::move(runner)] {
+    const std::string out =
+        runner("git -C " + shell_quote(root) + " diff -U0 -- " + shell_quote(full));
+    std::map<int, char> marks;
+    size_t pos = 0;
+    while ((pos = out.find("@@", pos)) != std::string::npos) {
+      const size_t head_end = out.find("@@", pos + 2);
+      if (head_end == std::string::npos) break;
+      const std::string hunk = out.substr(pos + 2, head_end - pos - 2);
+      pos = head_end + 2;
+      const size_t plus = hunk.find('+');
+      if (plus == std::string::npos) continue;
+      // 旧侧 "-a" 表示改 1 行，"-a,0" 表示纯插入，"-a,b" 表示改 b 行
+      const size_t minus = hunk.find('-');
+      int ostart = 0;
+      int ocount = 1;
+      if (minus != std::string::npos) {
+        const int got = std::sscanf(hunk.c_str() + minus + 1, "%d,%d", &ostart, &ocount);
+        if (got < 1) ocount = 0;
+        else if (got == 1) ocount = 1;
+      }
+      int start = 0;
+      int count = 1;
+      if (std::sscanf(hunk.c_str() + plus + 1, "%d,%d", &start, &count) != 2) count = 1;
+      if (count <= 0) continue;  // 纯删除没有新行可标
+      const char kind = ocount > 0 ? '~' : '+';
+      for (int i = 0; i < count; ++i) marks[start - 1 + i] = kind;
+    }
+    {
+      std::lock_guard<std::mutex> lock(git_diff_mu_);
+      git_diff_result_path_ = full;
+      git_diff_result_generation_ = generation;
+      git_diff_result_marks_ = std::move(marks);
+    }
+    git_diff_ready_ = true;
+    git_diff_running_ = false;
+  });
+  return changed;
+}
+
+
+void Workspace::scm_act(const std::string& path, bool unstage) {
+  if (!git_run_) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string cmd = unstage
+      ? "git -C " + shell_quote(root) + " restore --staged -- " + shell_quote(path)
+      : "git -C " + shell_quote(root) + " add -- " + shell_quote(path);
+  const std::string out = git_run_(cmd);
+  scm_.set_message(out.size() > 40 ? out.substr(0, 40) : out);
+  scm_refresh();
+}
+
+
+void Workspace::scm_commit(const std::string& message) {
+  if (!git_run_ || message.empty()) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string out =
+      git_run_("git -C " + shell_quote(root) + " commit -m " + shell_quote(message));
+  if (out.empty()) {
+    scm_.set_message("已提交");
+  } else {
+    const size_t nl = out.find('\n');
+    scm_.set_message(out.substr(0, nl == std::string::npos ? out.size() : nl));
+  }
+  scm_refresh();
+}
+
+}  // namespace ui

@@ -1,0 +1,1632 @@
+#include "ui/workspace_internal.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <utility>
+
+#include "core/build.h"
+#include "core/file.h"
+#include "core/languages/language.h"
+#include "core/ports.h"
+
+namespace ui {
+using namespace ws_detail;
+
+namespace {
+std::string compiler_temp_env(const std::filesystem::path& directory) {
+  const std::string value = directory.string();
+  return env_prefix("TMPDIR", value) + env_prefix("TEMP", value) + env_prefix("TMP", value);
+}
+
+std::string make_task_command(const core::Json& task, const std::string& root,
+                              const std::string& file_path) {
+  const core::Json* command = task.find("command");
+  if (!command || !command->is_string()) return {};
+  const std::string folder = std::filesystem::absolute(root).string();
+  const std::string folder_name = std::filesystem::path(folder).filename().string();
+  const std::string file_dir = std::filesystem::path(file_path).parent_path().string();
+  const std::string file_base = std::filesystem::path(file_path).filename().string();
+  const std::string file_stem = std::filesystem::path(file_path).stem().string();
+  const std::string file_ext = std::filesystem::path(file_path).extension().string();
+  auto expand = [&](std::string v) {
+    const std::pair<const char*, const std::string*> vars[] = {
+        {"${workspaceFolder}", &folder},
+        {"${workspaceFolderBasename}", &folder_name},
+        {"${fileDirname}", &file_dir},
+        {"${fileBasenameNoExtension}", &file_stem},
+        {"${fileBasename}", &file_base},
+        {"${fileExtname}", &file_ext},
+        {"${file}", &file_path}};
+    for (const auto& [key, value] : vars) {
+      for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
+        v.replace(at, std::string(key).size(), *value);
+    }
+    return v;
+  };
+  std::string cmd = expand(command->str());
+  if (const core::Json* args = task.find("args"); args && args->array_items()) {
+    for (const core::Json& arg : *args->array_items())
+      if (arg.is_string()) cmd += " " + quote(expand(arg.str()));
+  }
+  std::string task_cwd = folder;  // VS Code 未指定 cwd 时默认在工作区根执行。
+  std::string task_env;
+  if (const core::Json* options = task.find("options")) {
+    if (const core::Json* cwd = options->find("cwd"); cwd && cwd->is_string()) {
+      task_cwd = expand(cwd->str());
+      if (!task_cwd.empty() && !to_path(task_cwd).is_absolute())
+        task_cwd = from_path(to_path(folder) / to_path(task_cwd));
+    }
+    if (const core::Json* env = options->find("env"); env && env->object_items()) {
+      for (const auto& [name, value] : *env->object_items())
+        if (value.is_string()) task_env += env_prefix(name, expand(value.str()));
+    }
+  }
+  return core::shell::in_dir(task_cwd, task_env + cmd);
+}
+/// Python 连管道时按系统代码页输出（中文 Windows 上是 GBK），而输出面板和 REPL
+/// 全程按 UTF-8 处理；显式要求解释器输出 UTF-8，否则 print 中文全是乱码。
+std::string python_utf8_env() { return core::shell::env_prefix("PYTHONIOENCODING", "utf-8"); }
+
+}  // namespace
+
+
+namespace {
+// JSON 字符串字面量和 Python 的字符串字面量基本兼容，够 exec() 用
+std::string quote_for_python(const std::string& text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out.push_back('\\');
+      out.push_back(c);
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else {
+      out.push_back(c);
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+}  // namespace
+
+
+void Workspace::activate_bottom(int which) {
+  if (which == 1006) {  // 新建终端
+    term_new_tab();
+    return;
+  }
+  if (which == 1007) {  // 拆分 / 合并终端
+    toggle_term_split();
+    return;
+  }
+  if (which == 1005) {  // 窄面板下的终端下拉列表
+    term_list_open_ = !term_list_open_;
+    return;
+  }
+  if (which == 1003) {  // 最大化 / 还原面板
+    panel_max_ = !panel_max_;
+    layout_views();
+    return;
+  }
+  if (which == 1004) {  // 收起面板
+    hide_bottom();
+    return;
+  }
+  const int terms = term_tab_count();
+  if (which < terms) {
+    if (term_split_on() && (which == term_active_ || which == term_split_)) {
+      // 分屏状态下点左或右窗格只切焦点，绝不左右对调位置。
+      term_focus_right_ = (which == term_split_);
+    } else if (which != term_active_) {
+      term_active_ = which;
+      term_split_ = -1;
+      term_focus_right_ = false;
+    }
+    sync_term_views();
+    if (which < static_cast<int>(term_pending_.size()) &&
+        !terms_[static_cast<size_t>(which)]->running()) {
+      term_pending_[static_cast<size_t>(which)] = 1;
+    }
+    if (term_split_on() && !terms_[static_cast<size_t>(term_split_)]->running()) {
+      term_pending_[static_cast<size_t>(term_split_)] = 1;
+    }
+    panel_.set_visible(false);
+    problems_view_.set_visible(false);
+    ports_view_.set_visible(false);
+    term_focus_ = true;
+    sidebar_focus_ = false;
+    sidebar_.set_focused(false);
+    search_view_.set_focus(false);
+    problems_view_.clear_focus();
+    sync_term_focus();
+  } else if (which == 1000) {
+    const bool already = panel_.visible();
+    term().set_visible(false);
+    term_focus_ = false;
+    problems_view_.set_visible(false);
+    ports_view_.set_visible(false);
+    panel_.set_visible(!already);
+  } else if (which == 1001) {
+    const bool already = problems_view_.visible();
+    term().set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    ports_view_.set_visible(false);
+    problems_view_.set_visible(!already);
+    if (!already) refresh_problems();
+  } else {
+    const bool already = ports_view_.visible();
+    term().set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    problems_view_.set_visible(false);
+    ports_view_.set_visible(!already);
+    if (!already) refresh_ports();
+  }
+  layout_views();
+}
+
+
+void Workspace::toggle_repl() {
+  if (!repl_) {
+    panel_.set_visible(true);
+    panel_.set_title("Python 交互");
+    panel_.append("当前平台没有接进程宿主，无法启动交互式解释器\n");
+    return;
+  }
+  if (!repl_->running()) {
+    const std::string ipydir = core::cache_dir() + "/ipython";
+    // --simple-prompt 才用纯文本提示符；不确认退出，关窗口时直接杀
+    const std::string cmd = python_utf8_env() + core::shell::env_prefix("IPYTHONDIR", ipydir) +
+                            std::string(core::shell::kIpython) +
+                            " --simple-prompt --no-banner --no-confirm-exit";
+    panel_.set_title("Python 交互");
+    panel_.clear();
+    panel_.set_visible(true);
+    panel_.append("$ " + cmd + "\n\n");
+    repl_->start(cmd);
+  }
+  repl_on_ = true;
+  repl_focus_ = true;  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
+  repl_input_.clear();
+  repl_hist_ = -1;
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::repl_tick() {
+  if (!repl_) return;
+  const std::string out = repl_->take_output();
+  if (!out.empty()) {
+    panel_.append(out);
+    lsp_dirty_ = true;
+  }
+  const int code = repl_->poll();
+  if (code >= 0 && repl_on_) {
+    panel_.append("\n[进程已退出，退出码 " + std::to_string(code) + "]\n");
+    repl_on_ = false;
+    repl_focus_ = false;
+    lsp_dirty_ = true;
+  }
+}
+
+
+void Workspace::send_to_repl() {
+  Tab* t = active();
+  if (!t) return;
+  if (!repl_ || !repl_->running()) {
+    toggle_repl();
+    if (!repl_ || !repl_->running()) return;
+  }
+  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
+  repl_focus_ = false;
+  std::string text = t->view->selection_text();
+  if (text.empty()) {
+    const int row = t->view->cursor_row();
+    const size_t begin = t->doc->line_begin(row);
+    const size_t end = t->doc->line_end(row);
+    text = t->doc->text().substr(begin, end - begin);
+  }
+  if (text.empty()) return;
+  // 多行交给 exec()，省得往交互式解释器里一行行喂缩进
+  repl_input_ = text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")"
+                                                      : text;
+  repl_submit();
+}
+
+
+void Workspace::repl_submit() {
+  const std::string line = repl_input_;
+  repl_input_.clear();
+  repl_hist_ = -1;
+  if (line.empty()) {
+    if (repl_) repl_->write("\n");
+    return;
+  }
+  if (repl_history_.empty() || repl_history_.back() != line) repl_history_.push_back(line);
+  panel_.append(">> " + line + "\n");
+  if (repl_) repl_->write(line + "\n");
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::repl_key(const KeyEvent& ev) {
+  switch (ev.key) {
+    case Key::Enter:
+      repl_submit();
+      return;
+    case Key::Backspace:
+      if (!repl_input_.empty()) {
+        size_t cut = repl_input_.size() - 1;
+        while (cut > 0 && (static_cast<unsigned char>(repl_input_[cut]) & 0xC0) == 0x80) --cut;
+        repl_input_.erase(cut);
+        lsp_dirty_ = true;
+      }
+      return;
+    case Key::Up:
+      if (repl_history_.empty()) return;
+      if (repl_hist_ < 0) repl_hist_ = static_cast<int>(repl_history_.size()) - 1;
+      else repl_hist_ = std::max(0, repl_hist_ - 1);
+      repl_input_ = repl_history_[static_cast<size_t>(repl_hist_)];
+      lsp_dirty_ = true;
+      return;
+    case Key::Down:
+      if (repl_hist_ < 0) return;
+      if (repl_hist_ + 1 >= static_cast<int>(repl_history_.size())) {
+        repl_hist_ = -1;
+        repl_input_.clear();
+      } else {
+        ++repl_hist_;
+        repl_input_ = repl_history_[static_cast<size_t>(repl_hist_)];
+      }
+      lsp_dirty_ = true;
+      return;
+    case Key::Escape:
+      repl_on_ = false;
+      repl_focus_ = false;
+      lsp_dirty_ = true;
+      return;
+    default:
+      if (!ev.text.empty()) {
+        repl_input_ += ev.text;
+        lsp_dirty_ = true;
+      }
+      return;
+  }
+}
+
+
+std::vector<core::DapBreakpoint> Workspace::dap_points(const std::string& path) const {
+  std::vector<core::DapBreakpoint> points;
+  const auto it = breakpoints_.find(path);
+  if (it == breakpoints_.end()) return points;
+  const auto cit = bp_conditions_.find(path);
+  const auto lit_all = bp_logs_.find(path);
+  for (const int line : it->second) {
+    core::DapBreakpoint point;
+    point.line = line;
+    if (cit != bp_conditions_.end()) {
+      const auto lit = cit->second.find(line);
+      if (lit != cit->second.end()) point.condition = lit->second;
+    }
+    if (lit_all != bp_logs_.end()) {
+      const auto lit = lit_all->second.find(line);
+      if (lit != lit_all->second.end()) point.log_message = lit->second;
+    }
+    points.push_back(std::move(point));
+  }
+  return points;
+}
+
+
+void Workspace::refresh_breakpoints() {
+  std::vector<BreakpointRow> rows;
+  for (const auto& [path, lines] : breakpoints_) {
+    for (const int line : lines) {
+      BreakpointRow row;
+      row.path = path;
+      row.name = std::filesystem::path(path).filename().string();
+      row.line = line;
+      const auto cit = bp_conditions_.find(path);
+      if (cit != bp_conditions_.end()) {
+        const auto lit = cit->second.find(line);
+        if (lit != cit->second.end()) row.condition = lit->second;
+      }
+      const auto lits = bp_logs_.find(path);
+      if (lits != bp_logs_.end()) {
+        const auto lit = lits->second.find(line);
+        if (lit != lits->second.end()) row.log_message = lit->second;
+      }
+      rows.push_back(std::move(row));
+    }
+  }
+  bp_rows_ = rows;
+  debug_panel_.set_breakpoints(std::move(rows));
+}
+
+
+void Workspace::toggle_breakpoint() {
+  Tab* t = active();
+  if (!t) return;
+  toggle_breakpoint_at(t->view->cursor_row() + 1);
+}
+
+
+void Workspace::toggle_breakpoint_at(int line) {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  std::set<int>& lines = breakpoints_[path];
+  if (lines.count(line)) {
+    lines.erase(line);
+    if (lines.empty()) breakpoints_.erase(path);
+    const auto cit = bp_conditions_.find(path);
+    if (cit != bp_conditions_.end()) cit->second.erase(line);
+    const auto lits = bp_logs_.find(path);
+    if (lits != bp_logs_.end()) lits->second.erase(line);
+  } else {
+    lines.insert(line);
+  }
+  if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
+  refresh_breakpoints();
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::set_condition_breakpoint() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const int line = t->view->cursor_row() + 1;
+  prompt_.open("断点条件", "", [this, path, line](const std::string& cond) {
+    breakpoints_[path].insert(line);
+    if (cond.empty()) {
+      const auto cit = bp_conditions_.find(path);
+      if (cit != bp_conditions_.end()) cit->second.erase(line);
+    } else {
+      bp_conditions_[path][line] = cond;
+    }
+    if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
+    refresh_breakpoints();
+    lsp_dirty_ = true;
+  });
+}
+
+
+void Workspace::toggle_exception_breakpoints(int which) {
+  bool& flag = which == 1 ? exc_caught_ : exc_uncaught_;
+  flag = !flag;
+  debug_panel_.set_exception_flags(exc_uncaught_, exc_caught_);
+  if (dap_ && debug_active_) {
+    std::vector<std::string> filters;
+    if (exc_uncaught_) filters.push_back("uncaught");
+    if (exc_caught_) filters.push_back("caught");
+    dap_->set_exception_breakpoints(filters);
+  }
+  panel_.set_visible(true);
+  panel_.append(std::string(which == 1 ? "已捕获" : "未捕获") + "异常断点：" +
+                (flag ? "开\n" : "关\n"));
+  layout_views();
+}
+
+
+void Workspace::set_logpoint() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const int line = t->view->cursor_row() + 1;
+  prompt_.open("日志点消息（用 {表达式} 插值）", "", [this, path, line](const std::string& msg) {
+    if (msg.empty()) return;
+    breakpoints_[path].insert(line);
+    bp_logs_[path][line] = msg;
+    if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
+    refresh_breakpoints();
+    lsp_dirty_ = true;
+  });
+}
+
+
+void Workspace::setup_ascii_alias(const std::string& real_root) {
+  alias_real_root_.clear();
+  alias_shadow_root_.clear();
+  if (!ascii_alias_factory || real_root.empty() || !has_non_ascii(real_root)) return;
+  const std::string shadow = ascii_alias_factory(real_root);
+  if (shadow.empty()) return;
+  const std::string real_full = slash_path(absolute_path(real_root));
+  const std::string shadow_full = slash_path(absolute_path(shadow));
+  if (real_full.empty() || shadow_full.empty()) return;
+  alias_real_root_ = real_full;
+  alias_shadow_root_ = shadow_full;
+}
+
+
+std::string Workspace::to_shadow_path(const std::string& path) const {
+  if (alias_shadow_root_.empty() || path.empty()) return path;
+  const std::string full = slash_path(absolute_path(path));
+  if (!path_prefix_ci(full, alias_real_root_)) return path;
+  return alias_shadow_root_ + full.substr(alias_real_root_.size());
+}
+
+
+std::string Workspace::from_shadow_path(const std::string& path) const {
+  if (alias_shadow_root_.empty() || path.empty()) return path;
+  const std::string full = slash_path(path);
+  if (!path_prefix_ci(full, alias_shadow_root_)) return path;
+  return alias_real_root_ + full.substr(alias_shadow_root_.size());
+}
+
+
+void Workspace::debug_start_or_continue() {
+  if (debug_active_ && dap_) {
+    if (debug_paused_) {
+      debug_paused_ = false;
+      dap_->continue_();
+    }
+    return;
+  }
+  if (debug_after_build_) {
+    panel_.set_visible(true);
+    panel_.append("调试前置任务或编译仍在运行，请先等待完成或停止\n");
+    layout_views();
+    return;
+  }
+  if (!dap_) {
+    panel_.set_visible(true);
+    panel_.set_title("调试");
+    panel_.append("当前平台没有接调试客户端\n");
+    return;
+  }
+  Tab* t = active();
+  if (!t) return;
+  const bool skip_prelaunch = debug_skip_prelaunch_;
+  debug_skip_prelaunch_ = false;
+  // 调试跑的是磁盘上的文件，先落盘，免得调的是旧代码（和 Ctrl+F5 一个规矩）
+  if (!t->doc->path().empty() && t->doc->dirty() && !save_document(*t)) return;
+  const std::string path = absolute_path(t->doc->path());
+  const std::string ext = from_path(to_path(path).extension());
+  // .vscode/launch.json：优先匹配当前语言，再读取 program / args / env / cwd / stopOnEntry
+  const std::string fdir = from_path(to_path(path).parent_path());
+  const std::string lroot = root_dir_.empty() ? fdir : root_dir_;
+  std::string cfg_program, cfg_cwd, cfg_prelaunch, cfg_stop = "false";
+  std::vector<std::string> cfg_args;
+  std::vector<std::pair<std::string, std::string>> cfg_env;
+  {
+    std::ifstream in(to_path(lroot + "/.vscode/launch.json"));
+    if (in) {
+      std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      std::string err;
+      const core::Json json = core::Json::parse(text, &err);
+      if (!err.empty()) {
+        panel_.set_visible(true);
+        panel_.set_title("调试");
+        panel_.clear();
+        panel_.append("launch.json 解析失败：" + err + "\n");
+        notify("launch.json 解析失败，请修正后再启动调试");
+        layout_views();
+        return;
+      }
+      const core::Json* list = json.find("configurations");
+      if (list && list->array_items() && !list->array_items()->empty()) {
+        const core::Json* selected = &list->array_items()->front();
+        // 兼容常见的多语言 launch.json；旧配置没写 type 时仍沿用第一项。
+        for (const core::Json& candidate : *list->array_items()) {
+          const core::Json* type = candidate.find("type");
+          if (!type || !type->is_string()) continue;
+          const bool python = type->str() == "python" || type->str() == "debugpy";
+          const bool cpp = type->str() == "cppdbg" || type->str() == "gdb" ||
+                           type->str() == "cppvsdbg";
+          if ((ext == ".py" && python) || (ext != ".py" && cpp)) {
+            selected = &candidate;
+            break;
+          }
+        }
+        const core::Json& cfg = *selected;
+        const std::string folder = from_path(
+            std::filesystem::absolute(to_path(lroot)).lexically_normal());
+        const std::string folder_name = from_path(to_path(folder).filename());
+        const std::string base = from_path(to_path(path).filename());
+        const std::string stem = from_path(to_path(path).stem());
+        auto expand = [&](std::string v) {
+          const std::pair<const char*, const std::string*> vars[] = {
+              {"${workspaceFolder}", &folder},
+              {"${workspaceFolderBasename}", &folder_name},
+              {"${fileDirname}", &fdir},
+              {"${fileBasenameNoExtension}", &stem},
+              {"${fileBasename}", &base},
+              {"${fileExtname}", &ext},
+              {"${file}", &path}};
+          for (const auto& [key, value] : vars) {
+            for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
+              v.replace(at, std::string(key).size(), *value);
+          }
+          return v;
+        };
+        if (const core::Json* v = cfg.find("program"); v && v->is_string())
+          cfg_program = expand(v->str());
+        if (const core::Json* v = cfg.find("cwd"); v && v->is_string()) cfg_cwd = expand(v->str());
+        if (const core::Json* v = cfg.find("preLaunchTask"); v && v->is_string())
+          cfg_prelaunch = v->str();
+        if (const core::Json* v = cfg.find("stopOnEntry"); v && v->is_bool())
+          cfg_stop = v->boolean() ? "true" : "false";
+        if (const core::Json* v = cfg.find("args"); v && v->array_items())
+          for (const core::Json& a : *v->array_items())
+            if (a.is_string()) cfg_args.push_back(expand(a.str()));
+        if (const core::Json* v = cfg.find("env"); v && v->object_items())
+          for (const auto& [k, val] : *v->object_items())
+            if (val.is_string()) cfg_env.emplace_back(k, expand(val.str()));
+      }
+    }
+  }
+  const bool supported = ext == ".py" || ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
+  if (!supported) {
+    panel_.set_visible(true);
+    panel_.set_title("调试");
+    panel_.append("暂不支持调试 " + ext + " 文件\n");
+    return;
+  }
+  // gdb 的 DAP 和 MinGW 的 ld 只认系统代码页路径：非 ASCII 工程用 ASCII 影子目录来跑。
+  // debugpy 按 UTF-8 处理路径，Python 调试不需要（也不能）走影子。
+  if (ext != ".py")
+    setup_ascii_alias(path_inside(path, root_dir_) ? root_dir_ : fdir);
+  else
+    setup_ascii_alias("");
+  if (!cfg_prelaunch.empty() && !skip_prelaunch) {
+    if (!start_prelaunch_task(cfg_prelaunch)) return;
+    debug_after_build_ = true;
+    debug_skip_prelaunch_ = true;
+    return;
+  }
+  std::string command;
+  std::string program = path;
+  if (ext == ".py") {
+    command = python_launcher(lroot) + " -m debugpy.adapter";
+    if (!cfg_program.empty()) program = cfg_program;
+  } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
+    const std::string stem = from_path(to_path(path).stem());
+    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .quanta/ 里；launch.json 可另行指定
+    program = cfg_program.empty()
+                  ? from_path(to_path(path).parent_path() / ".quanta" /
+                              core::shell::exe_name(stem))
+                  : cfg_program;
+    // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
+    std::error_code bec;
+    const bool missing = !std::filesystem::exists(to_path(program));
+    const bool stale =
+        !missing && std::filesystem::last_write_time(to_path(path), bec) >
+                        std::filesystem::last_write_time(to_path(program), bec);
+    if (missing || stale) {
+      const std::string qp = shell_quote(path);
+      if (process_running()) {
+        panel_.set_visible(true);
+        panel_.append("已有命令仍在运行，请先停止后再启动调试\n");
+        layout_views();
+        return;
+      }
+      if (!proc_) {
+        panel_.set_visible(true);
+        panel_.set_title("调试");
+        panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
+        return;
+      }
+      const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
+      ensure_dir(bin_dir);
+      std::string cmd;
+      const std::string shadow_dir = to_shadow_path(fdir);
+      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir)) {
+        // 在 ASCII 影子目录里用相对名编译：g++/ld 不会拿到非 ASCII 参数。
+        const std::string rel_src = from_path(to_path(path).filename());
+        const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(stem));
+        cmd = compiler_temp_env(to_path(shadow_dir)) + std::string(core::shell::kCxx) +
+              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+              shell_quote(rel_exe) + " " + shell_quote(rel_src);
+        cmd = core::shell::in_dir(shadow_dir, cmd);
+      } else {
+        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+              shell_quote(program) + " " + qp;
+      }
+      last_compile_real_dir_ = fdir;
+      panel_.set_visible(true);
+      panel_.set_title("编译 · " + std::filesystem::path(path).filename().string());
+      panel_.clear();
+      last_exit_ = -1;
+      problem_carry_.clear();
+      panel_.append("$ " + cmd + "\n\n");
+      debug_after_build_ = true;
+      debug_skip_prelaunch_ = !cfg_prelaunch.empty();
+      try {
+        proc_->start(cmd);
+      } catch (const std::exception& e) {
+        debug_after_build_ = false;
+        debug_skip_prelaunch_ = false;
+        panel_.append(std::string("启动编译失败: ") + e.what() + "\n");
+      }
+      layout_views();
+      lsp_dirty_ = true;
+      return;
+    }
+    command = cpp_dap_command_.empty()
+                  ? std::string(core::shell::kGdb) + " -q --interpreter=dap"
+                  : cpp_dap_command_;
+  }
+
+  if (!cfg_program.empty())
+    program = from_path(to_path(cfg_program).lexically_normal().make_preferred());
+  panel_.set_visible(true);
+  panel_.set_title("调试");
+  panel_.clear();
+  panel_.append("$ " + command + "\n");
+  panel_.append("启动 " + program + "\n\n");
+  const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
+  std::string launch_program = program;
+  std::string launch_cwd = cwd;
+  if (!alias_shadow_root_.empty()) {
+    launch_program = to_shadow_path(program);
+    launch_cwd = to_shadow_path(cwd);
+    panel_.append("非 ASCII 路径：通过 ASCII 影子目录启动调试\n");
+  }
+  if (ext != ".py" && cpp_dap_warn_non_ascii_ &&
+      (has_non_ascii(launch_program) || has_non_ascii(launch_cwd))) {
+    panel_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
+                  "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
+  }
+  if (!dap_->start(command, launch_cwd)) {
+    panel_.append("启动调试适配器失败，请检查 gdb／lldb-dap／debugpy 是否可用\n");
+    debug_stop();
+    return;
+  }
+  dap_->launch(launch_program, launch_cwd, cfg_stop, cfg_args, cfg_env);
+  debug_active_ = true;
+  debug_paused_ = false;
+  debug_path_ = path;
+  debug_source_path_ = path;
+  // 和 VS Code 一样：起调试就把侧栏切到运行视图，变量/监视/调用栈才看得见
+  if (!debug_panel_.visible()) {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Debug;
+    layout_views();
+  }
+  debug_row_ = -1;
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_step_over() {
+  if (dap_ && debug_active_ && debug_paused_) dap_->next();
+}
+
+
+void Workspace::debug_step_in() {
+  if (dap_ && debug_active_ && debug_paused_) dap_->step_in();
+}
+
+
+void Workspace::debug_step_out() {
+  if (dap_ && debug_active_ && debug_paused_) dap_->step_out();
+}
+
+
+void Workspace::debug_stop() {
+  if (dap_ && debug_active_) dap_->stop();
+  end_debug_session("");
+}
+
+
+void Workspace::debug_restart() {
+  // 没在调试就等同 F5；在调试则停掉、切回那次的文件再重起（VS Code 的 Ctrl+Shift+F5）
+  if (!debug_active_ || debug_source_path_.empty()) {
+    debug_start_or_continue();
+    return;
+  }
+  const std::string path = debug_source_path_;
+  debug_stop();
+  // 堆栈可能停在其他文件甚至标准库里；重启必须回到原始启动文件。
+  open_or_focus(path);
+  debug_start_or_continue();
+}
+
+
+void Workspace::debug_on_ready() {
+  if (!dap_) return;
+  for (const auto& [path, lines] : breakpoints_) {
+    dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
+  }
+  std::vector<std::string> filters;
+  if (exc_uncaught_) filters.push_back("uncaught");
+  if (exc_caught_) filters.push_back("caught");
+  dap_->set_exception_breakpoints(filters);
+  dap_->configuration_done();
+}
+
+
+void Workspace::debug_on_stopped(const std::string& reason) {
+  debug_paused_ = true;
+  eval_queue_.clear();
+  manual_evals_ = 0;
+  panel_.set_visible(true);
+  if (!reason.empty()) panel_.append("[停住: " + reason + "]\n");
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
+  frames_ = frames;
+  // gdb 在影子目录里返回的是 ASCII 影子路径，界面/编辑器一律用真实路径。
+  if (!alias_shadow_root_.empty())
+    for (core::DapFrame& frame : frames_) frame.path = from_shadow_path(frame.path);
+  debug_panel_.set_frames(frames_);
+  if (frames_.empty()) return;
+  const core::DapFrame& top = frames_.front();
+  panel_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
+  if (!top.path.empty()) {
+    open_or_focus(top.path);
+    if (Tab* t = active()) {
+      t->view->goto_position(top.line - 1, 0);
+      t->view->set_debug_row(top.line - 1);
+      debug_row_ = top.line - 1;
+      debug_path_ = absolute_path(top.path);
+    }
+  }
+  // 停住后按监视列表逐个求值，结果经 debug_show_value 回填监视区
+  if (dap_) {
+    for (const std::string& expr : watch_exprs_) {
+      eval_queue_.push_back(expr);
+      dap_->evaluate(expr);
+    }
+  }
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_goto_frame(int index) {
+  if (index < 0 || index >= static_cast<int>(frames_.size())) return;
+  const core::DapFrame& f = frames_[static_cast<size_t>(index)];
+  if (f.path.empty()) return;
+  open_or_focus(f.path);
+  if (Tab* t = active()) {
+    t->view->goto_position(f.line - 1, 0);
+    t->view->set_debug_row(f.line - 1);
+    debug_row_ = f.line - 1;
+    debug_path_ = absolute_path(f.path);
+  }
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_show_value(const std::string& value) {
+  if (manual_evals_ > 0) {
+    --manual_evals_;
+    panel_.append(value + "\n");
+    panel_.set_visible(true);
+    lsp_dirty_ = true;
+    return;
+  }
+  if (!eval_queue_.empty()) {
+    watch_vals_[eval_queue_.front()] = value;
+    eval_queue_.pop_front();
+    refresh_watches();
+    return;
+  }
+  panel_.append(value + "\n");
+  panel_.set_visible(true);
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::add_watch() {
+  prompt_.open("监视表达式", "", [this](const std::string& expr) {
+    if (expr.empty()) return;
+    if (std::find(watch_exprs_.begin(), watch_exprs_.end(), expr) != watch_exprs_.end()) return;
+    watch_exprs_.push_back(expr);
+    watch_vals_.erase(expr);
+    refresh_watches();
+    if (debug_active_ && dap_) {
+      eval_queue_.push_back(expr);
+      dap_->evaluate(expr);
+    }
+  });
+}
+
+
+void Workspace::clear_watches() {
+  watch_exprs_.clear();
+  watch_vals_.clear();
+  eval_queue_.clear();
+  refresh_watches();
+}
+
+
+void Workspace::refresh_watches() {
+  std::vector<WatchRow> rows;
+  rows.reserve(watch_exprs_.size());
+  for (const std::string& expr : watch_exprs_) {
+    auto it = watch_vals_.find(expr);
+    rows.push_back(WatchRow{expr, it == watch_vals_.end() ? std::string() : it->second});
+  }
+  debug_panel_.set_watches(std::move(rows));
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
+  vars_ = vars;
+  debug_panel_.set_variables(vars);
+  if (Tab* t = active()) {
+    std::string inline_text;
+    for (size_t i = 0; i < vars.size() && i < 4; ++i) {
+      if (!inline_text.empty()) inline_text += ", ";
+      inline_text += vars[i].name + " = " + vars[i].value;
+    }
+    if (vars.size() > 4) inline_text += ", …";
+    if (!inline_text.empty()) t->view->set_inline_value(debug_row_, inline_text);
+  }
+  if (vars.empty()) return;
+  for (const core::DapVar& v : vars) {
+    std::string line = "  " + v.name;
+    if (!v.type.empty()) line += " : " + v.type;
+    line += " = " + v.value;
+    panel_.append(line + "\n");
+  }
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_on_continued() {
+  debug_paused_ = false;
+  eval_queue_.clear();
+  manual_evals_ = 0;
+  for (Tab& t : tabs_) {
+    t.view->set_debug_row(-1);
+    t.view->clear_inline_value();
+  }
+  debug_row_ = -1;
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::end_debug_session(const std::string& note) {
+  debug_active_ = false;
+  debug_paused_ = false;
+  debug_row_ = -1;
+  frames_.clear();
+  vars_.clear();
+  eval_queue_.clear();
+  manual_evals_ = 0;
+  debug_panel_.clear();
+  for (Tab& t : tabs_) {
+    t.view->set_debug_row(-1);
+    t.view->clear_inline_value();
+  }
+  if (!note.empty()) {
+    panel_.set_visible(true);
+    panel_.append("\n[" + note + "]\n");
+  }
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_on_terminated() { end_debug_session("调试会话结束"); }
+
+
+void Workspace::debug_on_adapter_exit() {
+  // 不是正常结束，必须让用户知道刚才那次调试已经不在了，否则 F5/单步全都没有反应。
+  const bool was_active = debug_active_;
+  end_debug_session("调试适配器已退出，调试会话已结束");
+  if (was_active) notify("调试适配器意外退出；调试状态已复位，按 F5 可重新启动");
+}
+
+
+void Workspace::debug_output(const std::string& text) {
+  panel_.append(text);
+  lsp_dirty_ = true;
+}
+
+
+void Workspace::debug_log(const std::string& text) {
+  panel_.append("[dap] " + text + "\n");
+  lsp_dirty_ = true;
+}
+
+
+
+bool Workspace::process_running() const { return proc_ && proc_->running(); }
+
+
+int Workspace::process_fd() const { return proc_ ? proc_->fd() : -1; }
+
+
+bool Workspace::poll_process() {
+  if (!proc_) return false;
+  bool changed = false;
+  const std::string out = proc_->take_output();
+  if (!out.empty()) {
+    panel_.append(out);
+    collect_problems(out);
+    changed = true;
+  }
+  const int code = proc_->poll();
+  if (code >= 0 && code != last_exit_) {
+    last_exit_ = code;
+    if (!out.empty() && out.back() != '\n') panel_.append("\n");
+    // 最后一行没有换行时也要参与诊断解析（gcc 的最后一条错误经常没有换行）。
+    if (!problem_carry_.empty()) collect_problems("\n");
+    changed = true;
+    if (build_after_exit_) {
+      build_after_exit_ = false;
+      if (code == 0) {
+        notify("构建成功");
+      } else {
+        panel_.append("\n构建失败：上面是 CMake/编译器的输出，修完再按 F7\n");
+        notify("构建失败，问题面板会列出编译错误");
+        refresh_problems();
+      }
+    }
+    if (!task_chain_.empty()) {
+      const std::string name = task_chain_[task_chain_index_].first;
+      if (code != 0) {
+        task_chain_.clear();
+        task_chain_index_ = 0;
+        debug_after_build_ = false;
+        debug_skip_prelaunch_ = false;
+        panel_.append("\n任务 " + name + " 失败，后续任务与调试均未启动\n");
+        return true;
+      }
+      ++task_chain_index_;
+      if (task_chain_index_ < task_chain_.size()) {
+        start_next_task();
+        return true;
+      }
+      task_chain_.clear();
+      task_chain_index_ = 0;
+    }
+    // F5 触发的前置任务或编译结束：成功才继续启动调试。
+    if (debug_after_build_) {
+      debug_after_build_ = false;
+      if (code == 0) {
+        debug_start_or_continue();
+        return true;
+      }
+      debug_skip_prelaunch_ = false;
+      panel_.append("\n前置任务或编译失败，没有启动调试\n");
+    }
+  }
+  return changed;
+}
+
+
+void Workspace::stop_process() {
+  task_chain_.clear();
+  task_chain_index_ = 0;
+  debug_after_build_ = false;
+  debug_skip_prelaunch_ = false;
+  if (!proc_ || !proc_->running()) return;
+  proc_->kill();
+  panel_.append("[已停止]\n");
+  last_exit_ = -1;
+  layout_views();
+}
+
+
+void Workspace::hide_bottom() {
+  for (auto& tm : terms_) tm->set_visible(false);
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  // 仅隐藏底部面板时保留终端分屏配对关系，再次唤起时原样恢复左右分屏。
+  term_focus_ = false;
+  panel_max_ = false;
+  sync_term_focus();
+  layout_views();
+}
+
+
+void Workspace::toggle_panel() {
+  for (auto& tm : terms_) tm->set_visible(false);
+  term_focus_ = false;
+  panel_max_ = false;
+  panel_.toggle();
+  sync_term_focus();
+  layout_views();
+}
+
+
+void Workspace::toggle_terminal() {
+  if (term().visible()) {
+    for (auto& tm : terms_) tm->set_visible(false);
+    term_focus_ = false;
+    sync_term_focus();
+    layout_views();
+    return;
+  }
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  sync_term_views();
+  term_focus_ = true;
+  sidebar_focus_ = false;
+  sidebar_.set_focused(false);
+  search_view_.set_focus(false);
+  problems_view_.clear_focus();
+  if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
+  if (term_split_on() && !terms_[static_cast<size_t>(term_split_)]->running()) {
+    term_pending_[static_cast<size_t>(term_split_)] = 1;
+  }
+  sync_term_focus();
+  layout_views();
+}
+
+
+void Workspace::sync_term_views() {
+  const bool split = term_split_on();
+  for (size_t i = 0; i < terms_.size(); ++i) {
+    const int idx = static_cast<int>(i);
+    terms_[i]->set_visible(idx == term_active_ || (split && idx == term_split_));
+  }
+}
+
+
+void Workspace::toggle_term_split() {
+  if (term_split_ >= 0) {  // 再按一次：恢复单终端视图
+    term_split_ = -1;
+    term_focus_right_ = false;
+    sync_term_views();
+    sync_term_focus();
+    layout_views();
+    return;
+  }
+  if (!term().visible()) {
+    term().set_visible(true);
+    if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
+  }
+  if (terms_.size() < 2) {
+    const int left = term_active_;
+    term_new_tab();  // 会把焦点挪到新标签上
+    term_split_ = term_active_;
+    term_active_ = left;
+  } else {
+    term_split_ = (term_active_ + 1) % static_cast<int>(terms_.size());
+  }
+  term_focus_right_ = true;
+  term_focus_ = true;
+  sidebar_focus_ = false;
+  sidebar_.set_focused(false);
+  search_view_.set_focus(false);
+  problems_view_.clear_focus();
+  if (term_split_ >= 0 && !terms_[static_cast<size_t>(term_split_)]->running()) {
+    term_pending_[static_cast<size_t>(term_split_)] = 1;
+  }
+  sync_term_views();
+  sync_term_focus();
+  layout_views();
+}
+
+
+void Workspace::term_new_tab() {
+  std::string inherit_dir;
+  if (!terms_.empty()) {
+    const std::string& active_cwd = term().cwd();
+    if (!active_cwd.empty()) {
+      std::error_code ec;
+      const auto norm_cwd = core::to_path(active_cwd).lexically_normal();
+      if (std::filesystem::is_directory(norm_cwd, ec)) {
+        if (root_dir_.empty()) {
+          inherit_dir = active_cwd;
+        } else {
+          // 只有当前终端仍在当前工作区目录树内时才继承其目录，否则切回新工作区根目录。
+          const auto norm_root = core::to_path(root_dir_).lexically_normal();
+          auto r_it = norm_root.begin();
+          auto c_it = norm_cwd.begin();
+          bool inside_root = true;
+          for (; r_it != norm_root.end(); ++r_it, ++c_it) {
+            if (r_it->empty() || *r_it == ".") continue;
+            if (c_it == norm_cwd.end() || *c_it != *r_it) {
+              inside_root = false;
+              break;
+            }
+          }
+          if (inside_root) inherit_dir = active_cwd;
+        }
+      }
+    }
+  }
+  terms_.push_back(std::make_unique<Terminal>());
+  terms_.back()->set_clipboard(clipboard_);
+  term_pending_.push_back(1);
+  term_kill_.push_back(0);
+  term_ids_.push_back(term_next_id_++);
+  term_start_dirs_.push_back(std::move(inherit_dir));
+  term_active_ = static_cast<int>(terms_.size()) - 1;
+  term_split_ = -1;
+  sync_term_views();
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  term_focus_ = true;
+  sidebar_focus_ = false;
+  sidebar_.set_focused(false);
+  search_view_.set_focus(false);
+  problems_view_.clear_focus();
+  sync_term_focus();
+  layout_views();
+}
+
+
+void Workspace::term_close_tab(int idx) {
+  if (idx < 0 || idx >= term_tab_count()) return;
+  if (term_tab_count() == 1) {
+    // 最后一个标签也要换稳定 ID，平台层才能把旧 shell 识别为已删除并回收。
+    terms_[0] = std::make_unique<Terminal>();
+    terms_[0]->set_clipboard(clipboard_);
+    term_pending_[0] = 0;
+    term_kill_[0] = 0;
+    term_ids_[0] = term_next_id_++;
+    if (!term_start_dirs_.empty()) term_start_dirs_[0].clear();
+    term_active_ = 0;
+    term_split_ = -1;
+    term_focus_right_ = false;
+    term_focus_ = false;
+    sync_term_focus();
+    layout_views();
+    return;
+  }
+  term_kill_[static_cast<size_t>(idx)] = 1;  // 平台层按 id 看到就杀掉对应 shell
+  terms_.erase(terms_.begin() + idx);
+  term_pending_.erase(term_pending_.begin() + idx);
+  term_kill_.erase(term_kill_.begin() + idx);
+  term_ids_.erase(term_ids_.begin() + idx);
+  if (idx < static_cast<int>(term_start_dirs_.size())) {
+    term_start_dirs_.erase(term_start_dirs_.begin() + idx);
+  }
+  if (term_active_ > idx)
+    --term_active_;
+  else if (term_active_ >= term_tab_count())
+    term_active_ = term_tab_count() - 1;
+  if (term_split_ == idx)
+    term_split_ = -1;
+  else if (term_split_ > idx)
+    --term_split_;
+  if (term_split_ == term_active_) {
+    term_split_ = -1;
+    term_focus_right_ = false;
+  }
+  sync_term_views();
+  sync_term_focus();
+  layout_views();
+}
+
+
+void Workspace::sync_term_focus() {
+  const int focus_idx = term_focus_index();
+  for (int i = 0; i < static_cast<int>(terms_.size()); ++i) {
+    terms_[static_cast<size_t>(i)]->set_focused(
+        term_focus_ && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
+  }
+}
+
+
+void Workspace::term_feed(int idx, std::string_view bytes) {
+  if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
+  auto& tm = *terms_[static_cast<size_t>(idx)];
+  const std::string prev_title = tm.title();
+  tm.feed(bytes);
+  if (idx != term_active_ || !tm.visible() || tm.title() != prev_title) full_repaint_ = true;
+  std::string clip;
+  if (clipboard_ && tm.take_clipboard_write(clip)) clipboard_->set(clip);
+}
+
+
+bool Workspace::has_render_hold() const {
+  if (full_repaint_ || zen_ || !term().visible()) return false;
+  for (const auto& tm : terms_) {
+    if (tm->visible() && tm->render_held()) return true;
+  }
+  return false;
+}
+
+
+bool Workspace::term_wants_start(int idx, std::string& dir) {
+  if (idx < 0 || idx >= static_cast<int>(term_pending_.size()) || !term_pending_[static_cast<size_t>(idx)])
+    return false;
+  term_pending_[static_cast<size_t>(idx)] = 0;
+  if (idx < static_cast<int>(term_start_dirs_.size()) &&
+      !term_start_dirs_[static_cast<size_t>(idx)].empty()) {
+    dir = term_start_dirs_[static_cast<size_t>(idx)];
+    term_start_dirs_[static_cast<size_t>(idx)].clear();
+    return true;
+  }
+  dir = root_dir_.empty() ? "." : root_dir_;
+  return true;
+}
+
+
+bool Workspace::term_wants_kill(int idx) {
+  if (idx < 0 || idx >= static_cast<int>(term_kill_.size())) return false;
+  const bool want = term_kill_[static_cast<size_t>(idx)] != 0;
+  term_kill_[static_cast<size_t>(idx)] = 0;
+  return want;
+}
+
+
+void Workspace::run_current(bool compile_only) {
+  Tab* t = active();
+  if (process_running()) {
+    panel_.set_visible(true);
+    panel_.append("已有命令仍在运行，请先停止后再启动新命令\n");
+    layout_views();
+    return;
+  }
+  panel_.set_visible(true);
+  panel_.clear();
+  problems_.clear();
+  problem_carry_.clear();
+  last_exit_ = -1;
+  layout_views();
+  if (!t) {
+    panel_.append("没有打开的文件\n");
+    return;
+  }
+  panel_.set_title("输出 · " + t->doc->name());
+  if (!proc_) {
+    panel_.append("当前平台没有接进程宿主，无法编译运行\n");
+    return;
+  }
+  const std::string& path = t->doc->path();
+  if (path.empty()) {
+    panel_.append("请先保存文件（Ctrl+S），再编译或运行\n");
+    return;
+  }
+  if (t->doc->dirty()) {
+    // 运行的就是屏幕上看到的内容；保存失败绝不能继续跑旧代码。
+    if (!save_document(*t)) return;
+    panel_.append("已保存 " + t->doc->name() + "\n");
+  }
+
+  const std::filesystem::path p = std::filesystem::absolute(to_path(path)).lexically_normal();
+  const std::string ext = p.extension().string();
+  const std::string q = shell_quote(from_path(p));
+  const std::string real_dir = from_path(p.parent_path());
+  std::string cmd;
+  if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
+    const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
+    const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
+    ensure_dir(bin_dir);
+    setup_ascii_alias(real_dir);
+    last_compile_real_dir_ = real_dir;
+    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir)) {
+      // 影子目录里用相对名编译：g++/ld 的 argv 全是 ASCII。
+      const std::string rel_src = from_path(p.filename());
+      const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(p.stem().string()));
+      cmd = compiler_temp_env(to_path(alias_shadow_root_)) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+            shell_quote(rel_exe) + " " + shell_quote(rel_src);
+      if (!compile_only) cmd += " && " + shell_quote("./" + rel_exe);
+      cmd = core::shell::in_dir(alias_shadow_root_, cmd);
+    } else {
+      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+            shell_quote(bin.string()) + " " + q;
+      if (!compile_only) cmd += " && " + shell_quote(bin.string());
+      cmd = core::shell::in_dir(real_dir, cmd);
+    }
+  } else if (ext == ".py") {
+    setup_ascii_alias("");
+    last_compile_real_dir_ = real_dir;
+    const std::string python = python_launcher(root_dir_.empty() ? real_dir : root_dir_);
+    cmd = python_utf8_env() +
+          (compile_only ? python + " -m py_compile " + q : python + " -u " + q);
+    cmd = core::shell::in_dir(real_dir, cmd);
+  } else {
+    panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
+    return;
+  }
+
+  panel_.append("$ " + cmd + "\n\n");
+  try {
+    proc_->start(cmd);
+  } catch (const std::exception& e) {
+    panel_.append(std::string("启动失败: ") + e.what() + "\n");
+  }
+  layout_views();
+}
+
+
+void Workspace::build_project() { run_project_build(false); }
+
+
+void Workspace::rebuild_project() { run_project_build(true); }
+
+
+void Workspace::run_project_build(bool clean) {
+  if (!proc_) {
+    panel_.set_visible(true);
+    panel_.set_title("构建");
+    panel_.append("当前平台没有接进程宿主，无法构建项目\n");
+    layout_views();
+    return;
+  }
+  if (process_running()) {
+    panel_.set_visible(true);
+    panel_.append("已有命令仍在运行，请先停止后再构建\n");
+    layout_views();
+    return;
+  }
+  // 有工作区根就用根；只开了单文件时退回到文件所在目录。
+  std::string root = root_dir_;
+  if (root.empty()) {
+    const Tab* t = active();
+    if (t && !t->doc->path().empty())
+      root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+  }
+  const bool ninja = tool_checker && tool_checker("ninja");
+  const core::ProjectBuild plan = clean ? core::plan_project_rebuild(root, ninja)
+                                        : core::plan_project_build(root, ninja);
+  panel_.set_visible(true);
+  panel_.clear();
+  problems_.clear();
+  problem_carry_.clear();
+  last_exit_ = -1;
+  layout_views();
+  if (!plan.error.empty()) {
+    panel_.set_title("构建");
+    panel_.append(plan.error + "\n");
+    notify(plan.error);
+    return;
+  }
+  panel_.set_title((clean ? "重新构建 · " : "构建 · ") + plan.name);
+  panel_.append("$ " + plan.command + "\n\n");
+  build_after_exit_ = true;
+  try {
+    proc_->start(plan.command);
+  } catch (const std::exception& e) {
+    build_after_exit_ = false;
+    panel_.append(std::string("启动构建失败: ") + e.what() + "\n");
+  }
+}
+
+
+void Workspace::run_task() {
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string file = root + "/.vscode/tasks.json";
+  std::ifstream in(to_path(file));
+  if (!in) {
+    panel_.set_visible(true);
+    panel_.clear();
+    panel_.set_title("任务");
+    panel_.append("没有 .vscode/tasks.json，写一个就能在这里跑\n");
+    layout_views();
+    return;
+  }
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json json = core::Json::parse(text, &err);
+  const core::Json* list = json.find("tasks");
+  if (!list || !list->array_items()) {
+    panel_.set_visible(true);
+    panel_.clear();
+    panel_.set_title("任务");
+    panel_.append("tasks.json 里没有 tasks 数组" + (err.empty() ? "" : "：" + err) + "\n");
+    layout_views();
+    return;
+  }
+  const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
+  std::vector<Picker::Item> items;
+  for (const core::Json& task : *list->array_items()) {
+    const core::Json* label = task.find("label");
+    const std::string cmd = make_task_command(task, root, file_path);
+    const bool composite = label && label->is_string() && task.find("dependsOn");
+    if (cmd.empty() && !composite) continue;
+    const std::string name = label && label->is_string() ? label->str() : cmd;
+    items.push_back({name, composite && cmd.empty() ? "组合任务" : cmd,
+                     [this, name] { start_task_chain(name); }});
+  }
+  if (items.empty()) {
+    panel_.set_visible(true);
+    panel_.append("tasks.json 里没有带 command 的任务\n");
+    layout_views();
+    return;
+  }
+  picker_.open("运行任务", items);
+}
+
+
+bool Workspace::start_prelaunch_task(const std::string& name) {
+  return start_task_chain(name);
+}
+
+
+bool Workspace::start_next_task() {
+  if (!proc_ || task_chain_index_ >= task_chain_.size()) return false;
+  const auto& [name, cmd] = task_chain_[task_chain_index_];
+  panel_.append("[" + std::to_string(task_chain_index_ + 1) + "/" +
+                std::to_string(task_chain_.size()) + "] " + name + "\n$ " + cmd + "\n\n");
+  last_exit_ = -1;
+  try {
+    proc_->start(cmd);
+  } catch (const std::exception& e) {
+    panel_.append(std::string("启动任务失败: ") + e.what() + "\n");
+    task_chain_.clear();
+    task_chain_index_ = 0;
+    debug_after_build_ = false;
+    debug_skip_prelaunch_ = false;
+    layout_views();
+    return false;
+  }
+  layout_views();
+  return true;
+}
+
+
+bool Workspace::start_task_chain(const std::string& name) {
+  panel_.set_visible(true);
+  panel_.clear();
+  panel_.set_title("任务 · " + name);
+  if (process_running()) {
+    panel_.append("已有命令仍在运行，请先停止后再启动任务 " + name + "\n");
+    layout_views();
+    return false;
+  }
+  if (!proc_) {
+    panel_.append("当前平台没有接进程宿主\n");
+    layout_views();
+    return false;
+  }
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  std::ifstream in(to_path(root + "/.vscode/tasks.json"));
+  if (!in) {
+    panel_.append("找不到 .vscode/tasks.json，无法执行任务：" + name + "\n");
+    layout_views();
+    return false;
+  }
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json json = core::Json::parse(text, &err);
+  const core::Json* tasks = json.find("tasks");
+  if (!err.empty() || !tasks || !tasks->array_items()) {
+    panel_.append("tasks.json 解析失败" + (err.empty() ? "：缺少 tasks 数组" : "：" + err) + "\n");
+    layout_views();
+    return false;
+  }
+  std::map<std::string, const core::Json*> by_name;
+  for (const core::Json& task : *tasks->array_items()) {
+    const core::Json* label = task.find("label");
+    if (label && label->is_string()) by_name.emplace(label->str(), &task);
+  }
+  const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
+  std::vector<std::pair<std::string, std::string>> plan;
+  std::map<std::string, int> state;
+  std::string plan_error;
+  std::function<bool(const std::string&)> visit = [&](const std::string& label) {
+    if (state[label] == 2) return true;
+    if (state[label] == 1) {
+      plan_error = "任务存在循环依赖：" + label;
+      return false;
+    }
+    const auto found = by_name.find(label);
+    if (found == by_name.end()) {
+      plan_error = "tasks.json 中找不到依赖任务：" + label;
+      return false;
+    }
+    state[label] = 1;
+    const core::Json& task = *found->second;
+    const core::Json* deps = task.find("dependsOn");
+    const core::Json* order = task.find("dependsOrder");
+    if (order && order->is_string() && order->str() == "parallel" && deps &&
+        deps->array_items() && deps->array_items()->size() > 1) {
+      plan_error = "暂不支持 parallel 多任务依赖，请改用 dependsOrder: sequence";
+      return false;
+    }
+    auto visit_dep = [&](const std::string& dep) {
+      if (dep.empty()) {
+        plan_error = "任务 " + label + " 包含空依赖名称";
+        return false;
+      }
+      return visit(dep);
+    };
+    if (deps && deps->is_string()) {
+      if (!visit_dep(deps->str())) return false;
+    } else if (deps && deps->array_items()) {
+      for (const core::Json& dep : *deps->array_items()) {
+        if (!dep.is_string() || !visit_dep(dep.str())) {
+          if (plan_error.empty()) plan_error = "任务 " + label + " 的 dependsOn 必须是字符串数组";
+          return false;
+        }
+      }
+    } else if (deps) {
+      plan_error = "任务 " + label + " 的 dependsOn 必须是字符串或字符串数组";
+      return false;
+    }
+    state[label] = 2;
+    const std::string cmd = make_task_command(task, root, file_path);
+    if (!cmd.empty()) plan.emplace_back(label, cmd);
+    return true;
+  };
+  if (!visit(name)) {
+    panel_.append(plan_error + "\n");
+    layout_views();
+    return false;
+  }
+  if (plan.empty()) {
+    panel_.append("任务及其依赖都没有有效的 command：" + name + "\n");
+    layout_views();
+    return false;
+  }
+  task_chain_ = std::move(plan);
+  task_chain_index_ = 0;
+  return start_next_task();
+}
+
+
+void Workspace::evaluate_expression() {
+  if (!dap_ || !debug_active_) {
+    panel_.append("当前没有调试会话\n");
+    panel_.set_visible(true);
+    return;
+  }
+  panel_.set_title("调试控制台");
+  prompt_.open("调试控制台：在当前栈顶帧求值", "", [this](const std::string& expr) {
+    if (expr.empty() || !dap_) return;
+    ++manual_evals_;
+    dap_->evaluate(expr);
+  });
+}
+
+
+void Workspace::open_debug_console() {
+  panel_.set_visible(true);
+  panel_.set_title("调试控制台");
+  if (!dap_ || !debug_active_) {
+    panel_.append("当前没有调试会话\n");
+    return;
+  }
+  evaluate_expression();
+}
+
+
+void Workspace::toggle_ports() {
+  const bool on = !ports_view_.visible();
+  ports_view_.set_visible(on);
+  if (on) {
+    for (auto& tm : terms_) tm->set_visible(false);
+    term_focus_ = false;
+    panel_.set_visible(false);
+    problems_view_.set_visible(false);
+    refresh_ports();
+  }
+  layout_views();
+}
+
+
+void Workspace::refresh_ports() {
+  ports_view_.set_rows(port_lister_ ? port_lister_() : std::vector<core::PortInfo>{});
+}
+
+
+bool Workspace::ports_tick() {
+  if (!ports_view_.visible()) return false;
+  const auto now = std::chrono::steady_clock::now();
+  if (ports_stamp_.time_since_epoch().count() != 0 &&
+      now - ports_stamp_ < std::chrono::milliseconds(1500)) {
+    return false;
+  }
+  ports_stamp_ = now;
+  refresh_ports();
+  return true;
+}
+
+
+void Workspace::toggle_debug_panel() {
+  if (sidebar_open_ && side_tab_ == SideTab::Debug) {
+    sidebar_open_ = false;
+  } else {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Debug;
+  }
+  layout_views();
+}
+
+}  // namespace ui
