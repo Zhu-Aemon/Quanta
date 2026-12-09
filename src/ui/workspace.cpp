@@ -69,7 +69,8 @@ bool path_inside(const std::string& path, const std::string& root) {
 }
 
 std::string make_task_command(const core::Json& task, const std::string& root,
-                              const std::string& file_path) {
+                              const std::string& file_path,
+                              const std::map<std::string, std::string>* inputs = nullptr) {
   const core::Json* command = task.find("command");
   if (!command || !command->is_string()) return {};
   const std::string folder = std::filesystem::absolute(root).string();
@@ -91,6 +92,13 @@ std::string make_task_command(const core::Json& task, const std::string& root,
       for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
         v.replace(at, std::string(key).size(), *value);
     }
+    if (inputs) {
+      for (const auto& [id, value] : *inputs) {
+        const std::string key = "${input:" + id + "}";
+        for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
+          v.replace(at, key.size(), value);
+      }
+    }
     return v;
   };
   std::string cmd = expand(command->str());
@@ -105,6 +113,33 @@ std::string make_task_command(const core::Json& task, const std::string& root,
       task_cwd = expand(cwd->str());
       if (!task_cwd.empty() && !to_path(task_cwd).is_absolute())
         task_cwd = from_path(to_path(folder) / to_path(task_cwd));
+    }
+    // envFile 里的变量先垫底，options.env 再覆盖（和 VS Code 一致）。
+    if (const core::Json* env_file = options->find("envFile");
+        env_file && env_file->is_string()) {
+      std::string path = expand(env_file->str());
+      if (!to_path(path).is_absolute())
+        path = from_path(to_path(folder) / to_path(path));
+      std::ifstream file(io_path(path));
+      std::string line;
+      while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t begin = line.find_first_not_of(" \t");
+        if (begin == std::string::npos || line[begin] == '#') continue;
+        const size_t eq = line.find('=', begin);
+        if (eq == std::string::npos) continue;
+        std::string name = line.substr(begin, eq - begin);
+        const size_t name_end = name.find_last_not_of(" \t");
+        if (name_end == std::string::npos) continue;
+        name.resize(name_end + 1);
+        std::string value = line.substr(eq + 1);
+        const size_t value_begin = value.find_first_not_of(" \t");
+        value = value_begin == std::string::npos ? std::string() : value.substr(value_begin);
+        if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
+            value.back() == value.front())
+          value = value.substr(1, value.size() - 2);
+        task_env += env_prefix(name, value);
+      }
     }
     if (const core::Json* env = options->find("env"); env && env->object_items()) {
       for (const auto& [name, value] : *env->object_items())
@@ -2302,6 +2337,31 @@ void Workspace::debug_start_or_continue() {
         if (const core::Json* v = cfg.find("args"); v && v->array_items())
           for (const core::Json& a : *v->array_items())
             if (a.is_string()) cfg_args.push_back(expand(a.str()));
+        if (const core::Json* v = cfg.find("envFile"); v && v->is_string()) {
+          std::string env_path = expand(v->str());
+          if (!to_path(env_path).is_absolute())
+            env_path = from_path(to_path(lroot) / to_path(env_path));
+          std::ifstream env_in(io_path(env_path));
+          std::string line;
+          while (std::getline(env_in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t begin = line.find_first_not_of(" \t");
+            if (begin == std::string::npos || line[begin] == '#') continue;
+            const size_t eq = line.find('=', begin);
+            if (eq == std::string::npos) continue;
+            std::string key = line.substr(begin, eq - begin);
+            const size_t key_end = key.find_last_not_of(" \t");
+            if (key_end == std::string::npos) continue;
+            key.resize(key_end + 1);
+            std::string value = line.substr(eq + 1);
+            const size_t value_begin = value.find_first_not_of(" \t");
+            value = value_begin == std::string::npos ? std::string() : value.substr(value_begin);
+            if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
+                value.back() == value.front())
+              value = value.substr(1, value.size() - 2);
+            cfg_env.emplace_back(key, value);
+          }
+        }
         if (const core::Json* v = cfg.find("env"); v && v->object_items())
           for (const auto& [k, val] : *v->object_items())
             if (val.is_string()) cfg_env.emplace_back(k, expand(val.str()));
@@ -3720,6 +3780,11 @@ bool Workspace::start_next_task() {
 }
 
 bool Workspace::start_task_chain(const std::string& name) {
+  return start_task_chain_impl(name, {});
+}
+
+bool Workspace::start_task_chain_impl(const std::string& name,
+                                     std::map<std::string, std::string> values) {
   panel_.set_visible(true);
   panel_.clear();
   panel_.set_title("任务 · " + name);
@@ -3753,6 +3818,100 @@ bool Workspace::start_task_chain(const std::string& name) {
   for (const core::Json& task : *tasks->array_items()) {
     const core::Json* label = task.find("label");
     if (label && label->is_string()) by_name.emplace(label->str(), &task);
+  }
+  // tasks.json inputs：收集本次任务图用到的 ${input:...}，缺值就弹输入框/picker。
+  std::map<std::string, const core::Json*> input_defs;
+  if (const core::Json* inputs = json.find("inputs"); inputs && inputs->array_items()) {
+    for (const core::Json& item : *inputs->array_items()) {
+      if (const core::Json* id = item.find("id"); id && id->is_string())
+        input_defs[id->str()] = &item;
+    }
+  }
+  std::vector<std::string> needed_inputs;
+  {
+    std::map<std::string, bool> seen;
+    std::function<void(const std::string&)> collect = [&](const std::string& label) {
+      if (seen[label]) return;
+      seen[label] = true;
+      const auto found = by_name.find(label);
+      if (found == by_name.end()) return;
+      const core::Json& task = *found->second;
+      std::function<void(const core::Json&)> scan = [&](const core::Json& node) {
+        if (node.is_string()) {
+          const std::string& text = node.str();
+          size_t at = text.find("${input:");
+          while (at != std::string::npos) {
+            const size_t end = text.find('}', at);
+            if (end == std::string::npos) break;
+            needed_inputs.push_back(text.substr(at + 8, end - at - 8));
+            at = text.find("${input:", end);
+          }
+        } else if (node.object_items()) {
+          for (const auto& item : *node.object_items()) scan(item.second);
+        } else if (node.array_items()) {
+          for (const core::Json& item : *node.array_items()) scan(item);
+        }
+      };
+      for (const char* field : {"command", "args", "options"}) {
+        if (const core::Json* node = task.find(field)) scan(*node);
+      }
+      if (const core::Json* deps = task.find("dependsOn")) {
+        if (deps->is_string()) {
+          collect(deps->str());
+        } else if (deps->array_items()) {
+          for (const core::Json& dep : *deps->array_items())
+            if (dep.is_string()) collect(dep.str());
+        }
+      }
+    };
+    collect(name);
+    std::sort(needed_inputs.begin(), needed_inputs.end());
+    needed_inputs.erase(std::unique(needed_inputs.begin(), needed_inputs.end()),
+                        needed_inputs.end());
+  }
+  for (const std::string& id : needed_inputs) {
+    if (values.count(id)) continue;
+    const auto def = input_defs.find(id);
+    if (def == input_defs.end()) {
+      panel_.append("tasks.json 缺少 input 定义：" + id + "\n");
+      layout_views();
+      return false;
+    }
+    const core::Json& item = *def->second;
+    std::string title = id;
+    if (const core::Json* desc = item.find("description"); desc && desc->is_string())
+      title = desc->str();
+    const core::Json* type = item.find("type");
+    const std::string kind = type && type->is_string() ? type->str() : "promptString";
+    if (kind == "pickString") {
+      std::vector<Picker::Item> options;
+      if (const core::Json* raw = item.find("options"); raw && raw->array_items()) {
+        for (const core::Json& option : *raw->array_items()) {
+          if (!option.is_string()) continue;
+          const std::string value = option.str();
+          options.push_back({value, "", [this, name, values, id, value] {
+                               auto next = values;
+                               next[id] = value;
+                               start_task_chain_impl(name, std::move(next));
+                             }});
+        }
+      }
+      if (options.empty()) {
+        panel_.append("input 没有可选项：" + id + "\n");
+        layout_views();
+        return false;
+      }
+      picker_.open(title, options);
+      return true;
+    }
+    std::string fallback;
+    if (const core::Json* dv = item.find("default"); dv && dv->is_string()) fallback = dv->str();
+    prompt_.open(title, fallback, [this, name, values, id](const std::string& text) {
+      auto next = values;
+      next[id] = text;
+      start_task_chain_impl(name, std::move(next));
+    });
+    return true;
   }
   const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
   std::vector<std::pair<std::string, std::string>> plan;
@@ -3803,7 +3962,7 @@ bool Workspace::start_task_chain(const std::string& name) {
           return false;
         }
         state[label] = 2;
-        const std::string cmd = make_task_command(task, root, file_path);
+        const std::string cmd = make_task_command(task, root, file_path, &values);
         if (!cmd.empty()) out.emplace_back(label, cmd);
         return true;
       };
@@ -3845,7 +4004,7 @@ bool Workspace::start_task_chain(const std::string& name) {
     }
     if (plan_error.empty()) {
       group->followup_name = name;
-      group->followup_cmd = make_task_command(*root_it->second, root, file_path);
+      group->followup_cmd = make_task_command(*root_it->second, root, file_path, &values);
       bool any = !group->followup_cmd.empty();
       for (const auto& unit : group->units) any = any || !unit.chain.empty();
       if (!any) {
@@ -3898,7 +4057,7 @@ bool Workspace::start_task_chain(const std::string& name) {
       if (!build_plan(dep.str(), plan, seq_state, false)) break;
     }
     if (plan_error.empty()) {
-      const std::string followup = make_task_command(*root_it->second, root, file_path);
+      const std::string followup = make_task_command(*root_it->second, root, file_path, &values);
       if (!followup.empty()) plan.emplace_back(name, followup);
     }
   } else {

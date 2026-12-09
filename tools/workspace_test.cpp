@@ -1283,6 +1283,42 @@ void test_launch_json_comments(const fs::path& root) {
   dap.stop();
 }
 
+void test_launch_env_file(const fs::path& root) {
+  const fs::path project = root / "launch-env";
+  const fs::path source = project / "main.py";
+  write_file(source, "print('env')\n");
+  write_file(project / ".env", "FROM_FILE=file\nSHARED=file\n");
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations": [{
+      "type": "debugpy",
+      "program": "${workspaceFolder}/main.py",
+      "envFile": "${workspaceFolder}/.env",
+      "env": {"EXTRA": "object"}
+    }]
+  })");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::DapClient dap;
+  dap.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  const std::string response =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+  scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+  dap.pump();
+  const std::string& out = scripted->outgoing;
+  check(out.find("\"env\"") != std::string::npos && out.find("FROM_FILE") != std::string::npos &&
+            out.find("SHARED") != std::string::npos && out.find("EXTRA") != std::string::npos &&
+            out.find("\"file\"") != std::string::npos,
+        "launch.json envFile 变量与 env 覆盖进入 DAP 启动请求");
+  dap.stop();
+}
+
 void test_launch_language_selection(const fs::path& root) {
   const fs::path project = root / "launch-language";
   const fs::path cpp = project / "main.cpp";
@@ -1690,6 +1726,71 @@ void test_task_parallel_execution(const fs::path& root) {
         "并行依赖失败时主任务不启动");
 }
 
+
+void test_task_inputs_and_env_file(const fs::path& root) {
+  const fs::path project = root / "task-inputs";
+  write_file(project / ".env", "# envFile 注释\nFROM_FILE=file\nSHARED=file\n");
+  write_file(project / ".vscode" / "tasks.json", R"({
+    "version": "2.0.0",
+    "inputs": [
+      {"id": "target", "type": "promptString", "description": "输入目标名"},
+      {"id": "mode", "type": "pickString", "description": "选择模式", "options": ["one", "two"]}
+    ],
+    "tasks": [
+      {"label": "ask", "command": "echo", "args": ["${input:target}"],
+       "options": {"envFile": "${workspaceFolder}/.env", "env": {"EXTRA": "object"}}},
+      {"label": "pick", "command": "echo", "args": ["${input:mode}"]}
+    ]
+  })");
+  {
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);  // 选第一个任务 ask，弹出 promptString
+    workspace.text("chosen");
+    workspace.key(enter);
+    const std::string command = process.commands.empty() ? std::string() : process.commands[0];
+    check(command.find("chosen") != std::string::npos, "promptString 输入值替换 ${input:target}");
+    check(command.find("FROM_FILE") != std::string::npos &&
+              command.find("SHARED") != std::string::npos,
+          "任务 options.envFile 的变量进入命令环境");
+    check(command.find("EXTRA") != std::string::npos, "options.env 覆盖/追加环境变量");
+  }
+  {
+    // 只留 pick 任务，保证 Enter 直接选中它。
+    write_file(project / ".vscode" / "tasks.json", R"({
+      "version": "2.0.0",
+      "inputs": [{"id": "mode", "type": "pickString", "description": "选择模式",
+                  "options": ["one", "two"]}],
+      "tasks": [{"label": "pick", "command": "echo", "args": ["${input:mode}"]}]
+    })");
+    RecordingProcessHost process;
+    ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
+    workspace.set_process_host(&process);
+    workspace.open_folder(project.string());
+    ui::KeyEvent run;
+    run.ctrl = true;
+    run.shift = true;
+    run.code = 'b';
+    workspace.key(run);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);  // 选任务 pick，打开 pickString
+    workspace.key(enter);  // 选中第一项 one
+    const std::string command = process.commands.empty() ? std::string() : process.commands[0];
+    check(command.find("one") != std::string::npos, "pickString 选项替换 ${input:mode}");
+  }
+}
 
 void test_invalid_launch_json(const fs::path& root) {
   const fs::path project = root / "invalid-launch";
@@ -5820,11 +5921,13 @@ int main() {
   test_workspace_long_path_debug(temp.path);
   test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
+  test_launch_env_file(temp.path);
   test_launch_language_selection(temp.path);
   test_launch_unicode_workspace_path(temp.path);
   test_prelaunch_task(temp.path);
   test_task_dependencies(temp.path);
   test_task_parallel_execution(temp.path);
+  test_task_inputs_and_env_file(temp.path);
   test_invalid_launch_json(temp.path);
   test_task_working_directory(temp.path);
   test_process_lifecycle(temp.path);

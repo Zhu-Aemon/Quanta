@@ -450,6 +450,9 @@ class Workspace {
   void run_project_build(bool clean);
   bool start_prelaunch_task(const std::string& name);
   bool start_task_chain(const std::string& name);
+  /// 带已解析 inputs 的入口：缺值时会弹 prompt/picker 后再次进入。
+  bool start_task_chain_impl(const std::string& name,
+                                std::map<std::string, std::string> inputs);
   bool start_next_task();
   /// Ctrl+Shift+F：先收查询串，再在整个项目里找
   void project_search();

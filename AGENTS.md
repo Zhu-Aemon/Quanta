@@ -174,9 +174,10 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
   变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
   atomic 标志，不能在里面碰 UI。
-- tasks.json：支持 `dependsOn` 顺序与顶层 `dependsOrder: parallel`（依赖图互不共享；
-  共享子任务/嵌套 parallel 明确报错；没有并行宿主时顺序执行并提示）。`inputs`/`envFile`/
-  compound 调试还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
+- tasks.json：支持 `dependsOn` 顺序、顶层 `dependsOrder: parallel`（依赖图互不共享；
+  共享子任务/嵌套 parallel 明确报错；没有并行宿主时顺序执行并提示）、`inputs`
+  （promptString/pickString）和 `options.envFile`；launch.json 也支持 `envFile`。
+  `compound` 调试/attach 还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
   查找高亮按命中表二分到可见行。语法高亮仍是全量重扫，是剩余的主要性能瓶颈；
