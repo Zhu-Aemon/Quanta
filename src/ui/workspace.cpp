@@ -224,7 +224,7 @@ std::string absolute_path(const std::string& p) {
 }
 
 /// 路径里是否有非 ASCII 字节：gdb 的 DAP 只认系统代码页路径，需要单独提示。
-bool has_non_ascii(const std::string& text) {
+[[maybe_unused]] bool has_non_ascii(const std::string& text) {
   return std::any_of(text.begin(), text.end(),
                      [](unsigned char c) { return static_cast<unsigned char>(c) >= 0x80; });
 }

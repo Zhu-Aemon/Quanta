@@ -180,22 +180,7 @@ bool identifier_byte(unsigned char c) {
 }
 
 size_t find_hit(const std::string& line, const std::string& query,
-                const SearchOptions& options, const std::regex* pattern,
-                size_t from, size_t& match_length, std::vector<std::string>& groups) {
-  groups.clear();
-  if (pattern) {
-    std::smatch match;
-    auto flags = std::regex_constants::match_default;
-    // 子区间不是新行：^ 和词边界必须参考前一个字符，不能每次从头误判。
-    if (from > 0) flags |= std::regex_constants::match_prev_avail | std::regex_constants::match_not_bol;
-    if (!std::regex_search(line.cbegin() + static_cast<std::ptrdiff_t>(from), line.cend(), match,
-                           *pattern, flags))
-      return std::string::npos;
-    match_length = static_cast<size_t>(match.length());
-    groups.reserve(match.size());
-    for (const auto& group : match) groups.push_back(group.str());
-    return from + static_cast<size_t>(match.position());
-  }
+                const SearchOptions& options, size_t from, size_t& match_length) {
   if (options.case_sensitive && !options.whole_word) {
     const size_t hit = line.find(query, from);
     if (hit != std::string::npos) match_length = query.size();
@@ -410,26 +395,39 @@ SearchResult search_files(const std::vector<std::string>& paths, const std::stri
                             ? path
                             : from_path(std::filesystem::relative(to_path(path), to_path(root), ec));
       if (ec || rel.empty()) rel = path;
-      size_t from = 0;
-      while (from <= line.size() && result.hits.size() < max_results) {
-        size_t match_length = 0;
-        std::vector<std::string> groups;
-        const size_t hit = find_hit(line, query, options, pattern ? &*pattern : nullptr, from,
-                                    match_length, groups);
-        if (hit == std::string::npos) break;
+      const size_t trimmed = lead == std::string::npos ? 0 : lead;
+      const auto push_hit = [&](size_t hit, size_t match_length, std::vector<std::string> groups) {
         SearchHit item{path, rel, row, static_cast<int>(hit), shown, match_length,
                        std::string::npos, line.substr(hit, match_length), std::move(groups)};
-        const size_t trimmed = lead == std::string::npos ? 0 : lead;
         if (match_length > 0 && hit >= trimmed &&
             hit + match_length <= trimmed + shown.size())
           item.preview_col = hit - trimmed;
         result.hits.push_back(std::move(item));
-        if (match_length == 0) {
-          // x*、^|$ 可以匹配空串；每轮至少前进一个字节，且行尾只接受一次。
-          if (hit >= line.size()) break;
-          from = hit + 1;
-        } else {
-          from = hit + match_length;
+      };
+      if (pattern) {
+        // 用 sregex_iterator 一次扫整行：避免子区间查找在 libc++ 上把 match_prev_avail 误当行首。
+        for (std::sregex_iterator it(line.cbegin(), line.cend(), *pattern), end;
+             it != end && result.hits.size() < max_results; ++it) {
+          const auto& match = *it;
+          std::vector<std::string> groups;
+          groups.reserve(match.size());
+          for (const auto& group : match) groups.push_back(group.str());
+          push_hit(static_cast<size_t>(match.position()), static_cast<size_t>(match.length()),
+                   std::move(groups));
+        }
+      } else {
+        size_t from = 0;
+        while (from <= line.size() && result.hits.size() < max_results) {
+          size_t match_length = 0;
+          const size_t hit = find_hit(line, query, options, from, match_length);
+          if (hit == std::string::npos) break;
+          push_hit(hit, match_length, {});
+          if (match_length == 0) {
+            if (hit >= line.size()) break;
+            from = hit + 1;
+          } else {
+            from = hit + match_length;
+          }
         }
       }
     }
