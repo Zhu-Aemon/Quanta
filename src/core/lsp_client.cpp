@@ -539,7 +539,12 @@ void LspClient::drain() {
       buffer_.erase(0, sep + 4);  // 头不对，丢一帧继续
       continue;
     }
-    const std::string digits = header.substr(pos + 15);
+    // 头部可能不止 Content-Length 一行（pylsp 会带 Content-Type），只解析长度字段那一行。
+    const size_t value_begin = pos + 15;
+    const size_t value_end = header.find("\r\n", value_begin);
+    const std::string digits =
+        header.substr(value_begin, value_end == std::string::npos ? std::string::npos
+                                                                  : value_end - value_begin);
     size_t length = 0;
     bool valid = !digits.empty();
     for (const char ch : digits) {

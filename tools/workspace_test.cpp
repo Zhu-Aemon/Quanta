@@ -2862,9 +2862,6 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
     }
     if (!have_definition) std::this_thread::sleep_for(std::chrono::milliseconds(200));
   }
-  if (!have_definition)
-    std::printf("DEBUG clangd definition: have=%d path=%s line=%d\n", have_definition ? 1 : 0,
-                definition.path.c_str(), definition.range.start.line);
   check(have_definition && fs::path(definition.path).filename() == "main.cpp" &&
             definition.range.start.line == 0,
         "真实 clangd：跳转到 add 的定义");
@@ -5590,6 +5587,94 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
 }
 
+void test_real_pylsp_symbols(const fs::path& root) {
+  const char* configured = std::getenv("QUANTA_TEST_PYLSP");
+  const std::string pylsp(configured && *configured ? configured : "pylsp");
+  if (!tool_available(pylsp)) {
+    std::printf("SKIP 未安装 pylsp，跳过真实 Python LSP 回归\n");
+    return;
+  }
+  const fs::path project = root / "real-pylsp";
+  const fs::path source = project / "main.py";
+  const std::string code =
+      "def add(a, b):\n"
+      "    return a + b\n"
+      "\n"
+      "value = add(1, 2)\n"
+      "print(value)\n";
+  std::error_code project_ec;
+  fs::create_directories(core::io_path(core::from_path(project)), project_ec);
+  check(!project_ec && core::write_all(core::from_path(source), code),
+        "真实 pylsp 用例源码写入");
+  if (project_ec) return;
+  const std::string first = code.substr(0, code.find('\n'));
+  const size_t def_col = first.find("add(");
+  const std::string call_text = "value = add(1, 2)";
+  const size_t add_col = call_text.find("add(") + 1;
+
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  bool have_definition = false;
+  core::LspLocation definition;
+  bool have_hover = false;
+  std::string hover;
+  bool have_references = false;
+  std::vector<core::LspLocation> references;
+  bool have_completion = false;
+  std::vector<core::LspCompletion> completions;
+  client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
+    if (!locations.empty()) definition = locations.front();
+    have_definition = !locations.empty();
+  };
+  client.on_hover = [&](int, std::string value) {
+    hover = std::move(value);
+    have_hover = true;
+  };
+  client.on_references = [&](int, std::vector<core::LspLocation> value) {
+    references = std::move(value);
+    have_references = true;
+  };
+  client.on_completion = [&](int, std::vector<core::LspCompletion> value) {
+    completions = std::move(value);
+    have_completion = true;
+  };
+  if (!client.start(core::shell::quote(pylsp), core::from_path(project))) {
+    check(false, "真实 pylsp 启动失败");
+    platform::remove_tree(core::from_path(project));
+    return;
+  }
+  client.did_open(core::from_path(source), code);
+  // pylsp 初始化比较慢：先空转一会儿，让 initialize/initialized/didOpen 走完。
+  for (int i = 0; i < 150; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const int call_line = 3;
+  const int value_line = 4;
+  client.definition(core::from_path(source),
+                    core::LspPosition{call_line, static_cast<int>(add_col)});
+  client.hover(core::from_path(source), core::LspPosition{0, static_cast<int>(def_col + 1)});
+  client.references(core::from_path(source), core::LspPosition{0, static_cast<int>(def_col + 1)});
+  client.completion(core::from_path(source), core::LspPosition{value_line, 9});
+  for (int i = 0; i < 500 && !(have_definition && have_hover && have_references && have_completion);
+       ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  check(have_definition && definition.range.start.line == 0,
+        "真实 pylsp：跳转到 add 的定义");
+  check(have_hover && hover.find("add") != std::string::npos,
+        "真实 pylsp：悬停显示 add 的签名");
+  check(have_references && references.size() >= 2,
+        "真实 pylsp：引用包含定义与调用点");
+  bool has_value = false;
+  for (const auto& item : completions)
+    if (item.label == "value") has_value = true;
+  check(have_completion && has_value, "真实 pylsp：补全列表包含局部变量 value");
+  client.stop();
+  platform::remove_tree(core::from_path(project));
+}
+
 void test_long_path_tree_listing(const fs::path& root) {
   std::error_code ec;
   const std::string long_dir = core::from_path(root) + "/" + std::string(240, 'M');
@@ -5948,6 +6033,7 @@ int main() {
   test_lsp_manual_restart(temp.path);
   test_real_clangd_symbols_and_call_hierarchy(temp.path, "real-clangd");
   test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
+  test_real_pylsp_symbols(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

@@ -41,6 +41,8 @@
   （prepare + incoming）都对真实 clangd 23 验证；CI 的 Windows job 安装 clang-tools-extra，
   缺 clangd 时测试打印 SKIP。补全解析同时修正：clangd 的 label 前导空格不能带进插入文本，
   并支持只给 textEdit.newText 的服务器。
+- 真实 pylsp（Python LSP）回归：定义/悬停/引用/补全全过。顺带修了组帧兼容性：
+  服务器在 Content-Length 后带 Content-Type 等额外头（pylsp 就是）时不再被判非法长度。
 - 恢复快照改为独立文件 `.quanta/recovery/<hash>.txt`：settings.json 不再内嵌脏文档全文；
   旧格式（内嵌 text）仍可读取，保存/丢弃后自动清理过期快照。
 - 真实 clang-format 回归：Ctrl+Shift+I 走完整「临时文件 → clang-format -i → 读回 → 写回文档 →

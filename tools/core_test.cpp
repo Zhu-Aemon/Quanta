@@ -1191,6 +1191,27 @@ void test_lsp_completion_parsing() {
   raw->alive_ = false;
 }
 
+void test_lsp_content_type_header() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspCompletion> items;
+  client.on_completion = [&](int, std::vector<core::LspCompletion> value) {
+    items = std::move(value);
+  };
+  check(client.start("mock", "."), "带 Content-Type 的 LSP 测试启动");
+  client.completion("a.cpp", {0, 0});
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"label":"value"}]})";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) +
+                   "\r\nContent-Type: application/vscode-jsonrpc; charset=utf8\r\n\r\n" + body;
+  client.pump();
+  check(items.size() == 1 && items[0].label == "value",
+        "Content-Length 之后带 Content-Type 头也能正确解析");
+  raw->alive_ = false;
+}
+
 void test_lsp_framing_resync() {
   FakeTransport transport;
   core::LspClient client;
@@ -1490,6 +1511,7 @@ int main() {
   test_lsp_framing_resync();
   test_lsp_call_hierarchy();
   test_lsp_completion_parsing();
+  test_lsp_content_type_header();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

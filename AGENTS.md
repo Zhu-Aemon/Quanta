@@ -171,6 +171,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   进程 cwd 用影子目录，initialize rootUri/文件 URI 仍用真实路径（LspClient::start 第三个参数）。
   不要对 `\\?\` 路径用 std::filesystem::directory_iterator/remove_all（libstdc++ 会返回
   错误内容或死循环）。未验证：原生文件对话框在超长工程路径下的行为。
+- LSP 组帧支持 Content-Length 后带 Content-Type 等额外头（pylsp 会带）；真实 clangd /
+  pylsp 回归覆盖定义、悬停、引用、补全（缺工具自动 SKIP）。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
   变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
   atomic 标志，不能在里面碰 UI。
