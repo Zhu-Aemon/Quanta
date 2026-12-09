@@ -29,6 +29,68 @@ bool same_color(Color a, Color b) {
          std::abs(a.b - b.b) < 1e-4 && std::abs(a.a - b.a) < 1e-4;
 }
 
+double channel_lum(int v) {
+  static const std::array<double, 256> kLut = [] {
+    std::array<double, 256> t{};
+    for (int i = 0; i < 256; ++i) {
+      const double c = i / 255.0;
+      t[static_cast<size_t>(i)] =
+          c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+    }
+    return t;
+  }();
+  return kLut[static_cast<size_t>(std::clamp(v, 0, 255))];
+}
+
+double relative_luminance(Color c) {
+  return 0.2126 * channel_lum(static_cast<int>(std::lround(c.r * 255.0))) +
+         0.7152 * channel_lum(static_cast<int>(std::lround(c.g * 255.0))) +
+         0.0722 * channel_lum(static_cast<int>(std::lround(c.b * 255.0)));
+}
+
+double contrast_ratio(double l1, double l2) {
+  const double hi = std::max(l1, l2);
+  const double lo = std::min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// 终端前景最小对比度保护（类似 VS Code minimumContrastRatio）：
+// 防止 btop 等应用写死亮色 24-bit RGB 前景时，在浅色主题背景上对比度过低看不清。
+Color ensure_contrast(Color fg, Color bg, double min_ratio) {
+  if (same_color(fg, bg)) return fg;
+  const double l_bg = relative_luminance(bg);
+  const double l_fg = relative_luminance(fg);
+  if (contrast_ratio(l_fg, l_bg) >= min_ratio) return fg;
+  if (l_bg > 0.18) {
+    // 浅色背景：保持色相比例压暗前景直到达到目标对比度
+    double lo = 0.0;
+    double hi = 1.0;
+    for (int it = 0; it < 10; ++it) {
+      const double mid = (lo + hi) * 0.5;
+      const Color cand{fg.r * mid, fg.g * mid, fg.b * mid, fg.a};
+      if (contrast_ratio(relative_luminance(cand), l_bg) >= min_ratio)
+        lo = mid;
+      else
+        hi = mid;
+    }
+    return Color{fg.r * lo, fg.g * lo, fg.b * lo, fg.a};
+  }
+  // 深色背景：向亮白混合提亮前景直到达到目标对比度
+  double lo = 0.0;
+  double hi = 1.0;
+  for (int it = 0; it < 10; ++it) {
+    const double mid = (lo + hi) * 0.5;
+    const Color cand{fg.r + (1.0 - fg.r) * mid, fg.g + (1.0 - fg.g) * mid,
+                     fg.b + (1.0 - fg.b) * mid, fg.a};
+    if (contrast_ratio(relative_luminance(cand), l_bg) >= min_ratio)
+      hi = mid;
+    else
+      lo = mid;
+  }
+  return Color{fg.r + (1.0 - fg.r) * hi, fg.g + (1.0 - fg.g) * hi, fg.b + (1.0 - fg.b) * hi,
+               fg.a};
+}
+
 bool rect_contains(Rect r, double x, double y) {
   return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
 }
@@ -137,15 +199,15 @@ void Terminal::sync_theme(const Theme& t) {
     pal.ansi[4] = {0x04, 0x51, 0xA5};
     pal.ansi[5] = {0xBC, 0x05, 0xBC};
     pal.ansi[6] = {0x05, 0x98, 0xBC};
-    pal.ansi[7] = {0xD4, 0xD4, 0xD4};
+    pal.ansi[7] = {0x57, 0x60, 0x6A};
     pal.ansi[8] = {0x66, 0x66, 0x66};
     pal.ansi[9] = {0xCD, 0x31, 0x31};
-    pal.ansi[10] = {0x14, 0xCE, 0x14};
-    pal.ansi[11] = {0xB5, 0xBA, 0x00};
+    pal.ansi[10] = {0x00, 0x8A, 0x00};
+    pal.ansi[11] = {0x8A, 0x67, 0x00};
     pal.ansi[12] = {0x04, 0x51, 0xA5};
-    pal.ansi[13] = {0xBC, 0x05, 0xBC};
-    pal.ansi[14] = {0x05, 0x98, 0xBC};
-    pal.ansi[15] = {0xA5, 0xA5, 0xA5};
+    pal.ansi[13] = {0xA6, 0x05, 0xA6};
+    pal.ansi[14] = {0x05, 0x7A, 0x99};
+    pal.ansi[15] = {0x24, 0x29, 0x2F};
   } else {
     pal.ansi[0] = {0x2B, 0x30, 0x3B};
     pal.ansi[1] = {0xF7, 0x76, 0x8E};
@@ -767,12 +829,22 @@ void Terminal::draw(Painter& p, const Theme& t) {
         continue;
       }
 
+      Color cell_bg = def_bg;
+      if (c.selected) {
+        cell_bg = t.selection;
+      } else if (c.inverse) {
+        cell_bg = c.has_fg ? rgb_to_color(c.fg) : def_fg;
+      } else if (c.has_bg) {
+        cell_bg = rgb_to_color(c.bg);
+      }
+
       Color fg = def_fg;
       if (c.inverse) {
         fg = c.has_bg ? rgb_to_color(c.fg == c.bg ? c.fg : c.bg) : def_bg;
       } else if (c.has_fg) {
         fg = rgb_to_color(c.fg);
       }
+      fg = ensure_contrast(fg, cell_bg, c.faint ? 3.0 : 4.5);
       if (c.faint) fg.a *= 0.62;
 
       const double cell_w = std::max<uint8_t>(1, c.width) * adv_;
@@ -816,22 +888,27 @@ void Terminal::draw(Painter& p, const Theme& t) {
         if (cp >= 0x2800 && cp <= 0x28FF) {
           const uint8_t mask = static_cast<uint8_t>(cp - 0x2800);
           if (mask != 0) {
-            const double dw = std::max(1.5, std::floor(adv_ * 0.34));
-            const double dh = std::max(1.5, std::floor(lh_ * 0.17));
-            const double x0c = cx + std::floor(adv_ * 0.14);
-            const double x1c = cx + std::floor(adv_ * 0.54);
-            const double y0r = ry + std::floor(lh_ * 0.10);
-            const double y1r = ry + std::floor(lh_ * 0.32);
-            const double y2r = ry + std::floor(lh_ * 0.54);
-            const double y3r = ry + std::floor(lh_ * 0.76);
-            if (mask & 0x01) p.fill(Rect{x0c, y0r, dw, dh}, fg);
-            if (mask & 0x02) p.fill(Rect{x0c, y1r, dw, dh}, fg);
-            if (mask & 0x04) p.fill(Rect{x0c, y2r, dw, dh}, fg);
-            if (mask & 0x40) p.fill(Rect{x0c, y3r, dw, dh}, fg);
-            if (mask & 0x08) p.fill(Rect{x1c, y0r, dw, dh}, fg);
-            if (mask & 0x10) p.fill(Rect{x1c, y1r, dw, dh}, fg);
-            if (mask & 0x20) p.fill(Rect{x1c, y2r, dw, dh}, fg);
-            if (mask & 0x80) p.fill(Rect{x1c, y3r, dw, dh}, fg);
+            // 2×4 盲文点阵：左右两列与四行留足间隔并做轻微圆角，避免点与点粘连成大横块。
+            const double dw = std::max(1.5, std::floor(adv_ * 0.24 * 2.0) * 0.5);
+            const double dh = std::max(1.5, std::min(dw * 1.15, std::floor(lh_ * 0.13 * 2.0) * 0.5));
+            const double gap_x = std::max(1.5, adv_ * 0.20);
+            const double x0c = cx + (adv_ - (2.0 * dw + gap_x)) * 0.5;
+            const double x1c = x0c + dw + gap_x;
+            const double gap_y = std::max(1.5, (lh_ * 0.80 - 4.0 * dh) / 3.0);
+            const double y0r = ry + (lh_ - (4.0 * dh + 3.0 * gap_y)) * 0.5;
+            const double dy = dh + gap_y;
+            const double rad = std::min(dw, dh) * 0.35;
+            auto dot = [&](double dx, double dy_pos) {
+              p.fill_rounded(Rect{dx, dy_pos, dw, dh}, rad, fg);
+            };
+            if (mask & 0x01) dot(x0c, y0r);
+            if (mask & 0x02) dot(x0c, y0r + dy);
+            if (mask & 0x04) dot(x0c, y0r + dy * 2);
+            if (mask & 0x40) dot(x0c, y0r + dy * 3);
+            if (mask & 0x08) dot(x1c, y0r);
+            if (mask & 0x10) dot(x1c, y0r + dy);
+            if (mask & 0x20) dot(x1c, y0r + dy * 2);
+            if (mask & 0x80) dot(x1c, y0r + dy * 3);
           }
           continue;
         }

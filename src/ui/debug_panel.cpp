@@ -67,8 +67,11 @@ int DebugPanel::row_at(double y) const {
 }
 
 void DebugPanel::mouse_move(double x, double y) {
-  (void)x;
   if (!visible_) return;
+  if (x < area_.x || x >= area_.right() || y < area_.y || y >= area_.bottom()) {
+    hot_ = -1;
+    return;
+  }
   const int idx = row_at(y);
   hot_ = (idx >= 0 && idx < total_rows()) ? idx : -1;
 }

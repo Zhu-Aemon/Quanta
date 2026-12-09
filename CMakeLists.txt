@@ -95,6 +95,41 @@ if(NOT ghostty-vt_FOUND)
 endif()
 set(QUANTA_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads ghostty-vt::ghostty-vt-static)
 
+# 把随仓字体与应用图标编进二进制，单文件拷贝到无资源无字体裸机也能完整运行。
+add_executable(quanta_embed tools/embed_assets.cpp)
+set(QUANTA_EMBEDDED_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_assets.cpp")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(QUANTA_EMBED_ARGS
+  font_quanta_icons "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/QuantaIcons.ttf"
+  font_allo "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Allo-Regular.otf"
+  font_jb_regular "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Regular.ttf"
+  font_jb_bold "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Bold.ttf"
+  font_jb_italic "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Italic.ttf"
+  font_jb_bold_italic "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-BoldItalic.ttf"
+  font_adwaita_mono "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/AdwaitaMono-Regular.ttf"
+  font_nerd_symbols "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/SymbolsNerdFont-Regular.ttf"
+  icon_logo_32 "${CMAKE_CURRENT_SOURCE_DIR}/assets/logo-32.png"
+  icon_logo_64 "${CMAKE_CURRENT_SOURCE_DIR}/assets/logo-64.png"
+)
+add_custom_command(
+  OUTPUT "${QUANTA_EMBEDDED_CPP}"
+  COMMAND quanta_embed "${QUANTA_EMBEDDED_CPP}" ${QUANTA_EMBED_ARGS}
+  DEPENDS quanta_embed
+    assets/fonts/QuantaIcons.ttf
+    assets/fonts/Allo-Regular.otf
+    assets/fonts/JetBrainsMono-Regular.ttf
+    assets/fonts/JetBrainsMono-Bold.ttf
+    assets/fonts/JetBrainsMono-Italic.ttf
+    assets/fonts/JetBrainsMono-BoldItalic.ttf
+    assets/fonts/AdwaitaMono-Regular.ttf
+    assets/fonts/SymbolsNerdFont-Regular.ttf
+    assets/logo-32.png
+    assets/logo-64.png
+  COMMENT "打包随仓字体与图标资源为 C++ 数据")
+add_library(quanta_assets STATIC "${QUANTA_EMBEDDED_CPP}")
+target_include_directories(quanta_assets PRIVATE src)
+list(APPEND QUANTA_LIBS quanta_assets)
+
 if(WIN32)
   enable_language(RC)
   set(QUANTA_PLATFORM_SOURCES
@@ -117,7 +152,8 @@ else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
   pkg_check_modules(Xext REQUIRED IMPORTED_TARGET xext)
   pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
-  list(APPEND QUANTA_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO util webp)
+  pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+  list(APPEND QUANTA_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO PkgConfig::FREETYPE util webp)
 
   # libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
   # 发布包挑发行版；webp 的 soname 稳定，继续动态。
@@ -151,6 +187,9 @@ endif()
 
 target_include_directories(quanta PRIVATE src)
 target_link_libraries(quanta PRIVATE ${QUANTA_LIBS})
+if(NOT WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+  target_link_options(quanta PRIVATE -s)
+endif()
 
 # 图标字体在 assets/fonts/ 下随仓库走，运行期按这个路径注册进 fontconfig；
 # 发布包里 assets 与可执行文件同级时，平台层用 QUANTA_ASSET_DIR 覆盖它。

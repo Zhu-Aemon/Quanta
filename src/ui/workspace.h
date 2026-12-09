@@ -626,7 +626,10 @@ class Workspace {
   double status_h() const {
     return status_hidden_ ? 0.0
                           : (lh_ <= 21 ? EditorView::kStatusHeight : std::round(lh_ + 10.0));
-  }  // 底部面板铺满编辑区（点 ⤢）  // 分屏时右半边的终端
+  }
+  double win_status_h() const { return (status_hidden_ || zen_) ? 0.0 : status_h(); }
+  double work_bottom() const { return static_cast<double>(h_) - win_status_h(); }
+  void draw_status_bar(Painter& p);
   bool term_focus_right_ = false;
   Scm scm_;
   SearchView search_view_;
@@ -934,7 +937,7 @@ class Workspace {
   double adv_wide_ = 16;
   double lh_ = 20;
   double asc_ = 14;
-  Rect activity_boxes_[5];
+  Rect activity_boxes_[6];
   size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
   struct Toast {
     std::string text;

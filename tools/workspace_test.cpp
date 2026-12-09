@@ -4,6 +4,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -4901,6 +4902,258 @@ void test_terminal_workspace_integration(const fs::path& root) {
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
   }
+
+  // 7) 分屏不互换、关闭/隐藏保留配对、活动栏一键终端、切目录后新终端 CWD 同步
+  {
+    const fs::path proj2 = root / "term-ws-2";
+    fs::create_directories(proj2);
+    ui::Workspace w2(ui::resolve_theme("Quanta Dark"));
+    w2.set_metrics(9, 18, 20, 15);
+    w2.resize(1280, 860);
+    w2.open_folder(proj.string());
+    // 活动栏终端图标（work_bottom() - 94）一键开关终端
+    w2.mouse_down(24, 860 - 26 - 94 + 20, false);
+    w2.term_feed(0, "LEFT_PANE\r\n");
+    w2.term_new_tab();
+    w2.term_feed(1, "RIGHT_PANE\r\n");
+    PositionPainter p2;
+    auto click_row = [&](const std::string& label) {
+      p2.entries.clear();
+      w2.draw(p2);
+      for (const auto& e : p2.entries) {
+        if (e.text == label && e.x > 900) {
+          w2.mouse_down(e.x + 2, e.baseline - 4, false);
+          return true;
+        }
+      }
+      return false;
+    };
+    check(click_row("终端"), "右侧终端列表点击切回第一终端");
+    w2.toggle_term_split();  // left=0, right=1
+    p2.entries.clear();
+    w2.draw(p2);
+    auto x_of = [&](std::string_view needle) {
+      for (const auto& e : p2.entries)
+        if (e.text.find(needle) != std::string::npos) return e.x;
+      return -1.0;
+    };
+    const double lx0 = x_of("LEFT_PANE");
+    const double rx0 = x_of("RIGHT_PANE");
+    check(lx0 > 0 && rx0 > lx0, "分屏初始状态左窗格在左、右窗格在右");
+
+    check(click_row("终端 2"), "分屏下点击右侧终端列表第二项");  // 只切焦点，绝不左右对调
+    p2.entries.clear();
+    w2.draw(p2);
+    check(x_of("LEFT_PANE") == lx0 && x_of("RIGHT_PANE") == rx0,
+          "分屏下点击右侧终端标签只切换焦点，不左右互换");
+
+    // 隐藏底部面板再通过活动栏唤起，分屏关系保持不散
+    w2.hide_bottom();
+    w2.mouse_down(24, 860 - 26 - 94 + 20, false);
+    p2.entries.clear();
+    w2.draw(p2);
+    check(x_of("LEFT_PANE") == lx0 && x_of("RIGHT_PANE") == rx0,
+          "隐藏底部面板后重新唤起终端保留原分屏配对");
+
+    // 切到新工作区 proj2 后新建终端不得沿用旧工作区 proj 的 cwd
+    w2.term_feed(1, "\x1b]7;file://host" + proj.string() + "\x07");
+    w2.open_folder(proj2.string());
+    w2.term_new_tab();
+    std::string dir2;
+    check(w2.term_wants_start(w2.term_tab_count() - 1, dir2) && fs::path(dir2) == proj2,
+          "打开新文件夹后新建终端使用新工作区根目录而非旧目录");
+  }
+
+  // 8) 编辑菜单高度与尾页滚动校验（Alt+↑ 不留豆腐块、尾页不留大段空白）
+  {
+    ui::Workspace wm(ui::resolve_theme("Quanta Light"));
+    wm.set_metrics(9, 18, 20, 15);
+    wm.resize(1280, 620);
+    PositionPainter pm;
+    wm.draw(pm);
+    double menu_x = 100;
+    for (const auto& e : pm.entries) {
+      if (e.text == "编辑" && e.baseline < 35) {
+        menu_x = e.x + 10;
+        wm.mouse_down(e.x + 2, e.baseline - 5, false);
+        break;
+      }
+    }
+    pm.entries.clear();
+    wm.draw(pm);
+    for (int k = 0; k < 20; ++k) wm.scroll_at(menu_x, 100, 3, false);
+    pm.entries.clear();
+    wm.draw(pm);
+    double max_y = 0;
+    bool has_last = false;
+    for (const auto& e : pm.entries) {
+      if (e.text == "转置字符") has_last = true;
+      if (e.baseline > max_y && e.baseline < 620) max_y = e.baseline;
+    }
+    check(has_last && max_y > 500, "矮窗口下菜单滚到底部仍占满菜单区且能看到末项");
+  }
+}
+
+void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
+  const fs::path file = root / "status-bar-pin.cpp";
+  write_file(file, "int main() {\n  return 0;\n}\n");
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Dark"));
+  ws.set_metrics(9, 18, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_path(file.string());
+
+  // 1) 状态栏始终钉死在窗口最底部（在终端/输出面板之下），且底部点击依然有效
+  PositionPainter pm;
+  ws.draw(pm);  // 先渲染一帧以填充活动栏热区
+  pm.entries.clear();
+  ws.mouse_down(24, 860 - 26 - 94 + 20, false);  // 打开终端面板
+  ws.draw(pm);
+  double ln_y = -1;
+  double ln_x = -1;
+  double term_tab_y = -1;
+  for (const auto& e : pm.entries) {
+    if (e.text.find("Ln 1, Col 1") != std::string::npos) {
+      ln_x = e.x;
+      ln_y = e.baseline;
+    }
+    if (e.text == "终端" && e.baseline > 100 && e.baseline < 834) {
+      term_tab_y = e.baseline;
+    }
+  }
+  check(term_tab_y > 0 && ln_y > 834.0 && term_tab_y < ln_y,
+        "打开终端面板后状态栏仍固定在窗口最底边且位于终端标签行之下");
+  ws.mouse_down(ln_x + 4, 845, false);
+  pm.entries.clear();
+  ws.draw(pm);
+  const bool goto_open = std::any_of(pm.entries.begin(), pm.entries.end(), [](const auto& e) {
+    return e.text.find("跳转到行") != std::string::npos;
+  });
+  check(goto_open, "点击固定底栏 Ln/Col 仍打开转到行");
+  ui::KeyEvent esc;
+  esc.key = ui::Key::Escape;
+  ws.key(esc);
+
+  // 2) 在编辑器区域移动鼠标，不会横向串行高亮 Scm(Git) / DebugPanel / Outline 的行
+  const ui::Theme dark = ui::resolve_theme("Quanta Dark");
+  auto render_view = [](auto&& draw_fn) {
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 400);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter painter(cr, 320, 400, 15);
+    draw_fn(painter);
+    cairo_surface_flush(surf);
+    const unsigned char* data = cairo_image_surface_get_data(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    std::vector<unsigned char> buf(static_cast<size_t>(stride) * 400);
+    std::memcpy(buf.data(), data, buf.size());
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    return buf;
+  };
+
+  // Scm(Git)
+  ui::Scm scm;
+  scm.set_metrics(9, 18, 20, 15);
+  scm.resize({48, 30, 240, 340});
+  scm.set_visible(true);
+  scm.set_status("## main\n M modified.cpp\n?? untracked.cpp\n");
+  scm.mouse_move(10, 10);
+  const auto scm_idle = render_view([&](ui::Painter& p) { scm.draw(p, dark); });
+  scm.mouse_move(500, 95);  // 横坐标在编辑器内、纵坐标正对第一条改动行
+  const auto scm_editor_hover = render_view([&](ui::Painter& p) { scm.draw(p, dark); });
+  scm.mouse_move(120, 95);  // 真的悬停在侧栏内部行上
+  const auto scm_inside_hover = render_view([&](ui::Painter& p) { scm.draw(p, dark); });
+  check(scm_idle == scm_editor_hover && scm_inside_hover != scm_idle,
+        "Git 侧栏在编辑器区悬停不高亮，侧栏内悬停正常高亮");
+
+  // DebugPanel(运行和调试)
+  ui::DebugPanel dbg;
+  dbg.set_metrics(9, 18, 20, 15);
+  dbg.resize({48, 30, 240, 340});
+  dbg.set_visible(true);
+  dbg.set_breakpoints({{file.string(), "status-bar-pin.cpp", 2, "", ""}});
+  dbg.mouse_move(10, 10);
+  const auto dbg_idle = render_view([&](ui::Painter& p) { dbg.draw(p, dark); });
+  dbg.mouse_move(500, 120);
+  const auto dbg_editor_hover = render_view([&](ui::Painter& p) { dbg.draw(p, dark); });
+  dbg.mouse_move(120, 120);
+  const auto dbg_inside_hover = render_view([&](ui::Painter& p) { dbg.draw(p, dark); });
+  check(dbg_idle == dbg_editor_hover && dbg_inside_hover != dbg_idle,
+        "运行和调试侧栏在编辑器区悬停不高亮，侧栏内悬停正常高亮");
+
+  // Outline(大纲)
+  ui::Outline outline;
+  outline.set_metrics(9, 18, 20, 15);
+  outline.resize({48, 30, 240, 340});
+  outline.set_visible(true);
+  outline.set_entries({{"main", 0, 0}, {"helper", 10, 0}});
+  outline.mouse_move(10, 10);
+  const auto out_idle = render_view([&](ui::Painter& p) { outline.draw(p, dark); });
+  outline.mouse_move(500, 95);
+  const auto out_editor_hover = render_view([&](ui::Painter& p) { outline.draw(p, dark); });
+  outline.mouse_move(120, 95);
+  const auto out_inside_hover = render_view([&](ui::Painter& p) { outline.draw(p, dark); });
+  check(out_idle == out_editor_hover && out_inside_hover != out_idle,
+        "大纲侧栏在编辑器区悬停不高亮，侧栏内悬停正常高亮");
+
+  // 3) 点击文件树或打开设置页后，再点击终端输入 q / Ctrl+C 必须直达终端而非被文件树或设置吞掉
+  ws.mouse_down(120, 110, false);  // 点击侧栏文件树（sidebar_focus_ = true）
+  ws.mouse_down(500, 720, false);  // 再点回终端正文
+  std::string term_in;
+  ws.term_take_input(0, term_in);
+  term_in.clear();
+  ui::KeyEvent qev;
+  qev.code = 'q';
+  ws.key(qev);
+  if (!qev.ctrl && !qev.alt && !ws.take_key_eaten()) ws.text("q");
+  ui::KeyEvent cev;
+  cev.ctrl = true;
+  cev.code = 'c';
+  ws.key(cev);
+  ws.term_take_input(0, term_in);
+  check(term_in == "q\x03", "从侧栏切回终端后 q 与 Ctrl+C 仍正常送达 PTY");
+
+  ws.mouse_down(24, 860 - 26 - 48 + 20, false);  // 打开设置页
+  ws.draw(pm);
+  ws.mouse_down(500, 720, false);                // 在设置页打开时点回终端
+  term_in.clear();
+  ws.key(qev);
+  if (!qev.ctrl && !qev.alt && !ws.take_key_eaten()) ws.text("q");
+  ws.key(cev);
+  ws.term_take_input(0, term_in);
+  check(term_in == "q\x03", "设置页打开时点击终端后 q 与 Ctrl+C 仍正常送达 PTY");
+
+  // 4) 浅色主题下终端自动提升亮色 24-bit RGB 前景对比度，且盲文点阵保留清晰行列间隙
+  {
+    ui::Terminal light_term;
+    const ui::Theme light = ui::resolve_theme("Solarized Light");
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 420, 120);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter cp(cr, 420, 120, 15);
+    light_term.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    light_term.resize({0, 0, 420, 120});
+    light_term.set_visible(true);
+    light_term.feed("\x1b[38;2;240;240;245mREADABLE_LIGHT  \xe2\xa3\xbf\xe2\xa3\xbf\xe2\xa3\xbf\x1b[0m\r\n");
+    light_term.draw(cp, light);
+    cairo_surface_flush(surf);
+    const unsigned char* data = cairo_image_surface_get_data(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    int dark_text_pixels = 0;
+    for (int y = 36; y < 80; ++y) {
+      const uint32_t* row = reinterpret_cast<const uint32_t*>(data + y * stride);
+      for (int x = 10; x < 240; ++x) {
+        const uint32_t px = row[x];
+        const int r = (px >> 16) & 0xFF;
+        const int g = (px >> 8) & 0xFF;
+        const int b = px & 0xFF;
+        if (r + g + b < 450) ++dark_text_pixels;
+      }
+    }
+    cairo_surface_write_to_png(surf, "build/agent/btop-light-verify.png");
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    check(dark_text_pixels > 40, "浅色主题下过亮 24-bit 前景色自动压暗保证清晰可读");
+  }
 }
 
 }  // namespace
@@ -4998,6 +5251,7 @@ int main() {
   test_font_face_lifecycle_stress();
   test_cairo_ui_font_split();
   test_terminal_workspace_integration(temp.path);
+  test_sidebar_hover_isolation_and_bottom_status_bar(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

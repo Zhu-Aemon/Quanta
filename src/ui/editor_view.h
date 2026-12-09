@@ -52,6 +52,8 @@ class EditorView {
   }
   void resize(int width, int height);
   void draw(Painter& p);
+  /// 独立绘制状态栏到指定窗口区域（工作区把状态栏固定在窗口最底边时使用）。
+  void draw_status_bar(Painter& p, double x, double y, double w, double h);
 
   void insert_text(std::string_view s);
   /// Workspace 直接修改文档前调用，确保格式化/LSP 编辑也能恢复视图。

@@ -52,8 +52,9 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   height_ = lh <= 21.0 ? kHeight : std::round(lh + 14.0);
   const double pad_x = lh <= 21.0 ? kPadX : std::round(lh * 0.58);
   const double gap_x = lh <= 21.0 ? 2.0 : 6.0;
-  const double entry_h = std::max(kMinEntryH, lh + 10.0);
-  const double sep_h = std::max(10.0, std::round(lh * 0.45));
+  const double entry_h = lh <= 21.0 ? std::max(kMinEntryH, lh + 8.0) : std::round(lh + 4.0);
+  const double sep_h = lh <= 21.0 ? std::max(10.0, std::round(lh * 0.45))
+                                    : std::max(8.0, std::round(lh * 0.30));
 
   p.fill(Rect{0, 0, width, height_}, t.panel);
   p.fill(Rect{0, height_ - 1, width, 1}, t.hairline);
@@ -87,11 +88,10 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   for (const MenuEntry& e : m.entries) content_h += e.separator ? sep_h : entry_h;
   content_h_ = content_h;
   const double py = height_ + 2;
-  // 窗口矮时菜单收在窗口内，超出的条目逐条滚，不能把半行画到屏幕外。
+  // 窗口矮时菜单收在窗口内，先固定页高 h，再按 h 从末尾反推最大起始索引，保证末页占满不裁切。
   const double available = std::max(entry_h * 2, height - py - 8);
-  const int last = static_cast<int>(m.entries.size()) - 1;
-  max_first_ = content_h > available ? std::max(0, last) : 0;
-  first_ = std::clamp(first_, 0, max_first_);
+  const bool need_scroll = content_h > available;
+  if (need_scroll) w += 8.0;
 
   // 以第一页能放下的完整条目数固定面板高度；滚动时菜单不会忽高忽低。
   double page_h = kPopupPad * 2;
@@ -103,6 +103,21 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
     ++page_shown;
   }
   const double h = std::min(content_h, page_h);
+  const int last = static_cast<int>(m.entries.size()) - 1;
+  int max_first = 0;
+  if (need_scroll && last >= 0) {
+    double tail_h = kPopupPad * 2;
+    int k = last;
+    while (k >= 0) {
+      const double step = m.entries[static_cast<size_t>(k)].separator ? sep_h : entry_h;
+      if (k < last && tail_h + step > h + 0.5) break;
+      tail_h += step;
+      max_first = k;
+      --k;
+    }
+  }
+  max_first_ = max_first;
+  first_ = std::clamp(first_, 0, max_first_);
   const double content_bottom = py + h - kPopupPad;
 
   // 右侧菜单和长快捷键也可能超出窗口；先限宽，再整体向左收。
@@ -116,6 +131,7 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
 
   p.save();
   p.clip(popup_);
+  const double accel_pad = kPadX + (need_scroll ? 8.0 : 0.0);
   double y = py + kPopupPad;
   for (int i = first_; i < static_cast<int>(m.entries.size()); ++i) {
     const MenuEntry& e = m.entries[static_cast<size_t>(i)];
@@ -125,13 +141,13 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
       y += sep_h;
       continue;
     }
-    const Rect r{px + 6, y + 1, w - 12, entry_h - 2};
+    const Rect r{px + 6, y + 1, w - (need_scroll ? 18.0 : 12.0), entry_h - 2};
     popup_entries_.push_back(PopupEntry{r, static_cast<size_t>(i)});
     if (hot_entry_ == i && e.enabled) p.fill_rounded(r, 6, ui_active_row(t));
     p.text(px + kPadX, baseline_in(y, entry_h, lh, asc), e.label,
            e.enabled ? t.text_primary : t.text_tertiary);
     if (!e.accel.empty())
-      p.text(px + w - kPadX - p.text_width(e.accel), baseline_in(y, entry_h, lh, asc), e.accel,
+      p.text(px + w - accel_pad - p.text_width(e.accel), baseline_in(y, entry_h, lh, asc), e.accel,
              hot_entry_ == i && e.enabled ? t.text_secondary : t.text_tertiary);
     y += entry_h;
   }

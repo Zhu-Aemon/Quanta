@@ -33,8 +33,11 @@ int Outline::row_at(double y) const {
 }
 
 void Outline::mouse_move(double x, double y) {
-  (void)x;
-  hot_row_ = visible_ ? row_at(y) : -1;
+  if (!visible_ || x < area_.x || x >= area_.right() || y < area_.y || y >= area_.bottom()) {
+    hot_row_ = -1;
+    return;
+  }
+  hot_row_ = row_at(y);
 }
 
 void Outline::scroll(int delta) {

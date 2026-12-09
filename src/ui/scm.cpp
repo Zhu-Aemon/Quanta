@@ -67,7 +67,7 @@ int Scm::header_hit(double x, double y) const {
 void Scm::mouse_move(double x, double y) {
   if (!visible_) return;
   const double top = area_.y + header_h();
-  if (y < top) {
+  if (x < area_.x || x >= area_.right() || y < top || y >= area_.bottom()) {
     hot_ = -1;
     return;
   }

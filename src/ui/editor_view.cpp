@@ -850,17 +850,27 @@ void EditorView::draw(Painter& p) {
     p.fill({track_x, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.55));
   }
 
-  // 状态栏（隐藏时清掉各段的命中框）
-  const double sb = editor_h + (status_h_ - lh_) / 2.0 + asc_;
+  // 状态栏（仅在未由工作区统一接管底栏时自行绘制）
+  if (status_h_ > 0) {
+    draw_status_bar(p, 0, editor_h, static_cast<double>(w_), status_h_);
+  }
+
+  p.restore();
+}
+
+void EditorView::draw_status_bar(Painter& p, double x, double y, double w, double h) {
   ln_rect_ = Rect{};
   indent_rect_ = Rect{};
   enc_rect_ = Rect{};
   eol_rect_ = Rect{};
   lang_rect_ = Rect{};
-  if (status_h_ > 0) {
+  if (h <= 0 || w <= 0) return;
+
+  const Theme& t = *theme_;
+  const double sb = y + (h - lh_) / 2.0 + asc_;
   UiFontScope ui_font(p);
-  p.fill({0, editor_h, static_cast<double>(w_), status_h_}, t.panel);
-  p.fill({0, editor_h, static_cast<double>(w_), 1}, t.hairline);
+  p.fill({x, y, w, h}, t.panel);
+  p.fill({x, y, w, 1}, t.hairline);
   // 和 VS Code 一样：左侧 Ln/Col，右侧缩进、编码、行尾、语言；分屏变窄时
   // 从右往左丢弃次要段，不能让文件名和 Ln 挤在一起。
   const std::string ln = "Ln " + std::to_string(row_ + 1) + ", Col " +
@@ -873,20 +883,21 @@ void EditorView::draw(Painter& p) {
                                    : doc_.encoding();
   const double gap = p.text_width("    ");
 
-  p.text(kPadLeft, sb, ln, t.text_secondary);
-  ln_rect_ = Rect{kPadLeft, sb - asc_, p.text_width(ln), lh_};
-  double left_end = kPadLeft + p.text_width(ln);
-  if (left_end + gap + p.text_width(spaces) + 16 < w_) {
+  const double lx = x + kPadLeft;
+  p.text(lx, sb, ln, t.text_secondary);
+  ln_rect_ = Rect{lx, sb - asc_, p.text_width(ln), lh_};
+  double left_end = lx + p.text_width(ln);
+  if (left_end + gap + p.text_width(spaces) + 16 < x + w) {
     p.text(left_end + gap, sb, spaces, t.text_tertiary);
     indent_rect_ = Rect{left_end + gap, sb - asc_, p.text_width(spaces), lh_};
     left_end += gap + p.text_width(spaces);
   }
 
   std::string right = enc_name + "    " + eol + "    " + lang_name;
-  double rx = static_cast<double>(w_) - 14 - p.text_width(right);
+  double rx = x + w - 14 - p.text_width(right);
   if (rx < left_end + 14) {
     right = lang_name;
-    rx = static_cast<double>(w_) - 14 - p.text_width(right);
+    rx = x + w - 14 - p.text_width(right);
   }
   if (rx >= left_end + 14) {
     p.text(rx, sb, right, t.text_tertiary);
@@ -901,9 +912,6 @@ void EditorView::draw(Painter& p) {
       lang_rect_ = Rect{seg_x, sb - asc_, p.text_width(lang_name), lh_};
     }
   }
-  }
-
-  p.restore();
 }
 
 void EditorView::set_ime_preedit(const std::string& text, int cursor_bytes) {

@@ -37,6 +37,7 @@
 #include "platform/subprocess.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
+#include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -178,6 +179,60 @@ void set_title(App& app, const std::string& text) {
   XChangeProperty(app.dpy, app.win, app.net_wm_name, app.utf8_string, 8, PropModeReplace,
                   reinterpret_cast<const unsigned char*>(text.data()), static_cast<int>(text.size()));
   XStoreName(app.dpy, app.win, text.c_str());
+}
+
+void set_window_icon(Display* dpy, Window win) {
+  std::vector<unsigned long> net_icon;
+  auto append_png = [&](ui::assets::Blob blob) {
+    if (!blob.data || blob.size == 0) return;
+    struct Cursor {
+      const unsigned char* data;
+      size_t size;
+      size_t pos;
+    } cur{blob.data, blob.size, 0};
+    auto reader = [](void* closure, unsigned char* out, unsigned int length) -> cairo_status_t {
+      auto* c = static_cast<Cursor*>(closure);
+      if (c->pos + length > c->size) return CAIRO_STATUS_READ_ERROR;
+      std::memcpy(out, c->data + c->pos, length);
+      c->pos += length;
+      return CAIRO_STATUS_SUCCESS;
+    };
+    cairo_surface_t* surf = cairo_image_surface_create_from_png_stream(reader, &cur);
+    if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS &&
+        cairo_image_surface_get_format(surf) == CAIRO_FORMAT_ARGB32) {
+      cairo_surface_flush(surf);
+      const int w = cairo_image_surface_get_width(surf);
+      const int h = cairo_image_surface_get_height(surf);
+      const int stride = cairo_image_surface_get_stride(surf);
+      const unsigned char* px = cairo_image_surface_get_data(surf);
+      net_icon.push_back(static_cast<unsigned long>(w));
+      net_icon.push_back(static_cast<unsigned long>(h));
+      for (int y = 0; y < h; ++y) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(px + y * stride);
+        for (int x = 0; x < w; ++x) {
+          const uint32_t p = row[x];
+          const uint32_t a = (p >> 24) & 0xFFu;
+          uint32_t argb = p;
+          if (a > 0 && a < 255) {
+            const uint32_t r = std::min(255u, (((p >> 16) & 0xFFu) * 255u) / a);
+            const uint32_t g = std::min(255u, (((p >> 8) & 0xFFu) * 255u) / a);
+            const uint32_t b = std::min(255u, ((p & 0xFFu) * 255u) / a);
+            argb = (a << 24) | (r << 16) | (g << 8) | b;
+          }
+          net_icon.push_back(static_cast<unsigned long>(argb));
+        }
+      }
+    }
+    cairo_surface_destroy(surf);
+  };
+  append_png(ui::assets::icon_logo_32());
+  append_png(ui::assets::icon_logo_64());
+  if (!net_icon.empty()) {
+    Atom prop = XInternAtom(dpy, "_NET_WM_ICON", False);
+    XChangeProperty(dpy, win, prop, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(net_icon.data()),
+                    static_cast<int>(net_icon.size()));
+  }
 }
 
 void make_device(App& app, int width, int height) {
@@ -357,6 +412,10 @@ void handle_key(App& app, XKeyEvent& ev) {
   out.ctrl = (ev.state & ControlMask) != 0;
   out.shift = (ev.state & ShiftMask) != 0;
   out.alt = (ev.state & Mod1Mask) != 0;
+  if (out.code == 0 && out.ctrl && n == 1 && static_cast<unsigned char>(buf[0]) >= 1 &&
+      static_cast<unsigned char>(buf[0]) <= 26) {
+    out.code = static_cast<char>('a' + static_cast<unsigned char>(buf[0]) - 1);
+  }
 
   app.ws->key(out);
   if (!out.ctrl && !out.alt && !app.ws->take_key_eaten()) {
@@ -626,6 +685,15 @@ int main(int argc, char** argv) {
   app.win = XCreateWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
                           CopyFromParent, InputOutput, CopyFromParent,
                           CWBackPixel | CWBitGravity, &swa);
+  {
+    XClassHint ch{};
+    char name[] = "quanta";
+    char cls[] = "Quanta";
+    ch.res_name = name;
+    ch.res_class = cls;
+    XSetClassHint(app.dpy, app.win, &ch);
+    set_window_icon(app.dpy, app.win);
+  }
   XSelectInput(app.dpy, app.win, ExposureMask | KeyPressMask | KeyReleaseMask |
                                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
                                     StructureNotifyMask | FocusChangeMask);
