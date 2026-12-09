@@ -4823,6 +4823,222 @@ void test_timeline_commit_diff_click(const fs::path& root) {
         "点击 DiffView 标题栏关闭按钮可关闭差异视图");
 }
 
+void test_header_source_switch(const fs::path& root) {
+  const fs::path project = root / "header-nav";
+  const fs::path source = project / "demo.cpp";
+  write_file(source, "int demo() { return 1; }\n");
+  write_file(project / "demo.h", "int demo();\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  ui::KeyEvent alt_o;
+  alt_o.alt = true;
+  alt_o.code = 'o';
+  workspace.key(alt_o);
+  check(workspace.title().find("demo.h") != std::string::npos,
+        "Alt+O 从源文件切到同名头文件");
+  workspace.key(alt_o);
+  check(workspace.title().find("demo.cpp") != std::string::npos,
+        "Alt+O 再切回同名源文件");
+}
+
+void test_find_replace_after_undo(const fs::path& root) {
+  const fs::path file = root / "find-stale.txt";
+  write_file(file, "foo foo\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  workspace.text("abc");  // 先制造一步可撤销的编辑
+  ui::KeyEvent open_replace;
+  open_replace.ctrl = true;
+  open_replace.code = 'h';
+  workspace.key(open_replace);
+  workspace.text("foo");
+  ui::KeyEvent tab;
+  tab.key = ui::Key::Tab;
+  workspace.key(tab);
+  workspace.text("bar");
+  // 查找栏开着时撤销前面的插入：命中表记录的旧偏移全部失效。
+  ui::KeyEvent undo;
+  undo.ctrl = true;
+  undo.code = 'z';
+  workspace.key(undo);
+  check(read_file(file) == "foo foo\n", "未保存的插入还没有写盘");
+  PositionPainter painter;
+  workspace.draw(painter);
+  bool clicked = false;
+  for (const auto& entry : painter.entries) {
+    if (entry.text != "替换") continue;
+    workspace.mouse_down(entry.x + 2,
+                         entry.baseline - painter.ascent() + painter.line_height() / 2, false);
+    clicked = true;
+    break;
+  }
+  check(clicked, "查找栏渲染出替换按钮");
+  save(workspace);
+  const std::string after = read_file(file);
+  check(after == "foo bar\n" || after == "bar foo\n",
+        "命中偏移失效后替换落在真实匹配上，而不是按旧偏移改坏正文");
+  check(after.find("foo") != std::string::npos, "替换没有波及无关文本");
+}
+
+void test_ctrl_k_chord_does_not_leak(const fs::path& root) {
+  const fs::path file = root / "chord.txt";
+  write_file(file, "abc\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  ui::KeyEvent k;
+  k.ctrl = true;
+  k.code = 'k';
+  workspace.key(k);
+  ui::KeyEvent f6;
+  f6.key = ui::Key::F6;
+  workspace.key(f6);  // 走一条早退分支，旧实现会把 chord 留到下一次按键
+  ui::KeyEvent f;
+  f.ctrl = true;
+  f.code = 'f';
+  workspace.key(f);
+  // 查找栏真的打开时，随后输入的字符进查询框；组合前缀残留则不会打开查找。
+  workspace.text("QQQ");
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  save(workspace);
+  check(read_file(file).find("QQQ") == std::string::npos,
+        "Ctrl+K 后按 F6 不会让下一次 Ctrl+F 误触组合命令");
+}
+
+void test_sidebar_search_escape_returns_to_editor(const fs::path& root) {
+  const fs::path file = root / "search-esc.txt";
+  write_file(file, "hello\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  workspace.key(search);
+  ui::KeyEvent escape;
+  escape.key = ui::Key::Escape;
+  workspace.key(escape);
+  workspace.text("Z");
+  save(workspace);
+  check(read_file(file).find('Z') != std::string::npos,
+        "Esc 关闭侧栏搜索后键盘焦点回到编辑器");
+}
+
+void test_repl_focus_scoped_to_input(const fs::path& root) {
+  const fs::path file = root / "repl-focus.txt";
+  write_file(file, "abc\n");
+  RecordingProcessHost repl;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_repl_host(&repl);
+  workspace.open_path(file.string());
+  workspace.toggle_repl();
+  check(workspace.repl_active(), "显式打开 REPL");
+  workspace.text("Z");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  check(repl.input.find('Z') != std::string::npos,
+        "显式打开 REPL 后按键进入 REPL 输入");
+  // 点击编辑区：焦点必须还给编辑器，之后的键入不能再被 REPL 吞掉。
+  workspace.mouse_down(700, 300, false);
+  workspace.text("Y");
+  save(workspace);
+  check(read_file(file).find('Y') != std::string::npos && repl.input.find('Y') == std::string::npos,
+        "点击编辑区后输入进入文档而不是 REPL");
+  // 发送到 REPL 不应抢焦点。
+  ui::KeyEvent send;
+  send.ctrl = true;
+  send.alt = true;
+  send.key = ui::Key::Enter;
+  workspace.key(send);
+  workspace.text("Q");
+  save(workspace);
+  check(read_file(file).find('Q') != std::string::npos && repl.input.find('Q') == std::string::npos,
+        "发送到 REPL 后编辑器仍持有键盘焦点");
+}
+
+void test_project_build_command(const fs::path& root) {
+  const fs::path cmake_project = root / "build-project";
+  write_file(cmake_project / "CMakeLists.txt", "project(demo)\n");
+  RecordingProcessHost process;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.set_process_host(&process);
+  workspace.open_folder(cmake_project.string());
+  ui::KeyEvent f7;
+  f7.key = ui::Key::F7;
+  workspace.key(f7);
+  check(process.commands.size() == 1 &&
+            process.commands.front().find("cmake -S ") != std::string::npos &&
+            process.commands.front().find("cmake --build ") != std::string::npos,
+        "F7 在 CMake 工程里启动项目构建");
+  process.exit_code = 0;
+  process.alive = false;
+  workspace.poll_process();
+  ToastPainter toast;
+  workspace.draw(toast);
+  bool success_noted = false;
+  for (const std::string& text : toast.texts)
+    if (text.find("构建成功") != std::string::npos) success_noted = true;
+  check(success_noted, "构建进程退出码 0 时给出成功提示");
+
+  // 清理重建：已有 build/CMakeCache.txt 时走 --clean-first。
+  write_file(cmake_project / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Ninja\n");
+  RecordingProcessHost rebuild;
+  ui::Workspace rebuild_ws(ui::Theme{});
+  rebuild_ws.set_process_host(&rebuild);
+  rebuild_ws.open_folder(cmake_project.string());
+  ui::KeyEvent ctrl_f7;
+  ctrl_f7.key = ui::Key::F7;
+  ctrl_f7.ctrl = true;
+  rebuild_ws.key(ctrl_f7);
+  check(rebuild.commands.size() == 1 &&
+            rebuild.commands.front().find("--clean-first") != std::string::npos,
+        "Ctrl+F7 清理并重新构建已配置的 CMake 工程");
+
+  const fs::path plain = root / "build-project-empty";
+  write_file(plain / "readme.txt", "nothing\n");
+  RecordingProcessHost none;
+  ui::Workspace empty_ws(ui::Theme{});
+  empty_ws.set_metrics(8, 16, 20, 15);
+  empty_ws.resize(1280, 860);
+  empty_ws.set_process_host(&none);
+  empty_ws.open_folder(plain.string());
+  ui::KeyEvent build;
+  build.key = ui::Key::F7;
+  empty_ws.key(build);
+  PositionPainter painter;
+  empty_ws.draw(painter);
+  bool hint = false;
+  for (const auto& entry : painter.entries)
+    if (entry.text.find("CMakeLists.txt") != std::string::npos) hint = true;
+  check(none.commands.empty() && hint, "没有构建文件时 F7 明确提示而不是静默无反应");
+
+  const fs::path make_project = root / "build-project-make";
+  write_file(make_project / "Makefile", "all:\n\ttrue\n");
+  RecordingProcessHost make_proc;
+  ui::Workspace make_ws(ui::Theme{});
+  make_ws.set_process_host(&make_proc);
+  make_ws.open_folder(make_project.string());
+  make_ws.key(build);
+  check(make_proc.commands.size() == 1 &&
+            make_proc.commands.front().find("make -C ") != std::string::npos,
+        "F7 在 Makefile 工程里启动 make");
+}
+
 void test_cairo_ui_font_split() {
   cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 120);
   cairo_t* cr = cairo_create(surface);
@@ -4944,6 +5160,12 @@ int main() {
   test_reopen_same_file(temp.path);
   test_native_path_pickers(temp.path);
   test_timeline_commit_diff_click(temp.path);
+  test_project_build_command(temp.path);
+  test_find_replace_after_undo(temp.path);
+  test_ctrl_k_chord_does_not_leak(temp.path);
+  test_sidebar_search_escape_returns_to_editor(temp.path);
+  test_repl_focus_scoped_to_input(temp.path);
+  test_header_source_switch(temp.path);
   test_control_rendering(temp.path);
   test_debug_panel_rendering();
   test_font_face_lifecycle_stress();

@@ -259,11 +259,13 @@ void EditorView::rebuild_segs() const {
 }
 
 int EditorView::visual_index(int row, size_t offset) const {
+  row = std::clamp(row, 0, std::max(0, doc_.line_count() - 1));
   const int base = seg_start_[static_cast<size_t>(row)];
   const int stop = seg_start_[static_cast<size_t>(row) + 1];
   for (int i = base; i < stop; ++i)
     if (offset <= segs_[static_cast<size_t>(i)].end) return i;
-  return std::max(base, stop - 1);
+  // 被折叠隐藏的行没有视觉行：返回夹在合法范围内的位置，调用方不能再越界索引。
+  return std::clamp(std::max(base, stop - 1), 0, std::max(0, visual_total() - 1));
 }
 
 void EditorView::set_word_wrap(bool on) {
@@ -480,18 +482,25 @@ void EditorView::unfold_all() {
 
 void EditorView::unfold_at(int row) {
   refresh_folds();
-  if (has_fold(row) && folded_.count(row)) {
+  if (folded_.count(row)) {
     ++fold_rev_;
     folded_.erase(row);
     ensure_visible();
     return;
   }
-  for (auto it = folds_.rbegin(); it != folds_.rend(); ++it)
-    if (it->first <= row && row < it->second) {
-      ++fold_rev_;
-      folded_.erase(it->first);
-      return;
-    }
+  // 目标行可能被多层折叠包住；逐层展开到真的可见，而不是只展开最内层。
+  while (hidden(row)) {
+    bool erased = false;
+    for (auto it = folds_.rbegin(); it != folds_.rend(); ++it)
+      if (it->first <= row && row < it->second) {
+        ++fold_rev_;
+        folded_.erase(it->first);
+        erased = true;
+        break;
+      }
+    if (!erased) break;
+  }
+  ensure_visible();
 }
 
 int EditorView::next_visible_row(int row, int dir) const {
@@ -1092,12 +1101,17 @@ bool EditorView::caret_view_rect(double& x, double& y, double& h) const {
 
 void EditorView::ensure_visible() {
   cancel_scroll_animation();
-  if (hidden(row_)) {
+  // 嵌套折叠可能把光标包在多层里：逐层展开，直到 hidden(row_) 真的为假。
+  while (hidden(row_)) {
+    bool erased = false;
     for (auto it = folds_.rbegin(); it != folds_.rend(); ++it)
       if (it->first < row_ && row_ < it->second) {
         folded_.erase(it->first);
+        ++fold_rev_;  // 视觉行表缓存必须失效，否则重建会沿用旧折叠结果
+        erased = true;
         break;
       }
+    if (!erased) break;
   }
   rebuild_segs();
   const int max_scroll = std::max(0, visual_total() - rows_);
@@ -1110,8 +1124,9 @@ void EditorView::ensure_visible() {
     scroll_x_ = 0;
     return;
   }
+  if (segs_.empty()) return;
   const size_t off = cursor_offset();
-  const Seg& sg = segs_[static_cast<size_t>(cur)];
+  const Seg& sg = segs_[static_cast<size_t>(std::clamp(cur, 0, visual_total() - 1))];
   const double caret_x = width_between(sg.begin, std::min(off, sg.end));
   const double visible = std::max(1.0, w_ - text_x_ - minimap_width() - 24);
   if (caret_x < scroll_x_) scroll_x_ = caret_x;
@@ -1534,12 +1549,6 @@ void EditorView::delete_forward() {
   }
 }
 
-namespace {
-bool is_word_byte(unsigned char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-}  // namespace
-
 void EditorView::move_word(int dir, bool extend) {
   const std::string& text = doc_.text();
   if (has_selection() && !extend) {
@@ -1548,24 +1557,19 @@ void EditorView::move_word(int dir, bool extend) {
     set_cursor_offset(edge, false);
     return;
   }
-  size_t pos = cursor_offset();
-  if (dir > 0) {
-    while (pos < text.size() && is_word_byte(static_cast<unsigned char>(text[pos]))) ++pos;
-    while (pos < text.size() && !is_word_byte(static_cast<unsigned char>(text[pos]))) ++pos;
-  } else {
-    while (pos > 0 && !is_word_byte(static_cast<unsigned char>(text[pos - 1]))) --pos;
-    while (pos > 0 && is_word_byte(static_cast<unsigned char>(text[pos - 1]))) --pos;
-  }
-  set_cursor_offset(pos, extend);
+  const size_t pos = cursor_offset();
+  // 按码点判断词边界：中文/日文整段算一个词；导航允许跨行，删除不跨行。
+  const size_t target =
+      dir > 0 ? core::next_word_boundary(text, pos, true)
+              : core::prev_word_boundary(text, pos, true);
+  set_cursor_offset(target, extend);
 }
 
 void EditorView::delete_word_backward() {
   if (has_selection() || !extra_sel_.empty()) return erase_selection();
   const std::string& text = doc_.text();
   const size_t end = cursor_offset();
-  size_t begin = end;
-  while (begin > 0 && !is_word_byte(static_cast<unsigned char>(text[begin - 1]))) --begin;
-  while (begin > 0 && is_word_byte(static_cast<unsigned char>(text[begin - 1]))) --begin;
+  const size_t begin = core::prev_word_boundary(text, end);
   if (begin == end) return;
   document_erase(begin, end - begin);
   set_cursor_offset(begin, false);
@@ -1575,9 +1579,7 @@ void EditorView::delete_word_forward() {
   if (has_selection() || !extra_sel_.empty()) return erase_selection();
   const std::string& text = doc_.text();
   const size_t begin = cursor_offset();
-  size_t end = begin;
-  while (end < text.size() && is_word_byte(static_cast<unsigned char>(text[end]))) ++end;
-  while (end < text.size() && !is_word_byte(static_cast<unsigned char>(text[end]))) ++end;
+  const size_t end = core::next_word_boundary(text, begin);
   if (end == begin) return;
   document_erase(begin, end - begin);
   set_cursor_offset(begin, false);

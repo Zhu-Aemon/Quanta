@@ -166,6 +166,11 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - gdb 18.1 的 DAP 不认非 ASCII 路径：中文目录下 F5 调试的 `launch` 报 `Illegal byte sequence`，
   同一路径从命令行传参给 gdb 却正常。debugpy 与纯 Python 路径未复现，但中文目录的 Python 调试也未单独验收。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
+- DiffView 只砍掉相同头尾、没有 LCS/Myers 行对齐：中间插一行会把后半段都标成改动。
+- 批量替换/多光标批量编辑对每个命中各做一次全文 splice 与视觉行重建；查找栏每次按键在 UI 线程
+  扫全文件；语法高亮仍是全量重扫。超大文件上这三处是已知性能瓶颈。
+- POSIX 子进程把 stderr 并进 LSP/DAP 协议流、未忽略 SIGPIPE、停止时阻塞 `waitpid` 无超时；
+  Linux CI 只做构建与 core/ui 测试，这几条还没有自动化覆盖。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 插件机制刻意未做。
 

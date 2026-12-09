@@ -82,6 +82,7 @@ ui::Key key_from_vk(WPARAM vk) {
     case VK_F3: return ui::Key::F3;
     case VK_F5: return ui::Key::F5;
     case VK_F6: return ui::Key::F6;
+  case VK_F7: return ui::Key::F7;
     case VK_F8: return ui::Key::F8;
     case VK_F9: return ui::Key::F9;
     case VK_F10: return ui::Key::F10;
@@ -713,6 +714,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.clipboard = platform::ClipboardWin32();
   app.ws->set_clipboard(&app.clipboard);
   app.ws->set_process_host(&app.proc);
+  // 构建系统探测：只问「工具 --version」能不能跑通，不替用户猜路径。
+  app.ws->tool_checker = [](const std::string& name) {
+    return platform::exec(name + " --version").code == 0;
+  };
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);
   app.lsp_py.attach(&app.lsp_py_transport);

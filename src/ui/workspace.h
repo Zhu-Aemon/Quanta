@@ -197,6 +197,8 @@ class Workspace {
   std::function<std::string(const std::string&)> pick_save_file;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
+  /// 探测外部工具是否可用（「工具 --version」）；由平台入口注入，ui 层不直接跑进程。
+  std::function<bool(const std::string&)> tool_checker;
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
@@ -234,6 +236,10 @@ class Workspace {
 
   /// 编译当前文件；run=true 时编译成功接着跑。
   void run_current(bool compile_only);
+  /// F7：按工作区的 CMakeLists.txt / Makefile 构建整个项目。
+  void build_project();
+  /// Ctrl+Shift+F7：清理后重新构建项目。
+  void rebuild_project();
   void stop_process();
   bool process_running() const;
   int process_fd() const;
@@ -341,6 +347,8 @@ class Workspace {
   void load_image_preview(Tab& t, const std::string& path);
   void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
   void close_active();
+  /// 点击标签时同步「键盘焦点在哪一侧」：分屏下否则会出现选中 A 却改 B。
+  void focus_tab(int index);
   /// 关一组标签：其中有未保存的就先弹确认，不让内容默默丢掉。
   void close_tabs(std::vector<int> idxs);
   /// 真的删标签（不确认）：从后往前删，下标不会错位。
@@ -421,6 +429,7 @@ class Workspace {
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
+  void run_project_build(bool clean);
   bool start_prelaunch_task(const std::string& name);
   bool start_task_chain(const std::string& name);
   bool start_next_task();
@@ -570,6 +579,8 @@ class Workspace {
   /// F6 / Shift+F6：在编辑器、侧栏、终端之间循环焦点。
   void focus_cycle(int dir);
   void find_references();
+  /// Alt+O：在 .cpp/.h 之间切换；同名候选多个时用 Picker 选择。
+  void switch_header_source();
   void rename_symbol();
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
   void show_code_actions();
@@ -678,10 +689,14 @@ class Workspace {
 
   ProcessHost* repl_ = nullptr;
   bool repl_on_ = false;
+  /// REPL 是否持有键盘焦点：只有显式打开/点击输入行时才抢键，否则编辑器正常输入。
+  bool repl_focus_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
   int last_exit_ = -2;
+  /// 项目构建结束后给一次成功/失败提示（区别于普通运行输出）。
+  bool build_after_exit_ = false;
   /// F5 的前置任务或编译成功后，再继续启动调试会话。
   bool debug_after_build_ = false;
   /// 续跑调试时跳过已经完成的 preLaunchTask，后续自动编译也不能把它重新触发。
@@ -859,9 +874,12 @@ class Workspace {
   double last_y_ = -1;
   std::vector<size_t> find_hits_;
   std::vector<size_t> find_lens_;
+  std::vector<std::string> find_texts_;  // 每个命中当时的文本，用于编辑后校验偏移是否还有效
   std::vector<std::vector<std::string>> find_groups_;
   bool find_truncated_ = false;
   size_t find_cur_ = static_cast<size_t>(-1);
+  /// 命中表对应的文档版本；文档被编辑/撤销后必须重算，否则「替换」会按旧偏移改错位置。
+  unsigned find_version_ = 0;
   // “查找选区内”的范围：打开查找时抓一次，避免搜索跳到命中后选区被改掉。
   size_t find_scope_begin_ = 0;
   size_t find_scope_end_ = 0;

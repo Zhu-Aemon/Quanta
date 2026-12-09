@@ -1,4 +1,4 @@
-#include "ui/workspace.h"
+﻿#include "ui/workspace.h"
 
 #include "ui/file_icons.h"
 #include "ui/themes/themes.h"
@@ -17,8 +17,11 @@
 #include <limits>
 #include <set>
 #include <unordered_set>
+#include <utility>
 
+#include "core/build.h"
 #include "core/file.h"
+#include "core/header_switch.h"
 #include "core/languages/language.h"
 #include "core/paths.h"
 #include "core/ports.h"
@@ -354,6 +357,8 @@ Workspace::Workspace(const Theme& theme) : theme_(&theme) {
 
 void Workspace::init_commands() {
   commands_ = {
+      {"run.buildProject", [this] { build_project(); }},
+      {"run.rebuildProject", [this] { rebuild_project(); }},
       {"file.new", [this] { new_blank(); }},
       {"file.save", [this] { save_active(); }},
       {"file.saveAll", [this] { save_all(); }},
@@ -367,6 +372,7 @@ void Workspace::init_commands() {
       {"go.declaration", [this] { goto_declaration(); }},
       {"go.typeDefinition", [this] { goto_type_definition(); }},
       {"go.implementation", [this] { goto_implementation(); }},
+      {"go.headerSource", [this] { switch_header_source(); }},
       {"go.references", [this] { find_references(); }},
       {"view.commandPalette", [this] { show_commands(); }},
       {"view.theme", [this] { pick_theme(); }},
@@ -581,6 +587,7 @@ void Workspace::build_menus() {
   go.entries.push_back({"转到符号…", "Ctrl+Shift+O", [this] { show_symbols(); }});
   go.entries.push_back({"转到工作区符号…", "Ctrl+T", [this] { workspace_symbols(); }});
   go.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
+  go.entries.push_back({"切换头/源文件", "Alt+O", [this] { switch_header_source(); }});
   go.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
                           if (Tab* t = active()) t->view->goto_matching_bracket();
                         }});
@@ -668,6 +675,8 @@ void Workspace::build_menus() {
   run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
+  run.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
+  run.entries.push_back({"清理并重新构建", "Ctrl+F7", [this] { rebuild_project(); }});
   run.entries.push_back({"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }});
   run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
@@ -1518,7 +1527,13 @@ void Workspace::move_tab(int from, int to) {
   tabs_.erase(tabs_.begin() + from);
   tabs_.insert(tabs_.begin() + to, std::move(moved));
   active_ = to;
-  if (split_tab_ == from) split_tab_ = to;
+  // 右组记住的是文件而不是下标：拖拽会让下标整体位移，必须同步修正。
+  if (split_tab_ == from)
+    split_tab_ = to;
+  else if (from < split_tab_ && split_tab_ <= to)
+    --split_tab_;
+  else if (to <= split_tab_ && split_tab_ < from)
+    ++split_tab_;
   lsp_dirty_ = true;
 }
 
@@ -1833,6 +1848,7 @@ void Workspace::toggle_repl() {
     repl_->start(cmd);
   }
   repl_on_ = true;
+  repl_focus_ = true;  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
   repl_input_.clear();
   repl_hist_ = -1;
   lsp_dirty_ = true;
@@ -1849,6 +1865,7 @@ void Workspace::repl_tick() {
   if (code >= 0 && repl_on_) {
     panel_.append("\n[进程已退出，退出码 " + std::to_string(code) + "]\n");
     repl_on_ = false;
+    repl_focus_ = false;
     lsp_dirty_ = true;
   }
 }
@@ -1883,6 +1900,8 @@ void Workspace::send_to_repl() {
     toggle_repl();
     if (!repl_ || !repl_->running()) return;
   }
+  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
+  repl_focus_ = false;
   std::string text = t->view->selection_text();
   if (text.empty()) {
     const int row = t->view->cursor_row();
@@ -1944,6 +1963,7 @@ void Workspace::repl_key(const KeyEvent& ev) {
       return;
     case Key::Escape:
       repl_on_ = false;
+      repl_focus_ = false;
       lsp_dirty_ = true;
       return;
     default:
@@ -2841,23 +2861,23 @@ void Workspace::apply_open_folder(const std::string& path) {
   closed_paths_.clear();
   pending_open_folder_.clear();
   extra_roots_.clear();
-  root_dir_ = path;
+  root_dir_ = absolute_path(path);  // 统一绝对路径，避免相对/绝对两种写法产生重复根
   root_set_ = true;
-  sidebar_.set_root(path);
+  sidebar_.set_root(root_dir_);
   sidebar_.reload();
   load_settings();
   layout_views();
   scm_refresh();
   lsp_dirty_ = true;
-  touch_workspace(path);
+  touch_workspace(root_dir_);
 }
 
 void Workspace::add_workspace_folder(const std::string& path) {
   if (path.empty() || !std::filesystem::is_directory(path)) return;
   const std::string abs = absolute_path(path);
   for (const std::string& r : extra_roots_)
-    if (r == abs) return;
-  if (abs == root_dir_) return;
+    if (same_path(r, abs)) return;
+  if (same_path(abs, root_dir_)) return;
   extra_roots_.push_back(abs);
   sync_sidebar_roots();
   scm_refresh();  // 根列表已变，必须取回新增根的状态，不能沿用旧映射。
@@ -2922,7 +2942,19 @@ bool Workspace::poll_process() {
   if (code >= 0 && code != last_exit_) {
     last_exit_ = code;
     if (!out.empty() && out.back() != '\n') panel_.append("\n");
+    // 最后一行没有换行时也要参与诊断解析（gcc 的最后一条错误经常没有换行）。
+    if (!problem_carry_.empty()) collect_problems("\n");
     changed = true;
+    if (build_after_exit_) {
+      build_after_exit_ = false;
+      if (code == 0) {
+        notify("构建成功");
+      } else {
+        panel_.append("\n构建失败：上面是 CMake/编译器的输出，修完再按 F7\n");
+        notify("构建失败，问题面板会列出编译错误");
+        refresh_problems();
+      }
+    }
     if (!task_chain_.empty()) {
       const std::string name = task_chain_[task_chain_index_].first;
       if (code != 0) {
@@ -3301,6 +3333,57 @@ void Workspace::run_current(bool compile_only) {
     panel_.append(std::string("启动失败: ") + e.what() + "\n");
   }
   layout_views();
+}
+
+void Workspace::build_project() { run_project_build(false); }
+
+void Workspace::rebuild_project() { run_project_build(true); }
+
+void Workspace::run_project_build(bool clean) {
+  if (!proc_) {
+    panel_.set_visible(true);
+    panel_.set_title("构建");
+    panel_.append("当前平台没有接进程宿主，无法构建项目\n");
+    layout_views();
+    return;
+  }
+  if (process_running()) {
+    panel_.set_visible(true);
+    panel_.append("已有命令仍在运行，请先停止后再构建\n");
+    layout_views();
+    return;
+  }
+  // 有工作区根就用根；只开了单文件时退回到文件所在目录。
+  std::string root = root_dir_;
+  if (root.empty()) {
+    const Tab* t = active();
+    if (t && !t->doc->path().empty())
+      root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+  }
+  const bool ninja = tool_checker && tool_checker("ninja");
+  const core::ProjectBuild plan = clean ? core::plan_project_rebuild(root, ninja)
+                                        : core::plan_project_build(root, ninja);
+  panel_.set_visible(true);
+  panel_.clear();
+  problems_.clear();
+  problem_carry_.clear();
+  last_exit_ = -1;
+  layout_views();
+  if (!plan.error.empty()) {
+    panel_.set_title("构建");
+    panel_.append(plan.error + "\n");
+    notify(plan.error);
+    return;
+  }
+  panel_.set_title((clean ? "重新构建 · " : "构建 · ") + plan.name);
+  panel_.append("$ " + plan.command + "\n\n");
+  build_after_exit_ = true;
+  try {
+    proc_->start(plan.command);
+  } catch (const std::exception& e) {
+    build_after_exit_ = false;
+    panel_.append(std::string("启动构建失败: ") + e.what() + "\n");
+  }
 }
 
 void Workspace::run_task() {
@@ -4133,10 +4216,10 @@ void Workspace::tab_mouse_down(double x, double y) {
     if (!inside(tab_viewport_, x, y) || !inside(r, x, y)) continue;
     settings_.close();
     if (x >= r.right() - 26) {
-      active_ = static_cast<int>(i);
-      close_active();
+      focus_tab(static_cast<int>(i));
+      close_tabs({static_cast<int>(i)});
     } else {
-      active_ = static_cast<int>(i);
+      focus_tab(static_cast<int>(i));
       tab_drag_ = static_cast<int>(i);
     }
     return;
@@ -4571,13 +4654,14 @@ void Workspace::run_sidebar_search() {
 }
 
 bool Workspace::poll_search() {
-  if (!search_ready_) return false;
   SearchCompletion completion;
   {
+    // 取结果和清「就绪」必须在同一把锁里，否则 worker 刚写入的新结果会被这里清掉标志。
     std::lock_guard<std::mutex> lock(search_mu_);
+    if (!search_ready_) return false;
     completion = std::move(search_completion_);
+    search_ready_ = false;
   }
-  search_ready_ = false;
   if (completion.generation != search_generation_ || completion.result.cancelled) return false;
   if (completion.target == SearchTarget::Replace) {
     const std::string loading = "在文件中替换：" + completion.query + "（正在搜索）";
@@ -5557,6 +5641,7 @@ void Workspace::find_action(FindAction a) {
     case FindAction::Close:
       find_hits_.clear();
       find_lens_.clear();
+      find_texts_.clear();
       find_groups_.clear();
       find_truncated_ = false;
       find_cur_ = static_cast<size_t>(-1);
@@ -5572,9 +5657,11 @@ void Workspace::refresh_find(bool move_caret) {
   if (!t) return;
   find_hits_.clear();
   find_lens_.clear();
+  find_texts_.clear();
   find_groups_.clear();
   find_truncated_ = false;
   find_cur_ = static_cast<size_t>(-1);
+  find_version_ = t->doc->version();
   if (find_.query().empty()) {
     t->view->clear_matches();
     find_.set_status(0, 0);
@@ -5617,6 +5704,15 @@ void Workspace::refresh_find(bool move_caret) {
     find_hits_ = std::move(in_hits);
     find_lens_ = std::move(in_lens);
     find_groups_ = std::move(in_groups);
+  }
+  // 记住每个命中当前的文本：文档被编辑后，替换前用它校验旧偏移是否还指向同一个命中。
+  const std::string& current_text = t->doc->text();
+  find_texts_.reserve(find_hits_.size());
+  for (size_t i = 0; i < find_hits_.size(); ++i) {
+    const size_t match_len = i < find_lens_.size() ? find_lens_[i] : find_.query().size();
+    find_texts_.push_back(find_hits_[i] + match_len <= current_text.size()
+                              ? current_text.substr(find_hits_[i], match_len)
+                              : std::string());
   }
   const size_t len = find_.query().size();
   if (find_hits_.empty()) {
@@ -5683,6 +5779,8 @@ void Workspace::find_repeat(int direction) {
 void Workspace::find_step(int direction) {
   Tab* t = active();
   if (!t || find_.query().empty()) return;
+  // 文档在查找期间被编辑/撤销过：先重算命中，旧偏移已经不能用来选词了。
+  if (find_version_ != t->doc->version()) refresh_find(false);
   if (find_hits_.empty()) {
     refresh_find(true);
     return;
@@ -5708,9 +5806,35 @@ static std::string expand_cached_groups(const std::string& with,
 
 void Workspace::replace_current() {
   Tab* t = active();
-  if (!t || find_hits_.empty() || find_cur_ == static_cast<size_t>(-1)) {
+  if (!t || find_.query().empty()) {
     find_step(1);
     return;
+  }
+  // 查找命中只在查询/选项变化时重算；期间用户可能 Ctrl+Z、删行或注释。
+  // 先校验当前偏移处仍是同一个命中，失效就重算并回到最近的匹配，绝不按旧偏移写。
+  const auto current_valid = [&] {
+    if (find_cur_ >= find_hits_.size() || find_cur_ >= find_texts_.size()) return false;
+    const std::string& text = t->doc->text();
+    const size_t pos = find_hits_[find_cur_];
+    const std::string& want = find_texts_[find_cur_];
+    return pos <= text.size() && want.size() <= text.size() - pos &&
+           text.compare(pos, want.size(), want) == 0;
+  };
+  if (!current_valid()) {
+    const size_t wanted =
+        find_cur_ < find_hits_.size() ? find_hits_[find_cur_] : t->view->cursor_offset();
+    refresh_find(false);
+    if (find_hits_.empty()) {
+      find_.set_status(0, 0);
+      return;
+    }
+    size_t index = find_hits_.size() - 1;  // 没找到更靠后的命中就回到最后一个
+    for (size_t i = 0; i < find_hits_.size(); ++i)
+      if (find_hits_[i] >= wanted) {
+        index = i;
+        break;
+      }
+    find_cur_ = index;
   }
   const size_t len =
       find_cur_ < find_lens_.size() ? find_lens_[find_cur_] : find_.query().size();
@@ -5757,6 +5881,8 @@ void Workspace::replace_all_find() {
 }
 
 void Workspace::key(const KeyEvent& ev) {
+  // Ctrl+K 是组合前缀：在这里一次性取走，任何早退分支都不会把它留到下一次按键。
+  const bool pending_chord = std::exchange(chord_k_, false);
   if (!keymap_chord_.empty()) {
     const std::string combined = keymap_chord_ + " " + key_spec(ev);
     keymap_chord_.clear();
@@ -5783,8 +5909,9 @@ void Workspace::key(const KeyEvent& ev) {
   // 侧栏搜索：编辑键先归输入框，不能让 Ctrl+C/V 或方向键落进正文。
   if (!overlay_input && search_view_.visible() && search_view_.focus()) {
     if (ev.key == Key::Escape) {
-      search_view_.set_visible(false);
-      sidebar_.set_visible(true);
+      // 可见性由 side_tab_ 推导；只改 widget 的 visible_ 会被 layout_views 立刻覆盖回去。
+      side_tab_ = SideTab::Explorer;
+      search_view_.set_focus(false);
       layout_views();
       return;
     }
@@ -5849,6 +5976,12 @@ void Workspace::key(const KeyEvent& ev) {
       menu_.open_index(menu_index);
       return;
     }
+  }
+  // Alt+O：在 .cpp/.h 之间切换（CLion/CodeBlocks 的常用动作）。
+  if (!zen_ && ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'o' || ev.code == 'O') &&
+      !find_.active() && !settings_.active() && !dialog_.active() && !picker_.active()) {
+    switch_header_source();
+    return;
   }
   if (ev.ctrl && ev.alt && (ev.code == 'p' || ev.code == 'P')) {
     toggle_panel_right();
@@ -5935,14 +6068,13 @@ void Workspace::key(const KeyEvent& ev) {
     send_to_repl();
     return;
   }
-  if (repl_on_ && !ev.ctrl) {
+  if (repl_on_ && repl_focus_ && panel_.visible() && !ev.ctrl) {
     repl_key(ev);
     return;
   }
   // Ctrl+K 是组合键前缀：Ctrl+K Ctrl+0 折叠全部、Ctrl+K Ctrl+J 展开全部
   {
-    const bool chord = chord_k_;
-    chord_k_ = false;
+    const bool chord = pending_chord;
     // Ctrl+K 才是组合键前缀；Ctrl+Shift+K 是删除行，不能被前缀吞掉。
     if (ev.ctrl && ev.code == 'k' && !ev.shift && !ev.alt && !chord) {
       chord_k_ = true;
@@ -6150,6 +6282,10 @@ void Workspace::key(const KeyEvent& ev) {
       } else {
         debug_start_or_continue();
       }
+      return;
+    case Key::F7:
+      if (ev.ctrl) rebuild_project();
+      else build_project();
       return;
     case Key::F10:
       if (ev.shift) debug_step_out();
@@ -6448,6 +6584,7 @@ void Workspace::key(const KeyEvent& ev) {
 }
 
 void Workspace::text(std::string_view s) {
+  chord_k_ = false;  // 开始输入字符就不再等待 Ctrl+K 的第二个键
   // 浮层优先：面板焦点不能把命令面板、查找框或文件对话框的输入吃掉。
   if (picker_.active()) {
     picker_.text(s);
@@ -6488,7 +6625,7 @@ void Workspace::text(std::string_view s) {
     else input_term().text(s);
     return;
   }
-  if (repl_on_) {
+  if (repl_on_ && repl_focus_ && panel_.visible()) {
     repl_input_ += std::string(s);
     lsp_dirty_ = true;
     return;
@@ -6545,6 +6682,7 @@ int Workspace::drag_edge_at(double x, double y) const {
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
                            bool double_click) {
+  chord_k_ = false;  // 鼠标操作打断 Ctrl+K 组合
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
   if (term_list_open_) {
     for (const auto& [row_box, idx] : term_list_hits_) {
@@ -6562,6 +6700,19 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   const bool modal = prompt_.active() || ctx_.active() || settings_.active() || picker_.active() ||
                      dialog_.active() || menu_.open() || diff_.visible() || md_.visible();
+  // REPL 输入行只在面板可见、点击落在输入条上时才接管键盘；点别处立刻把焦点还给编辑器。
+  if (repl_on_ && panel_.visible()) {
+    const double top = h_ - panel_.height();
+    const double tx = editor_x_ + 150;
+    const bool in_repl_input = w_ > tx + 20 && x >= tx - 8 && y >= top + 2 &&
+                               y <= top + OutputPanel::kHeaderH - 2;
+    if (in_repl_input) {
+      repl_focus_ = true;
+      lsp_dirty_ = true;
+      return;
+    }
+  }
+  if (!modal) repl_focus_ = false;
   if (!modal && !zen_ && tabs_.empty()) {
     for (const auto& hit : welcome_hits_) {
       if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom()) {
@@ -7251,10 +7402,19 @@ void Workspace::middle_click(double x, double y) {
   if (zen_ || y < menu_h() || y >= editor_top_) return;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (!inside(tab_viewport_, x, y) || !inside(tabs_[i].box, x, y)) continue;
-    active_ = static_cast<int>(i);
-    close_active();
+    focus_tab(static_cast<int>(i));
+    close_tabs({static_cast<int>(i)});
     return;
   }
+}
+
+void Workspace::focus_tab(int index) {
+  if (index < 0 || index >= static_cast<int>(tabs_.size())) return;
+  if (split_on())
+    focus_right_ = index == split_tab_;
+  else
+    focus_right_ = false;
+  active_ = index;
 }
 
 bool Workspace::auto_scroll(double x, double y) {
@@ -7910,6 +8070,30 @@ void Workspace::goto_definition() { request_navigation(0, false); }
 void Workspace::goto_declaration() { request_navigation(1, false); }
 void Workspace::goto_type_definition() { request_navigation(2, false); }
 void Workspace::goto_implementation() { request_navigation(3, false); }
+
+void Workspace::switch_header_source() {
+  Tab* t = active();
+  if (!t || t->doc->path().empty()) {
+    notify("请先打开一个 C/C++ 源文件或头文件");
+    return;
+  }
+  const std::string full = absolute_path(t->doc->path());
+  const std::vector<std::string> candidates = core::switch_header_candidates(full);
+  if (candidates.empty()) {
+    notify("没有找到同名的头文件或源文件");
+    return;
+  }
+  if (candidates.size() == 1) {
+    open_or_focus(candidates.front());
+    return;
+  }
+  std::vector<Picker::Item> items;
+  for (const std::string& candidate : candidates) {
+    items.push_back({from_path(to_path(candidate).filename()), candidate,
+                     [this, candidate] { open_or_focus(candidate); }});
+  }
+  picker_.open("切换头/源文件", std::move(items));
+}
 
 void Workspace::find_references() {
   Tab* t = active();
@@ -9101,6 +9285,14 @@ bool Workspace::lsp_tick() {
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
   expire_lsp_pending();
+  // 查找栏开着时文档可能被撤销/删行/注释改掉；命中表按版本失效，避免高亮与替换错位。
+  if (find_.active()) {
+    const Tab* t = active();
+    if (t && find_version_ != t->doc->version()) {
+      refresh_find(false);
+      repaint = true;
+    }
+  }
   // 自动保存：编辑停手 800ms 后落盘（主循环每 200ms 走一次这里）
   if (settings_.auto_save() && dirty()) {
     const auto idle = std::chrono::steady_clock::now() - last_edit_;
