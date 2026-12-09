@@ -1,4 +1,4 @@
-#include <windows.h>
+﻿#include <windows.h>
 #include <windowsx.h>
 #include <imm.h>
 #include <shobjidl.h>
@@ -24,6 +24,7 @@
 #include "core/shell.h"
 #include "platform/encoding.h"
 #include "platform/exec.h"
+#include "platform/path_alias.h"
 #include "platform/file_ops.h"
 #include "platform/ports.h"
 #include "platform/process.h"
@@ -717,6 +718,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   // 构建系统探测：只问「工具 --version」能不能跑通，不替用户猜路径。
   app.ws->tool_checker = [](const std::string& name) {
     return platform::exec(name + " --version").code == 0;
+  };
+  app.ws->ascii_alias_factory = [](const std::string& dir) {
+    return platform::ascii_alias_dir(dir);
   };
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);

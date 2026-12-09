@@ -1,4 +1,4 @@
-#include <X11/Xatom.h>
+﻿#include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
@@ -33,6 +33,7 @@
 #include "platform/ports.h"
 #include "platform/process.h"
 #include "platform/exec.h"
+#include "platform/path_alias.h"
 #include "platform/shell.h"
 #include "platform/encoding.h"
 #include "platform/subprocess.h"
@@ -698,6 +699,9 @@ int main(int argc, char** argv) {
   // 构建系统探测：只问「工具 --version」能不能跑通，不替用户猜路径。
   app.ws->tool_checker = [](const std::string& name) {
     return platform::exec(name + " --version").code == 0;
+  };
+  app.ws->ascii_alias_factory = [](const std::string& dir) {
+    return platform::ascii_alias_dir(dir);
   };
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);

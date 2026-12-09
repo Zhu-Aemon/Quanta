@@ -151,6 +151,10 @@ class Workspace {
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
+  /// 非 ASCII 路径的 ASCII 影子：gdb 的 DAP 与 MinGW 的 ld 只认系统代码页路径。
+  void setup_ascii_alias(const std::string& real_root);
+  std::string to_shadow_path(const std::string& path) const;
+  std::string from_shadow_path(const std::string& path) const;
   void debug_on_variables(const std::vector<core::DapVar>& vars);
   void debug_show_value(const std::string& value);
   /// 添加一条监视表达式（调试中立即求值），并清空/刷新监视区。
@@ -199,6 +203,8 @@ class Workspace {
   std::function<void(const std::string&)> open_externally;
   /// 探测外部工具是否可用（「工具 --version」）；由平台入口注入，ui 层不直接跑进程。
   std::function<bool(const std::string&)> tool_checker;
+  /// 为非 ASCII 目录创建纯 ASCII 影子路径（Windows junction）；由平台入口注入。
+  std::function<std::string(const std::string&)> ascii_alias_factory;
   /// Ctrl+Shift+G：源代码管理视图。
   void toggle_scm();
   void toggle_outline();
@@ -694,6 +700,10 @@ class Workspace {
   bool exc_caught_ = false;    // 已捕获异常处停下
   int debug_row_ = -1;
   std::string debug_path_;         // 当前堆栈帧路径，仅用于停住位置与内联值
+  std::string alias_real_root_;    // 启用非 ASCII 影子时的真实根
+  std::string alias_shadow_root_;  // 影子根；空表示没启用
+  /// 最近一次编译的真实目录：影子目录里编译出的相对诊断路径要按它还原。
+  std::string last_compile_real_dir_;
   std::string debug_source_path_;  // 本次启动的源文件，重启始终回到这里
   std::string debug_build_dir_;
 

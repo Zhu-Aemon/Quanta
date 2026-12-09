@@ -231,6 +231,25 @@ bool has_non_ascii(const std::string& text) {
                      [](unsigned char c) { return static_cast<unsigned char>(c) >= 0x80; });
 }
 
+std::string slash_path(std::string path) {
+  std::replace(path.begin(), path.end(), '\\', '/');
+  return path;
+}
+
+/// 大小写不敏感的路径前缀判断（Windows 盘符/目录大小写不固定），边界必须是分隔符。
+bool path_prefix_ci(const std::string& path, const std::string& root) {
+  if (root.empty() || path.size() < root.size()) return false;
+  for (size_t i = 0; i < root.size(); ++i) {
+    char a = path[i];
+    char b = root[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return path.size() == root.size() || path[root.size()] == '/' || path[root.size()] == '\\' ||
+         root.back() == '/';
+}
+
 bool same_path(const std::string& a, const std::string& b) {
   std::string full_a = absolute_path(a);
   std::string full_b = absolute_path(b);
@@ -2061,7 +2080,7 @@ void Workspace::toggle_breakpoint_at(int line) {
   } else {
     lines.insert(line);
   }
-  if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+  if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   refresh_breakpoints();
   lsp_dirty_ = true;
 }
@@ -2079,7 +2098,7 @@ void Workspace::set_condition_breakpoint() {
     } else {
       bp_conditions_[path][line] = cond;
     }
-    if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+    if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
   });
@@ -2110,10 +2129,37 @@ void Workspace::set_logpoint() {
     if (msg.empty()) return;
     breakpoints_[path].insert(line);
     bp_logs_[path][line] = msg;
-    if (debug_active_) dap_->set_breakpoints(path, dap_points(path));
+    if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
   });
+}
+
+void Workspace::setup_ascii_alias(const std::string& real_root) {
+  alias_real_root_.clear();
+  alias_shadow_root_.clear();
+  if (!ascii_alias_factory || real_root.empty() || !has_non_ascii(real_root)) return;
+  const std::string shadow = ascii_alias_factory(real_root);
+  if (shadow.empty()) return;
+  const std::string real_full = slash_path(absolute_path(real_root));
+  const std::string shadow_full = slash_path(absolute_path(shadow));
+  if (real_full.empty() || shadow_full.empty()) return;
+  alias_real_root_ = real_full;
+  alias_shadow_root_ = shadow_full;
+}
+
+std::string Workspace::to_shadow_path(const std::string& path) const {
+  if (alias_shadow_root_.empty() || path.empty()) return path;
+  const std::string full = slash_path(absolute_path(path));
+  if (!path_prefix_ci(full, alias_real_root_)) return path;
+  return alias_shadow_root_ + full.substr(alias_real_root_.size());
+}
+
+std::string Workspace::from_shadow_path(const std::string& path) const {
+  if (alias_shadow_root_.empty() || path.empty()) return path;
+  const std::string full = slash_path(path);
+  if (!path_prefix_ci(full, alias_shadow_root_)) return path;
+  return alias_real_root_ + full.substr(alias_shadow_root_.size());
 }
 
 void Workspace::debug_start_or_continue() {
@@ -2224,6 +2270,12 @@ void Workspace::debug_start_or_continue() {
     panel_.append("暂不支持调试 " + ext + " 文件\n");
     return;
   }
+  // gdb 的 DAP 和 MinGW 的 ld 只认系统代码页路径：非 ASCII 工程用 ASCII 影子目录来跑。
+  // debugpy 按 UTF-8 处理路径，Python 调试不需要（也不能）走影子。
+  if (ext != ".py")
+    setup_ascii_alias(path_inside(path, root_dir_) ? root_dir_ : fdir);
+  else
+    setup_ascii_alias("");
   if (!cfg_prelaunch.empty() && !skip_prelaunch) {
     if (!start_prelaunch_task(cfg_prelaunch)) return;
     debug_after_build_ = true;
@@ -2264,9 +2316,22 @@ void Workspace::debug_start_or_continue() {
       }
       const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
       ensure_dir(bin_dir);
-      const std::string cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
-                              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-                              shell_quote(program) + " " + qp;
+      std::string cmd;
+      const std::string shadow_dir = to_shadow_path(fdir);
+      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir)) {
+        // 在 ASCII 影子目录里用相对名编译：g++/ld 不会拿到非 ASCII 参数。
+        const std::string rel_src = from_path(to_path(path).filename());
+        const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(stem));
+        cmd = compiler_temp_env(to_path(shadow_dir)) + std::string(core::shell::kCxx) +
+              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+              shell_quote(rel_exe) + " " + shell_quote(rel_src);
+        cmd = core::shell::in_dir(shadow_dir, cmd);
+      } else {
+        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+              " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+              shell_quote(program) + " " + qp;
+      }
+      last_compile_real_dir_ = fdir;
       panel_.set_visible(true);
       panel_.set_title("编译 · " + std::filesystem::path(path).filename().string());
       panel_.clear();
@@ -2297,18 +2362,23 @@ void Workspace::debug_start_or_continue() {
   panel_.append("$ " + command + "\n");
   panel_.append("启动 " + program + "\n\n");
   const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
-  // gdb 18.1 的 DAP 用系统代码页解释 JSON 里的路径，中文/Emoji 路径会直接启动失败；
-  // 提前说清楚，比让用户对着 Illegal byte sequence 猜要好。
-  if (ext != ".py" && (has_non_ascii(path) || has_non_ascii(program) || has_non_ascii(cwd))) {
-    panel_.append("提示：gdb 的 DAP 不支持非 ASCII 路径；若调试无法启动，"
-                  "请把工程或可执行文件移到纯 ASCII 路径。\n");
+  std::string launch_program = program;
+  std::string launch_cwd = cwd;
+  if (!alias_shadow_root_.empty()) {
+    launch_program = to_shadow_path(program);
+    launch_cwd = to_shadow_path(cwd);
+    panel_.append("非 ASCII 路径：通过 ASCII 影子目录启动调试\n");
   }
-  if (!dap_->start(command, cwd)) {
+  if (ext != ".py" && (has_non_ascii(launch_program) || has_non_ascii(launch_cwd))) {
+    panel_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
+                  "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
+  }
+  if (!dap_->start(command, launch_cwd)) {
     panel_.append("启动调试适配器失败，请检查 gdb／debugpy 是否可用\n");
     debug_stop();
     return;
   }
-  dap_->launch(program, cwd, cfg_stop, cfg_args, cfg_env);
+  dap_->launch(launch_program, launch_cwd, cfg_stop, cfg_args, cfg_env);
   debug_active_ = true;
   debug_paused_ = false;
   debug_path_ = path;
@@ -2356,7 +2426,7 @@ void Workspace::debug_restart() {
 void Workspace::debug_on_ready() {
   if (!dap_) return;
   for (const auto& [path, lines] : breakpoints_) {
-    dap_->set_breakpoints(path, dap_points(path));
+    dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   }
   std::vector<std::string> filters;
   if (exc_uncaught_) filters.push_back("uncaught");
@@ -2376,9 +2446,12 @@ void Workspace::debug_on_stopped(const std::string& reason) {
 
 void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
   frames_ = frames;
-  debug_panel_.set_frames(frames);
-  if (frames.empty()) return;
-  const core::DapFrame& top = frames.front();
+  // gdb 在影子目录里返回的是 ASCII 影子路径，界面/编辑器一律用真实路径。
+  if (!alias_shadow_root_.empty())
+    for (core::DapFrame& frame : frames_) frame.path = from_shadow_path(frame.path);
+  debug_panel_.set_frames(frames_);
+  if (frames_.empty()) return;
+  const core::DapFrame& top = frames_.front();
   panel_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
   if (!top.path.empty()) {
     open_or_focus(top.path);
@@ -2994,6 +3067,15 @@ bool Workspace::poll_process() {
 
 void Workspace::collect_problems(const std::string& output) {
   problem_carry_ += output;
+  // 走 ASCII 影子目录编译时，诊断里的路径是相对名或影子路径；统一还原成真实绝对路径，
+  // 否则双击问题会打开一个影子目录下的重复标签。
+  const auto resolve_problem_path = [this](std::string path) {
+    if (path.empty() || alias_shadow_root_.empty()) return path;
+    path = from_shadow_path(path);
+    if (!std::filesystem::path(to_path(path)).is_absolute() && !last_compile_real_dir_.empty())
+      path = from_path(to_path(last_compile_real_dir_) / to_path(path));
+    return path;
+  };
   std::string py_path;
   int py_line = 0;
   size_t start = 0;
@@ -3017,7 +3099,7 @@ void Workspace::collect_problems(const std::string& output) {
     if (!py_path.empty() && py_line > 0) {
       const size_t ep = line.find("Error:");
       if (ep != std::string::npos) {
-        problems_.push_back(Problem{py_path, py_line - 1, 0, 1, line.substr(ep)});
+        problems_.push_back(Problem{resolve_problem_path(py_path), py_line - 1, 0, 1, line.substr(ep)});
         py_path.clear();
         py_line = 0;
         continue;
@@ -3074,7 +3156,7 @@ void Workspace::collect_problems(const std::string& output) {
       std::string msg = line.substr(m + 1);
       while (!msg.empty() && msg.front() == ' ') msg.erase(msg.begin());
       problems_.push_back(
-          Problem{line.substr(0, pos), row - 1, std::max(0, col - 1), severity, msg});
+          Problem{resolve_problem_path(line.substr(0, pos)), row - 1, std::max(0, col - 1), severity, msg});
       break;
     }
   }
@@ -3311,25 +3393,41 @@ void Workspace::run_current(bool compile_only) {
   const std::filesystem::path p = std::filesystem::absolute(to_path(path)).lexically_normal();
   const std::string ext = p.extension().string();
   const std::string q = shell_quote(from_path(p));
+  const std::string real_dir = from_path(p.parent_path());
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
     const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
     ensure_dir(bin_dir);
-    cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
-          " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-          shell_quote(bin.string()) + " " + q;
-    if (!compile_only) cmd += " && " + shell_quote(bin.string());
+    setup_ascii_alias(real_dir);
+    last_compile_real_dir_ = real_dir;
+    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir)) {
+      // 影子目录里用相对名编译：g++/ld 的 argv 全是 ASCII。
+      const std::string rel_src = from_path(p.filename());
+      const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(p.stem().string()));
+      cmd = compiler_temp_env(to_path(alias_shadow_root_)) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+            shell_quote(rel_exe) + " " + shell_quote(rel_src);
+      if (!compile_only) cmd += " && " + shell_quote("./" + rel_exe);
+      cmd = core::shell::in_dir(alias_shadow_root_, cmd);
+    } else {
+      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
+            shell_quote(bin.string()) + " " + q;
+      if (!compile_only) cmd += " && " + shell_quote(bin.string());
+      cmd = core::shell::in_dir(real_dir, cmd);
+    }
   } else if (ext == ".py") {
-    const std::string python = python_launcher(root_dir_.empty() ? from_path(p.parent_path()) : root_dir_);
+    setup_ascii_alias("");
+    last_compile_real_dir_ = real_dir;
+    const std::string python = python_launcher(root_dir_.empty() ? real_dir : root_dir_);
     cmd = python_utf8_env() +
           (compile_only ? python + " -m py_compile " + q : python + " -u " + q);
+    cmd = core::shell::in_dir(real_dir, cmd);
   } else {
     panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
     return;
   }
-  // 与调试及 VS Code 的单文件运行一致：相对资源以源码所在目录解析。
-  cmd = core::shell::in_dir(from_path(p.parent_path()), cmd);
 
   panel_.append("$ " + cmd + "\n\n");
   try {

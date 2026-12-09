@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+﻿cmake_minimum_required(VERSION 3.20)
 project(quanta LANGUAGES CXX)
 
 # 版本号不手写、不提交：CI 用 tag/提交距离自动传入；本地 CMake 配置时从 git describe 推导。
@@ -102,6 +102,7 @@ if(WIN32)
     src/platform/win32/ports.cpp
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
+    src/platform/win32/path_alias.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/win32/main_win32.cpp
@@ -134,6 +135,7 @@ else()
     src/platform/posix/ports.cpp
     src/platform/posix/encoding.cpp
     src/platform/posix/file_ops.cpp
+    src/platform/posix/path_alias.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/x11/clipboard_x11.cpp)
@@ -217,6 +219,7 @@ if(QUANTA_BUILD_TESTS AND WIN32)
     src/platform/win32/ports.cpp
     src/platform/win32/encoding.cpp
     src/platform/win32/file_ops.cpp
+    src/platform/win32/path_alias.cpp
     src/platform/win32/dialogs.cpp)
   target_include_directories(quanta_platform_test PRIVATE src)
   target_link_libraries(quanta_platform_test PRIVATE ws2_32 iphlpapi shell32 ole32 uuid)
@@ -234,7 +237,8 @@ if(QUANTA_BUILD_TESTS)
       src/platform/win32/exec.cpp
       src/platform/win32/ports.cpp
       src/platform/win32/encoding.cpp
-      src/platform/win32/file_ops.cpp)
+      src/platform/win32/file_ops.cpp
+      src/platform/win32/path_alias.cpp)
   else()
     set(QUANTA_TEST_PLATFORM_SOURCES ${QUANTA_POSIX_SOURCES})
   endif()

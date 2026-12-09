@@ -16,6 +16,7 @@
 #include "core/shell.h"
 #include "platform/encoding.h"
 #include "platform/file_ops.h"
+#include "platform/path_alias.h"
 #include "platform/exec.h"
 #include "platform/ports.h"
 #include "platform/process.h"
@@ -25,6 +26,8 @@
 #include "platform/win32/drop_files.h"
 
 namespace {
+
+namespace fs = std::filesystem;
 
 int g_failed = 0;
 
@@ -157,6 +160,35 @@ void test_subprocess_tree_kill() {
   const DWORD waited = child ? ::WaitForSingleObject(child, 3000) : WAIT_FAILED;
   if (child) ::CloseHandle(child);
   check(waited == WAIT_OBJECT_0, "停止适配器时 Job Object 连孙进程一起结束");
+}
+
+void test_ascii_alias_dir() {
+  std::error_code ec;
+  const fs::path base = fs::temp_directory_path() / "quanta-alias-test";
+  fs::remove_all(base, ec);
+  fs::create_directories(base / "中文目录", ec);
+  check(!ec, "创建含中文的测试目录");
+  const fs::path real = base / "中文目录";
+  const std::string alias = platform::ascii_alias_dir(real.string());
+  check(!alias.empty(), "为非 ASCII 目录创建 ASCII 影子路径");
+  if (alias.empty()) return;
+  bool all_ascii = true;
+  for (const char ch : alias)
+    if (static_cast<unsigned char>(ch) >= 0x80) all_ascii = false;
+  check(all_ascii, "影子路径本身是纯 ASCII");
+  check(platform::ascii_alias_dir(real.string()) == alias, "同一目录复用同一个影子路径");
+
+  {
+    std::ofstream out(fs::path(alias) / "probe.txt", std::ios::binary);
+    out << "alias-ok";
+  }
+  check(fs::exists(real / "probe.txt"), "通过影子路径写入能落到真实目录");
+  const std::string mapped = platform::alias_to_real(alias + "/probe.txt");
+  check(fs::exists(fs::path(mapped)), "影子路径能还原成可访问的真实路径");
+  check(platform::alias_to_real("C:/definitely/not/an/alias") == "C:/definitely/not/an/alias",
+        "非影子路径原样返回");
+  platform::exec("cmd /c rmdir \"" + alias + "\"");
+  fs::remove_all(base, ec);
 }
 
 void test_conpty() {
@@ -633,6 +665,7 @@ int main() {
   test_subprocess_lsp();
   test_subprocess_exit_state();
   test_subprocess_tree_kill();
+  test_ascii_alias_dir();
   test_conpty();
   test_ports();
   test_gdb_dap();

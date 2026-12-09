@@ -34,6 +34,9 @@
   不再静默重试上万次，也不会拖住保存。
 - LSP 组帧能跳过协议流里的垃圾并拒绝非法/超大 Content-Length；DAP 继续/单步后清空失效帧、
   exited+terminated 只结束一次；Windows 适配器放进 Job Object，停止时整棵进程树一起退出。
+- Windows 非 ASCII 路径：单文件编译/运行/F5 调试会在 %TEMP% 下建 ASCII junction 影子目录，
+  用相对路径编译并让 gdb 在影子目录里跑；栈帧/诊断路径映射回真实文件。GitHub runner 与
+  中文目录都验证过（GDB DAP 断点、继续、正常退出）。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
   含 `**`、`!` 重新包含和目录专属规则）；替换支持保留大小写（侧栏 AB 开关、命令、查找栏 Alt+P）。
 - 调试适配器异常退出（崩溃、被外部杀掉）会被检测：栈/变量/断点高亮复位，提示可重新 F5，
@@ -91,10 +94,10 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   Python / debugpy 走同一条路未复现。
 - 继续覆盖文件被独占占用、磁盘不足、网络路径/符号链接，以及外部并发修改下保存冲突的交互。
 - 为关键崩溃路径增加最小复现，避免只修表面提示。
-- 本轮对抗审查确认、尚未修复：Windows 长路径 / 中文路径 gdb；多光标批量输入仍逐个 splice；
+- 本轮对抗审查确认、尚未修复：Windows 长路径（`longPathAware`/`\\?\` 前缀）；多光标批量输入仍逐个 splice；
   语法高亮仍全量重扫；文件树轮询、无平台事件监听。
 - 已修并有测试：本地历史快照失败会打印原因且只尝试 64 次（不再静默重试上万次）；
-  撤销栈按步数 + 32MB 字节双上限裁剪。
+  撤销栈按步数 + 32MB 字节双上限裁剪；Windows 中文路径经 ASCII 影子目录编译/调试。
 - 已修但 Linux 未实测：POSIX 子进程 stderr 分流、SIGPIPE、stop 超时升级 SIGKILL；
   Windows 子进程句柄白名单（只继承管道两端）与 Job Object（已用孙进程用例验证）。
 

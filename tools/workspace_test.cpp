@@ -18,6 +18,7 @@
 #include "platform/exec.h"
 #include "platform/file_ops.h"
 #include "platform/process.h"
+#include "platform/path_alias.h"
 #include "platform/subprocess.h"
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
@@ -893,6 +894,13 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
 #else
   constexpr const char* kNoWrite = "/proc/quanta-no-write";
 #endif
+  const auto saved_env = [](const char* name) {
+    const char* value = std::getenv(name);
+    return std::string(value ? value : "");
+  };
+  const std::string saved_tmpdir = saved_env("TMPDIR");
+  const std::string saved_temp = saved_env("TEMP");
+  const std::string saved_tmp = saved_env("TMP");
   set_env("TMPDIR", kNoWrite);
   set_env("TEMP", kNoWrite);
   set_env("TMP", kNoWrite);
@@ -918,9 +926,10 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
   check(code == 0, "Workspace 编译不依赖系统临时目录");
   check(fs::exists(root / ".quanta" / core::shell::exe_name("compile-temp")),
         "Workspace 在项目目录生成真实可执行文件");
-  set_env("TMPDIR", "");
-  set_env("TEMP", "");
-  set_env("TMP", "");
+  // 恢复原始 TEMP/TMP：后面的用例（含非 ASCII 影子目录）依赖真实的临时目录。
+  set_env("TMPDIR", saved_tmpdir.c_str());
+  set_env("TEMP", saved_temp.c_str());
+  set_env("TMP", saved_tmp.c_str());
 }
 
 void test_workspace_f5_gdb(const fs::path& root) {
@@ -984,6 +993,78 @@ void test_workspace_f5_gdb(const fs::path& root) {
   check(stepped && restarted, "Workspace 单步后重启回到原始启动文件");
   check(continued && terminated, "Workspace F5 继续后程序正常退出");
   check(!workspace.debugging(), "Workspace 调试退出后状态正确复位");
+  dap.stop();
+}
+
+void test_workspace_chinese_path_debug(const fs::path& root) {
+  if (!gdb_available()) {
+    std::printf("SKIP 未安装 gdb，跳过中文路径调试回归\n");
+    return;
+  }
+  const fs::path project = root / "中文调试";
+  const fs::path source = project / "main.cpp";
+  write_file(source, "int main() {\n  int value = 42;\n  return value - 43;\n}\n");
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  workspace.ascii_alias_factory = [](const std::string& dir) {
+    return platform::ascii_alias_dir(dir);
+  };
+  bool stopped = false;
+  bool terminated = false;
+  int stack_line = 0;
+  std::string dap_log;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    stopped = true;
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) stack_line = frames.front().line;
+    workspace.debug_on_stack(frames);
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+  dap.on_log = [&](const std::string& text) {
+    dap_log += text;
+    workspace.debug_log(text);
+  };
+
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(2);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  for (int i = 0; i < 3000 && !terminated && stack_line == 0; ++i) {
+    workspace.poll_process();
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (!stopped || stack_line != 2)
+    std::printf("DEBUG chinese: stopped=%d stack_line=%d log=%s\n", stopped ? 1 : 0, stack_line,
+                dap_log.c_str());
+  check(stopped && stack_line == 2, "中文目录下 F5 命中源码断点（走 ASCII 影子路径）");
+  check(fs::exists(project / ".quanta" / core::shell::exe_name("main")),
+        "影子目录里编译出的程序落在真实目录");
+  if (stopped) {
+    workspace.debug_start_or_continue();
+    for (int i = 0; i < 1500 && !terminated; ++i) {
+      workspace.poll_process();
+      dap.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(terminated, "中文目录调试继续后正常退出");
+  }
   dap.stop();
 }
 
@@ -5228,6 +5309,7 @@ int main() {
   test_local_regex_replace(temp.path);
   test_cpp_compile_uses_workspace_temp(temp.path);
   test_workspace_f5_gdb(temp.path);
+  test_workspace_chinese_path_debug(temp.path);
   test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
   test_launch_language_selection(temp.path);
