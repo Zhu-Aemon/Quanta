@@ -118,10 +118,10 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          # clangd：真实 LSP 集成回归（定义/引用/调用层级）需要它
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-gdb
-            # clangd：真实 LSP 集成回归（定义/引用/调用层级）需要它
             mingw-w64-ucrt-x86_64-clang-tools-extra
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
