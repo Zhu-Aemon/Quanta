@@ -168,9 +168,13 @@ jobs:
         # 真实 gdb + debugpy + 文件树/搜索/任务链；缺工具时测试内部会打印 SKIP。
         timeout-minutes: 20
         run: |
-          python -m pip install --quiet --disable-pip-version-check debugpy
-          export QUANTA_TEST_PYTHON="$(cygpath -w "$(command -v python)")"
-          echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
+          if python -m pip install --quiet --disable-pip-version-check debugpy &&
+             python -c "import debugpy" >/dev/null 2>&1; then
+            export QUANTA_TEST_PYTHON="$(cygpath -w "$(command -v python)")"
+            echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
+          else
+            echo "::warning::debugpy 安装/导入失败，跳过 Python 调试集成测试"
+          fi
           set +e
           ./build/quanta_workspace_test.exe > workspace-test.log 2>&1
           code=$?
