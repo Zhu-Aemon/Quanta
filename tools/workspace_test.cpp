@@ -216,6 +216,10 @@ void test_named_recovery(const fs::path& root) {
     workspace.open_path(source.string());
     workspace.text("// recovered\n");
     workspace.save_settings();
+    const std::string settings_text = read_file(root / ".quanta" / "settings.json");
+    check(settings_text.find("recovered") == std::string::npos,
+          "未保存文本不再内嵌进 settings.json");
+    check(fs::exists(root / ".quanta" / "recovery"), "恢复快照写到独立目录");
   }
   {
     ui::Workspace workspace(ui::Theme{});
@@ -232,6 +236,11 @@ void test_named_recovery(const fs::path& root) {
   }
   check(read_file(root / ".quanta" / "settings.json").find("\"recovery\":[]") != std::string::npos,
         "文档保存后清空过期恢复快照");
+  size_t leftover = 0;
+  std::error_code leftover_ec;
+  for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", leftover_ec))
+    if (entry.is_regular_file()) ++leftover;
+  check(!leftover_ec && leftover == 0, "过期恢复快照文件也被清理");
 }
 
 void test_deleted_source_recovery(const fs::path& root) {
@@ -3161,9 +3170,13 @@ void test_disk_reload_safety(const fs::path& root) {
     workspace.save_settings();
     check(read_file(dirty) == "external while dirty\n",
           "脏文档保护不会擅自覆盖外部文件");
-    check(read_file(root / ".quanta" / "settings.json").find("local unsaved") !=
-              std::string::npos,
-          "未保存内容仍保留在恢复快照中");
+    bool recovered = false;
+    std::error_code recovery_ec;
+    for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", recovery_ec))
+      if (entry.is_regular_file() &&
+          read_file(entry.path()).find("local unsaved") != std::string::npos)
+        recovered = true;
+    check(recovered, "未保存内容仍保留在恢复快照中");
   }
 
   const fs::path warned = root / "disk-warning.txt";

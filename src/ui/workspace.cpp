@@ -1,4 +1,4 @@
-﻿#include "ui/workspace.h"
+#include "ui/workspace.h"
 
 #include "ui/file_icons.h"
 #include "ui/themes/themes.h"
@@ -1388,8 +1388,21 @@ void Workspace::load_settings() {
       for (const core::Json& item : *items) {
         const core::Json* path = item.find("path");
         const core::Json* text = item.find("text");
-        if (path && path->is_string() && text && text->is_string())
-          session_recovery_.push_back(RecoveryEntry{path->str(), text->str()});
+        const core::Json* file = item.find("file");
+        std::string content;
+        if (text && text->is_string()) {
+          content = text->str();  // 旧格式/未命名标签仍内嵌
+        } else if (file && file->is_string()) {
+          const std::string name = file->str();
+          // 只接受快照目录里的普通文件名，settings 被手改也不能读目录外内容。
+          if (!name.empty() && name.find('/') == std::string::npos &&
+              name.find('\\') == std::string::npos) {
+            content = core::read_all(core::from_path(
+                std::filesystem::path(root_dir_) / ".quanta" / "recovery" / name));
+          }
+        }
+        if (path && path->is_string() && !content.empty())
+          session_recovery_.push_back(RecoveryEntry{path->str(), std::move(content)});
       }
     }
   }
@@ -1444,16 +1457,41 @@ void Workspace::save_settings() {
   for (const std::string& r : extra_roots_) roots.push(core::Json(r));
   saved.set("roots", std::move(roots));
   core::Json recovery = core::Json::array();
+  std::set<std::string> keep_recovery;
+  const std::filesystem::path recovery_dir = dir / "recovery";
   if (!suppress_recovery_) {
+    std::filesystem::create_directories(recovery_dir, ec);
     for (const Tab& t : tabs_) {
       if (!t.doc->dirty()) continue;
+      const std::string full = absolute_path(t.doc->path());
       core::Json entry = core::Json::object();
-      entry.set("path", core::Json(absolute_path(t.doc->path())));
-      entry.set("text", core::Json(t.doc->text()));
+      entry.set("path", core::Json(t.doc->path().empty() ? std::string() : full));
+      if (!t.doc->path().empty()) {
+        // 未保存内容放独立快照文件：settings.json 不再被整篇大文件撑大，也少一次 JSON 转义。
+        char name[40] = {};
+        const size_t hash = std::hash<std::string>{}(full);
+        std::snprintf(name, sizeof(name), "%016llx.txt", static_cast<unsigned long long>(hash));
+        const std::filesystem::path file = recovery_dir / name;
+        if (core::write_all(core::from_path(file), t.doc->text())) {
+          entry.set("file", core::Json(std::string(name)));
+          keep_recovery.insert(name);
+        } else {
+          // 快照文件写不了时退回内嵌，恢复能力不能静默消失
+          entry.set("text", core::Json(t.doc->text()));
+        }
+      } else {
+        entry.set("text", core::Json(t.doc->text()));
+      }
       recovery.push(std::move(entry));
     }
   }
   saved.set("recovery", std::move(recovery));
+  // 不再引用的旧快照立即清掉（丢弃修改时这里会把整个目录清空）。
+  std::error_code rec_ec;
+  for (const auto& item : std::filesystem::directory_iterator(recovery_dir, rec_ec)) {
+    if (item.is_regular_file(rec_ec) && keep_recovery.count(item.path().filename().string()) == 0)
+      std::filesystem::remove(item.path(), rec_ec);
+  }
   core::Json cursors = core::Json::array();
   core::Json session = core::Json::array();
   int kept = 0;

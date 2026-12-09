@@ -39,6 +39,8 @@
   列选跨越中文行不再错位，矩形粘贴不会把整块内容塞进每一行。
 - 真实 clangd 集成回归：定义跳转、悬停签名、引用、调用层级（prepare + incoming）都对真实
   clangd 23 验证；CI 的 Windows job 安装 clang-tools-extra，缺 clangd 时测试打印 SKIP。
+- 恢复快照改为独立文件 `.quanta/recovery/<hash>.txt`：settings.json 不再内嵌脏文档全文；
+  旧格式（内嵌 text）仍可读取，保存/丢弃后自动清理过期快照。
 - Document::apply_edits：一次应用多个非重叠编辑（单次重建行索引、单步撤销）；
   「全部替换」和多光标批量输入/删除都走批量路径。
 - 撤销栈按步数（200）+ 总字节（32MB）裁剪；本地历史目录/快照写失败会打印原因，
