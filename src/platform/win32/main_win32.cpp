@@ -612,6 +612,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     return to_utf8 ? platform::iconv_to_utf8(enc, data) : platform::iconv_from_utf8(enc, data);
   });
   core::Document::set_replacer(platform::replace_file);
+  core::Document::set_syncer(platform::sync_file);
   app.ws = std::make_unique<ui::Workspace>(theme);
   profile("工作区对象初始化");
   app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };

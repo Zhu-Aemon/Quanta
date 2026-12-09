@@ -1343,6 +1343,42 @@ void test_history_failure_does_not_block_save(const fs::path& dir) {
   check(!threw && read_bytes(file) == "base!", "历史目录不可用时保存仍然成功");
 }
 
+void test_silent_short_write_rejected(const fs::path& dir) {
+  const fs::path file = dir / "short-write.txt";
+  write_bytes(file, "original");
+  core::Document doc = core::Document::open(file.string());
+  doc.splice(0, doc.text().size(), "much longer content than original");
+  // 不抛异常但只写一半：模拟磁盘满/写入被截断，保存必须发现长度不符并放弃提交。
+  core::Document::set_writer([](const std::string& path, const std::string& bytes) {
+    core::write_all(path, bytes.substr(0, bytes.size() / 2));
+  });
+  bool rejected = false;
+  try {
+    doc.save();
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  core::Document::set_writer({});
+  check(rejected && read_bytes(file) == "original", "短写不完整时保存失败且原文件不变");
+}
+
+void test_save_preserves_symlink(const fs::path& dir) {
+  const fs::path target = dir / "link-target.txt";
+  const fs::path link = dir / "link.txt";
+  write_bytes(target, "base");
+  std::error_code ec;
+  fs::create_symlink(target.filename(), link, ec);
+  if (ec) {
+    std::printf("SKIP 当前环境不能创建符号链接，跳过链接保存回归\n");
+    return;
+  }
+  core::Document doc = core::Document::open(link.string());
+  doc.insert(doc.text().size(), "!");
+  doc.save();
+  check(fs::is_symlink(link), "保存符号链接指向的文件后链接本身仍然存在");
+  check(read_bytes(target) == "base!", "编辑写入的是链接目标的真实文件");
+}
+
 void test_json_comments_preserve_strings() {
   std::string error;
   const core::Json value = core::Json::parse(R"({
@@ -1380,6 +1416,8 @@ int main() {
   test_apply_edits_batch();
   test_undo_byte_budget();
   test_history_failure_does_not_block_save(temp.path);
+  test_silent_short_write_rejected(temp.path);
+  test_save_preserves_symlink(temp.path);
   test_search_files(temp.path);
   test_search_excludes(temp.path);
   test_project_build_plan(temp.path);

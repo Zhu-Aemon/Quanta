@@ -1,4 +1,4 @@
-// 平台层自测：进程管道 / ConPTY / 端口 / 编码转换 / 同步 exec。
+﻿// 平台层自测：进程管道 / ConPTY / 端口 / 编码转换 / 同步 exec。
 // 这些是不依赖窗口的部分，可以在没有交互桌面的会话里跑。
 #include <atomic>
 #include <chrono>
@@ -189,6 +189,32 @@ void test_ascii_alias_dir() {
         "非影子路径原样返回");
   platform::exec("cmd /c rmdir \"" + alias + "\"");
   fs::remove_all(base, ec);
+}
+
+void test_sync_file() {
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path() / "quanta-sync-test";
+  fs::create_directories(dir, ec);
+  const fs::path file = dir / "sync.txt";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "sync-me";
+  }
+  bool threw = false;
+  try {
+    platform::sync_file(core::from_path(file));
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  check(!threw, "sync_file 能刷普通文件");
+  bool missing_rejected = false;
+  try {
+    platform::sync_file(core::from_path(dir / "missing.txt"));
+  } catch (const std::exception&) {
+    missing_rejected = true;
+  }
+  check(missing_rejected, "sync_file 对不存在的文件明确报错");
+  fs::remove_all(dir, ec);
 }
 
 void test_conpty() {
@@ -666,6 +692,7 @@ int main() {
   test_subprocess_exit_state();
   test_subprocess_tree_kill();
   test_ascii_alias_dir();
+  test_sync_file();
   test_conpty();
   test_ports();
   test_gdb_dap();

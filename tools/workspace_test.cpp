@@ -1,4 +1,4 @@
-#include <algorithm>
+﻿#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <clocale>
@@ -5344,6 +5344,7 @@ void test_cairo_ui_font_split() {
 
 int main() {
   core::Document::set_replacer(platform::replace_file);
+  core::Document::set_syncer(platform::sync_file);
   // 截图输出目录：不同机器构建目录可能叫 build 或 build/agent，测试自己保证存在。
   {
     std::error_code ec;

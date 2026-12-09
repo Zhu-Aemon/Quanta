@@ -34,6 +34,7 @@ std::filesystem::file_time_type mtime_of(const std::string& path) {
 
 Document::Writer g_writer;
 Document::Replacer g_replacer;
+Document::Syncer g_syncer;
 
 void write_direct(const std::string& path, const std::string& text) {
   std::ofstream out(to_path(path), std::ios::binary | std::ios::trunc);
@@ -92,17 +93,32 @@ void write_file(const std::string& path, const std::string& text) {
       throw std::runtime_error("文件只读: " + path);
   }
 
-  const std::string temp = sidecar_path(path, "write");
+  // 目标是符号链接时写到真实文件：直接 rename 会把链接本身换成普通文件，破坏用户目录结构。
+  std::string target = path;
+  if (exists) {
+    std::error_code link_ec;
+    if (fs::is_symlink(to_path(path), link_ec) && !link_ec) {
+      const auto resolved = fs::canonical(to_path(path), link_ec);
+      if (!link_ec) target = from_path(resolved);
+    }
+  }
+
+  const std::string temp = sidecar_path(target, "write");
   try {
     if (g_writer)
       g_writer(temp, text);
     else
       write_direct(temp, text);
+    // 写入被截断/磁盘满时 ofstream 不一定报错：提交前核对实际长度。
+    const auto written = fs::file_size(to_path(temp), ec);
+    if (ec || written != text.size())
+      throw std::runtime_error("写入长度不一致，已放弃保存: " + path);
+    if (g_syncer) g_syncer(temp);
     if (exists) {
       fs::permissions(to_path(temp), permissions, fs::perm_options::replace, ec);
       if (ec) throw std::runtime_error("保留文件权限失败: " + path);
     }
-    commit_file(temp, path);
+    commit_file(temp, target);
   } catch (...) {
     fs::remove(to_path(temp), ec);
     throw;
@@ -206,6 +222,8 @@ Document::Codec Document::codec_;
 void Document::set_writer(Writer writer) { g_writer = std::move(writer); }
 
 void Document::set_replacer(Replacer replacer) { g_replacer = std::move(replacer); }
+
+void Document::set_syncer(Syncer syncer) { g_syncer = std::move(syncer); }
 
 Document Document::open(const std::string& path) {
   Document d;

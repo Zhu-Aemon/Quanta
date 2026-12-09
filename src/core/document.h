@@ -64,6 +64,9 @@ class Document {
   /// 平台可注入同卷系统替换；未注入时使用标准 rename 与备份回滚。
   using Replacer = std::function<void(const std::string& temp, const std::string& target)>;
   static void set_replacer(Replacer replacer);
+  /// 落盘后的持久化钩子（fsync / FlushFileBuffers）；由平台入口注入。
+  using Syncer = std::function<void(const std::string& path)>;
+  static void set_syncer(Syncer syncer);
   /// 行尾风格："\n"（LF）或 "\r\n"（CRLF）。内部一律按 "\n" 存，落盘时再还原。
   const std::string& eol() const { return eol_; }
   void set_eol(std::string eol);
