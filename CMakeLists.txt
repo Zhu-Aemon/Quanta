@@ -50,6 +50,7 @@ set(QUANTA_CORE_SOURCES
   src/core/search.cpp
   src/core/build.cpp
   src/core/header_switch.cpp
+  src/core/diff.cpp
 )
 
 set(QUANTA_UI_SOURCES
@@ -166,7 +167,8 @@ if(QUANTA_BUILD_TESTS)
     src/core/dap_client.cpp
     src/core/search.cpp
     src/core/build.cpp
-    src/core/header_switch.cpp)
+    src/core/header_switch.cpp
+    src/core/diff.cpp)
   target_include_directories(quanta_core_test PRIVATE src)
   target_compile_options(quanta_core_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
@@ -189,6 +191,7 @@ if(QUANTA_BUILD_TESTS)
     src/core/fs_tree.cpp
     src/core/highlight.cpp
     src/core/search.cpp
+    src/core/diff.cpp
     src/core/languages/languages.cpp
     src/core/languages/cpp.cpp
     src/core/languages/python.cpp

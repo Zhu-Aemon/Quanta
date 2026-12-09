@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/diff.h"
 #include "core/text.h"
 
 namespace ui {
@@ -167,57 +168,30 @@ void DiffView::build(const std::string& old_text, const std::string& new_text) {
   const std::vector<std::string> a = split_lines(old_text);
   const std::vector<std::string> b = split_lines(new_text);
   max_line_ = std::max<int>({1, static_cast<int>(a.size()), static_cast<int>(b.size())});
-  // 先跳过完全相同的开头和结尾，只对中间段做逐行配对
-  size_t head = 0;
-  while (head < a.size() && head < b.size() && a[head] == b[head]) ++head;
-  size_t tail = 0;
-  while (tail < a.size() - head && tail < b.size() - head &&
-         a[a.size() - 1 - tail] == b[b.size() - 1 - tail])
-    ++tail;
-  for (size_t i = 0; i < head; ++i) {
-    Row r;
-    r.kind = Kind::Same;
-    r.a = static_cast<int>(i);
-    r.b = static_cast<int>(i);
-    r.text_a = expand_tabs(a[i]);
-    r.text_b = expand_tabs(b[i]);
-    rows_.push_back(std::move(r));
-  }
-  const size_t a_mid = a.size() - head - tail;
-  const size_t b_mid = b.size() - head - tail;
-  for (size_t i = 0; i < std::max(a_mid, b_mid); ++i) {
-    Row r;
-    const bool ha = i < a_mid;
-    const bool hb = i < b_mid;
-    r.a = ha ? static_cast<int>(head + i) : -1;
-    r.b = hb ? static_cast<int>(head + i) : -1;
-    const std::string raw_a = ha ? a[head + i] : std::string();
-    const std::string raw_b = hb ? b[head + i] : std::string();
-    if (ha && hb && raw_a == raw_b) {
-      r.kind = Kind::Same;
-    } else if (ha && hb) {
-      r.kind = Kind::Change;
-      ++added_;
-      ++removed_;
-    } else if (ha) {
-      r.kind = Kind::Del;
-      ++removed_;
-    } else {
-      r.kind = Kind::Add;
-      ++added_;
+  // 行级 LCS 对齐（core 里可单测）：中间插入一行不会再让后半段全部标成改动。
+  for (const core::DiffLine& line : core::line_diff(a, b)) {
+    Row row;
+    switch (line.kind) {
+      case core::DiffLineKind::Same: row.kind = Kind::Same; break;
+      case core::DiffLineKind::Del:
+        row.kind = Kind::Del;
+        ++removed_;
+        break;
+      case core::DiffLineKind::Add:
+        row.kind = Kind::Add;
+        ++added_;
+        break;
+      case core::DiffLineKind::Change:
+        row.kind = Kind::Change;
+        ++added_;
+        ++removed_;
+        break;
     }
-    if (ha) r.text_a = expand_tabs(raw_a);
-    if (hb) r.text_b = expand_tabs(raw_b);
-    rows_.push_back(std::move(r));
-  }
-  for (size_t i = tail; i > 0; --i) {
-    Row r;
-    r.kind = Kind::Same;
-    r.a = static_cast<int>(a.size() - i);
-    r.b = static_cast<int>(b.size() - i);
-    r.text_a = expand_tabs(a[a.size() - i]);
-    r.text_b = expand_tabs(b[b.size() - i]);
-    rows_.push_back(std::move(r));
+    row.a = line.a;
+    row.b = line.b;
+    if (line.a >= 0) row.text_a = expand_tabs(a[static_cast<size_t>(line.a)]);
+    if (line.b >= 0) row.text_b = expand_tabs(b[static_cast<size_t>(line.b)]);
+    rows_.push_back(std::move(row));
   }
 }
 

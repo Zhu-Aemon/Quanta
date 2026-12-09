@@ -10,6 +10,7 @@
 
 #include "core/dap_client.h"
 #include "core/header_switch.h"
+#include "core/diff.h"
 #include "core/build.h"
 #include "core/document.h"
 #include "core/file.h"
@@ -1155,6 +1156,56 @@ void test_dap_lifecycle_edges() {
   raw->alive_ = false;
 }
 
+void test_line_diff() {
+  const std::vector<std::string> a{"a", "b", "c"};
+  const std::vector<std::string> b{"a", "X", "b", "c"};
+  const std::vector<core::DiffLine> inserted = core::line_diff(a, b);
+  int same = 0, add = 0, del = 0, change = 0;
+  int inserted_index = -1;
+  for (const core::DiffLine& line : inserted) {
+    switch (line.kind) {
+      case core::DiffLineKind::Same: ++same; break;
+      case core::DiffLineKind::Add:
+        ++add;
+        inserted_index = line.b;
+        break;
+      case core::DiffLineKind::Del: ++del; break;
+      case core::DiffLineKind::Change: ++change; break;
+    }
+  }
+  check(inserted.size() == 4 && same == 3 && add == 1 && del == 0 && change == 0 &&
+            inserted_index == 1,
+        "中间插入一行只标一行新增，后面的相同行仍然对齐");
+
+  const std::vector<core::DiffLine> deleted = core::line_diff(b, a);
+  int del_only = 0;
+  for (const core::DiffLine& line : deleted)
+    if (line.kind == core::DiffLineKind::Del) ++del_only;
+  check(deleted.size() == 4 && del_only == 1, "删除一行只标一行删除");
+
+  const std::vector<core::DiffLine> replaced = core::line_diff({"a", "b"}, {"a", "B"});
+  check(replaced.size() == 2 && replaced[1].kind == core::DiffLineKind::Change &&
+            replaced[1].a == 1 && replaced[1].b == 1,
+        "同一位置的替换配成一行 Change");
+
+  const std::vector<core::DiffLine> identical = core::line_diff(a, a);
+  bool all_same = !identical.empty();
+  for (const core::DiffLine& line : identical)
+    if (line.kind != core::DiffLineKind::Same) all_same = false;
+  check(identical.size() == 3 && all_same, "完全相同的内容全部是 Same");
+  check(core::line_diff({}, {}).empty(), "空文件比较没有行");
+
+  std::vector<std::string> big_a;
+  std::vector<std::string> big_b;
+  for (int i = 0; i < 1200; ++i) {
+    big_a.push_back("old-" + std::to_string(i));
+    big_b.push_back("new-" + std::to_string(i));
+  }
+  const std::vector<core::DiffLine> big = core::line_diff(big_a, big_b);
+  check(big.size() == 1200 && big.front().kind == core::DiffLineKind::Change,
+        "超大差异退化为按位置配对，不会因 LCS 表爆内存");
+}
+
 void test_json_comments_preserve_strings() {
   std::string error;
   const core::Json value = core::Json::parse(R"({
@@ -1193,6 +1244,7 @@ int main() {
   test_search_excludes(temp.path);
   test_project_build_plan(temp.path);
   test_header_switch(temp.path);
+  test_line_diff();
   test_incremental_line_index();
   test_incremental_line_index_stress();
   test_emoji_graphemes();

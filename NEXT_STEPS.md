@@ -22,6 +22,8 @@
   分屏点标签同步焦点侧、Ctrl+K 组合前缀不会残留、侧栏搜索 Esc 回到编辑器。
 - 新功能：F7 按工作区 CMakeLists.txt / Makefile 构建整个项目（Ctrl+F7 清理重建），
   Alt+O 在同名头文件/源文件之间切换，命令面板与菜单同步入口。
+- DiffView 改为行级 LCS 对齐（先剪头尾、中间段 LCS、连续删/增配成 Change），
+  中间插一行不再把后半段全部标成改动；超大差异退化为按位置配对并限制内存。
 - LSP 组帧能跳过协议流里的垃圾并拒绝非法/超大 Content-Length；DAP 继续/单步后清空失效帧、
   exited+terminated 只结束一次；Windows 适配器放进 Job Object，停止时整棵进程树一起退出。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
@@ -96,7 +98,6 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 ### 2. 编辑器与文件操作补全
 
 - 编辑器分组拖拽重排、任意文件并排比较。
-- DiffView 用 LCS/Myers 做行对齐（当前只砍头尾，单行插入会把后半段全标成改动）。
 - 全局替换/多光标批量编辑改成一次 splice（现在每个命中各做一次全文替换 + 视觉行重建）。
 - 查找栏输入防抖 + 后台扫描（现在每次按键在 UI 线程扫全文件，正则走 std::regex）。
 - 全局搜索替换的路径变量（如 `${workspaceFolder}`、`${fileDirname}` 进入 exclude 与替换串）。
