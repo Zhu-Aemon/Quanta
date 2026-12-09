@@ -589,8 +589,10 @@ void Workspace::toggle_folds() {
 void Workspace::toggle_word_wrap() {
   const bool next = !settings_.wrap();
   settings_.set_wrap(next);
-  for (Tab& tab : tabs_) tab.view->set_word_wrap(next);
-  diff_.set_word_wrap(next);
+  for (Tab& tab : tabs_) {
+    tab.view->set_word_wrap(next);
+    if (tab.diff) tab.diff->set_word_wrap(next);
+  }
   if (!root_dir_.empty()) save_settings();
 }
 
@@ -651,8 +653,8 @@ void Workspace::apply_settings_now() {
     t.view->set_smooth_scroll(settings_.smooth_scroll());
     t.view->set_minimap(minimap_on_);
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
+    if (t.diff) t.diff->set_word_wrap(settings_.wrap());
   }
-  diff_.set_word_wrap(settings_.wrap());
   lsp_dirty_ = true;
 }
 
@@ -837,7 +839,7 @@ void Workspace::save_settings() {
   if (!suppress_recovery_) {
     std::filesystem::create_directories(recovery_dir, ec);
     for (const Tab& t : tabs_) {
-      if (t.is_settings || !t.doc->dirty()) continue;
+      if (t.is_virtual() || !t.doc->dirty()) continue;
       const std::string full = absolute_path(t.doc->path());
       core::Json entry = core::Json::object();
       entry.set("path", core::Json(t.doc->path().empty() ? std::string() : full));
@@ -871,7 +873,7 @@ void Workspace::save_settings() {
   core::Json session = core::Json::array();
   int kept = 0;
   for (const Tab& t : tabs_) {
-    if (t.is_settings || t.doc->path().empty() || kept >= 12) continue;  // 无标题/设置页不记
+    if (t.is_virtual() || t.doc->path().empty() || kept >= 12) continue;  // 无标题/虚拟页不记
     const std::string full = absolute_path(t.doc->path());
     session.push(core::Json(full));
     core::Json cursor = core::Json::object();
@@ -1046,6 +1048,62 @@ void Workspace::close_settings_tab() {
   if (idx >= 0) do_close_tabs({idx});
   settings_.close();
   layout_views();
+}
+
+
+int Workspace::find_diff_tab(const std::string& key) const {
+  if (key.empty()) return -1;
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (tabs_[i].diff && tabs_[i].diff_key == key) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+
+void Workspace::open_diff_tab(std::string key, std::string title, const std::string& old_text,
+                              const std::string& new_text, core::Lang lang_a, core::Lang lang_b,
+                              bool reuse_key) {
+  int idx = reuse_key ? find_diff_tab(key) : -1;
+  if (idx >= 0) {
+    if (split_on() && split_tab_ == idx) {
+      focus_right_ = true;
+    } else {
+      active_ = idx;
+      focus_right_ = false;
+    }
+  } else {
+    add_tab(core::Document{}, false);
+    idx = static_cast<int>(tabs_.size()) - 1;
+    tabs_[static_cast<size_t>(idx)].diff = std::make_unique<DiffView>();
+    tabs_[static_cast<size_t>(idx)].diff_key = std::move(key);
+    if (split_on() && focus_right_) {
+      split_tab_ = idx;
+    }
+  }
+  Tab& t = tabs_[static_cast<size_t>(idx)];
+  t.diff->set_metrics(adv_, adv_wide_, lh_, asc_);
+  t.diff->set_word_wrap(settings_.wrap());
+  t.diff->open(std::move(title), old_text, new_text, lang_a, lang_b);
+  term_focus_ = false;
+  sidebar_focus_ = false;
+  sidebar_.set_focused(false);
+  search_view_.set_focus(false);
+  problems_view_.clear_focus();
+  sync_term_focus();
+  layout_views();
+}
+
+
+Workspace::Tab* Workspace::pane_tab_at(double x, double y, int* index_out) {
+  if (tabs_.empty()) return nullptr;
+  int idx = active_;
+  if (split_on()) {
+    const bool in_right = split_h_ ? y >= split_y_ : x >= split_x_;
+    idx = in_right ? split_tab_ : active_;
+  }
+  if (idx < 0 || idx >= static_cast<int>(tabs_.size())) return nullptr;
+  if (index_out) *index_out = idx;
+  return &tabs_[static_cast<size_t>(idx)];
 }
 
 
@@ -1567,7 +1625,6 @@ void Workspace::apply_open_folder(const std::string& path) {
   focus_right_ = false;
   sidebar_focus_ = false;
   ed_scroll_drag_ = false;
-  diff_.close();
   md_.hide();
   panel_.clear();
   problems_.clear();
@@ -1759,6 +1816,7 @@ void Workspace::open_to_side(int idx) {
 std::string Workspace::title() const {
   if (const Tab* t = active()) {
     if (t->is_settings) return "quanta — 设置";
+    if (t->diff) return "quanta — " + t->diff->title();
     std::string s = "quanta — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
     if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
     if (t->doc->dirty()) s += " ●";
@@ -1820,12 +1878,13 @@ bool Workspace::animating() const {
 
 
 bool Workspace::needs_highlight() const {
-  if (diff_.visible() || md_.visible()) return false;
+  if (md_.visible()) return false;
   if (const Tab* t = active())
-    if (t->view->needs_highlight()) return true;
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size()) &&
-      tabs_[static_cast<size_t>(split_tab_)].view->needs_highlight())
-    return true;
+    if (!t->is_virtual() && t->view->needs_highlight()) return true;
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+    const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
+    if (!rt.is_virtual() && rt.view->needs_highlight()) return true;
+  }
   return false;
 }
 

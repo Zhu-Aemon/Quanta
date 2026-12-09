@@ -257,8 +257,7 @@ void Workspace::right_click(double x, double y) {
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
   // 右键隔离按当前可见区为准：切走设置标签页时不再拦截正常文件编辑的快捷键/右键。
   if (dialog_.active() || prompt_.active() || picker_.active() ||
-      (any_settings_visible() && inside(settings_.area(), x, y)) || menu_.open() || diff_.visible() ||
-      md_.visible())
+      (any_settings_visible() && inside(settings_.area(), x, y)) || menu_.open() || md_.visible())
     return;
   // 右侧终端列表或底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
   auto open_term_ctx = [&](int idx, bool on_term) {
@@ -401,8 +400,9 @@ void Workspace::right_click(double x, double y) {
   }
   // 编辑区里右键：给编辑器自己的上下文菜单，先把光标落到点的位置
   if (!sidebar_open_ || (x >= editor_x_ && x < content_right_)) {
-    if (Tab* t = active(); t && y >= editor_top_ && y < work_bottom() - bottom_h_) {
+    if (Tab* t = pane_tab_at(x, y); t && y >= editor_top_ && y < work_bottom() - bottom_h_) {
       focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
+      if (t->is_virtual()) return;
       t->view->click(x - editor_x_, local_y(y), false);
       lsp_dirty_ = true;
       std::vector<ContextMenu::Item> items;
@@ -547,7 +547,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
   }
   // 面板后面的筛选焦点不能把浮层输入吃掉。
   const bool overlay_input = prompt_.active() || ctx_.active() || picker_.active() ||
-                             find_.active() || dialog_.active() || menu_.open() || diff_.visible();
+                             find_.active() || dialog_.active() || menu_.open();
   // 侧栏搜索：编辑键先归输入框，不能让 Ctrl+C/V 或方向键落进正文。
   if (!overlay_input && search_view_.visible() && search_view_.focus()) {
     if (ev.key == Key::Escape) {
@@ -594,12 +594,9 @@ void Workspace::key(const KeyEvent& raw_ev) {
     ctx_.key(ev);
     return;
   }
-  if (diff_.visible()) {
-    if (ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'z' || ev.code == 'Z')) {
-      toggle_word_wrap();
-      return;
-    }
-    diff_.key(ev);
+  if (!term_focus_ && ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'z' || ev.code == 'Z') &&
+      !prompt_.active() && !picker_.active() && !dialog_.active() && !menu_.open()) {
+    toggle_word_wrap();
     return;
   }
   // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
@@ -1301,11 +1298,22 @@ void Workspace::key(const KeyEvent& raw_ev) {
       clear_hover();
       return;
     }
+    if (Tab* t = active(); t && t->diff) {
+      close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
+      return;
+    }
     if (Tab* t = active()) t->view->clear_multi();
     return;
   }
   if (menu_.open()) {
     menu_.key(ev);
+    return;
+  }
+  if (Tab* t = active(); t && t->diff) {
+    t->diff->key(ev);
+    if (!t->diff->visible()) {
+      close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
+    }
     return;
   }
   if (completion_key(ev)) return;
@@ -1336,7 +1344,7 @@ void Workspace::text(std::string_view s) {
     consume_dialog_result();
     return;
   }
-  if (ctx_.active() || menu_.open() || diff_.visible()) return;
+  if (ctx_.active() || menu_.open()) return;
   // 侧栏搜索框拿到焦点后，输入的字符归它
   if (search_view_.visible() && search_view_.focus()) {
     search_view_.text(std::string(s));
@@ -1356,7 +1364,7 @@ void Workspace::text(std::string_view s) {
     sidebar_.jump_to_letter(s);
     return;
   }
-  if (settings_tab_active()) return;
+  if (Tab* t = active(); t && t->is_virtual()) return;
   if (repl_on_ && repl_focus_ && panel_.visible()) {
     repl_input_ += std::string(s);
     lsp_dirty_ = true;
@@ -1434,7 +1442,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     term_list_open_ = false;
   }
   const bool modal = prompt_.active() || ctx_.active() || picker_.active() ||
-                     dialog_.active() || menu_.open() || diff_.visible() || md_.visible();
+                     dialog_.active() || menu_.open() || md_.visible();
   // REPL 输入行只在面板可见、点击落在输入条上时才接管键盘；点别处立刻把焦点还给编辑器。
   if (repl_on_ && panel_.visible()) {
     const double top = h_ - panel_.height();
@@ -1478,15 +1486,6 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (edge == 2) {
     panel_drag_ = true;
     return;
-  }
-  if (diff_.visible()) {
-    if (diff_.mouse_down(x, y)) return;
-    if (x >= editor_x_ && y >= editor_top_) {
-      last_x_ = x;
-      last_y_ = y;
-      return;  // 差异视图只读：点一下不破坏它
-    }
-    diff_.close();
   }
   if (prompt_.active()) {
     prompt_.mouse_down(x, y, shift);
@@ -1882,6 +1881,13 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     apply_settings();
     return;
   }
+  if (Tab* t = active(); t && t->diff) {
+    t->diff->mouse_down(x, y);
+    if (!t->diff->visible()) {
+      close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
+    }
+    return;
+  }
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
   block_drag_ = alt;
@@ -1958,9 +1964,13 @@ void Workspace::mouse_move(double x, double y) {
   // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < work_bottom() - bottom_h_) {
-    if (Tab* t = active(); t && !t->is_settings) {
-      const double lx = local_x(x);
-      const double ly = local_y(y);
+    if (Tab* t = pane_tab_at(x, y); t && !t->is_virtual()) {
+      const double lx = x - (split_on() && !split_h_ && t != &tabs_[static_cast<size_t>(active_)]
+                                 ? split_x_ + 1
+                                 : editor_x_);
+      const double ly = y - (split_on() && split_h_ && t != &tabs_[static_cast<size_t>(active_)]
+                                 ? split_y_ + 1
+                                 : editor_top_);
       if (lx >= 0 && ly >= 0 && ly < t->view->body_height() &&
           !t->view->on_scrollbar(lx, ly) && !t->view->on_minimap(lx, ly))
         cur = 3;
@@ -2082,7 +2092,7 @@ void Workspace::mouse_move(double x, double y) {
   menu_.mouse_move(x, y);
   ctx_.mouse_move(x, y);
   if (menu_.open() || ctx_.active() || prompt_.active() || picker_.active() ||
-      dialog_.active() || diff_.visible()) {
+      dialog_.active()) {
     // 顶部下拉菜单或模态浮层打开时，背景控件不能继续响应悬停，否则隔着菜单底下会亮出一行。
     sidebar_.mouse_move(-1, -1);
     if (search_view_.visible()) search_view_.mouse_move(-1, -1);
@@ -2095,7 +2105,6 @@ void Workspace::mouse_move(double x, double y) {
     hot_term_row_ = -1;
     hot_activity_ = -1;
     if (dialog_.active()) dialog_.mouse_move(x, y);
-    if (diff_.visible()) diff_.mouse_move(x, y);
     move_redraw_ = true;
     return;
   }
@@ -2120,7 +2129,17 @@ void Workspace::mouse_move(double x, double y) {
     tree_drag_ = true;
   sidebar_.mouse_move(x, y);
   if (search_view_.visible()) search_view_.mouse_move(x, y);
-  diff_.mouse_move(x, y);
+  bool any_diff_visible = false;
+  if (Tab* t = active(); t && t->diff) {
+    t->diff->mouse_move(x, y);
+    any_diff_visible = true;
+  }
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+    if (tabs_[static_cast<size_t>(split_tab_)].diff) {
+      tabs_[static_cast<size_t>(split_tab_)].diff->mouse_move(x, y);
+      any_diff_visible = true;
+    }
+  }
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
@@ -2155,7 +2174,7 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->drag(local_x(x), local_y(y));
     }
-  move_redraw_ = any_drag || any_overlay || prev_hover || diff_.visible() ||
+  move_redraw_ = any_drag || any_overlay || prev_hover || any_diff_visible ||
                  cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
                  hot_tab_ != prev_hot_tab || hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
@@ -2240,7 +2259,7 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
   if (find_.active()) return overlay_caret(find_);
   if (prompt_.active()) return overlay_caret(prompt_);
   if (dialog_.active()) return overlay_caret(dialog_);
-  if (ctx_.active() || menu_.open() || diff_.visible()) return false;
+  if (ctx_.active() || menu_.open()) return false;
   if (search_view_.visible() && search_view_.focus()) return overlay_caret(search_view_);
   if (problems_view_.visible() && problems_view_.filter_focus())
     return overlay_caret(problems_view_);
@@ -2253,9 +2272,8 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
       return true;
     }
   }
-  if (settings_tab_active()) return false;
   const Tab* t = active();
-  if (!t || zen_) return false;
+  if (!t || t->is_virtual() || zen_) return false;
   double lx = 0, ly = 0, lh = 0;
   if (!t->view->caret_view_rect(lx, ly, lh)) return false;
   const double ox = split_on() && focus_right_ && !split_h_ ? split_x_ + 1 : editor_x_;
@@ -2396,7 +2414,7 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
   last_x_ = x;
   last_y_ = y;
   if (prompt_.active() || picker_.active() || dialog_.active() ||
-      menu_.open() || ctx_.active() || diff_.visible() || md_.visible()) {
+      menu_.open() || ctx_.active() || md_.visible()) {
     scroll(rows, horizontal, shift);
     return;
   }
@@ -2414,13 +2432,21 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   const bool in_editor_body =
       !picker_.active() && !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
       !prompt_.active() && !dialog_.active() && !(!zen_ && menu_.open()) && !ctx_.active() &&
-      !diff_.visible() && !md_.visible() &&
+      !md_.visible() &&
       !(!zen_ && term().visible() && !panel_body().empty() && inside(panel_body(), last_x_, last_y_));
-  if (in_editor_body && horizontal) {
-    if (last_x_ < editor_x_ || last_x_ >= content_right_ ||
-        last_y_ < editor_top_ || last_y_ >= work_bottom() - bottom_h_)
-      return;
-    if (Tab* t = active()) t->view->scroll_horizontal(rows * lh_ * 2);
+  if (in_editor_body && last_x_ >= editor_x_ && last_x_ < content_right_ &&
+      last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
+    if (Tab* t = pane_tab_at(last_x_, last_y_)) {
+      if (t->diff) {
+        t->diff->scroll(rows, horizontal);
+        return;
+      }
+      if (horizontal) {
+        if (!t->is_virtual()) t->view->scroll_horizontal(rows * lh_ * 2);
+        return;
+      }
+    }
+  } else if (in_editor_body && horizontal) {
     return;
   }
 
@@ -2465,10 +2491,6 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0 && ctx_.hit(last_x_, last_y_)) ctx_.scroll(dr);
-    return;
-  }
-  if (diff_.visible()) {
-    diff_.scroll(rows, horizontal);
     return;
   }
   if (md_.visible()) {
@@ -2529,7 +2551,15 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     sidebar_.scroll(rows);
     return;
   }
-  if (Tab* t = active()) {
+  if (Tab* t = pane_tab_at(last_x_, last_y_)) {
+    if (t->is_settings) {
+      if (!horizontal) settings_.scroll(rows);
+      return;
+    }
+    if (t->diff) {
+      t->diff->scroll(rows, horizontal);
+      return;
+    }
     if (std::fabs(rows - std::round(rows)) > 1e-6)
       t->view->scroll_precise(rows);
     else

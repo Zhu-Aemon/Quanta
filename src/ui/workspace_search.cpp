@@ -1188,8 +1188,10 @@ void Workspace::compare_with_saved() {
     return;
   }
   const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  diff_.open(std::filesystem::path(path).filename().string() + "  (磁盘 ↔ 编辑区)", disk,
-             t->doc->text(), core::lang_of(path));
+  const core::Lang lang = core::lang_of(path);
+  open_diff_tab("disk:" + path,
+                std::filesystem::path(path).filename().string() + "  (磁盘 ↔ 编辑区)", disk,
+                t->doc->text(), lang, lang);
 }
 
 
@@ -1199,9 +1201,10 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
     if (!in) return std::string();
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   };
-  diff_.open(std::filesystem::path(left).filename().string() + " ↔ " +
-                 std::filesystem::path(right).filename().string(),
-             slurp(left), slurp(right), core::lang_of(left), core::lang_of(right));
+  open_diff_tab("files:" + absolute_path(left) + "|" + absolute_path(right),
+                std::filesystem::path(left).filename().string() + " ↔ " +
+                    std::filesystem::path(right).filename().string(),
+                slurp(left), slurp(right), core::lang_of(left), core::lang_of(right));
   lsp_dirty_ = true;
 }
 
@@ -1301,7 +1304,8 @@ void Workspace::show_commit_diff(const std::string& sha, const std::string& full
   const std::string after =
       git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel));
   const std::string name = core::from_path(to_path(full).filename());
-  diff_.open(sha + "  " + name + "  (提交对比)", before, after, core::lang_of(full));
+  const core::Lang lang = core::lang_of(full);
+  open_diff_tab("timeline", sha + "  " + name + "  (提交对比)", before, after, lang, lang);
 }
 
 

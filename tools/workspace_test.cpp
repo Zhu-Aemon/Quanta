@@ -5293,6 +5293,65 @@ void test_timeline_commit_diff_click(const fs::path& root) {
         "点击 DiffView 标题栏关闭按钮可关闭差异视图");
 }
 
+void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
+  const fs::path dir = root / "diff-tab";
+  const fs::path left = dir / "left.cpp";
+  const fs::path right = dir / "right.cpp";
+  std::string body_a;
+  std::string body_b;
+  for (int i = 0; i < 80; ++i) {
+    body_a += "int a_line_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+    body_b += "int b_line_" + std::to_string(i) + " = " + std::to_string(i + 1) + ";\n";
+  }
+  write_file(left, body_a);
+  write_file(right, body_b);
+
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(dir.string());
+  workspace.open_path(left.string());
+  workspace.compare_files(left.string(), right.string());
+  check(workspace.tab_count() == 2 && workspace.active_tab_index() == 1 && !workspace.dirty(),
+        "对比差异以独立标签页打开且不产生脏标记");
+
+  // 分屏后左侧保留 left.cpp，右侧或当前显示 Diff 标签页，鼠标悬停哪一侧就独立亚行滚动哪一侧。
+  ui::KeyEvent split;
+  split.ctrl = true;
+  split.code = '\\';
+  workspace.key(split);
+  PositionPainter p0;
+  workspace.draw(p0);
+  double diff_x0 = -1;
+  double diff_y0 = -1;
+  for (const auto& e : p0.entries) {
+    if (e.text.find("b_line_0") != std::string::npos) {
+      diff_x0 = e.x;
+      diff_y0 = e.baseline;
+      break;
+    }
+  }
+  workspace.scroll_at(diff_x0 + 10, 300, 0.25, false);
+  PositionPainter p1;
+  workspace.draw(p1);
+  double diff_y1 = -1;
+  for (const auto& e : p1.entries) {
+    if (e.text.find("b_line_0") != std::string::npos) {
+      diff_y1 = e.baseline;
+      break;
+    }
+  }
+  check(diff_y0 > 0 && std::abs((diff_y0 - diff_y1) - 5.0) < 1e-6,
+        "分屏模式下鼠标悬停 Diff 标签页区支持 0.25 行亚行连续滚动");
+
+  // Esc 或 Ctrl+W 均可关闭 Diff 标签页并回到普通文件标签。
+  ui::KeyEvent esc;
+  esc.key = ui::Key::Escape;
+  workspace.key(esc);
+  check(workspace.tab_count() == 1 && workspace.active_tab_index() == 0,
+        "按 Esc 可关闭当前 Diff 标签页并切回代码标签");
+}
+
 void test_header_source_switch(const fs::path& root) {
   const fs::path project = root / "header-nav";
   const fs::path source = project / "demo.cpp";
@@ -6438,6 +6497,7 @@ int main() {
   test_reopen_same_file(temp.path);
   test_native_path_pickers(temp.path);
   test_timeline_commit_diff_click(temp.path);
+  test_diff_tab_split_scroll_and_lifecycle(temp.path);
   test_project_build_command(temp.path);
   test_find_replace_after_undo(temp.path);
   test_find_debounce_large_file(temp.path);

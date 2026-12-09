@@ -106,6 +106,7 @@ class Workspace {
 
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);
+  void compare_files(const std::string& left, const std::string& right);
   void new_blank();
   /// 把目录设为工作区根：扫描文件树、加载该目录的 .quanta/settings.json
   void open_folder(const std::string& path);
@@ -272,6 +273,8 @@ class Workspace {
   /// Ctrl+`：开关底部终端。
   void toggle_terminal();
   /// 平台层驱动 shell：每个终端标签一个 shell，按索引驱动。
+  int tab_count() const { return static_cast<int>(tabs_.size()); }
+  int active_tab_index() const { return active_; }
   int term_tab_count() const { return static_cast<int>(terms_.size()); }
   bool term_wants_start(int idx, std::string& dir);
   void term_feed(int idx, std::string_view bytes);
@@ -352,6 +355,11 @@ class Workspace {
     bool preview = false;
     /// 设置标签页：和普通文件标签同级展示在顶部标签栏，点击/Ctrl+, 打开或聚焦。
     bool is_settings = false;
+    /// 差异对比标签页：与普通文件/设置标签同级，支持分屏、缩放与独立滚动。
+    std::unique_ptr<DiffView> diff;
+    std::string diff_key;
+    bool is_diff() const { return diff != nullptr; }
+    bool is_virtual() const { return is_settings || diff != nullptr; }
   };
 
   Tab* active();
@@ -396,6 +404,12 @@ class Workspace {
   bool any_settings_visible() const;
   void open_settings_tab();
   void close_settings_tab();
+  int find_diff_tab(const std::string& key) const;
+  void open_diff_tab(std::string key, std::string title, const std::string& old_text,
+                     const std::string& new_text, core::Lang lang_a, core::Lang lang_b,
+                     bool reuse_key = true);
+  Tab* pane_tab_at(double x, double y, int* index_out = nullptr);
+  void draw_tab_pane(Painter& p, Tab& t, const Rect& pane);
   /// preview=true 表示可被下一个预览文件顶掉的临时标签。
   void add_tab(core::Document doc, bool preview = false);
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
@@ -471,7 +485,6 @@ class Workspace {
   void compare_with_saved();
   /// 文件树里「选择以比较」选中的那一侧，和另一个文件做差异。
   std::string compare_path_;
-  void compare_files(const std::string& left, const std::string& right);
   void show_open_folder();
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
@@ -706,7 +719,6 @@ class Workspace {
   Scm scm_;
   SearchView search_view_;
   DebugPanel debug_panel_;
-  DiffView diff_;
   struct CursorSpot {
     std::string path;
     int row = 0;
@@ -911,7 +923,7 @@ class Workspace {
     int bottom_tab = -1;
     bool term_visible = false;
     bool has_tab = false;
-    bool is_settings = false;
+    bool is_virtual = false;
     unsigned doc_ver = ~0u;
     size_t cursor = 0;
     double scroll = -1.0;

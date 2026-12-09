@@ -272,9 +272,6 @@ void Workspace::layout_views() {
   sidebar_.set_metrics(adv_, adv_wide_, lh_, asc_);
   sidebar_.set_width(side_w_now > 0 ? side_w_now : side_w_);
   sidebar_.resize(side_rect);
-  diff_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  diff_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
-                   static_cast<double>(editor_h)});
   settings_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                        static_cast<double>(editor_h)});
   search_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
@@ -301,20 +298,23 @@ void Workspace::layout_views() {
   const int split_bot_h = std::max(40, editor_h - split_top_h - 2);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     tabs_[i].view->set_metrics(adv_, adv_wide_, lh_, asc_);
-    if (!split_on())
-      tabs_[i].view->resize(editor_w, editor_h);
-    else if (split_h_ && static_cast<int>(i) == active_)
-      tabs_[i].view->resize(editor_w, split_top_h);
-    else if (split_h_ && static_cast<int>(i) == split_tab_)
-      tabs_[i].view->resize(editor_w, split_bot_h);
-    else if (split_h_)
-      tabs_[i].view->resize(editor_w, editor_h);
-    else if (static_cast<int>(i) == active_)
-      tabs_[i].view->resize(std::max(80, static_cast<int>(split_x_ - editor_x_ - 1)), editor_h);
-    else if (static_cast<int>(i) == split_tab_)
-      tabs_[i].view->resize(std::max(80, w_ - static_cast<int>(split_x_) - 1), editor_h);
-    else
-      tabs_[i].view->resize(editor_w, editor_h);
+    Rect pane{editor_x_, editor_top_, static_cast<double>(editor_w), static_cast<double>(editor_h)};
+    if (split_on() && split_h_ && static_cast<int>(i) == active_)
+      pane = Rect{editor_x_, editor_top_, static_cast<double>(editor_w),
+                  static_cast<double>(split_top_h)};
+    else if (split_on() && split_h_ && static_cast<int>(i) == split_tab_)
+      pane = Rect{editor_x_, split_y_ + 1, static_cast<double>(editor_w),
+                  static_cast<double>(split_bot_h)};
+    else if (split_on() && !split_h_ && static_cast<int>(i) == active_)
+      pane.w = std::max(80.0, split_x_ - editor_x_ - 1);
+    else if (split_on() && !split_h_ && static_cast<int>(i) == split_tab_)
+      pane = Rect{split_x_ + 1, editor_top_, std::max(80.0, content_right_ - (split_x_ + 1)),
+                  static_cast<double>(editor_h)};
+    tabs_[i].view->resize(static_cast<int>(pane.w), static_cast<int>(pane.h));
+    if (tabs_[i].diff) {
+      tabs_[i].diff->set_metrics(adv_, adv_wide_, lh_, asc_);
+      tabs_[i].diff->place(pane);
+    }
   }
 }
 
@@ -406,9 +406,9 @@ void Workspace::draw(Painter& p) {
 
   // 断点要赶在编辑器自己绘制之前灌进视图，否则总慢一帧；行内组字只在焦点真在编辑器时显示
   const Tab* act = active();
-  const bool ed_ime = !ime_preedit_.empty() && act && !act->is_settings && !picker_.active() &&
+  const bool ed_ime = !ime_preedit_.empty() && act && !act->is_virtual() && !picker_.active() &&
                       !find_.active() && !prompt_.active() && !dialog_.active() &&
-                      !ctx_.active() && !menu_.open() && !diff_.visible() &&
+                      !ctx_.active() && !menu_.open() &&
                       !(search_view_.visible() && search_view_.focus()) &&
                       !(problems_view_.visible() && problems_view_.filter_focus()) &&
                       !term_focus_ && !zen_;
@@ -420,10 +420,12 @@ void Workspace::draw(Painter& p) {
                             ime_preedit_cursor_);
   }
 
-  const std::string active_path = active() ? active()->doc->path() : std::string();
-  if (active_path != timeline_path_) {
-    timeline_path_ = active_path;
-    refresh_timeline();
+  const std::string active_path = (act && !act->is_virtual()) ? act->doc->path() : std::string();
+  if (!act || !act->is_virtual()) {
+    if (active_path != timeline_path_) {
+      timeline_path_ = active_path;
+      refresh_timeline();
+    }
   }
   if (!zen_ && !activity_hidden_) draw_activity(p);
   sidebar_.draw(p, *theme_, active_path);
@@ -446,82 +448,27 @@ void Workspace::draw(Painter& p) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
     const double bot_h = std::max(0.0, body_h - top_h - 2);
-    const Tab& lt = tabs_[static_cast<size_t>(active_)];
-    if (lt.is_settings) {
-      settings_.place(Rect{editor_x_, editor_top_, content_w(), top_h});
-      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
-    } else {
-      p.save();
-      p.clip({editor_x_, editor_top_, content_w(), top_h});
-      {
-        OffsetPainter op(p, editor_x_, editor_top_);
-        lt.view->draw(op);
-        draw_tab_image(p, lt, editor_x_, editor_top_, content_w(), top_h);
-      }
-      p.restore();
-    }
+    draw_tab_pane(p, tabs_[static_cast<size_t>(active_)],
+                  Rect{editor_x_, editor_top_, content_w(), top_h});
     const bool hot = split_drag_ || std::abs(last_y_ - split_y_) <= 6;
     p.fill({editor_x_, split_y_ - 1, content_w(), 4},
            hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
-    const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
-    if (rt.is_settings) {
-      settings_.place(Rect{editor_x_, split_y_ + 1, content_w(), bot_h});
-      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
-    } else {
-      p.save();
-      p.clip({editor_x_, split_y_ + 1, content_w(), bot_h});
-      {
-        OffsetPainter op(p, editor_x_, split_y_ + 1);
-        rt.view->draw(op);
-        draw_tab_image(p, rt, editor_x_, split_y_ + 1, content_w(), bot_h);
-      }
-      p.restore();
-    }
+    draw_tab_pane(p, tabs_[static_cast<size_t>(split_tab_)],
+                  Rect{editor_x_, split_y_ + 1, content_w(), bot_h});
   } else if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     const double left_w = split_x_ - editor_x_ - 1;
-    const Tab& lt = tabs_[static_cast<size_t>(active_)];
-    if (lt.is_settings) {
-      settings_.place(Rect{editor_x_, editor_top_, left_w, body_h});
-      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
-    } else {
-      p.save();
-      p.clip({editor_x_, editor_top_, left_w, body_h});
-      {
-        OffsetPainter op(p, editor_x_, editor_top_);
-        lt.view->draw(op);
-        draw_tab_image(p, lt, editor_x_, editor_top_, left_w, body_h);
-      }
-      p.restore();
-    }
+    draw_tab_pane(p, tabs_[static_cast<size_t>(active_)],
+                  Rect{editor_x_, editor_top_, left_w, body_h});
     const bool hot = split_drag_ || std::abs(last_x_ - split_x_) <= 6;
     p.fill({split_x_ - 1, editor_top_, 4, body_h},
            hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
-    const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
     const double right_w = std::max(0.0, content_right_ - (split_x_ + 1));
-    if (rt.is_settings) {
-      settings_.place(Rect{split_x_ + 1, editor_top_, right_w, body_h});
-      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
-    } else {
-      p.save();
-      p.clip({split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h});
-      {
-        OffsetPainter op(p, split_x_ + 1, editor_top_);
-        rt.view->draw(op);
-        draw_tab_image(p, rt, split_x_ + 1, editor_top_, w_ - split_x_ - 1, body_h);
-      }
-      p.restore();
-    }
-  } else if (const Tab* t = active()) {
+    draw_tab_pane(p, tabs_[static_cast<size_t>(split_tab_)],
+                  Rect{split_x_ + 1, editor_top_, right_w, body_h});
+  } else if (Tab* t = active()) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
-    if (t->is_settings) {
-      settings_.place(Rect{editor_x_, editor_top_, content_w(), body_h});
-      settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
-    } else {
-      OffsetPainter op(p, editor_x_, editor_top_);
-      t->view->draw(op);
-      draw_tab_image(p, *t, editor_x_, editor_top_, content_w(), body_h);
-    }
+    draw_tab_pane(p, *t, Rect{editor_x_, editor_top_, content_w(), body_h});
   } else {
     draw_welcome(p);
   }
@@ -548,7 +495,6 @@ void Workspace::draw(Painter& p) {
   }
   draw_status_bar(p);
   find_.draw(p, *theme_);
-  diff_.draw(p, *theme_);
   draw_completion(p);
   picker_.draw(p, *theme_);
   ctx_.draw(p, *theme_);
@@ -645,12 +591,12 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.term_visible = term().visible();
   if (const Tab* t = active()) {
     s.has_tab = true;
-    s.is_settings = t->is_settings;
+    s.is_virtual = t->is_virtual();
     s.doc_ver = t->doc->version();
     s.cursor = t->view->cursor_offset();
-    s.scroll = t->view->visual_scroll_pos();
+    s.scroll = t->diff ? t->diff->scroll_pos() : t->view->visual_scroll_pos();
     s.hscroll = t->view->horizontal_scroll();
-    s.wrap = t->view->word_wrap();
+    s.wrap = t->diff ? t->diff->word_wrap() : t->view->word_wrap();
     s.animating = t->view->animating();
   }
   s.hot_tab = hot_tab_;
@@ -658,10 +604,32 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.hot_bottom = hot_bottom_hit_;
   s.overlays_open =
       menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
-      dialog_.active() || diff_.visible() || md_.visible() || comp_.active ||
+      dialog_.active() || md_.visible() || comp_.active ||
       !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
       git_diff_ready_;
   return s;
+}
+
+
+void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane) {
+  if (t.is_settings) {
+    settings_.place(pane);
+    settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
+    return;
+  }
+  if (t.diff) {
+    t.diff->place(pane);
+    t.diff->draw(p, *theme_);
+    return;
+  }
+  p.save();
+  p.clip(pane);
+  {
+    OffsetPainter op(p, pane.x, pane.y);
+    t.view->draw(op);
+    draw_tab_image(p, t, pane.x, pane.y, pane.w, pane.h);
+  }
+  p.restore();
 }
 
 
@@ -676,7 +644,7 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
       cur.panel_visible == drawn_state_.panel_visible &&
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
-      cur.has_tab == drawn_state_.has_tab && cur.is_settings == drawn_state_.is_settings &&
+      cur.has_tab == drawn_state_.has_tab && cur.is_virtual == drawn_state_.is_virtual &&
       cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
       cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
       cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
@@ -693,7 +661,7 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       !zen_ && !cur.overlays_open && !drawn_state_.overlays_open &&
       cur.layout_gen == drawn_state_.layout_gen && cur.w == drawn_state_.w &&
       cur.h == drawn_state_.h && cur.active == drawn_state_.active && cur.has_tab &&
-      !cur.is_settings && cur.split_tab < 0 && cur.term_split < 0 &&
+      !cur.is_virtual && cur.split_tab < 0 && cur.term_split < 0 &&
       cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
       cur.panel_visible == drawn_state_.panel_visible &&
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
@@ -719,6 +687,10 @@ std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) con
   if (!t) return items;
   if (t->is_settings) {
     items.emplace_back("设置", -1);
+    return items;
+  }
+  if (t->diff) {
+    items.emplace_back(t->diff->title(), -1);
     return items;
   }
   items.emplace_back(t->doc->name(), -1);
@@ -1002,7 +974,8 @@ void Workspace::draw_tabs(Painter& p) {
   std::vector<double> widths(tabs_.size());
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    std::string nm = tabs_[i].is_settings ? "设置" : tabs_[i].doc->name();
+    std::string nm = tabs_[i].is_settings ? "设置"
+                     : (tabs_[i].diff ? tabs_[i].diff->title() : tabs_[i].doc->name());
     if (nm.empty()) nm = "未命名";
     widths[i] = std::clamp(p.text_width(nm) + kTabPad + icon_gap + 34, kTabMin, kTabMax);
     total += widths[i];
@@ -1042,7 +1015,7 @@ void Workspace::draw_tabs(Painter& p) {
   p.clip(tab_viewport_);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
-    std::string name = t.is_settings ? "设置" : t.doc->name();
+    std::string name = t.is_settings ? "设置" : (t.diff ? t.diff->title() : t.doc->name());
     if (name.empty()) name = "未命名";
     const double w = widths[i];
     t.box = Rect{x, menu_h(), w, tab_h()};
@@ -1060,8 +1033,9 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill(t.box, ui_hover(*theme_));
     }
     if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
-    const IconStyle icon = t.is_settings ? IconStyle{"\uf3e5", 0} : icon_for(name);
-    const Color icon_col = t.is_settings ? theme_->accent : Color::hex(icon.color);
+    const IconStyle icon = t.is_settings ? IconStyle{"\uf3e5", 0}
+                         : (t.diff ? IconStyle{"\uf69d", 0} : icon_for(name));
+    const Color icon_col = t.is_virtual() ? theme_->accent : Color::hex(icon.color);
     p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, icon_col);
     p.save();
     p.clip(Rect{x + kTabPad + icon_gap, menu_h(),
@@ -1078,7 +1052,7 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_primary);
-    } else if (!t.is_settings && t.doc->dirty()) {
+    } else if (!t.is_virtual() && t.doc->dirty()) {
       const double off = std::max(0.0, (close_box.w - p.text_width("●")) / 2.0);
       p.text(close_box.x + off, base_y, "●", theme_->accent);
     } else {
@@ -1196,7 +1170,7 @@ void Workspace::draw_status_bar(Painter& p) {
   const double status_y = work_bottom();
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
-  if (Tab* t = active(); t && t->view && !t->is_settings) {
+  if (Tab* t = active(); t && t->view && !t->is_virtual()) {
     t->view->draw_status_bar(p, editor_x_, status_y, content_w(), st_h);
   }
   draw_lsp_status(p);
@@ -1208,7 +1182,7 @@ void Workspace::draw_lsp_status(Painter& p) {
   if (st_h <= 0) return;
   UiFontScope ui_font(p);
   const Tab* t = active();
-  if (!t || !t->view || t->is_settings) return;
+  if (!t || !t->view || t->is_virtual()) return;
   int errors = 0;
   int warnings = 0;
   for (const EditorView::Mark& m : t->view->marks()) {
