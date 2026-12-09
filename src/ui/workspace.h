@@ -124,6 +124,8 @@ class Workspace {
     for (auto& terminal : terms_) terminal->set_clipboard(clipboard);
   }
   void set_process_host(ProcessHost* host) { proc_ = host; }
+  /// dependsOrder: parallel 需要额外的进程宿主；未注入时并行依赖退化为顺序执行并提示。
+  std::function<std::unique_ptr<ProcessHost>()> process_host_factory;
   /// 交互式解释器（REPL）宿主，可空。
   void set_repl_host(ProcessHost* host) { repl_ = host; }
   void toggle_repl();
@@ -732,6 +734,23 @@ class Workspace {
   /// 单进程宿主按顺序推进任务依赖；队列非空表示正在执行一条任务链。
   std::vector<std::pair<std::string, std::string>> task_chain_;
   size_t task_chain_index_ = 0;
+  /// dependsOrder: parallel 的并行组；每个单元有自己的进程宿主和子链。
+  struct ParallelUnit {
+    std::string name;
+    std::vector<std::pair<std::string, std::string>> chain;
+    size_t next = 0;
+    std::unique_ptr<ProcessHost> host;
+    bool done = false;
+  };
+  struct ParallelGroup {
+    std::vector<ParallelUnit> units;
+    std::string followup_name;
+    std::string followup_cmd;
+    bool failed = false;
+  };
+  std::unique_ptr<ParallelGroup> parallel_;
+  bool start_parallel_unit(ParallelUnit& unit);
+  void cancel_parallel();
   std::vector<Problem> problems_;
   std::string problem_carry_;
   // 原始诊断独立于标签生命周期；关闭文件后问题面板仍能展示并在重开时换算列号。

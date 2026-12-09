@@ -719,6 +719,9 @@ int main(int argc, char** argv) {
   app.ws->copy_tree = [](const std::string& source, const std::string& target) {
     return platform::copy_tree(source, target);
   };
+  app.ws->process_host_factory = [] {
+    return std::unique_ptr<ui::ProcessHost>(new platform::ProcessHost());
+  };
   app.ws->set_repl_host(&app.repl);
   app.lsp_cpp.attach(&app.lsp_cpp_transport);
   app.lsp_py.attach(&app.lsp_py_transport);

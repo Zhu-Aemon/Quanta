@@ -123,7 +123,8 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 
 ### 1. 高级启动配置与任务兼容性
 
-- 评估并实现 `dependsOrder: parallel`、compound 调试、`inputs`、`envFile` 和 attach 场景。
+- `dependsOrder: parallel` 已支持（顶层任务、依赖子图互不共享；共享/嵌套 parallel 明确报错；
+  没有并行进程宿主时退化为顺序执行并提示）。剩余：compound 调试、`inputs`、`envFile`、attach。
 - 每项都要有真实进程或适配器测试；不支持的字段必须明确提示，不能静默忽略。
 - 增加更多 C++ 调试器配置和 Python 远程/附加场景的实际验收。
 

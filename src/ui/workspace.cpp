@@ -3058,13 +3058,112 @@ void Workspace::consume_dialog_result() {
 }
 
 
-bool Workspace::process_running() const { return proc_ && proc_->running(); }
+bool Workspace::start_parallel_unit(ParallelUnit& unit) {
+  if (!unit.host) return false;
+  if (unit.next >= unit.chain.size()) {
+    unit.done = true;
+    return true;
+  }
+  const auto& [name, cmd] = unit.chain[unit.next];
+  panel_.append("[并行 " + unit.name + "] " + name + "\n$ " + cmd + "\n\n");
+  try {
+    unit.host->start(cmd);
+  } catch (const std::exception& e) {
+    panel_.append("并行任务启动失败: " + std::string(e.what()) + "\n");
+    return false;
+  }
+  return true;
+}
+
+void Workspace::cancel_parallel() {
+  if (!parallel_) return;
+  for (auto& unit : parallel_->units) {
+    if (unit.host && unit.host->running()) unit.host->kill();
+  }
+  parallel_.reset();
+  debug_after_build_ = false;
+  debug_skip_prelaunch_ = false;
+  task_chain_.clear();
+  task_chain_index_ = 0;
+}
+
+bool Workspace::process_running() const {
+  if (proc_ && proc_->running()) return true;
+  if (parallel_) {
+    for (const auto& unit : parallel_->units) {
+      if (!unit.done && unit.host && unit.host->running()) return true;
+    }
+  }
+  return false;
+}
 
 int Workspace::process_fd() const { return proc_ ? proc_->fd() : -1; }
 
 bool Workspace::poll_process() {
-  if (!proc_) return false;
+  if (!proc_ && !parallel_) return false;
   bool changed = false;
+  if (parallel_) {
+    bool all_done = true;
+    for (auto& unit : parallel_->units) {
+      if (unit.done || !unit.host) continue;
+      const std::string out = unit.host->take_output();
+      if (!out.empty()) {
+        panel_.append(out);
+        collect_problems(out);
+        changed = true;
+      }
+      const int code = unit.host->poll();
+      if (code < 0) {
+        all_done = false;
+        continue;
+      }
+      if (code != 0) {
+        parallel_->failed = true;
+        unit.done = true;
+        panel_.append("\n并行任务 " + unit.name + " 失败（退出码 " + std::to_string(code) + "）\n");
+        changed = true;
+        continue;
+      }
+      if (unit.next + 1 < unit.chain.size()) {
+        ++unit.next;
+        if (!start_parallel_unit(unit)) {
+          parallel_->failed = true;
+          unit.done = true;
+        } else {
+          all_done = false;
+        }
+      } else {
+        unit.done = true;
+        changed = true;
+      }
+    }
+    if (!all_done) return changed;
+    if (parallel_->failed) {
+      panel_.append("并行任务失败，后续任务与调试均未启动\n");
+      last_exit_ = 1;
+      cancel_parallel();
+      layout_views();
+      return true;
+    }
+    last_exit_ = 0;
+    if (!parallel_->followup_cmd.empty()) {
+      const std::string followup_name = parallel_->followup_name;
+      const std::string followup_cmd = parallel_->followup_cmd;
+      parallel_.reset();
+      task_chain_ = {{followup_name, followup_cmd}};
+      task_chain_index_ = 0;
+      start_next_task();
+      return true;
+    }
+    parallel_.reset();
+    panel_.append("并行任务全部完成\n");
+    if (debug_after_build_) {
+      debug_after_build_ = false;
+      debug_start_or_continue();
+    }
+    layout_views();
+    return true;
+  }
   const std::string out = proc_->take_output();
   if (!out.empty()) {
     panel_.append(out);
@@ -3258,6 +3357,13 @@ void Workspace::goto_problem(int dir) {
 }
 
 void Workspace::stop_process() {
+  if (parallel_) {
+    cancel_parallel();
+    panel_.append("[已停止]\n");
+    last_exit_ = -1;
+    layout_views();
+    return;
+  }
   task_chain_.clear();
   task_chain_index_ = 0;
   debug_after_build_ = false;
@@ -3650,54 +3756,157 @@ bool Workspace::start_task_chain(const std::string& name) {
   }
   const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
   std::vector<std::pair<std::string, std::string>> plan;
-  std::map<std::string, int> state;
   std::string plan_error;
-  std::function<bool(const std::string&)> visit = [&](const std::string& label) {
-    if (state[label] == 2) return true;
-    if (state[label] == 1) {
-      plan_error = "任务存在循环依赖：" + label;
-      return false;
-    }
-    const auto found = by_name.find(label);
-    if (found == by_name.end()) {
-      plan_error = "tasks.json 中找不到依赖任务：" + label;
-      return false;
-    }
-    state[label] = 1;
-    const core::Json& task = *found->second;
-    const core::Json* deps = task.find("dependsOn");
-    const core::Json* order = task.find("dependsOrder");
-    if (order && order->is_string() && order->str() == "parallel" && deps &&
-        deps->array_items() && deps->array_items()->size() > 1) {
-      plan_error = "暂不支持 parallel 多任务依赖，请改用 dependsOrder: sequence";
-      return false;
-    }
-    auto visit_dep = [&](const std::string& dep) {
-      if (dep.empty()) {
-        plan_error = "任务 " + label + " 包含空依赖名称";
-        return false;
-      }
-      return visit(dep);
-    };
-    if (deps && deps->is_string()) {
-      if (!visit_dep(deps->str())) return false;
-    } else if (deps && deps->array_items()) {
-      for (const core::Json& dep : *deps->array_items()) {
-        if (!dep.is_string() || !visit_dep(dep.str())) {
-          if (plan_error.empty()) plan_error = "任务 " + label + " 的 dependsOn 必须是字符串数组";
+  // 把任务及其依赖按顺序展开到 out；共享依赖只出现一次（state 按调用方共享）。
+  std::function<bool(const std::string&, std::vector<std::pair<std::string, std::string>>&,
+                     std::map<std::string, int>&, bool)>
+      build_plan = [&](const std::string& label,
+                       std::vector<std::pair<std::string, std::string>>& out,
+                       std::map<std::string, int>& state, bool is_root) {
+        if (state[label] == 2) return true;
+        if (state[label] == 1) {
+          plan_error = "任务存在循环依赖：" + label;
           return false;
         }
+        const auto found = by_name.find(label);
+        if (found == by_name.end()) {
+          plan_error = "tasks.json 中找不到依赖任务：" + label;
+          return false;
+        }
+        state[label] = 1;
+        const core::Json& task = *found->second;
+        const core::Json* deps = task.find("dependsOn");
+        const core::Json* order = task.find("dependsOrder");
+        if (!is_root && order && order->is_string() && order->str() == "parallel" && deps &&
+            deps->array_items() && deps->array_items()->size() > 1) {
+          plan_error = "并行依赖里不能再嵌套 parallel：" + label;
+          return false;
+        }
+        auto visit_dep = [&](const std::string& dep) {
+          if (dep.empty()) {
+            plan_error = "任务 " + label + " 包含空依赖名称";
+            return false;
+          }
+          return build_plan(dep, out, state, false);
+        };
+        if (deps && deps->is_string()) {
+          if (!visit_dep(deps->str())) return false;
+        } else if (deps && deps->array_items()) {
+          for (const core::Json& dep : *deps->array_items()) {
+            if (!dep.is_string() || !visit_dep(dep.str())) {
+              if (plan_error.empty()) plan_error = "任务 " + label + " 的 dependsOn 必须是字符串数组";
+              return false;
+            }
+          }
+        } else if (deps) {
+          plan_error = "任务 " + label + " 的 dependsOn 必须是字符串或字符串数组";
+          return false;
+        }
+        state[label] = 2;
+        const std::string cmd = make_task_command(task, root, file_path);
+        if (!cmd.empty()) out.emplace_back(label, cmd);
+        return true;
+      };
+
+  const auto root_it = by_name.find(name);
+  const bool root_parallel = [&] {
+    if (root_it == by_name.end()) return false;
+    const core::Json* deps = root_it->second->find("dependsOn");
+    const core::Json* order = root_it->second->find("dependsOrder");
+    return order && order->is_string() && order->str() == "parallel" && deps &&
+           deps->array_items() && deps->array_items()->size() > 1;
+  }();
+
+  if (root_parallel && process_host_factory) {
+    auto group = std::make_unique<ParallelGroup>();
+    std::map<std::string, bool> used;
+    const core::Json* deps = root_it->second->find("dependsOn");
+    for (const core::Json& dep : *deps->array_items()) {
+      if (!dep.is_string()) {
+        plan_error = "任务 " + name + " 的 dependsOn 必须是字符串数组";
+        break;
       }
-    } else if (deps) {
-      plan_error = "任务 " + label + " 的 dependsOn 必须是字符串或字符串数组";
+      std::vector<std::pair<std::string, std::string>> chain;
+      std::map<std::string, int> dep_state;
+      if (!build_plan(dep.str(), chain, dep_state, false)) break;
+      bool duplicate = false;
+      for (const auto& step : chain) {
+        if (used[step.first]) duplicate = true;
+        used[step.first] = true;
+      }
+      if (duplicate) {
+        plan_error = "parallel 依赖共享子任务，请改用 dependsOrder: sequence";
+        break;
+      }
+      ParallelUnit unit;
+      unit.name = dep.str();
+      unit.chain = std::move(chain);
+      group->units.push_back(std::move(unit));
+    }
+    if (plan_error.empty()) {
+      group->followup_name = name;
+      group->followup_cmd = make_task_command(*root_it->second, root, file_path);
+      bool any = !group->followup_cmd.empty();
+      for (const auto& unit : group->units) any = any || !unit.chain.empty();
+      if (!any) {
+        plan_error = "任务及其依赖都没有有效的 command：" + name;
+      } else {
+        parallel_ = std::move(group);
+        panel_.append("并行执行 " + std::to_string(parallel_->units.size()) + " 个依赖\n");
+        bool started = true;
+        for (auto& unit : parallel_->units) {
+          if (unit.chain.empty()) {
+            unit.done = true;
+            continue;
+          }
+          unit.host = process_host_factory();
+          if (!unit.host) {
+            plan_error = "无法创建并行任务进程宿主";
+            started = false;
+            break;
+          }
+          if (!start_parallel_unit(unit)) {
+            started = false;
+            break;
+          }
+        }
+        if (started) {
+          layout_views();
+          return true;
+        }
+        cancel_parallel();
+      }
+    }
+    if (!plan_error.empty()) {
+      panel_.append(plan_error + "\n");
+      layout_views();
       return false;
     }
-    state[label] = 2;
-    const std::string cmd = make_task_command(task, root, file_path);
-    if (!cmd.empty()) plan.emplace_back(label, cmd);
-    return true;
-  };
-  if (!visit(name)) {
+  }
+
+  bool seq_fallback = false;
+  if (root_parallel) {
+    // 没有并行宿主：保持旧行为（依赖按顺序跑），但要明确提示，不能静默改语义。
+    seq_fallback = true;
+    const core::Json* deps = root_it->second->find("dependsOn");
+    std::map<std::string, int> seq_state;
+    for (const core::Json& dep : *deps->array_items()) {
+      if (!dep.is_string()) {
+        plan_error = "任务 " + name + " 的 dependsOn 必须是字符串数组";
+        break;
+      }
+      if (!build_plan(dep.str(), plan, seq_state, false)) break;
+    }
+    if (plan_error.empty()) {
+      const std::string followup = make_task_command(*root_it->second, root, file_path);
+      if (!followup.empty()) plan.emplace_back(name, followup);
+    }
+  } else {
+    std::map<std::string, int> root_state;
+    if (!build_plan(name, plan, root_state, true)) plan.clear();
+  }
+
+  if (!plan_error.empty()) {
     panel_.append(plan_error + "\n");
     layout_views();
     return false;
@@ -3709,7 +3918,10 @@ bool Workspace::start_task_chain(const std::string& name) {
   }
   task_chain_ = std::move(plan);
   task_chain_index_ = 0;
-  return start_next_task();
+  const bool started = start_next_task();
+  if (seq_fallback && started)
+    panel_.append("没有并行进程宿主，parallel 依赖改为顺序执行\n");
+  return started;
 }
 
 void Workspace::draw(Painter& p) {

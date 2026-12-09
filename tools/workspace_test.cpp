@@ -1530,6 +1530,7 @@ void test_task_dependencies(const fs::path& root) {
     })");
     RecordingProcessHost process;
     ui::Workspace workspace(ui::Theme{});
+    workspace.resize(1280, 860);
     workspace.set_process_host(&process);
     workspace.open_folder(project.string());
     ui::KeyEvent run;
@@ -1540,15 +1541,155 @@ void test_task_dependencies(const fs::path& root) {
     ui::KeyEvent enter;
     enter.key = ui::Key::Enter;
     workspace.key(enter);
+    // 没注入并行宿主：退化为顺序执行，仍要明确提示。
+    int guard = 0;
+    while (process.commands.size() < 3 && guard++ < 10) {
+      process.exit_code = 0;
+      workspace.poll_process();
+    }
+    const auto ran = [&](const char* text) {
+      return std::any_of(process.commands.begin(), process.commands.end(),
+                         [&](const std::string& command) {
+                           return command.find(text) != std::string::npos;
+                         });
+    };
+    check(process.commands.size() == 3 && ran("a-command") && ran("b-command") &&
+              ran("root-command") && process.commands[0].find("a-command") != std::string::npos &&
+              process.commands[1].find("b-command") != std::string::npos &&
+              process.commands[2].find("root-command") != std::string::npos,
+          "没有并行宿主时 parallel 依赖按声明顺序执行");
     PositionPainter painter;
     workspace.draw(painter);
-    check(process.commands.empty() &&
-              std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
-                return entry.text.find("parallel") != std::string::npos;
-              }),
-          "parallel 多依赖明确报不支持而不是静默改变顺序");
+    check(std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+            return entry.text.find("parallel 依赖改为顺序执行") != std::string::npos;
+          }),
+          "parallel 退化为顺序执行时有明确提示");
   }
 }
+
+class RecordingHostPool {
+ public:
+  std::unique_ptr<ui::ProcessHost> create() {
+    auto host = std::make_unique<PoolHost>(this);
+    hosts_.push_back(host.get());
+    return host;
+  }
+  void start(const std::string& command) { commands_.push_back(command); }
+  const std::vector<std::string>& commands() const { return commands_; }
+  bool has_command(const std::string& command) const {
+    return std::find(commands_.begin(), commands_.end(), command) != commands_.end();
+  }
+  void poll_all(int exit_code) {
+    for (PoolHost* host : hosts_) {
+      if (host->running()) host->exit_code = exit_code;
+    }
+  }
+
+ private:
+  class PoolHost : public ui::ProcessHost {
+   public:
+    explicit PoolHost(RecordingHostPool* pool) : pool_(pool) {}
+    void start(const std::string& command) override {
+      pool_->start(command);
+      alive_ = true;
+      exit_code = -1;
+    }
+    bool running() const override { return alive_; }
+    std::string take_output() override { return {}; }
+    int poll() override {
+      if (exit_code >= 0) alive_ = false;
+      return exit_code;
+    }
+    void kill() override { alive_ = false; }
+    int fd() const override { return -1; }
+    void write(std::string_view) override {}
+    int exit_code = -1;
+
+   private:
+    RecordingHostPool* pool_ = nullptr;
+    bool alive_ = false;
+  };
+  std::vector<PoolHost*> hosts_;
+  std::vector<std::string> commands_;
+};
+
+void test_task_parallel_execution(const fs::path& root) {
+  const fs::path project = root / "task-parallel";
+  const std::string python(core::shell::kPython);
+  const std::string write_time = "import time;time.sleep(0.7);open('";
+  auto worker = [&](const std::string& file) {
+    return std::string("\"command\":\"") + python + "\",\"args\":[\"-c\",\"" + write_time + file +
+           ".txt','w').write(str(time.time()))\"]";
+  };
+  write_file(project / ".vscode" / "tasks.json",
+             "{\"tasks\":["
+             "{\"label\":\"all\",\"dependsOrder\":\"parallel\",\"dependsOn\":[\"slow-a\",\"slow-b\"],"
+             "\"command\":\"" +
+                 python +
+                 "\",\"args\":[\"-c\",\"open('done.txt','w').write('R')\"]},"
+                 "{\"label\":\"slow-a\"," +
+                 worker("a") +
+                 "},"
+                 "{\"label\":\"slow-b\"," +
+                 worker("b") + "}]}");
+  platform::ProcessHost process;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.process_host_factory = [] {
+    return std::unique_ptr<ui::ProcessHost>(new platform::ProcessHost());
+  };
+  workspace.open_folder(project.string());
+  ui::KeyEvent run;
+  run.ctrl = true;
+  run.shift = true;
+  run.code = 'b';
+  workspace.key(run);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  for (int i = 0; i < 1500; ++i) {
+    workspace.poll_process();
+    if (!workspace.process_running() && fs::exists(project / "done.txt")) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  workspace.poll_process();
+  const std::string a = read_file(project / "a.txt");
+  const std::string b = read_file(project / "b.txt");
+  check(!a.empty() && !b.empty(), "并行依赖都执行完成");
+  double ta = 0;
+  double tb = 0;
+  try {
+    ta = std::stod(a);
+    tb = std::stod(b);
+  } catch (const std::exception&) {
+  }
+  check(ta > 0 && tb > 0 && std::abs(ta - tb) < 0.5,
+        "两个依赖确实同时启动（完成时间差 < 0.5s）");
+  check(read_file(project / "done.txt") == "R", "并行依赖全部成功后才执行主任务");
+
+  // 任一依赖失败：主任务不能启动，面板给出失败信息。
+  write_file(project / ".vscode" / "tasks.json", R"({
+    "tasks":[
+      {"label":"all","dependsOrder":"parallel","dependsOn":["ok","bad"],
+       "command":"root-command"},
+      {"label":"ok","command":"ok-command"},
+      {"label":"bad","command":"bad-command"}
+    ]
+  })");
+  RecordingHostPool pool;
+  ui::Workspace failing(ui::Theme{});
+  failing.set_process_host(&process);
+  failing.process_host_factory = [&pool] { return pool.create(); };
+  failing.open_folder(project.string());
+  failing.key(run);
+  failing.key(enter);
+  // 两个依赖都以 1 退出：并行组失败，主任务不应启动。
+  pool.poll_all(1);
+  for (int i = 0; i < 20; ++i) failing.poll_process();
+  check(pool.commands().size() == 2 && !pool.has_command("root-command"),
+        "并行依赖失败时主任务不启动");
+}
+
 
 void test_invalid_launch_json(const fs::path& root) {
   const fs::path project = root / "invalid-launch";
@@ -5683,6 +5824,7 @@ int main() {
   test_launch_unicode_workspace_path(temp.path);
   test_prelaunch_task(temp.path);
   test_task_dependencies(temp.path);
+  test_task_parallel_execution(temp.path);
   test_invalid_launch_json(temp.path);
   test_task_working_directory(temp.path);
   test_process_lifecycle(temp.path);
