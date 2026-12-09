@@ -2511,6 +2511,8 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
   std::vector<core::LspCallItem> items;
   bool have_incoming = false;
   std::vector<core::LspCall> incoming;
+  bool have_rename = false;
+  core::Json rename_edit;
   client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
     if (!locations.empty()) {
       definition = locations.front();
@@ -2537,6 +2539,10 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
   client.on_incoming_calls = [&](int, std::vector<core::LspCall> value) {
     incoming = std::move(value);
     have_incoming = true;
+  };
+  client.on_rename = [&](int, core::Json edit) {
+    rename_edit = std::move(edit);
+    have_rename = true;
   };
   if (!client.start("clangd --background-index=false --log=error", project.string())) {
     check(false, "真实 clangd 启动失败");
@@ -2595,6 +2601,15 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root) {
   }
   check(have_signature && signature.find("add") != std::string::npos,
         "真实 clangd：签名帮助返回 add 的参数");
+
+  client.rename(path, core::LspPosition{0, 4}, "add2");
+  for (int i = 0; i < 300 && !have_rename; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const std::string rename_text = rename_edit.is_null() ? std::string() : rename_edit.dump();
+  check(have_rename && rename_text.find("add2") != std::string::npos,
+        "真实 clangd：重命名返回包含新名字的 WorkspaceEdit");
 
   client.prepare_call_hierarchy(path, call_pos);
   for (int i = 0; i < 500 && !have_items; ++i) {
