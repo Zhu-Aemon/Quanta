@@ -2468,12 +2468,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     return;
   }
   if (diff_.visible()) {
-    if (horizontal) {
-      diff_.scroll(rows, true);
-    } else {
-      const double dr = discrete_rows();
-      if (dr != 0) diff_.scroll(dr, false);
-    }
+    diff_.scroll(rows, horizontal);
     return;
   }
   if (md_.visible()) {

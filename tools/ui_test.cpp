@@ -2787,6 +2787,26 @@ void test_diff_view_clip_and_scroll() {
         "DiffView 开启 Word Wrap 后长行折成多行且仅首行显示行号");
   diff.set_word_wrap(false);
 
+  // 惯性亚行连续滚动：每次 0.25 行平滑推进绘制基线，不能等攒满一整行才跳变。
+  diff.scroll(-2.0, false);
+  const double before_frac_pos = diff.scroll_pos();
+  DiffPainter p_before_frac;
+  diff.draw(p_before_frac, theme);
+  double base_y0 = -1;
+  for (const auto& e : p_before_frac.entries) {
+    if (e.text.rfind("LLLL", 0) == 0) base_y0 = e.baseline;
+  }
+  diff.scroll(0.25, false);
+  DiffPainter p_after_frac;
+  diff.draw(p_after_frac, theme);
+  double base_y1 = -1;
+  for (const auto& e : p_after_frac.entries) {
+    if (e.text.rfind("LLLL", 0) == 0) base_y1 = e.baseline;
+  }
+  check(std::abs(diff.scroll_pos() - (before_frac_pos + 0.25)) < 1e-6 && base_y0 > 0 &&
+            std::abs((base_y0 - base_y1) - 5.0) < 1e-6,
+        "DiffView 支持连续亚行滚动以消除触控板惯性滚动顿挫");
+
   check(diff.mouse_down(close_x, close_y) && !diff.visible(),
         "DiffView 点击标题栏关闭按钮可退出对比");
 

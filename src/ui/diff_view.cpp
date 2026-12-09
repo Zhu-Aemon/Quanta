@@ -222,10 +222,11 @@ void DiffView::set_metrics(double advance, double advance_wide, double line_heig
 
 void DiffView::set_word_wrap(bool on) {
   if (wrap_ == on) return;
+  const int cur_row = static_cast<int>(std::floor(scroll_pos_));
   const int anchor_row =
-      wrap_ ? (scroll_ >= 0 && scroll_ < static_cast<int>(wrapped_.size()) ? wrapped_[scroll_].row
+      wrap_ ? (cur_row >= 0 && cur_row < static_cast<int>(wrapped_.size()) ? wrapped_[cur_row].row
                                                                           : 0)
-            : scroll_;
+            : cur_row;
   wrap_ = on;
   wrap_dirty_ = true;
   if (wrap_) {
@@ -233,7 +234,7 @@ void DiffView::set_word_wrap(bool on) {
     pending_anchor_row_ = anchor_row;
   } else {
     pending_anchor_row_ = -1;
-    scroll_ = anchor_row;
+    scroll_pos_ = static_cast<double>(anchor_row);
   }
   clamp_scroll();
 }
@@ -247,7 +248,7 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
                     core::Lang lang_a, core::Lang lang_b) {
   title_ = std::move(title);
   build(old_text, new_text, lang_a, lang_b);
-  scroll_ = 0;
+  scroll_pos_ = 0;
   scroll_x_ = 0;
   hot_close_ = false;
   wrap_dirty_ = true;
@@ -264,7 +265,7 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   pending_anchor_row_ = -1;
   const int vis = rows_visible();
   if (!wrap_ && first_diff_row_ >= 0 && first_diff_row_ >= vis - 2) {
-    scroll_ = std::max(0, first_diff_row_ - 3);
+    scroll_pos_ = static_cast<double>(std::max(0, first_diff_row_ - 3));
     clamp_scroll();
   }
 }
@@ -363,9 +364,10 @@ void DiffView::rebuild_wrap(double code_w) {
   if (pending_jump_diff_) {
     pending_jump_diff_ = false;
     const int vis = rows_visible();
-    if (jump_visual >= 0 && jump_visual >= vis - 2) scroll_ = std::max(0, jump_visual - 3);
+    if (jump_visual >= 0 && jump_visual >= vis - 2)
+      scroll_pos_ = static_cast<double>(std::max(0, jump_visual - 3));
   } else if (pending_anchor_row_ >= 0) {
-    if (anchor_visual >= 0) scroll_ = anchor_visual;
+    if (anchor_visual >= 0) scroll_pos_ = static_cast<double>(anchor_visual);
     pending_anchor_row_ = -1;
   }
   clamp_scroll();
@@ -383,8 +385,8 @@ int DiffView::rows_visible() const {
 }
 
 void DiffView::clamp_scroll() {
-  const int max_scroll = std::max(0, total_rows() - rows_visible());
-  scroll_ = std::clamp(scroll_, 0, max_scroll);
+  const double max_scroll = static_cast<double>(std::max(0, total_rows() - rows_visible()));
+  scroll_pos_ = std::clamp(scroll_pos_, 0.0, max_scroll);
   scroll_x_ = wrap_ ? 0.0 : std::clamp(scroll_x_, 0.0, std::max(0.0, max_scroll_x_));
 }
 
@@ -392,7 +394,7 @@ void DiffView::scroll(double rows, bool horizontal) {
   if (horizontal) {
     if (!wrap_) scroll_x_ += rows * adv_ * 4.0;
   } else {
-    scroll_ += static_cast<int>(rows);
+    scroll_pos_ += rows;
   }
   clamp_scroll();
 }
@@ -496,16 +498,18 @@ void DiffView::draw(Painter& p, const Theme& t) {
 
   const int vis = rows_visible();
   const int count = total_rows();
-  const int end = std::min(count, scroll_ + vis + 1);
+  const int first = std::clamp(static_cast<int>(std::floor(scroll_pos_)), 0, std::max(0, count - 1));
+  const double frac_y = (scroll_pos_ - static_cast<double>(first)) * lh_;
+  const int end = std::min(count, first + vis + 2);
   const double pad_top = std::max(1.0, (lh_ - asc_) * 0.5);
 
   // 第一遍画背景色块与行号，左右两栏代码各自独立裁剪后再画，避免长行越过中线互相覆盖。
   double longest_line = 0;
-  for (int i = scroll_; i < end; ++i) {
+  for (int i = first; i < end; ++i) {
     const Row& r = wrap_ ? rows_[static_cast<size_t>(wrapped_[static_cast<size_t>(i)].row)]
                          : rows_[static_cast<size_t>(i)];
     const bool draw_num = !wrap_ || wrapped_[static_cast<size_t>(i)].head;
-    const double y = top + (i - scroll_) * lh_;
+    const double y = top + (i - first) * lh_ - frac_y;
     const Rect left{left_pane.x, y, left_pane.w, lh_};
     const Rect right{right_pane.x, y, right_pane.w, lh_};
     if (r.kind == Kind::Del || r.kind == Kind::Change)
@@ -540,8 +544,8 @@ void DiffView::draw(Painter& p, const Theme& t) {
   if (left_code.w > 0) {
     p.save();
     p.clip(left_code);
-    for (int i = scroll_; i < end; ++i) {
-      const double y = top + (i - scroll_) * lh_;
+    for (int i = first; i < end; ++i) {
+      const double y = top + (i - first) * lh_ - frac_y;
       const Row* rp = nullptr;
       size_t off = 0;
       size_t len = 0;
@@ -569,8 +573,8 @@ void DiffView::draw(Painter& p, const Theme& t) {
   if (right_code.w > 0) {
     p.save();
     p.clip(right_code);
-    for (int i = scroll_; i < end; ++i) {
-      const double y = top + (i - scroll_) * lh_;
+    for (int i = first; i < end; ++i) {
+      const double y = top + (i - first) * lh_ - frac_y;
       const Row* rp = nullptr;
       size_t off = 0;
       size_t len = 0;
@@ -597,7 +601,8 @@ void DiffView::draw(Painter& p, const Theme& t) {
     const double thumb_h = std::max(
         24.0, body_h * static_cast<double>(vis) / static_cast<double>(count));
     const double max_s = static_cast<double>(count - vis);
-    const double thumb_y = top + (body_h - thumb_h) * (static_cast<double>(scroll_) / max_s);
+    const double thumb_y =
+        top + (body_h - thumb_h) * std::clamp(scroll_pos_ / max_s, 0.0, 1.0);
     p.fill(Rect{area_.right() - 8, top, 6, body_h}, t.text_tertiary.with_alpha(0.08));
     p.fill(Rect{area_.right() - 7, thumb_y, 4, thumb_h}, t.text_tertiary.with_alpha(0.45));
   }

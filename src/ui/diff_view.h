@@ -30,6 +30,7 @@ class DiffView {
   /// 返回 true 表示事件被吃掉了。
   bool key(const KeyEvent& ev);
   void scroll(double rows, bool horizontal = false);
+  double scroll_pos() const { return scroll_pos_; }
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
 
@@ -76,7 +77,7 @@ class DiffView {
   int pending_anchor_row_ = -1;
   double wrapped_w_ = 0;
   int first_diff_row_ = -1;
-  int scroll_ = 0;
+  double scroll_pos_ = 0;
   double scroll_x_ = 0;
   double max_scroll_x_ = 0;
   int added_ = 0;
