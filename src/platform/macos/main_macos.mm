@@ -283,11 +283,12 @@ static void update_watched_fds(MacApp& app) {
 }
 
 static void render_frame(MacApp& app);
+static void pump_all(MacApp& app);
 
 @interface QuantaView : NSView <NSTextInputClient>
 @end
 
-@interface QuantaWindowDelegate : NSObject <NSWindowDelegate>
+@interface QuantaWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
 @end
 
 @implementation QuantaWindowDelegate
@@ -319,6 +320,36 @@ static void stop_app_loop() {
 
 - (void)windowWillClose:(NSNotification*)notification {
   stop_app_loop();
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+  if (g_app && g_app->ws && g_app->ws->dirty()) {
+    g_app->ws->request_quit();
+    g_app->dirty = true;
+    render_frame(*g_app);
+    return NSTerminateCancel;
+  }
+  stop_app_loop();
+  return NSTerminateCancel;
+}
+
+- (void)application:(NSApplication*)sender openFiles:(NSArray<NSString*>*)filenames {
+  if (!g_app || !g_app->ws) {
+    [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+    return;
+  }
+  for (NSString* p in filenames) {
+    const char* utf8 = [p UTF8String];
+    if (utf8 && *utf8) g_app->ws->open_path(utf8);
+  }
+  g_app->dirty = true;
+  pump_all(*g_app);
+  [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)flag {
+  if (g_app && g_app->window) [g_app->window makeKeyAndOrderFront:nil];
+  return YES;
 }
 
 - (void)windowDidResize:(NSNotification*)notification {
@@ -737,7 +768,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
   if (!g_app || !g_app->ws || !g_app->window) return NSZeroRect;
   int x = 0, y = 0, h = 20;
-  g_app->ws->ime_caret_rect(x, y, h);
+  if (!g_app->ws->ime_caret_rect(x, y, h)) return NSZeroRect;
   const NSRect view_rc = NSMakeRect(x, std::max(0, y - h), 1, std::max(1, h));
   const NSRect win_rc = [self convertRect:view_rc toView:nil];
   return [g_app->window convertRectToScreen:win_rc];
@@ -801,6 +832,8 @@ int main(int argc, char** argv) {
       theme_name = argv[++i];
     } else if (arg == "--png" && i + 1 < argc) {
       png_out = argv[++i];
+    } else if (arg.rfind("-psn_", 0) == 0) {
+      continue;
     } else {
       files.push_back(arg);
     }
@@ -962,6 +995,7 @@ int main(int argc, char** argv) {
                                                backing:NSBackingStoreBuffered
                                                  defer:NO];
     app.win_delegate = [[QuantaWindowDelegate alloc] init];
+    [NSApp setDelegate:app.win_delegate];
     [app.window setDelegate:app.win_delegate];
     [app.window center];
 
@@ -1025,8 +1059,8 @@ int main(int argc, char** argv) {
       }
     });
 
-    // 200ms 兜底定时器：推进光标悬停/自动保存/LSP 防抖/Toast 等纯时间状态。
-    NSTimer* timer = [NSTimer scheduledTimerWithTimeInterval:0.05
+    // 150ms 兜底定时器：推进光标悬停/自动保存/LSP 防抖/Toast 等纯时间状态，同时省电。
+    NSTimer* timer = [NSTimer scheduledTimerWithTimeInterval:0.15
                                                      repeats:YES
                                                        block:^(NSTimer*) {
                                                          if (g_app) pump_all(*g_app);
