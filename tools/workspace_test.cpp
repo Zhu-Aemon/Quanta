@@ -5846,8 +5846,10 @@ void test_terminal_workspace_integration(const fs::path& root) {
   check(ws.term_take_input(0, out_bytes) && out_bytes == "\x1b[200~a\nb\x1b[201~",
         "Workspace Ctrl+Shift+V 按 ?2004h 自动包上 Bracketed Paste");
 
-  // 3) OSC 52 剪贴板写入、OSC 0 动态标题、OSC 7 工作目录继承
-  ws.term_feed(0, "\x1b]0;ipython-dev\x07\x1b]7;file://host" + sub.string() +
+  // 3) OSC 52 剪贴板写入、OSC 0 动态标题、OSC 7 工作目录继承（Windows 为 /D:/... 形式）
+  std::string osc7_path = sub.generic_string();
+  if (osc7_path.empty() || osc7_path.front() != '/') osc7_path.insert(0, 1, '/');
+  ws.term_feed(0, "\x1b]0;ipython-dev\x07\x1b]7;file://host" + osc7_path +
                       "\x07\x1b]52;c;b3NjLTUy\x07");
   check(clipboard.value == "osc-52", "Workspace term_feed 处理 OSC 52 写入系统剪贴板");
 
