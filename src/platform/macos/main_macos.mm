@@ -260,17 +260,9 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   out.code = code_from_event(event);
   out.shift = phys_shift;
   out.alt = phys_alt;
-
-  if (app.ws->term_focused()) {
-    // 终端模式下物理 Ctrl+键直接送 PTY（如 Ctrl+C），Cmd+C/V/X/F/A 等则映射给编辑器快捷键。
-    if (phys_cmd) {
-      out.ctrl = true;
-    } else if (phys_ctrl) {
-      out.ctrl = true;
-    }
-  } else {
-    out.ctrl = phys_cmd || phys_ctrl;
-  }
+  out.super = phys_cmd;
+  // 终端模式下物理 Ctrl+键直接送 PTY（如 Ctrl+C），Cmd 保留为 super 供复制/粘贴/清行与全局快捷键区分。
+  out.ctrl = app.ws->term_focused() ? phys_ctrl : (phys_cmd || phys_ctrl);
 
   if (allow_ime_bypass && app.ws->term_focused() && phys_ctrl && !phys_cmd && out.code >= 'a' &&
       out.code <= 'z') {
@@ -284,11 +276,13 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   if (out.key == ui::Key::Unknown && out.code == 0) return false;
   app.ws->key(out);
   const bool eaten = app.ws->take_key_eaten();
-  if (!eaten && !out.ctrl && !phys_cmd && !phys_alt) {
+  // 特殊功能键（如方向键在 macOS 编码为 U+F700..U+F8FF）已由 ws->key 送往终端/编辑器，
+  // 绝不能再落入 ws->text()，否则会在终端命令行末尾拼出不可见 PUA 字符破坏历史导航。
+  if (!eaten && out.key == ui::Key::Unknown && !out.ctrl && !phys_cmd && !phys_alt) {
     NSString* chars = [event characters];
     if (chars && chars.length > 0) {
       const unichar uc = [chars characterAtIndex:0];
-      if (uc >= 0x20 && uc != 0x7F) {
+      if (uc >= 0x20 && uc != 0x7F && !(uc >= 0xF700 && uc <= 0xF8FF)) {
         const char* utf8 = [chars UTF8String];
         if (utf8 && *utf8) app.ws->text(utf8);
       }

@@ -5481,6 +5481,88 @@ void test_terminal_trackpad_horizontal_drift_ignored() {
   check(has_text("trow-79"), "终端按住 Shift 垂直滚轮仍可向下滚回底端");
 }
 
+void test_terminal_macos_cmd_and_arrow_keys() {
+  ui::Workspace ws(ui::Theme{});
+  MemoryClipboard clip;
+  ws.set_clipboard(&clip);
+  ws.set_metrics(9.0, 18.0, 20.0, 15.0);
+  ws.resize(1000, 800);
+  ws.toggle_terminal();
+  PositionPainter p;
+  ws.draw(p);
+  ws.term_feed(0, "echo hello_world\r\n");
+  p.entries.clear();
+  ws.draw(p);
+
+  // 1) 上/下方向键在终端内标记为已消费，避免平台层把 macOS PUA 字符塞入命令行
+  ui::KeyEvent up{};
+  up.key = ui::Key::Up;
+  ws.key(up);
+  std::string out;
+  check(ws.take_key_eaten() && ws.term_take_input(0, out) && out == "\x1b[A",
+        "终端上方向键标记 key_eaten 且只输出标准 VT 序列");
+
+  ui::KeyEvent plain_a{};
+  plain_a.code = 'a';
+  ws.key(plain_a);
+  out.clear();
+  check(!ws.take_key_eaten() && !ws.term_take_input(0, out),
+        "终端普通可打印键不提前吞掉，继续留给输入法/text()路径");
+
+  // 2) Command + Delete (Backspace) 发送 Ctrl+U (0x15) 删除整行
+  ui::KeyEvent cmd_del{};
+  cmd_del.key = ui::Key::Backspace;
+  cmd_del.super = true;
+  ws.key(cmd_del);
+  out.clear();
+  check(ws.take_key_eaten() && ws.term_take_input(0, out) && out == "\x15",
+        "macOS 终端 Command+Delete 发送 0x15 清除整行");
+
+  // 3) 选中终端文字后 Command+C 复制选区，绝不误发 Ctrl+C (0x03)
+  auto it = std::find_if(p.entries.begin(), p.entries.end(), [](const auto& e) {
+    return e.text.find("hello_world") != std::string::npos;
+  });
+  check(it != p.entries.end(), "找到终端里的 hello_world 行用于拖选复制");
+  if (it != p.entries.end()) {
+    const double sx = it->x + 5 * 9.0;
+    const double sy = it->baseline - 4.0;
+    ws.mouse_down(sx, sy, false, false, false);
+    ws.mouse_move(sx + 11 * 9.0, sy);
+    ws.mouse_up(sx + 11 * 9.0, sy);
+  }
+  ui::KeyEvent cmd_c{};
+  cmd_c.code = 'c';
+  cmd_c.super = true;
+  ws.key(cmd_c);
+  out.clear();
+  check(ws.take_key_eaten() && clip.value == "hello_world" && !ws.term_take_input(0, out),
+        "macOS 终端选区下 Command+C 写入剪贴板且绝不发送 Ctrl+C");
+
+  // 4) 无选区下 Command+C 同样不发 SIGINT；物理 Ctrl+C 仍正常发 0x03
+  ws.key(cmd_c);
+  out.clear();
+  check(ws.take_key_eaten() && !ws.term_take_input(0, out),
+        "macOS 终端无选区下 Command+C 也不发送 SIGINT");
+
+  ui::KeyEvent ctrl_c{};
+  ctrl_c.code = 'c';
+  ctrl_c.ctrl = true;
+  ws.key(ctrl_c);
+  out.clear();
+  check(ws.take_key_eaten() && ws.term_take_input(0, out) && out == "\x03",
+        "终端物理 Ctrl+C 仍正常发送 0x03");
+
+  // 5) Command+V 粘贴剪贴板内容到终端
+  clip.value = "ls -la";
+  ui::KeyEvent cmd_v{};
+  cmd_v.code = 'v';
+  cmd_v.super = true;
+  ws.key(cmd_v);
+  out.clear();
+  check(ws.take_key_eaten() && ws.term_take_input(0, out) && out == "ls -la",
+        "macOS 终端 Command+V 粘贴剪贴板内容");
+}
+
 }  // namespace
 
 int main() {
@@ -5579,6 +5661,7 @@ int main() {
   test_sidebar_hover_isolation_and_bottom_status_bar(temp.path);
   test_workspace_precise_trackpad_scroll(temp.path);
   test_terminal_trackpad_horizontal_drift_ignored();
+  test_terminal_macos_cmd_and_arrow_keys();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

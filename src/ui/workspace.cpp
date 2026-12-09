@@ -6097,7 +6097,13 @@ void Workspace::replace_all_find() {
   refresh_find(true);
 }
 
-void Workspace::key(const KeyEvent& ev) {
+void Workspace::key(const KeyEvent& raw_ev) {
+  key_eaten_ = false;
+  KeyEvent ev = raw_ev;
+  if (ev.super && (!term_focus_ || !term().visible() || picker_.active() || find_.active() ||
+                   prompt_.active() || ctx_.active() || dialog_.active() || menu_.open())) {
+    ev.ctrl = true;
+  }
   full_repaint_ = true;
   if (!keymap_chord_.empty()) {
     const std::string combined = keymap_chord_ + " " + key_spec(ev);
@@ -6210,45 +6216,119 @@ void Workspace::key(const KeyEvent& ev) {
   }
   if (term_focus_ && term().visible() && !picker_.active() && !find_.active() &&
       !prompt_.active() && !ctx_.active() && !dialog_.active() && !menu_.open()) {
-    if (ev.ctrl && ev.code == '`') {
-      if (ev.shift)
-        term_new_tab();  // Ctrl+Shift+`：新开终端标签
-      else
-        toggle_terminal();
-      return;
-    }
-    // 终端内搜索
+    // 终端内搜索优先处理（支持 Ctrl+F 与 macOS Cmd+F/C/V/X/A）
     if (input_term().search_open()) {
-      if (ev.ctrl && ev.code == 'f') {
+      if ((ev.ctrl || ev.super) && (ev.code == 'f' || ev.code == 'F')) {
         input_term().close_search();
+        key_eaten_ = true;
         return;
       }
-      if (input_term().search_key(ev)) return;
-    } else if (ev.ctrl && ev.code == 'f') {
-      input_term().open_search();
-      return;
+      KeyEvent sev = ev;
+      if (sev.super) sev.ctrl = true;
+      if (input_term().search_key(sev)) {
+        key_eaten_ = true;
+        return;
+      }
     }
-    // 终端里 Ctrl+Shift+V 是粘贴，不能当成控制字符发给 shell
-    if (ev.ctrl && ev.shift && ev.code == 'v') {
-      if (clipboard_) input_term().send_paste(clipboard_->get());
-      return;
-    }
-    // Ctrl+Shift+C 复制终端选区（否则会被当成 Ctrl+C 发给 shell，直接 SIGINT）
-    if (ev.ctrl && ev.shift && ev.code == 'c') {
-      const std::string sel = input_term().selection_text();
-      if (!sel.empty() && clipboard_) clipboard_->set(sel);
-      return;
-    }
-    // Escape 在终端内直接透传给 vim/less/btop；切出终端请用 F6 或点击编辑区。
-    // F1(命令面板) / F6(切焦点) / Ctrl+P / Ctrl+S 仍由工作区拦截；
-    // 在备用屏 TUI（btop/htop/vim）里 F2..F5/F8..F12 也透传给终端。
-    const bool keep_global_f =
-        (ev.key == Key::F1 || ev.key == Key::F6) ||
-        (!input_term().alt_screen() && ev.key >= Key::F1 && ev.key <= Key::F12);
-    const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
-    if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
-      input_term().key(ev);
-      return;
+    if (ev.super) {
+      if (ev.code == '`') {
+        if (ev.shift)
+          term_new_tab();
+        else
+          toggle_terminal();
+        key_eaten_ = true;
+        return;
+      }
+      if (ev.shift && ev.code == '5') {
+        toggle_term_split();
+        key_eaten_ = true;
+        return;
+      }
+      if (ev.code == 'c' || ev.code == 'C') {
+        const std::string sel = input_term().selection_text();
+        if (!sel.empty() && clipboard_) {
+          clipboard_->set(sel);
+          notify("已复制终端选区");
+        }
+        key_eaten_ = true;
+        return;  // Cmd+C 只复制选区，绝不当成 Ctrl+C 发 SIGINT 给 PTY
+      }
+      if (ev.code == 'v' || ev.code == 'V') {
+        if (clipboard_) input_term().send_paste(clipboard_->get());
+        key_eaten_ = true;
+        return;
+      }
+      if (ev.code == 'f' || ev.code == 'F') {
+        input_term().open_search();
+        key_eaten_ = true;
+        return;
+      }
+      if (ev.key == Key::Backspace) {
+        // macOS 终端下 Cmd+Delete：发送 Ctrl+U (0x15 / VKILL) 删除整行输入
+        input_term().text("\x15");
+        key_eaten_ = true;
+        return;
+      }
+      if (!input_term().alt_screen() && !ev.shift && !ev.alt) {
+        if (ev.key == Key::Left) {
+          input_term().text("\x01");  // Ctrl+A：跳到命令行首
+          key_eaten_ = true;
+          return;
+        }
+        if (ev.key == Key::Right) {
+          input_term().text("\x05");  // Ctrl+E：跳到命令行尾
+          key_eaten_ = true;
+          return;
+        }
+      }
+      // 防止 Cmd+Z/X/A/D/L 等编辑期按键在终端获焦时误改后台编辑器，
+      // 其余 Cmd+W/Q/P/B/J/S/,/=/+-/0 等映射为全局工作区快捷键放行。
+      const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ev.code)));
+      if (lc == 'z' || lc == 'y' || lc == 'x' || lc == 'a' || lc == 'd' || lc == 'l' ||
+          lc == '/') {
+        key_eaten_ = true;
+        return;
+      }
+      ev.ctrl = true;
+    } else {
+      if (ev.ctrl && ev.code == '`') {
+        if (ev.shift)
+          term_new_tab();  // Ctrl+Shift+`：新开终端标签
+        else
+          toggle_terminal();
+        key_eaten_ = true;
+        return;
+      }
+      if (ev.ctrl && ev.code == 'f') {
+        input_term().open_search();
+        key_eaten_ = true;
+        return;
+      }
+      // 终端里 Ctrl+Shift+V 是粘贴，不能当成控制字符发给 shell
+      if (ev.ctrl && ev.shift && ev.code == 'v') {
+        if (clipboard_) input_term().send_paste(clipboard_->get());
+        key_eaten_ = true;
+        return;
+      }
+      // Ctrl+Shift+C 复制终端选区（否则会被当成 Ctrl+C 发给 shell，直接 SIGINT）
+      if (ev.ctrl && ev.shift && ev.code == 'c') {
+        const std::string sel = input_term().selection_text();
+        if (!sel.empty() && clipboard_) clipboard_->set(sel);
+        key_eaten_ = true;
+        return;
+      }
+      // Escape 在终端内直接透传给 vim/less/btop；切出终端请用 F6 或点击编辑区。
+      // F1(命令面板) / F6(切焦点) / Ctrl+P / Ctrl+S 仍由工作区拦截；
+      // 在备用屏 TUI（btop/htop/vim）里 F2..F5/F8..F12 也透传给终端。
+      const bool keep_global_f =
+          (ev.key == Key::F1 || ev.key == Key::F6) ||
+          (!input_term().alt_screen() && ev.key >= Key::F1 && ev.key <= Key::F12);
+      const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
+      if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
+        input_term().key(ev);
+        if (ev.key != Key::Unknown || ev.ctrl || ev.alt) key_eaten_ = true;
+        return;
+      }
     }
   }
   if (ev.ctrl && ev.shift && !ev.alt && ev.code == '\\' && !picker_.active() &&
