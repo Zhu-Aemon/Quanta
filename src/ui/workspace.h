@@ -265,6 +265,7 @@ class Workspace {
     return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->rows()
                                                              : 30;
   }
+  bool term_focused() const { return term_focus_; }
   void term_set_running(int idx, bool v) {
     if (idx >= 0 && idx < static_cast<int>(terms_.size()))
       terms_[static_cast<size_t>(idx)]->set_running(v);

@@ -29,6 +29,7 @@
 #include "core/lsp_client.h"
 #include "core/paths.h"
 #include "core/shell.h"
+#include "platform/encoding.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
 #include "platform/macos/clipboard_macos.h"
@@ -241,7 +242,8 @@ static void refresh_back_image(MacApp& app) {
   app.back_image = CGImageCreate(
       static_cast<size_t>(app.px_width), static_cast<size_t>(app.px_height), 8, 32,
       static_cast<size_t>(stride), cs,
-      static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst),
+      static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGBitmapByteOrder32Little) |
+                                static_cast<uint32_t>(kCGImageAlphaPremultipliedFirst)),
       provider, nullptr, false, kCGRenderingIntentDefault);
   CGDataProviderRelease(provider);
   CGColorSpaceRelease(cs);
@@ -448,7 +450,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   out.shift = phys_shift;
   out.alt = phys_alt;
 
-  if (app.ws->term_focus()) {
+  if (app.ws->term_focused()) {
     if (phys_cmd) {
       // macOS 终端内 Cmd+C/V 映射为复制选区/粘贴（Ctrl+Shift+C/V），Cmd+其余键作为工作区快捷键；
       // 物理 Control 键原样作为终端 Ctrl（例如 Ctrl+C 发 0x03 SIGINT）。
@@ -809,7 +811,10 @@ int main(int argc, char** argv) {
 
   @autoreleasepool {
     core::Document::set_replacer(platform::replace_file);
-    core::Document::set_converter(platform::iconv_to_utf8, platform::iconv_from_utf8);
+    core::Document::set_encoder([](const std::string& enc, std::string_view data, bool to_utf8) {
+      return to_utf8 ? platform::iconv_to_utf8(enc, std::string(data))
+                     : platform::iconv_from_utf8(enc, std::string(data));
+    });
 
     MacApp app;
     g_app = &app;

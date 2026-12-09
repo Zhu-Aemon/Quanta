@@ -132,7 +132,7 @@ void collect_apple_ports(std::vector<core::PortInfo>& out) {
       }
       if (si.psi.soi_kind != SOCKINFO_TCP) continue;
       if (si.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) continue;
-      const in_socket_info& ini = si.psi.soi_proto.pri_tcp.tcpsi_ini;
+      const in_sockinfo& ini = si.psi.soi_proto.pri_tcp.tcpsi_ini;
       const int port = static_cast<int>(ntohs(static_cast<uint16_t>(ini.insi_lport)));
       if (port <= 0) continue;
       char addr[INET6_ADDRSTRLEN] = {};
