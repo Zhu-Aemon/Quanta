@@ -98,9 +98,11 @@ class Workspace {
   void set_ime_preedit(const std::string& text, int cursor_bytes);
   /// 中键：点标签关掉它（VS Code 的习惯），别处忽略。
   void middle_click(double x, double y);
-  void scroll(double rows, bool horizontal = false);
+  void scroll(double rows, bool horizontal = false, bool shift = false);
   /// 滚轮事件带屏幕坐标：先更新滚动位置再分发，避免用过期的鼠标位置滚错面板。
-  void scroll_at(double x, double y, double rows, bool horizontal = false);
+  void scroll_at(double x, double y, double rows, bool horizontal = false, bool shift = false);
+  /// 新触控板手势开始时清空尚未跨行的亚行余量，防止旧手势残留影响本次滚动方向。
+  void reset_scroll_accum() { discrete_scroll_accum_ = 0.0; }
 
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);

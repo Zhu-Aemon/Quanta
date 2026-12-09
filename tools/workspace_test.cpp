@@ -5447,6 +5447,40 @@ void test_workspace_precise_trackpad_scroll(const fs::path& root) {
         "Workspace 触控板反向回滚可连续跨行回到 0.90");
 }
 
+void test_terminal_trackpad_horizontal_drift_ignored() {
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(9.0, 18.0, 20.0, 15.0);
+  ws.resize(1000, 800);
+  ws.toggle_terminal();
+  PositionPainter p;
+  ws.draw(p);
+  for (int i = 0; i < 80; ++i) ws.term_feed(0, "trow-" + std::to_string(i) + "\r\n");
+
+  const auto has_text = [&](const std::string& needle) {
+    p.entries.clear();
+    ws.draw(p);
+    for (const auto& e : p.entries) {
+      if (e.text.find(needle) != std::string::npos) return true;
+    }
+    return false;
+  };
+
+  check(has_text("trow-79"), "终端喂入 80 行后底端行 trow-79 可见");
+
+  ws.reset_scroll_accum();
+  for (int i = 0; i < 30; ++i) ws.scroll_at(500, 700, -0.5, false, false);
+  check(!has_text("trow-79") && has_text("trow-65"),
+        "终端触控板向上累计小数滚动 15 行后定位到历史输出");
+
+  for (int i = 0; i < 60; ++i) ws.scroll_at(500, 700, 0.02, true, false);
+  check(!has_text("trow-79") && has_text("trow-65"),
+        "终端触控板横向微漂移（dx）不会触发垂直回滚");
+
+  ws.reset_scroll_accum();
+  ws.scroll_at(500, 700, 15.0, true, true);
+  check(has_text("trow-79"), "终端按住 Shift 垂直滚轮仍可向下滚回底端");
+}
+
 }  // namespace
 
 int main() {
@@ -5544,6 +5578,7 @@ int main() {
   test_terminal_workspace_integration(temp.path);
   test_sidebar_hover_isolation_and_bottom_status_bar(temp.path);
   test_workspace_precise_trackpad_scroll(temp.path);
+  test_terminal_trackpad_horizontal_drift_ignored();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

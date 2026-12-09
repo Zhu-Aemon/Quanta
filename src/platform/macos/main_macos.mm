@@ -464,8 +464,10 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 
 - (void)scrollWheel:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
+  if ([event phase] == NSEventPhaseBegan) g_app->ws->reset_scroll_accum();
   const NSPoint p = [self viewPoint:event];
   const NSEventModifierFlags flags = [event modifierFlags];
+  const bool shift = (flags & NSEventModifierFlagShift) != 0;
   const double dy = [event scrollingDeltaY];
   const double dx = [event scrollingDeltaX];
   // 触控板精准滚动与惯性（momentumPhase）直接转成连续亚行偏移，不走整数行累加器也
@@ -473,21 +475,20 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   if ([event hasPreciseScrollingDeltas]) {
     const double lh = g_app->surface.current_line_height();
     if (std::abs(dy) > 1e-4) {
-      g_app->ws->scroll_at(p.x, p.y, -dy / lh, (flags & NSEventModifierFlagShift) != 0);
+      g_app->ws->scroll_at(p.x, p.y, -dy / lh, shift, shift);
       g_app->dirty = true;
     }
     if (std::abs(dx) > 1e-4) {
-      g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true);
+      g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true, false);
       g_app->dirty = true;
     }
   } else {
     if (std::abs(dy) > 0.01) {
-      g_app->ws->scroll_at(p.x, p.y, dy > 0 ? -3.0 : 3.0,
-                           (flags & NSEventModifierFlagShift) != 0);
+      g_app->ws->scroll_at(p.x, p.y, dy > 0 ? -3.0 : 3.0, shift, shift);
       g_app->dirty = true;
     }
     if (std::abs(dx) > 0.01) {
-      g_app->ws->scroll_at(p.x, p.y, dx > 0 ? -3.0 : 3.0, true);
+      g_app->ws->scroll_at(p.x, p.y, dx > 0 ? -3.0 : 3.0, true, false);
       g_app->dirty = true;
     }
   }

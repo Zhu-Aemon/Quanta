@@ -683,17 +683,17 @@ int main(int argc, char** argv) {
             else if (ev.xbutton.button == Button3)
               app.ws->right_click(ev.xbutton.x, ev.xbutton.y);
             else if (ev.xbutton.button == Button4) {
+              const bool shift = (ev.xbutton.state & ShiftMask) != 0;
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3,
-                                  (ev.xbutton.state & ShiftMask) != 0);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3, shift, shift);
             } else if (ev.xbutton.button == Button5) {
+              const bool shift = (ev.xbutton.state & ShiftMask) != 0;
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(-1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3,
-                                  (ev.xbutton.state & ShiftMask) != 0);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3, shift, shift);
             }
             break;
           case ButtonRelease:

@@ -7826,23 +7826,23 @@ void Workspace::mouse_up(double x, double y) {
   block_drag_ = false;
 }
 
-void Workspace::scroll_at(double x, double y, double rows, bool horizontal) {
+void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool shift) {
   full_repaint_ = true;
   last_x_ = x;
   last_y_ = y;
   if (prompt_.active() || picker_.active() || dialog_.active() ||
       menu_.open() || ctx_.active() || diff_.visible() || md_.visible()) {
-    scroll(rows, horizontal);
+    scroll(rows, horizontal, shift);
     return;
   }
   if (!zen_ && inside(tab_viewport_, x, y)) {
     tab_scroll_ = std::max(0.0, tab_scroll_ + rows * 60.0);
     return;
   }
-  scroll(rows, horizontal);
+  scroll(rows, horizontal, shift);
 }
 
-void Workspace::scroll(double rows, bool horizontal) {
+void Workspace::scroll(double rows, bool horizontal, bool shift) {
   full_repaint_ = true;
   if (rows == 0) return;
   const bool in_editor_body =
@@ -7873,6 +7873,7 @@ void Workspace::scroll(double rows, bool horizontal) {
   };
 
   if (picker_.active()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) picker_.scroll(dr);
     return;
@@ -7883,16 +7884,19 @@ void Workspace::scroll(double rows, bool horizontal) {
   }
   if (prompt_.active()) return;
   if (dialog_.active()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
-    if (!horizontal && dr != 0) dialog_.scroll(dr);
+    if (dr != 0) dialog_.scroll(dr);
     return;
   }
   if (!zen_ && menu_.open()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0 && menu_.hit(last_x_, last_y_)) menu_.scroll(dr);
     return;
   }
   if (ctx_.active()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0 && ctx_.hit(last_x_, last_y_)) ctx_.scroll(dr);
     return;
@@ -7907,15 +7911,18 @@ void Workspace::scroll(double rows, bool horizontal) {
     return;
   }
   if (md_.visible()) {
+    if (horizontal && !shift) return;
     if (md_.in_scratch(last_x_, last_y_)) md_.scroll(static_cast<int>(rows * lh_));
     return;
   }
   const Rect pbody_sc = panel_body();
   if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
-    const double dr = horizontal ? rows : discrete_rows();
+    // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
+    if (horizontal && !shift) return;
+    const double dr = discrete_rows();
     if (dr == 0) return;
     for (auto& tm : terms_) {
-      if (tm->visible() && tm->scroll(last_x_, last_y_, dr, horizontal)) return;
+      if (tm->visible() && tm->scroll(last_x_, last_y_, dr, shift)) return;
     }
     return;
   }
@@ -7925,38 +7932,45 @@ void Workspace::scroll(double rows, bool horizontal) {
   const bool in_side =
       !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
   if (in_side && search_view_.visible()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) search_view_.scroll(dr);
     return;
   }
   if (in_side && debug_panel_.visible()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) debug_panel_.scroll(dr);
     return;
   }
   if (in_side && outline_.visible()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) outline_.scroll(dr);
     return;
   }
   if (problems_view_.visible() && last_y_ >= work_bottom() - problems_view_.height() &&
       last_y_ < work_bottom()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) problems_view_.scroll(dr);
     return;
   }
   if (ports_view_.visible() && last_y_ >= work_bottom() - ports_view_.height() &&
       last_y_ < work_bottom()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) ports_view_.scroll(dr);
     return;
   }
   if (in_side && scm_.visible()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) scm_.scroll(dr);
     return;
   }
   if (in_side && sidebar_.visible()) {
+    if (horizontal && !shift) return;
     const double dr = discrete_rows();
     if (dr != 0) sidebar_.scroll(dr);
     return;

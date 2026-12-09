@@ -415,7 +415,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0)
         app->ws->zoom(delta > 0 ? 1 : -1);
       else if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0)
-        app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3, true);
+        app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3, true, true);
       else
         app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3);
       app->dirty = true;
