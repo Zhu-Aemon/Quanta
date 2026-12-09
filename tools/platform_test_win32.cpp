@@ -131,6 +131,34 @@ void test_subprocess_exit_state() {
   dap.stop();
 }
 
+void test_subprocess_tree_kill() {
+  platform::Subprocess s;
+  const bool started = s.start(
+      "python -u -c \"import subprocess,sys,time;p=subprocess.Popen([sys.executable,'-c',"
+      "'import time;time.sleep(60)']);print(p.pid,flush=True);time.sleep(60)\"",
+      "");
+  check(started, "进程树清理测试启动");
+  if (!started) return;
+  std::string out;
+  for (int i = 0; i < 500; ++i) {
+    out += s.read_available();
+    if (!out.empty()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const unsigned long child_pid = out.empty() ? 0 : std::strtoul(out.c_str(), nullptr, 10);
+  check(child_pid != 0, "拿到子进程派生的孙进程 pid");
+  if (child_pid == 0) {
+    s.stop();
+    return;
+  }
+  HANDLE child = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(child_pid));
+  check(child != nullptr, "孙进程句柄可打开");
+  s.stop();
+  const DWORD waited = child ? ::WaitForSingleObject(child, 3000) : WAIT_FAILED;
+  if (child) ::CloseHandle(child);
+  check(waited == WAIT_OBJECT_0, "停止适配器时 Job Object 连孙进程一起结束");
+}
+
 void test_conpty() {
   platform::Shell sh;
   if (!sh.start("")) {
@@ -313,6 +341,7 @@ struct NativeDialogWatch {
   std::wstring wanted;
   std::wstring title;
   std::atomic<bool> observed{false};
+  std::atomic<bool> finished{false};  // 平台调用已经返回，监听线程不要继续等
   std::wstring select_path;
   std::wstring controls;
   HWND action_button = nullptr;
@@ -323,11 +352,14 @@ struct NativeDialogWatch {
 };
 
 /// 文件对话框在另一个线程的模态循环里创建，只能靠枚举窗口把它找出来。
-HWND find_own_window(const std::wstring& title) {
+/// 不能只按标题匹配：Windows 10 的 IFileOpenDialog 顶层窗口 GetWindowTextW 为空
+/// （标题画在 DirectUI 内部），按 "打开文件" 永远找不到，监听线程会一直空转到超时。
+HWND find_dialog_window(const std::wstring& wanted) {
   struct Scan {
-    const std::wstring* title;
-    HWND found;
-  } scan{&title, nullptr};
+    const std::wstring* wanted;
+    HWND fallback;
+    HWND exact;
+  } scan{&wanted, nullptr, nullptr};
   ::EnumWindows(
       [](HWND hwnd, LPARAM data) -> BOOL {
         auto& scan = *reinterpret_cast<Scan*>(data);
@@ -335,14 +367,20 @@ HWND find_own_window(const std::wstring& title) {
         DWORD process = 0;
         ::GetWindowThreadProcessId(hwnd, &process);
         if (process != ::GetCurrentProcessId()) return TRUE;
+        wchar_t cls[64]{};
+        ::GetClassNameW(hwnd, cls, 64);
+        if (std::wstring_view(cls) != L"#32770") return TRUE;
+        if (!scan.fallback) scan.fallback = hwnd;
         wchar_t text[256]{};
         ::GetWindowTextW(hwnd, text, 256);
-        if (*scan.title != text) return TRUE;
-        scan.found = hwnd;
-        return FALSE;
+        if (*scan.wanted == text) {
+          scan.exact = hwnd;
+          return FALSE;
+        }
+        return TRUE;
       },
       reinterpret_cast<LPARAM>(&scan));
-  return scan.found;
+  return scan.exact ? scan.exact : scan.fallback;
 }
 
 /// 对话框里再弹「覆盖确认 / 路径不存在」这类嵌套模态时，主线程会一直等它，
@@ -367,7 +405,6 @@ void dismiss_nested_modal(HWND dialog) {
       },
       reinterpret_cast<LPARAM>(&scan));
   if (!scan.found) return;
-  ::PostMessageW(scan.found, WM_COMMAND, IDOK, 0);
   ::PostMessageW(scan.found, WM_CLOSE, 0, 0);
 }
 
@@ -429,6 +466,7 @@ std::string drive_native_dialog(bool folder, bool save, bool& observed,
   NativeDialogWatch state{save ? L"另存为" : folder ? L"打开文件夹" : L"打开文件",
                           {},
                           false,
+                          false,
                           std::move(select_path),
                           {},
                           nullptr,
@@ -441,7 +479,7 @@ std::string drive_native_dialog(bool folder, bool save, bool& observed,
     const auto start = std::chrono::steady_clock::now();
     HWND dialog = nullptr;
     while (true) {
-      if (!::IsWindow(dialog)) dialog = find_own_window(state.wanted);
+      if (!::IsWindow(dialog)) dialog = find_dialog_window(state.wanted);
       if (::IsWindow(dialog)) {
         state.observed.store(true);
         if (state.title.empty()) {
@@ -452,7 +490,8 @@ std::string drive_native_dialog(bool folder, bool save, bool& observed,
         dismiss_nested_modal(dialog);
         if (!state.clicked && ::IsWindow(dialog)) {
           if (state.select_path.empty()) {
-            ::PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+            // Vista 起的 IFileDialog 对 WM_COMMAND IDCANCEL 不一定买账，WM_CLOSE 实测可靠。
+            ::PostMessageW(dialog, WM_CLOSE, 0, 0);
             state.clicked = true;
           } else if (HWND edit = find_dialog_edit(dialog)) {
             collect_dialog_controls(dialog, state);
@@ -467,27 +506,30 @@ std::string drive_native_dialog(bool folder, bool save, bool& observed,
         }
       }
       if (dialog && !::IsWindow(dialog)) break;
+      if (state.finished.load()) break;  // 对话框调用已经返回，没必要再等
       const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - start)
                                .count();
       // 点了确定还关不掉：强制关窗，让测试以失败收场而不是把 CI 挂满 10 分钟。
       if (dialog && ::IsWindow(dialog) && elapsed > 8000)
         ::PostMessageW(dialog, WM_CLOSE, 0, 0);
-      if (elapsed > 15000) {
+      if (elapsed > 20000) {
         state.give_up = true;
         std::fflush(stdout);
-        std::fprintf(stderr, "     原生对话框 15 秒没关掉，直接退出（避免 CI 挂满超时）\n");
+        std::fprintf(stderr, "     原生对话框 %s在 20 秒内没关掉，直接退出（避免挂满 CI 超时）\n",
+                     dialog ? "" : "根本没找到（窗口不可见或桌面不可交互）");
         std::fflush(stderr);
         std::_Exit(2);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    if (dialog && ::IsWindow(dialog)) ::PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    if (dialog && ::IsWindow(dialog)) ::PostMessageW(dialog, WM_CLOSE, 0, 0);
   });
   std::string result =
       folder ? platform::pick_folder_dialog(nullptr, {})
              : platform::pick_file_dialog(
                    nullptr, save, core::from_path(std::filesystem::path(select_path)));
+  state.finished.store(true);
   watcher.join();
   observed = state.observed.load();
   observed_title = state.title;
@@ -506,12 +548,14 @@ void test_native_dialogs() {
   bool observed = false;
   std::wstring title;
   const std::string file = drive_native_dialog(false, false, observed, title);
-  check(observed && title == L"打开文件" && file.empty(),
+  // Windows 10 的 IFileOpenDialog 顶层窗口标题为空（标题在 DirectUI 内部绘制），
+  // 所以这里只断言窗口确实出现过；标题有值时必须匹配。
+  check(observed && (title.empty() || title == L"打开文件") && file.empty(),
         "真实原生打开文件窗口出现且取消返回空结果");
   observed = false;
   title.clear();
   const std::string folder = drive_native_dialog(true, false, observed, title);
-  check(observed && title == L"打开文件夹" && folder.empty(),
+  check(observed && (title.empty() || title == L"打开文件夹") && folder.empty(),
         "真实原生打开文件夹窗口出现且取消返回空结果");
 
   const fs::path target = fs::current_path() / "build" / "agent" /
@@ -588,6 +632,7 @@ int main() {
   test_process_stdin();
   test_subprocess_lsp();
   test_subprocess_exit_state();
+  test_subprocess_tree_kill();
   test_conpty();
   test_ports();
   test_gdb_dap();

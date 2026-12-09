@@ -1,7 +1,8 @@
-#include "platform/win32/dialogs.h"
+﻿#include "platform/win32/dialogs.h"
 
 #include <shobjidl.h>
 
+#include <cstdio>
 #include <filesystem>
 #include <string>
 
@@ -46,8 +47,9 @@ std::string pick_folder_dialog(HWND owner, const std::string& start) {
   const bool uninit = SUCCEEDED(init);
   std::string result;
   IFileOpenDialog* dialog = nullptr;
-  if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_PPV_ARGS(&dialog)))) {
+  const HRESULT created = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(&dialog));
+  if (SUCCEEDED(created)) {
     DWORD options = 0;
     dialog->GetOptions(&options);
     dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
@@ -60,14 +62,21 @@ std::string pick_folder_dialog(HWND owner, const std::string& start) {
         folder->Release();
       }
     }
-    if (SUCCEEDED(dialog->Show(owner))) {
+    const HRESULT shown = dialog->Show(owner);
+    if (SUCCEEDED(shown)) {
       IShellItem* item = nullptr;
       if (SUCCEEDED(dialog->GetResult(&item))) {
         result = shell_item_path(item);
         item->Release();
       }
+    } else if (shown != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+      std::fprintf(stderr, "pick_folder_dialog: Show 失败 0x%08lX\n",
+                   static_cast<unsigned long>(shown));
     }
     dialog->Release();
+  } else {
+    std::fprintf(stderr, "pick_folder_dialog: CoCreateInstance 失败 0x%08lX（CoInitialize 0x%08lX）\n",
+                 static_cast<unsigned long>(created), static_cast<unsigned long>(init));
   }
   if (uninit) ::CoUninitialize();
   return result;
@@ -81,8 +90,9 @@ std::string pick_file_dialog(HWND owner, bool save, const std::string& suggested
 
   if (save) {
     IFileSaveDialog* dialog = nullptr;
-    if (SUCCEEDED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                     IID_PPV_ARGS(&dialog)))) {
+    const HRESULT created = ::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(created)) {
       DWORD options = 0;
       dialog->GetOptions(&options);
       dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
@@ -97,19 +107,28 @@ std::string pick_file_dialog(HWND owner, bool save, const std::string& suggested
           folder->Release();
         }
       }
-      if (SUCCEEDED(dialog->Show(owner))) {
+      const HRESULT shown = dialog->Show(owner);
+      if (SUCCEEDED(shown)) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(dialog->GetResult(&item))) {
           result = shell_item_path(item);
           item->Release();
         }
+      } else if (shown != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        std::fprintf(stderr, "pick_file_dialog(save): Show 失败 0x%08lX\n",
+                     static_cast<unsigned long>(shown));
       }
       dialog->Release();
+    } else {
+      std::fprintf(stderr,
+                   "pick_file_dialog(save): CoCreateInstance 失败 0x%08lX（CoInitialize 0x%08lX）\n",
+                   static_cast<unsigned long>(created), static_cast<unsigned long>(init));
     }
   } else {
     IFileOpenDialog* dialog = nullptr;
-    if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                     IID_PPV_ARGS(&dialog)))) {
+    const HRESULT created = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(created)) {
       DWORD options = 0;
       dialog->GetOptions(&options);
       dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
@@ -127,14 +146,21 @@ std::string pick_file_dialog(HWND owner, bool save, const std::string& suggested
           initial->Release();
         }
       }
-      if (SUCCEEDED(dialog->Show(owner))) {
+      const HRESULT shown = dialog->Show(owner);
+      if (SUCCEEDED(shown)) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(dialog->GetResult(&item))) {
           result = shell_item_path(item);
           item->Release();
         }
+      } else if (shown != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        std::fprintf(stderr, "pick_file_dialog: Show 失败 0x%08lX\n",
+                     static_cast<unsigned long>(shown));
       }
       dialog->Release();
+    } else {
+      std::fprintf(stderr, "pick_file_dialog: CoCreateInstance 失败 0x%08lX（CoInitialize 0x%08lX）\n",
+                   static_cast<unsigned long>(created), static_cast<unsigned long>(init));
     }
   }
 

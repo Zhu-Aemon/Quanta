@@ -24,6 +24,8 @@ struct Subprocess::State {
   HANDLE thread = nullptr;
   HANDLE in_write = nullptr;
   HANDLE out_read = nullptr;
+  // 适配器真正跑的是 cmd.exe 的子进程；Job Object 保证停止时整棵进程树一起退出。
+  HANDLE job = nullptr;
 };
 
 Subprocess::Subprocess() : state_(std::make_unique<State>()) {}
@@ -93,6 +95,18 @@ bool Subprocess::start(const std::string& command, const std::string& cwd) {
   s.thread = pi.hThread;
   s.in_write = in_write;
   s.out_read = out_read;
+  // 把 cmd.exe 和它拉起的 clangd/gdb/debugpy 放进同一个 Job：关闭 Job 时整棵树一起结束。
+  if (HANDLE job = ::CreateJobObjectW(nullptr, nullptr)) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    const BOOL configured =
+        ::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    if (configured && ::AssignProcessToJobObject(job, pi.hProcess)) {
+      s.job = job;
+    } else {
+      ::CloseHandle(job);
+    }
+  }
   return true;
 }
 
@@ -132,9 +146,15 @@ std::string Subprocess::read_available() {
 void Subprocess::stop() {
   State& s = *state_;
   close_pipes(s);
+  if (s.job != nullptr) {
+    // 先结束整棵进程树，再等 cmd.exe 句柄；否则 clangd/gdb 子进程会留下来。
+    ::TerminateJobObject(s.job, 1);
+    ::CloseHandle(s.job);
+    s.job = nullptr;
+  }
   if (s.process != nullptr) {
     ::TerminateProcess(s.process, 1);
-    ::WaitForSingleObject(s.process, 2000);
+    ::WaitForSingleObject(s.process, 1000);
     ::CloseHandle(s.process);
     s.process = nullptr;
   }

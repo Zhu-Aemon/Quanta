@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "core/file.h"
@@ -29,6 +31,22 @@ void check(bool ok, const char* what) {
   std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
   if (!ok) ++g_failed;
 }
+
+/// 外部工具缺失时跳过相关用例，而不是把环境缺件报成产品缺陷（CI runner 不一定装了 gdb）。
+bool tool_available(std::string_view command) {
+  static std::mutex mu;
+  static std::map<std::string, bool> cache;
+  std::lock_guard<std::mutex> lock(mu);
+  const std::string key(command);
+  const auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  const bool ok = platform::exec(key + " --version").code == 0;
+  cache[key] = ok;
+  return ok;
+}
+
+bool gdb_available() { return tool_available(std::string(core::shell::kGdb)); }
+bool python_available() { return tool_available(std::string(core::shell::kPython)); }
 
 // Windows 的 _putenv_s 传空串等于删除，POSIX 上必须显式 unsetenv，否则空值会照样生效
 void set_env(const char* name, const char* value) {
@@ -906,6 +924,7 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
 }
 
 void test_workspace_f5_gdb(const fs::path& root) {
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过 C++ 调试回归\n"); return; }
   const fs::path source = root / "workspace-f5.cpp";
   write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
   platform::ProcessHost process;
@@ -1534,6 +1553,7 @@ void test_process_lifecycle(const fs::path& root) {
 }
 
 void test_python_run_and_repl(const fs::path& root) {
+  if (!python_available()) { std::printf("SKIP 未安装 python，跳过 Python 运行/REPL 回归\n"); return; }
   const fs::path source = root / "python-run.py";
   const fs::path cwd_source = root / "python-cwd.py";
   write_file(source, "value = 1\nprint('PYTHON_RUN_OK')\n");
@@ -1768,6 +1788,7 @@ void test_python_lsp_uses_project_environment(const fs::path& root) {
 }
 
 void test_workspace_conditional_logpoint(const fs::path& root) {
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过条件断点回归\n"); return; }
   const fs::path source = root / "conditional-log.cpp";
   write_file(source, "int main() {\n  int value = 42;\n  value++;\n  return value - 43;\n}\n");
   struct Result {
@@ -1843,6 +1864,7 @@ void test_workspace_conditional_logpoint(const fs::path& root) {
 }
 
 void test_workspace_step_in_out(const fs::path& root) {
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过单步回归\n"); return; }
   const fs::path source = root / "step-in-out.cpp";
   write_file(source,
              "int increment(int value) {\n"
@@ -1909,6 +1931,7 @@ void test_workspace_step_in_out(const fs::path& root) {
 }
 
 void test_workspace_watch_and_frames(const fs::path& root) {
+  if (!gdb_available()) { std::printf("SKIP 未安装 gdb，跳过监视/调用栈回归\n"); return; }
   const fs::path source = root / "watch-frames.cpp";
   write_file(source,
              "int increment(int value) {\n"
@@ -4736,10 +4759,11 @@ void test_timeline_commit_diff_click(const fs::path& root) {
     if (cmd.find(" log ") != std::string::npos) {
       return "abc1234\t2026-12-08\tsecond\ndef5678\t2026-12-07\tfirst\n";
     }
-    if (cmd.find("show 'abc1234^:./sub/demo.cpp'") != std::string::npos) return "int old_line = 1;\n";
-    if (cmd.find("show 'abc1234:./sub/demo.cpp'") != std::string::npos) return "int new_line = 2;\n";
-    if (cmd.find("show 'def5678^:./sub/demo.cpp'") != std::string::npos) return "";
-    if (cmd.find("show 'def5678:./sub/demo.cpp'") != std::string::npos) return "int init_line = 0;\n";
+    // shell_quote 在 Windows 用双引号、POSIX 用单引号，断言不能依赖引号字符。
+    if (cmd.find("abc1234^:./sub/demo.cpp") != std::string::npos) return "int old_line = 1;\n";
+    if (cmd.find("abc1234:./sub/demo.cpp") != std::string::npos) return "int new_line = 2;\n";
+    if (cmd.find("def5678^:./sub/demo.cpp") != std::string::npos) return "";
+    if (cmd.find("def5678:./sub/demo.cpp") != std::string::npos) return "int init_line = 0;\n";
     return {};
   });
   workspace.open_folder(dir.string());
@@ -4828,6 +4852,11 @@ void test_cairo_ui_font_split() {
 
 int main() {
   core::Document::set_replacer(platform::replace_file);
+  // 截图输出目录：不同机器构建目录可能叫 build 或 build/agent，测试自己保证存在。
+  {
+    std::error_code ec;
+    std::filesystem::create_directories("build/agent", ec);
+  }
   TempDir temp;
   const std::string config = (temp.path / "config").string();
   set_env("XDG_CONFIG_HOME", config.c_str());
