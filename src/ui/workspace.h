@@ -875,6 +875,13 @@ class Workspace {
   bool syms_pending_ = false;
   int syms_request_ = -1;
   double syms_sent_ms_ = 0;
+  bool doc_syms_pending_ = false;
+  int doc_syms_request_ = -1;
+  double doc_syms_sent_ms_ = 0;
+  std::vector<core::LspDocumentSymbol> doc_syms_cache_;
+  std::string doc_syms_path_;
+  unsigned doc_syms_version_ = ~0u;
+  void open_symbol_picker(const std::vector<core::LspDocumentSymbol>& symbols);
   int term_select_ = -1;  // 正在终端里拖选的终端下标
   std::string replace_query_;
   std::string replace_text_;

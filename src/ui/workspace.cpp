@@ -5725,13 +5725,35 @@ void Workspace::on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange>
 }
 
 void Workspace::on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms) {
-  if (!outline_lsp_pending_ || id != outline_lsp_request_) return;
+  const bool for_picker = doc_syms_pending_ && id == doc_syms_request_;
+  if (for_picker) {
+    doc_syms_pending_ = false;
+    doc_syms_request_ = -1;
+  } else if (!outline_lsp_pending_ || id != outline_lsp_request_) {
+    return;
+  }
+  Tab* t = active();
+  if (!t) return;
+  const unsigned version = for_picker ? doc_syms_version_ : outline_lsp_version_;
+  const std::string path = for_picker ? doc_syms_path_ : absolute_path(t->doc->path());
+  if (t->doc->version() != version) return;
+  if (!syms.empty()) {
+    doc_syms_cache_ = syms;
+    doc_syms_path_ = path;
+    doc_syms_version_ = version;
+  }
+  if (for_picker) {
+    if (!syms.empty()) {
+      open_symbol_picker(syms);
+    } else {
+      auto items = symbol_items();
+      if (!items.empty()) picker_.open("符号", std::move(items));
+    }
+    return;
+  }
   outline_lsp_pending_ = false;
   outline_lsp_request_ = -1;
-  Tab* t = active();
-  if (!t || !outline_.visible() || active_ != outline_lsp_tab_ ||
-      t->doc->version() != outline_lsp_version_)
-    return;
+  if (!outline_.visible() || active_ != outline_lsp_tab_) return;
   if (syms.empty()) return;  // 服务器没给结果时保留本地大纲
   std::vector<Outline::Entry> entries;
   entries.reserve(syms.size());
@@ -8903,7 +8925,46 @@ std::vector<Picker::Item> Workspace::symbol_items() {
   return items;
 }
 
+void Workspace::open_symbol_picker(const std::vector<core::LspDocumentSymbol>& symbols) {
+  std::vector<Picker::Item> items;
+  items.reserve(symbols.size());
+  const std::string path = doc_syms_path_;
+  for (const core::LspDocumentSymbol& symbol : symbols) {
+    Picker::Item item;
+    item.label = std::string(static_cast<size_t>(std::max(0, symbol.depth)) * 2, ' ') + symbol.name;
+    item.detail = "第 " + std::to_string(symbol.row + 1) + " 行";
+    const int row = symbol.row;
+    item.run = [this, path, row] {
+      open_or_focus(path);
+      if (Tab* tab = active()) tab->view->goto_position(row, 0);
+      lsp_dirty_ = true;
+    };
+    items.push_back(std::move(item));
+  }
+  picker_.open("符号", std::move(items));
+}
+
 void Workspace::show_symbols() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const unsigned version = t->doc->version();
+  if (!path.empty() && doc_syms_path_ == path && doc_syms_version_ == version &&
+      !doc_syms_cache_.empty()) {
+    open_symbol_picker(doc_syms_cache_);
+    return;
+  }
+  if (!path.empty()) {
+    core::LspClient* client = lsp_for(path);
+    if (client && client->running()) {
+      doc_syms_pending_ = true;
+      doc_syms_request_ = client->document_symbols(path);
+      doc_syms_path_ = path;
+      doc_syms_version_ = version;
+      doc_syms_sent_ms_ = now_ms();
+      return;
+    }
+  }
   auto items = symbol_items();
   if (items.empty()) {
     panel_.set_visible(true);
@@ -10306,6 +10367,14 @@ bool Workspace::lsp_tick() {
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
   expire_lsp_pending();
+  if (doc_syms_pending_ && now_ms() - doc_syms_sent_ms_ > 3000) {
+    doc_syms_pending_ = false;
+    doc_syms_request_ = -1;
+    if (!picker_.active()) {
+      auto items = symbol_items();
+      if (!items.empty()) picker_.open("符号", std::move(items));
+    }
+  }
   // 大文件查找防抖到期：统一在这里做一次全量扫描，避免每次按键都卡一下。
   if (find_refresh_due_ > 0 && now_ms() >= find_refresh_due_) {
     find_refresh_due_ = 0;

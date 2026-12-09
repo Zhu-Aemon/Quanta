@@ -1595,6 +1595,44 @@ void test_format_on_save(const fs::path& root) {
   fs::remove_all(core::from_path(project), ec);
 }
 
+void test_workspace_file_symbols_uses_lsp(const fs::path& root) {
+  const fs::path source = root / "symbols-lsp.cpp";
+  write_file(source, "int local_fn() { return 0; }\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  const std::string init =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{"capabilities":{}}})";
+  scripted->incoming += "Content-Length: " + std::to_string(init.size()) + "\r\n\r\n" + init;
+  client.pump();
+  ui::KeyEvent key;
+  key.ctrl = true;
+  key.shift = true;
+  key.code = 'o';
+  workspace.key(key);
+  const bool requested =
+      scripted->outgoing.find("textDocument/documentSymbol") != std::string::npos;
+  const std::string result =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"name":"lsp_symbol","kind":12,"range":{"start":{"line":0,"character":0}}}]})";
+  scripted->incoming +=
+      "Content-Length: " + std::to_string(result.size()) + "\r\n\r\n" + result;
+  client.pump();
+  PositionPainter painter;
+  workspace.draw(painter);
+  const bool shown = std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+    return entry.text.find("lsp_symbol") != std::string::npos;
+  });
+  check(requested, "Ctrl+Shift+O 会优先请求 LSP documentSymbol");
+  check(shown, "LSP 文档符号到达后用于文件符号选择器");
+  client.stop();
+}
+
 void test_launch_env_file(const fs::path& root) {
   const fs::path project = root / "launch-env";
   const fs::path source = project / "main.py";
@@ -6439,6 +6477,7 @@ int main() {
   test_real_pylsp_symbols(temp.path);
   test_real_clangd_quickfix(temp.path);
   test_workspace_outline_uses_lsp(temp.path);
+  test_workspace_file_symbols_uses_lsp(temp.path);
   test_python_attach_dap(temp.path);
   test_launch_json_python_attach(temp.path);
   test_save_normalization(temp.path);

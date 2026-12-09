@@ -45,6 +45,7 @@
   并支持只给 textEdit.newText 的服务器。
 - 折叠区间优先用 LSP textDocument/foldingRange（编辑停手 300ms 请求，版本匹配才替换；
   版本变化后退回缩进启发式），真实 clangd 多行函数折叠回归通过。
+- 文件符号（Ctrl+Shift+O）优先使用 LSP documentSymbol，超时/无结果回退本地解析。
 - 大纲优先使用 LSP textDocument/documentSymbol（层级结构、选中行），在视图打开且 LSP 运行 250ms
   后请求；服务器没结果/超时/未运行则保留本地解析器大纲。
 - 真实 pylsp（Python LSP）回归：定义/悬停/引用/补全全过。顺带修了组帧兼容性：
