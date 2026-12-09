@@ -48,8 +48,36 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   has_top_frame_ = false;
   terminated_ = false;
   disconnect_reported_ = false;
+  pending_attach_ = false;
   if (!transport_->start(command, cwd)) return false;
 
+  Json args = Json::object();
+  args.set("clientID", Json("quanta"));
+  args.set("adapterID", Json("quanta"));
+  args.set("linesStartAt1", Json(true));
+  args.set("columnsStartAt1", Json(true));
+  args.set("pathFormat", Json("path"));
+  send_request("initialize", std::move(args));
+  return true;
+}
+
+bool DapClient::start_attach(const std::string& host, int port) {
+  if (!transport_) throw std::runtime_error("DapClient 没有绑定传输层");
+  stop();
+  requests_.clear();
+  request_epochs_.clear();
+  ++evaluation_epoch_;
+  buffer_.clear();
+  next_seq_ = 1;
+  top_frame_ = 0;
+  has_top_frame_ = false;
+  terminated_ = false;
+  disconnect_reported_ = false;
+  pending_launch_ = false;
+  if (!transport_->connect(host, port)) return false;
+  pending_attach_ = true;
+  attach_host_ = host;
+  attach_port_ = port;
   Json args = Json::object();
   args.set("clientID", Json("quanta"));
   args.set("adapterID", Json("quanta"));
@@ -336,6 +364,20 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   }
 
   if (command == "initialize") {
+    if (pending_attach_) {
+      pending_attach_ = false;
+      Json args = Json::object();
+      args.set("name", Json("attach"));
+      args.set("type", Json("python"));
+      args.set("request", Json("attach"));
+      Json connect_args = Json::object();
+      connect_args.set("host", Json(attach_host_));
+      connect_args.set("port", Json(attach_port_));
+      args.set("connect", std::move(connect_args));
+      args.set("justMyCode", Json(true));
+      args.set("pathMappings", Json::array());
+      send_request("attach", std::move(args));
+    }
     if (pending_launch_) {
       pending_launch_ = false;
       Json args = Json::object();

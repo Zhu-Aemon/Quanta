@@ -21,6 +21,7 @@
 #include "platform/process.h"
 #include "platform/path_alias.h"
 #include "platform/subprocess.h"
+#include "platform/tcp.h"
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
@@ -1400,6 +1401,83 @@ void test_workspace_outline_uses_lsp(const fs::path& root) {
   check(requested, "大纲在大纲视图打开后会请求 LSP documentSymbol");
   check(shown, "LSP 文档符号到达后替换大纲条目");
   client.stop();
+}
+
+void test_python_attach_dap(const fs::path& root) {
+  const char* env_python = std::getenv("QUANTA_TEST_PYTHON");
+  const std::string python = env_python ? env_python : std::string();
+  if (python.empty()) {
+    std::printf("SKIP 未设置 QUANTA_TEST_PYTHON，跳过 debugpy attach 回归\n");
+    return;
+  }
+  const fs::path target = root / "attach_target.py";
+  const int port = 5793;
+  const std::string code =
+      "import debugpy, time\n"
+      "debugpy.listen(('127.0.0.1', " + std::to_string(port) + "))\n"
+      "print('listening', flush=True)\n"
+      "debugpy.wait_for_client()\n"
+      "value = 7\n"
+      "print('value', value, flush=True)\n"
+      "time.sleep(20)\n";
+  if (!core::write_all(core::from_path(target), code)) {
+    check(false, "attach 目标脚本写入");
+    return;
+  }
+  platform::ProcessHost debuggee;
+  debuggee.start(core::shell::quote(python) + " " + core::shell::quote(core::from_path(target)));
+  core::DapClient dap;
+  bool ready = false;
+  bool stopped = false;
+  bool have_stack = false;
+  int stack_line = 0;
+  std::string evaluated;
+  bool have_eval = false;
+  bool launched = false;
+  for (int attempt = 0; attempt < 50 && !launched; ++attempt) {
+    dap.attach(std::make_unique<platform::TcpTransport>());
+    if (dap.start_attach("127.0.0.1", port)) {
+      launched = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  check(launched, "debugpy attach：连上 listen 端口并发出 initialize");
+  if (!launched) {
+    debuggee.kill();
+    return;
+  }
+  dap.on_ready = [&] {
+    ready = true;
+    dap.set_breakpoints(core::from_path(target), {{6, "", ""}});
+    dap.configuration_done();
+  };
+  dap.on_stopped = [&](const std::string&, int, const std::string&) { stopped = true; };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) {
+      stack_line = frames.front().line;
+      have_stack = true;
+    }
+  };
+  dap.on_evaluate = [&](const std::string& text) {
+    evaluated = text;
+    have_eval = true;
+  };
+  for (int i = 0; i < 500 && !(stopped && have_stack); ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(ready && stopped, "debugpy attach：initialized 后 configurationDone 并在断点停下");
+  check(have_stack && stack_line == 6, "debugpy attach：断点行号正确");
+  dap.evaluate("value");
+  for (int i = 0; i < 200 && !have_eval; ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(have_eval && evaluated.find("7") != std::string::npos,
+        "debugpy attach：暂停时能求值 value");
+  dap.stop();
+  debuggee.kill();
 }
 
 void test_launch_env_file(const fs::path& root) {
@@ -6246,6 +6324,7 @@ int main() {
   test_real_pylsp_symbols(temp.path);
   test_real_clangd_quickfix(temp.path);
   test_workspace_outline_uses_lsp(temp.path);
+  test_python_attach_dap(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);

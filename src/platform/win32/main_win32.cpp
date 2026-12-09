@@ -33,6 +33,7 @@
 #include "platform/process.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
+#include "platform/tcp.h"
 #include "platform/win32/clipboard_win32.h"
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
@@ -773,6 +774,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.dap.on_disconnect = [&] { app.ws->debug_on_adapter_exit(); };
   app.dap.on_output = [&](const std::string& text) { app.ws->debug_output(text); };
   app.ws->set_dap_client(&app.dap);
+  app.ws->set_dap_attach(
+      [&app](core::DapClient& dap, const std::string& host, int port) {
+        dap.attach(std::make_unique<platform::TcpTransport>());
+        return dap.start_attach(host, port);
+      },
+      [&app](core::DapClient& dap) {
+        dap.attach(std::make_unique<platform::Subprocess>());
+      });
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
   set_title(app, app.ws->title());

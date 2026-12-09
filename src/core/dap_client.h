@@ -43,6 +43,8 @@ class DapClient {
     transport_ = owned_.get();
   }
   bool start(const std::string& command, const std::string& cwd);
+  /// 附加到已经 `debugpy.listen(host, port)` 的目标：直接连它的 DAP 端口。
+  bool start_attach(const std::string& host, int port);
   void stop();
   bool running() const { return transport_ && transport_->alive(); }
   int fd() const { return transport_ ? transport_->fd() : -1; }
@@ -104,6 +106,9 @@ class DapClient {
   bool pending_ready_ = false;
   std::chrono::steady_clock::time_point ready_at_;
   bool pending_launch_ = false;
+  bool pending_attach_ = false;
+  std::string attach_host_;
+  int attach_port_ = 0;
   int next_seq_ = 1;
   int top_frame_ = 0;
   bool has_top_frame_ = false;

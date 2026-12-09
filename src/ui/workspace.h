@@ -130,6 +130,13 @@ class Workspace {
   void set_repl_host(ProcessHost* host) { repl_ = host; }
   void toggle_repl();
   void set_dap_client(core::DapClient* dap) { dap_ = dap; }
+  /// 由入口注入 TCP 传输（UI 层不能直接 include platform）。
+  void set_dap_attach(
+      std::function<bool(core::DapClient&, const std::string&, int)> attach,
+      std::function<void(core::DapClient&)> reset_transport) {
+    dap_attach_ = std::move(attach);
+    dap_reset_transport_ = std::move(reset_transport);
+  }
   void toggle_breakpoint();
   /// 指定行（1 起）切换断点，行号列点击和 F9 共用。
   void toggle_breakpoint_at(int line);
@@ -150,6 +157,8 @@ class Workspace {
   void debug_step_out();
   void debug_stop();
   void debug_restart();
+  /// 附加到已经运行 debugpy.listen 的 Python 进程（host:port）。
+  void debug_attach_python(const std::string& endpoint);
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
@@ -717,6 +726,8 @@ class Workspace {
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
   core::DapClient* dap_ = nullptr;
+  std::function<bool(core::DapClient&, const std::string&, int)> dap_attach_;
+  std::function<void(core::DapClient&)> dap_reset_transport_;
   std::map<std::string, std::set<int>> breakpoints_;
   std::map<std::string, std::map<int, std::string>> bp_conditions_;
   std::map<std::string, std::map<int, std::string>> bp_logs_;

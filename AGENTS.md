@@ -178,14 +178,15 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   大纲优先用 LSP documentSymbol（层级+行号），服务器无结果时保留本地解析器结果；
   折叠区间优先用 LSP foldingRange，版本失效后退回缩进启发式。
 - 真实调试回归：gdb（中文/超长路径）与 debugpy 覆盖断点、局部变量、求值、继续退出；
-  gdb 的 DAP 不支持 attach，debugpy 的 attach 需要目标进程配合，暂未实现 attach。
+  Python attach 已支持：运行 > 附加到 Python 调试端口…（host:port），连 debugpy.listen 暴露的
+  DAP 端口，断点/变量/求值可用；gdb 的 DAP 不支持 attach，compound 调试未做。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
   变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
   atomic 标志，不能在里面碰 UI。
 - tasks.json：支持 `dependsOn` 顺序、顶层 `dependsOrder: parallel`（依赖图互不共享；
   共享子任务/嵌套 parallel 明确报错；没有并行宿主时顺序执行并提示）、`inputs`
   （promptString/pickString）和 `options.envFile`；launch.json 也支持 `envFile`。
-  `compound` 调试/attach 还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
+  `compound` 调试还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
   查找高亮按命中表二分到可见行。语法高亮按行首状态增量重扫（编辑后从脏行扫到状态

@@ -67,6 +67,8 @@
   用相对路径编译并让 gdb 在影子目录里跑；栈帧/诊断路径映射回真实文件。GitHub runner 与
   中文目录都验证过（GDB DAP 断点、继续、正常退出）。中文/超长路径的真实 gdb 用例还会检查
   局部变量 `value` 与求值 `value + 1 == 43`；真实 debugpy 用例检查局部变量与 `value + 10 == 11`。
+- Python attach：platform::TcpTransport 直连 `debugpy.listen` 的 DAP 端口，真实目标断点/
+  求值回归通过；运行菜单提供「附加到 Python 调试端口…」。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
   含 `**`、`!` 重新包含和目录专属规则）；替换支持保留大小写（侧栏 AB 开关、命令、查找栏 Alt+P）。
 - 调试适配器异常退出（崩溃、被外部杀掉）会被检测：栈/变量/断点高亮复位，提示可重新 F5，
@@ -126,7 +128,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   栈帧/诊断路径映射回真实文件；真机回归覆盖断点命中/继续/退出，详见基线。
 - 继续覆盖文件被独占占用、磁盘不足、网络路径/符号链接，以及外部并发修改下保存冲突的交互。
 - 为关键崩溃路径增加最小复现，避免只修表面提示。
-- 本轮对抗审查确认、尚未修复：Windows attach/compound 调试、POSIX 目录监听、长路径原生对话框。
+- 本轮对抗审查确认、尚未修复：compound 调试、POSIX 目录监听、长路径原生对话框。
 - 已修并有测试：本地历史快照失败会打印原因且只尝试 64 次（不再静默重试上万次）；
   撤销栈按步数 + 32MB 字节双上限裁剪；Windows 中文路径经 ASCII 影子目录编译/调试。
 - 已修但 Linux 未实测：POSIX 子进程 stderr 分流、SIGPIPE、stop 超时升级 SIGKILL；
@@ -138,7 +140,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 
 - `dependsOrder: parallel`、task `inputs`（promptString/pickString）、tasks/launch 的 `envFile`
   已支持（parallel 只限顶层且依赖图不共享；没有并行宿主时顺序执行并提示）。
-  剩余：compound 调试、attach。
+  剩余：compound 调试。
 - 每项都要有真实进程或适配器测试；不支持的字段必须明确提示，不能静默忽略。
 - 增加更多 C++ 调试器配置和 Python 远程/附加场景的实际验收。
 

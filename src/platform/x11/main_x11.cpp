@@ -41,6 +41,7 @@
 #include "platform/shell.h"
 #include "platform/encoding.h"
 #include "platform/subprocess.h"
+#include "platform/tcp.h"
 #include "platform/x11/clipboard_x11.h"
 #include "ui/cairo_painter.h"
 #include "ui/keys.h"
@@ -754,6 +755,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "fcitx5: 未运行，退回 XIM\n");
   }
   app.ws->set_dap_client(&app.dap);
+  app.ws->set_dap_attach(
+      [&app](core::DapClient& dap, const std::string& host, int port) {
+        dap.attach(std::make_unique<platform::TcpTransport>());
+        return dap.start_attach(host, port);
+      },
+      [&app](core::DapClient& dap) {
+        dap.attach(std::make_unique<platform::Subprocess>());
+      });
   app.ws->set_lsp_servers(&app.lsp_cpp, &app.lsp_py);
 
   set_title(app, app.ws->title());

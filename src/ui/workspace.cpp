@@ -415,6 +415,11 @@ void Workspace::init_commands() {
   commands_ = {
       {"run.buildProject", [this] { build_project(); }},
       {"run.rebuildProject", [this] { rebuild_project(); }},
+      {"debug.attachPython", [this] {
+         prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678", [this](const std::string& text) {
+           if (!text.empty()) debug_attach_python(text);
+         });
+       }},
       {"file.new", [this] { new_blank(); }},
       {"file.save", [this] { save_active(); }},
       {"file.saveAll", [this] { save_all(); }},
@@ -734,6 +739,12 @@ void Workspace::build_menus() {
 
   Menu run{"运行", {}};
   run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
+  run.entries.push_back({"附加到 Python 调试端口…", "", [this] {
+                           prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
+                                        [this](const std::string& text) {
+                                          if (!text.empty()) debug_attach_python(text);
+                                        });
+                         }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
   run.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
@@ -2242,6 +2253,60 @@ std::string Workspace::from_shadow_path(const std::string& path) const {
   return alias_real_root_ + full.substr(alias_shadow_root_.size());
 }
 
+void Workspace::debug_attach_python(const std::string& endpoint) {
+  if (!dap_) {
+    notify("当前平台没有接调试客户端");
+    return;
+  }
+  std::string host = "127.0.0.1";
+  std::string port_text = endpoint;
+  const size_t colon = endpoint.rfind(':');
+  if (colon != std::string::npos) {
+    host = endpoint.substr(0, colon);
+    port_text = endpoint.substr(colon + 1);
+  }
+  if (host.empty()) host = "127.0.0.1";
+  int port = 0;
+  try {
+    port = std::stoi(port_text);
+  } catch (...) {
+    notify("附加地址格式应为 host:port 或 port");
+    return;
+  }
+  if (port <= 0 || port > 65535) {
+    notify("调试端口超出范围");
+    return;
+  }
+  if (debug_active_) debug_stop();
+  if (!dap_attach_) {
+    notify("当前平台没有接 TCP 调试传输");
+    return;
+  }
+  panel_.set_visible(true);
+  panel_.set_title("调试");
+  panel_.clear();
+  panel_.append("附加到 " + host + ":" + std::to_string(port) + "\n");
+  if (!dap_attach_(*dap_, host, port)) {
+    panel_.append("连接失败：目标是否已 debugpy.listen？\n");
+    if (dap_reset_transport_) dap_reset_transport_(*dap_);
+    layout_views();
+    return;
+  }
+  Tab* t = active();
+  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  debug_active_ = true;
+  debug_paused_ = false;
+  debug_path_ = path;
+  debug_source_path_ = path;
+  if (!debug_panel_.visible()) {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Debug;
+    layout_views();
+  }
+  debug_row_ = -1;
+  lsp_dirty_ = true;
+}
+
 void Workspace::debug_start_or_continue() {
   if (debug_active_ && dap_) {
     if (debug_paused_) {
@@ -2478,6 +2543,7 @@ void Workspace::debug_start_or_continue() {
     panel_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
                   "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
   }
+  if (dap_reset_transport_) dap_reset_transport_(*dap_);
   if (!dap_->start(command, launch_cwd)) {
     panel_.append("启动调试适配器失败，请检查 gdb／debugpy 是否可用\n");
     debug_stop();
