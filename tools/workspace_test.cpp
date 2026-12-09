@@ -1006,14 +1006,22 @@ void test_workspace_f5_gdb(const fs::path& root) {
   dap.stop();
 }
 
-void test_workspace_chinese_path_debug(const fs::path& root) {
+void run_path_debug_case(const fs::path& root, const std::string& dir_name,
+                         const std::string& label) {
   if (!gdb_available()) {
-    std::printf("SKIP 未安装 gdb，跳过中文路径调试回归\n");
+    std::printf("SKIP 未安装 gdb，跳过%s调试回归\n", label.c_str());
     return;
   }
-  const fs::path project = root / "中文调试";
-  const fs::path source = project / "main.cpp";
-  write_file(source, "int main() {\n  int value = 42;\n  return value - 43;\n}\n");
+  const std::string project_dir = core::from_path(root) + "/" + dir_name;
+  const std::string source = project_dir + "/main.cpp";
+  const std::string code = "int main() {\n  int value = 42;\n  return value - 43;\n}\n";
+  std::error_code ec;
+  fs::create_directories(core::io_path(project_dir), ec);
+  check(!ec && core::write_all(source, code), (label + "：源文件写入").c_str());
+  if (ec) return;
+  const std::string alias = platform::ascii_alias_dir(project_dir);
+  check(!alias.empty(), (label + "：平台能创建 ASCII 影子目录").c_str());
+
   platform::ProcessHost process;
   core::DapClient dap;
   dap.attach(std::make_unique<platform::Subprocess>());
@@ -1050,7 +1058,7 @@ void test_workspace_chinese_path_debug(const fs::path& root) {
     workspace.debug_log(text);
   };
 
-  workspace.open_path(source.string());
+  workspace.open_path(source);
   workspace.toggle_breakpoint_at(2);
   ui::KeyEvent start;
   start.key = ui::Key::F5;
@@ -1061,11 +1069,13 @@ void test_workspace_chinese_path_debug(const fs::path& root) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   if (!stopped || stack_line != 2)
-    std::printf("DEBUG chinese: stopped=%d stack_line=%d log=%s\n", stopped ? 1 : 0, stack_line,
-                dap_log.c_str());
-  check(stopped && stack_line == 2, "中文目录下 F5 命中源码断点（走 ASCII 影子路径）");
-  check(fs::exists(project / ".quanta" / core::shell::exe_name("main")),
-        "影子目录里编译出的程序落在真实目录");
+    std::printf("DEBUG %s: stopped=%d stack_line=%d log=%s\n", label.c_str(),
+                stopped ? 1 : 0, stack_line, dap_log.c_str());
+  check(stopped && stack_line == 2,
+        (label + "：F5 命中源码断点（走 ASCII 影子路径）").c_str());
+  check(fs::exists(core::io_path(project_dir + "/.quanta/" +
+                                 core::shell::exe_name("main"))),
+        (label + "：编译出的程序落在真实目录").c_str());
   if (stopped) {
     workspace.debug_start_or_continue();
     for (int i = 0; i < 1500 && !terminated; ++i) {
@@ -1073,9 +1083,19 @@ void test_workspace_chinese_path_debug(const fs::path& root) {
       dap.pump();
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    check(terminated, "中文目录调试继续后正常退出");
+    check(terminated, (label + "：继续后程序正常退出").c_str());
   }
   dap.stop();
+  // 清理必须走平台 remove_tree：长路径 std::filesystem 清理会卡死，还会拖垮 TempDir。
+  platform::remove_tree(project_dir);
+}
+
+void test_workspace_chinese_path_debug(const fs::path& root) {
+  run_path_debug_case(root, "中文调试", "中文目录");
+}
+
+void test_workspace_long_path_debug(const fs::path& root) {
+  run_path_debug_case(root, std::string(240, 'K'), "超长路径");
 }
 
 void test_debug_adapter_crash_recovery(const fs::path& root) {
@@ -5602,6 +5622,7 @@ int main() {
   test_cpp_compile_uses_workspace_temp(temp.path);
   test_workspace_f5_gdb(temp.path);
   test_workspace_chinese_path_debug(temp.path);
+  test_workspace_long_path_debug(temp.path);
   test_debug_adapter_crash_recovery(temp.path);
   test_launch_json_comments(temp.path);
   test_launch_language_selection(temp.path);

@@ -210,7 +210,8 @@ std::string shell_quote(const std::string& s) { return std::string(core::shell::
 /// 建目录用 C++ 做，别让命令串里的 mkdir 去碰平台差异（cmd.exe 的 mkdir 不能递归）。
 void ensure_dir(const std::filesystem::path& dir) {
   std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
+  // 长路径必须走 io_path，否则 .quanta 输出目录建不出来。
+  std::filesystem::create_directories(core::io_path(core::from_path(dir)), ec);
 }
 
 double now_ms() {
@@ -2181,7 +2182,8 @@ void Workspace::set_logpoint() {
 void Workspace::setup_ascii_alias(const std::string& real_root) {
   alias_real_root_.clear();
   alias_shadow_root_.clear();
-  if (!ascii_alias_factory || real_root.empty() || !has_non_ascii(real_root)) return;
+  // 平台决定是否需要影子：非 ASCII 或超长路径都会建，短 ASCII 返回空。
+  if (!ascii_alias_factory || real_root.empty()) return;
   const std::string shadow = ascii_alias_factory(real_root);
   if (shadow.empty()) return;
   const std::string real_full = slash_path(absolute_path(real_root));
@@ -2339,10 +2341,10 @@ void Workspace::debug_start_or_continue() {
                   : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
-    const bool missing = !std::filesystem::exists(to_path(program));
+    const bool missing = !std::filesystem::exists(io_path(program));
     const bool stale =
-        !missing && std::filesystem::last_write_time(to_path(path), bec) >
-                        std::filesystem::last_write_time(to_path(program), bec);
+        !missing && std::filesystem::last_write_time(io_path(path), bec) >
+                        std::filesystem::last_write_time(io_path(program), bec);
     if (missing || stale) {
       const std::string qp = shell_quote(path);
       if (process_running()) {
