@@ -2735,6 +2735,76 @@ void test_editor_precise_fractional_scroll() {
         "EditorView::scroll_precise 向上边界收敛至 0");
 }
 
+void test_editor_minimap_long_file_scroll() {
+  // 1) 短文件：缩略图无需自身滚动，滑块在缩略图实际总高内移动
+  {
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "short line " + std::to_string(i) + "\n";
+    core::Document doc;
+    doc.insert(0, text);
+    ui::EditorView view(doc, ui::Theme{});
+    view.set_metrics(9.0, 18.0, 20.0, 15.0);
+    view.set_status_visible(false);
+    view.set_smooth_scroll(false);
+    view.resize(900, 600);
+
+    view.scroll_to_frac(1.0);
+    double vy = 0, vh = 0, mm_scroll = 0;
+    view.minimap_geometry(vy, vh, mm_scroll);
+    check(mm_scroll == 0.0 && vy >= 0.0 &&
+              std::abs(vy + vh - 101 * ui::EditorView::kMinimapLineH) < 1e-6,
+          "短文件缩略图静止不滚动且视口框贴齐文件末尾高度");
+  }
+
+  // 2) 万行超长文件：滑到底部时缩略图同步滚到末尾，视口框不滑出屏幕
+  {
+    std::string text;
+    text.reserve(10000 * 24);
+    for (int i = 0; i < 10000; ++i) {
+      text += "int line_item_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+    }
+    core::Document doc;
+    doc.insert(0, text);
+    ui::EditorView view(doc, ui::Theme{});
+    view.set_metrics(9.0, 18.0, 20.0, 15.0);
+    view.set_status_visible(false);
+    view.set_smooth_scroll(false);
+    view.resize(900, 600);
+
+    RecordingPainter probe;
+    view.to_file_end(false);
+    double vy = 0, vh = 0, mm_scroll = 0;
+    view.minimap_geometry(vy, vh, mm_scroll);
+    const double expected_mm_total = doc.line_count() * ui::EditorView::kMinimapLineH;
+    check(mm_scroll > 0.0 && std::abs(mm_scroll - (expected_mm_total - 600.0)) < 1.0,
+          "万行超长文件滑到底部时缩略图同步滚到末段");
+    check(vy >= 0.0 && vh >= 10.0 && std::abs((vy + vh) - 600.0) < 1e-6,
+          "万行超长文件滑到底部时缩略图视口框停留在可见底部而不滑出屏幕");
+
+    view.draw(probe);
+    const double mm_x = 900.0 - 92.0;
+    std::vector<ui::Rect> mm_frames;
+    std::vector<ui::Rect> mm_bars;
+    for (const auto& r : probe.frames) {
+      if (r.x >= mm_x) mm_frames.push_back(r);
+    }
+    for (const auto& r : probe.fills) {
+      if (r.x >= mm_x + 4 && r.w > 0 && r.h <= 2.0) mm_bars.push_back(r);
+    }
+    check(!mm_frames.empty() && mm_frames.back().y >= 0.0 &&
+              mm_frames.back().bottom() <= 600.1 && mm_frames.back().bottom() >= 599.0,
+          "绘制出的缩略图视口框严格留在编辑器可视高度内");
+    check(!mm_bars.empty() && mm_bars.front().y >= -2.0 && mm_bars.back().bottom() <= 602.0,
+          "超长文件滚动后缩略图代码条在可视区重新映射并渲染");
+
+    double grab = 0;
+    check(view.minimap_grab(vy + 10.0, grab) && std::abs(grab - 10.0) < 1e-6,
+          "在万行缩略图视口框内部按下可精确抓取滑块位置");
+    view.minimap_drag_to(10.0, grab);
+    check(view.scroll_row() == 0, "将缩略图滑块拖回顶部可回到文件首行");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -2803,6 +2873,7 @@ int main() {
   test_editor_ime_preedit();
   test_diff_view_clip_and_scroll();
   test_editor_precise_fractional_scroll();
+  test_editor_minimap_long_file_scroll();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

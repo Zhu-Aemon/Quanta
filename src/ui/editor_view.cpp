@@ -805,19 +805,29 @@ void EditorView::draw(Painter& p) {
     }
   }
 
-  // 缩略图：每行按首个语法记号取色画细条，当前视口淡框圈住；点哪跳哪，拖动就是滚动。
+  // 缩略图：短文件静止铺开；超长文件按比例同步滚动缩略图内容与视口框，避免框滑出屏幕。
   if (mm > 0 && total > 1) {
     const Rect map{static_cast<double>(w_) - mm, 0, mm, editor_h};
     p.fill(map, t.window);
     p.fill({map.x, 0, 1, editor_h}, t.hairline);
+    double vy = 0, vh = 0, mm_scroll_px = 0;
+    minimap_geometry(editor_h, pos, total_v, vy, vh, mm_scroll_px);
+    const int vis_first =
+        std::max(0, static_cast<int>(std::floor(mm_scroll_px / kMinimapLineH)));
+    const int vis_last = std::min(
+        total - 1, static_cast<int>(std::ceil((mm_scroll_px + editor_h) / kMinimapLineH)));
     if (minimap_doc_ver_ != doc_.version() || minimap_span_ver_ != spans_version_ ||
-        minimap_h_ != editor_h || minimap_w_ != mm || minimap_adv_ != adv_) {
+        minimap_h_ != editor_h || minimap_w_ != mm || minimap_adv_ != adv_ ||
+        vis_first < minimap_first_row_ || vis_last > minimap_last_row_) {
       minimap_bars_.clear();
+      const int cache_first = std::max(0, vis_first - 128);
+      const int cache_last = std::min(total - 1, vis_last + 128);
       const double usable = mm - 14;
-      const int stride = std::max(1, static_cast<int>(std::ceil(total / std::max(1.0, editor_h))));
-      const double rh = std::min(std::max(1.0, editor_h / total * stride), 2.0);
-      auto span_it = spans_.begin();
-      for (int r = 0; r < total; r += stride) {
+      const size_t first_lb = doc_.line_begin(cache_first);
+      auto span_it = std::lower_bound(
+          spans_.begin(), spans_.end(), first_lb,
+          [](const core::Span& sp, size_t off) { return sp.end <= off; });
+      for (int r = cache_first; r <= cache_last; ++r) {
         const size_t lb = doc_.line_begin(r);
         const size_t le = doc_.line_end(r);
         size_t first = lb;
@@ -826,29 +836,37 @@ void EditorView::draw(Painter& p) {
         core::Tok tok = core::Tok::Plain;
         while (span_it != spans_.end() && span_it->end <= lb) ++span_it;
         if (span_it != spans_.end() && span_it->begin < le) tok = span_it->tok;
+        const size_t scan_end = std::min(le, first + 256);
         double cols = 0;
-        for (size_t i = first; i < le; i += core::utf8_len(static_cast<unsigned char>(text[i])))
+        for (size_t i = first; i < scan_end;
+             i += core::utf8_len(static_cast<unsigned char>(text[i]))) {
           cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
+          if (cols * adv_ * 0.14 >= usable) break;
+        }
         const double bar = std::clamp(cols * adv_ * 0.14, 2.0, usable);
         const double indentx = std::clamp((first - lb) * adv_ * 0.14, 0.0, usable - bar);
-        const double ry = static_cast<double>(r) / total * editor_h;
-        minimap_bars_.push_back(MinimapBar{ry, 8.0 + indentx, bar, rh, tok});
+        const double ry = static_cast<double>(r) * kMinimapLineH;
+        minimap_bars_.push_back(MinimapBar{ry, 8.0 + indentx, bar, 1.5, tok});
       }
       minimap_doc_ver_ = doc_.version();
       minimap_span_ver_ = spans_version_;
       minimap_h_ = editor_h;
       minimap_w_ = mm;
       minimap_adv_ = adv_;
+      minimap_first_row_ = cache_first;
+      minimap_last_row_ = cache_last;
     }
+    p.save();
+    p.clip(map);
     for (const MinimapBar& mb : minimap_bars_) {
+      const double y = mb.ry - mm_scroll_px;
+      if (y + mb.h <= 0 || y >= editor_h) continue;
       const Color c = mb.tok == core::Tok::Plain ? t.text_tertiary : tok_color(t, mb.tok);
-      p.fill({map.x + mb.x_off, mb.ry, mb.w, mb.h}, c.with_alpha(0.7));
+      p.fill({map.x + mb.x_off, y, mb.w, mb.h}, c.with_alpha(0.7));
     }
-    const double vrh = std::max(0.7, editor_h / std::max(1, total_v));
-    const double vy = std::clamp(pos * vrh, 0.0, std::max(0.0, editor_h - 2));
-    const double vh = std::clamp(rows_ * vrh, 2.0, editor_h - vy);
     p.fill({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.10));
     p.frame({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.35), 1);
+    p.restore();
   }
 
   // 滚动条
@@ -2325,6 +2343,55 @@ bool EditorView::on_minimap(double x, double y) const {
   return mm > 0 && x >= static_cast<double>(w_) - mm && y >= 0 && y < h_ - status_h_;
 }
 
+void EditorView::minimap_geometry(double& vy, double& vh, double& mm_scroll_px) const {
+  minimap_geometry(body_height(), visual_scroll_pos(), visual_total(), vy, vh, mm_scroll_px);
+}
+
+void EditorView::minimap_geometry(double editor_h, double pos, int total_v, double& vy, double& vh,
+                                  double& mm_scroll_px) const {
+  const int total = std::max(1, doc_.line_count());
+  const double mm_total_h = static_cast<double>(total) * kMinimapLineH;
+  const double mm_vis_h = std::min(editor_h, mm_total_h);
+  if (editor_h <= 0 || total_v <= rows_) {
+    vy = 0.0;
+    vh = mm_vis_h;
+    mm_scroll_px = 0.0;
+    return;
+  }
+  const double max_scroll = std::max(1.0, static_cast<double>(total_v - rows_));
+  const double frac = std::clamp(pos / max_scroll, 0.0, 1.0);
+  const double raw_vh = static_cast<double>(rows_) / std::max(1, total_v) * mm_total_h;
+  vh = std::clamp(raw_vh, 10.0, std::max(10.0, mm_vis_h * 0.6));
+  vy = frac * std::max(0.0, mm_vis_h - vh);
+  mm_scroll_px = mm_total_h > editor_h ? frac * (mm_total_h - editor_h) : 0.0;
+}
+
+bool EditorView::minimap_grab(double y, double& grab) const {
+  const int total_v = visual_total();
+  const double editor_h = h_ - status_h_;
+  if (editor_h <= 0 || doc_.line_count() <= 1 || total_v <= rows_) return false;
+  double vy = 0, vh = 0, mm_scroll = 0;
+  minimap_geometry(editor_h, visual_scroll_pos(), total_v, vy, vh, mm_scroll);
+  if (y >= vy && y <= vy + vh) {
+    grab = y - vy;
+    return true;
+  }
+  grab = vh * 0.5;
+  return false;
+}
+
+void EditorView::minimap_drag_to(double y, double grab) {
+  const int total_v = visual_total();
+  const double editor_h = h_ - status_h_;
+  if (editor_h <= 0 || doc_.line_count() <= 1 || total_v <= rows_) return;
+  double vy = 0, vh = 0, mm_scroll = 0;
+  minimap_geometry(editor_h, visual_scroll_pos(), total_v, vy, vh, mm_scroll);
+  const double mm_h = std::min(editor_h, static_cast<double>(doc_.line_count()) * kMinimapLineH);
+  const double span = std::max(1.0, mm_h - vh);
+  const double top = std::clamp(y - grab, 0.0, span);
+  scroll_to_frac(top / span);
+}
+
 void EditorView::scroll_to_frac(double f) {
   cancel_scroll_animation();
   rebuild_segs();
@@ -2374,7 +2441,10 @@ void EditorView::click(double x, double y, bool extend, bool add) {
   const double mm = minimap_width();
   if (mm > 0 && x >= w_ - mm && y < h_ - status_h_) {
     const int total = std::max(1, doc_.line_count());
-    const int row = std::clamp(static_cast<int>(y / std::max(1.0, h_ - status_h_) * total), 0, total - 1);
+    double vy = 0, vh = 0, mm_scroll = 0;
+    minimap_geometry(std::max(1.0, h_ - status_h_), visual_scroll_pos(), visual_total(), vy, vh,
+                     mm_scroll);
+    const int row = std::clamp(static_cast<int>((y + mm_scroll) / kMinimapLineH), 0, total - 1);
     set_cursor(row, 0, extend);
     ensure_visible();
     return;

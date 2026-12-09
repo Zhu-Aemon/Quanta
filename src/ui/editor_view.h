@@ -140,8 +140,17 @@ class EditorView {
   bool scrollbar_grab(double y, double& grab) const;
   /// 按抓取偏移把滑块拖到 y（保持按下时的相对位置，不会一跳到底）。
   void scrollbar_drag_to(double y, double grab);
+  static constexpr double kMinimapLineH = 2.0;
   /// 缩略图那一条；点/拖它等价于挪滚动位置。
   bool on_minimap(double x, double y) const;
+  /// 计算当前窗口高度与滚动位置下的缩略图视口框和纵向滚动偏移。
+  void minimap_geometry(double& vy, double& vh, double& mm_scroll_px) const;
+  /// 计算缩略图视口框位置与长文件时的缩略图纵向滚动偏移（供绘制与测试对齐校验）。
+  void minimap_geometry(double editor_h, double pos, int total_v, double& vy, double& vh,
+                        double& mm_scroll_px) const;
+  /// 按在缩略图视口框内时返回相对框顶部的抓取偏移；按在框外时把框居中对齐到鼠标。
+  bool minimap_grab(double y, double& grab) const;
+  void minimap_drag_to(double y, double grab);
   /// 正文可视高度（不含状态栏），滚动条/缩略图换算比例用。
   double body_height() const {
     return h_ - status_h_ > 0 ? static_cast<double>(h_ - status_h_) : 1.0;
@@ -416,6 +425,8 @@ class EditorView {
   mutable double minimap_h_ = -1;
   mutable double minimap_w_ = -1;
   mutable double minimap_adv_ = -1;
+  mutable int minimap_first_row_ = -1;
+  mutable int minimap_last_row_ = -1;
   int fold_rev_ = 0;
 
   struct WidthCheckpoint {

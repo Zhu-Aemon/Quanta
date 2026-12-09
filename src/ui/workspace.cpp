@@ -7350,7 +7350,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     if (t->view->on_minimap(local_x(x), scroll_y)) {
       ed_scroll_drag_ = true;
       ed_scroll_minimap_ = true;
-      t->view->scroll_to_frac(scroll_y / t->view->body_height());
+      t->view->minimap_grab(scroll_y, ed_scroll_grab_);
+      t->view->minimap_drag_to(scroll_y, ed_scroll_grab_);
       return;
     }
     if (t->view->on_scrollbar(local_x(x), scroll_y)) {
@@ -7478,7 +7479,7 @@ void Workspace::mouse_move(double x, double y) {
   if (ed_scroll_drag_) {
     if (Tab* t = active()) {
       if (ed_scroll_minimap_)
-        t->view->scroll_to_frac(local_y(y) / t->view->body_height());
+        t->view->minimap_drag_to(local_y(y), ed_scroll_grab_);
       else
         t->view->scrollbar_drag_to(local_y(y), ed_scroll_grab_);
     }
