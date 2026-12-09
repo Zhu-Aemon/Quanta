@@ -134,9 +134,11 @@ jobs:
           python -c "import struct,sys;d=open('frame.png','rb').read(33);w,h=struct.unpack('>II',d[16:24]);print(f'PNG {w}x{h}');sys.exit(0 if (w,h)==(1280,860) else 1)"
 
       - name: 平台层自测
-        # 自测里有真实系统对话框，runner 偶尔没有可交互桌面会卡住；超时后继续打包，
-        # 让 tag 构建不被环境问题拖死（失败在 job 结论里照旧可见）。
-        timeout-minutes: 10
+        # runner 上没有可交互桌面，真实系统对话框的自动化点不动（会挂满超时）；
+        # 用 QUANTA_SKIP_NATIVE_DIALOGS 跳过那 4 条，其余用例照跑。
+        timeout-minutes: 5
+        env:
+          QUANTA_SKIP_NATIVE_DIALOGS: '1'
         run: |
           cmake -B build -S . -DQUANTA_BUILD_TESTS=ON
           cmake --build build --target quanta_platform_test
