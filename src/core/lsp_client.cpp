@@ -440,16 +440,53 @@ void LspClient::pump() {
 }
 
 void LspClient::drain() {
+  constexpr size_t kMaxMessage = 64u * 1024u * 1024u;  // 单条消息上限，防止垃圾长度把缓冲撑爆
+  constexpr size_t kMaxBuffer = 96u * 1024u * 1024u;
   for (;;) {
+    // 协议流前面混进日志（stderr 合并、第三方库写 stdout）时先丢到第一个帧头。
+    if (buffer_.rfind("Content-Length:", 0) != 0) {
+      const size_t at = buffer_.find("Content-Length:");
+      if (at == std::string::npos) {
+        if (buffer_.size() > 4096) buffer_.erase(0, buffer_.size() - 32);
+        return;  // 可能是半个头，等更多数据
+      }
+      if (on_log && at > 0) on_log("丢弃协议流前的非帧数据 " + std::to_string(at) + " 字节");
+      buffer_.erase(0, at);
+    }
     const size_t sep = buffer_.find("\r\n\r\n");
-    if (sep == std::string::npos) return;
+    if (sep == std::string::npos) {
+      if (buffer_.size() > kMaxBuffer) {
+        buffer_.clear();
+        if (on_log) on_log("LSP 头部过长，丢弃缓冲区");
+      }
+      return;
+    }
     const std::string header = buffer_.substr(0, sep);
     const size_t pos = header.find("Content-Length:");
     if (pos == std::string::npos) {
       buffer_.erase(0, sep + 4);  // 头不对，丢一帧继续
       continue;
     }
-    const size_t length = static_cast<size_t>(std::strtoul(header.c_str() + pos + 15, nullptr, 10));
+    const std::string digits = header.substr(pos + 15);
+    size_t length = 0;
+    bool valid = !digits.empty();
+    for (const char ch : digits) {
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+      if (ch < '0' || ch > '9') {
+        valid = false;
+        break;
+      }
+      if (length > kMaxMessage / 10) {
+        valid = false;
+        break;
+      }
+      length = length * 10 + static_cast<size_t>(ch - '0');
+    }
+    if (!valid || length > kMaxMessage) {
+      if (on_log) on_log("LSP Content-Length 非法，丢弃当前帧头");
+      buffer_.erase(0, sep + 4);
+      continue;
+    }
     const size_t body_start = sep + 4;
     if (buffer_.size() < body_start + length) return;  // 等更多数据
     const std::string body = buffer_.substr(body_start, length);

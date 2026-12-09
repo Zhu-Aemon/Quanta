@@ -1,5 +1,7 @@
 #include "core/json.h"
 
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -9,9 +11,12 @@ namespace core {
 namespace {
 
 struct Parser {
+  static constexpr int kMaxDepth = 128;
+
   std::string_view s;
   size_t i = 0;
   std::string err;
+  int depth = 0;
 
   bool fail(const std::string& why) {
     if (err.empty()) err = why + "（位置 " + std::to_string(i) + "）";
@@ -38,8 +43,14 @@ struct Parser {
     skip_ws();
     if (i >= s.size()) return fail("提前结束");
     const char c = s[i];
-    if (c == '{') return parse_object(out);
-    if (c == '[') return parse_array(out);
+    if (c == '{' || c == '[') {
+      // 深嵌套直接返回错误：JSON 来自磁盘上的配置与语言服务器，不能让它打穿调用栈。
+      if (depth >= kMaxDepth) return fail("嵌套过深");
+      ++depth;
+      const bool ok = c == '{' ? parse_object(out) : parse_array(out);
+      --depth;
+      return ok;
+    }
     if (c == '"') {
       std::string v;
       if (!parse_string(v)) return false;
@@ -157,23 +168,41 @@ struct Parser {
             else
               return fail("\\u 非法十六进制");
           }
-          // 代理对：把高位与后面的低位合成一个码点
-          if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
-            i += 2;
+          // 代理对：只有合法的「高代理 + 低代理」才合成；落单代理项按 U+FFFD 处理，
+          // 绝不能把 0xD800 这类码点写成非法 UTF-8。
+          if (cp >= 0xD800 && cp <= 0xDBFF) {
             unsigned lo = 0;
-            for (int k = 0; k < 4; ++k) {
-              const char h = s[i++];
-              lo <<= 4;
-              if (h >= '0' && h <= '9')
-                lo |= static_cast<unsigned>(h - '0');
-              else if (h >= 'a' && h <= 'f')
-                lo |= static_cast<unsigned>(h - 'a' + 10);
-              else if (h >= 'A' && h <= 'F')
-                lo |= static_cast<unsigned>(h - 'A' + 10);
-              else
-                return fail("\\u 非法十六进制");
+            bool has_lo = false;
+            if (i + 6 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+              unsigned candidate = 0;
+              bool valid = true;
+              for (int k = 0; k < 4; ++k) {
+                const char h = s[i + 2 + static_cast<size_t>(k)];
+                candidate <<= 4;
+                if (h >= '0' && h <= '9')
+                  candidate |= static_cast<unsigned>(h - '0');
+                else if (h >= 'a' && h <= 'f')
+                  candidate |= static_cast<unsigned>(h - 'a' + 10);
+                else if (h >= 'A' && h <= 'F')
+                  candidate |= static_cast<unsigned>(h - 'A' + 10);
+                else {
+                  valid = false;
+                  break;
+                }
+              }
+              if (valid && candidate >= 0xDC00 && candidate <= 0xDFFF) {
+                lo = candidate;
+                has_lo = true;
+              }
             }
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            if (has_lo) {
+              cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+              i += 6;
+            } else {
+              cp = 0xFFFD;
+            }
+          } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            cp = 0xFFFD;  // 孤立的低代理项
           }
           append_utf8(out, cp);
           break;
@@ -222,15 +251,18 @@ struct Parser {
   }
   bool parse_number(Json& out) {
     const size_t start = i;
-    if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+    if (i < s.size() && s[i] == '-') ++i;
     while (i < s.size() && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == 'e' || s[i] == 'E' ||
                             s[i] == '-' || s[i] == '+'))
       ++i;
     if (i == start) return fail("非法数字");
     const std::string text(s.substr(start, i - start));
     char* end = nullptr;
+    errno = 0;
     const double v = std::strtod(text.c_str(), &end);
-    if (end == nullptr || *end != '\0') return fail("非法数字");
+    // 1e999 之类的溢出会被 strtod 变成 inf；写成 inf 不是合法 JSON，必须直接拒绝。
+    if (end == nullptr || *end != '\0' || errno == ERANGE || !std::isfinite(v))
+      return fail("数字越界");
     out = Json(v);
     return true;
   }
@@ -261,27 +293,36 @@ void dump_string(const std::string& s, std::string& out) {
   out.push_back('"');
 }
 
-void dump_value(const Json& v, std::string& out) {
+void dump_value(const Json& v, std::string& out, int depth = 0) {
+  // 程序里构造出来的嵌套同样可能有环/极深；超过上限输出 null，保证 dump 永远不会爆栈。
+  if (depth > 128) {
+    out += "null";
+    return;
+  }
   if (v.is_null()) {
     out += "null";
   } else if (v.is_bool()) {
     out += v.boolean() ? "true" : "false";
   } else if (v.is_number()) {
     const double n = v.number();
-    if (std::isfinite(n) && n == std::floor(n) && std::fabs(n) < 1e15) {
-      out += std::to_string(static_cast<long long>(n));
-    } else {
-      char buf[32];
-      std::snprintf(buf, sizeof(buf), "%.17g", n);
-      out += buf;
+    if (!std::isfinite(n)) {
+      out += "null";  // inf/nan 不是合法 JSON
+      return;
     }
+    // 最短往返格式：0.1 不会再被写成 0.10000000000000001。
+    char buf[64];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), n);
+    if (res.ec == std::errc())
+      out.append(buf, res.ptr);
+    else
+      out += "null";
   } else if (v.is_string()) {
     dump_string(v.str(), out);
   } else if (v.is_array()) {
     out.push_back('[');
     for (size_t i = 0; i < v.size(); ++i) {
       if (i) out.push_back(',');
-      dump_value(v[i], out);
+      dump_value(v[i], out, depth + 1);
     }
     out.push_back(']');
   } else {
@@ -293,7 +334,7 @@ void dump_value(const Json& v, std::string& out) {
       first = false;
       dump_string(kv.first, out);
       out.push_back(':');
-      dump_value(kv.second, out);
+      dump_value(kv.second, out, depth + 1);
     }
     out.push_back('}');
   }
@@ -302,7 +343,7 @@ void dump_value(const Json& v, std::string& out) {
 }  // namespace
 
 Json Json::parse(std::string_view text, std::string* error) {
-  Parser p{text, 0, {}};
+  Parser p{text, 0, {}, 0};
   Json out;
   const bool ok = p.parse_value(out);
   if (!ok) {

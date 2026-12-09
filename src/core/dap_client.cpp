@@ -69,13 +69,14 @@ void DapClient::stop() {
     terminated_ = false;
     if (!already_done) {
       const int terminate_seq = send_request("terminate", Json::object());
-      auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
       while (std::chrono::steady_clock::now() < deadline && requests_.count(terminate_seq)) {
         pump();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       }
-      // 等被调试进程真的退出（terminated 事件），否则 launcher 一被杀它就成孤儿
-      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+      // 等被调试进程真的退出（terminated 事件），否则 launcher 一被杀它就成孤儿。
+      // 最多再等 300ms：停止调试不该让整个界面冻结两秒。
+      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
       while (std::chrono::steady_clock::now() < deadline && !terminated_) {
         pump();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -85,7 +86,7 @@ void DapClient::stop() {
     Json args = Json::object();
     args.set("terminateDebuggee", Json(true));
     send_request("disconnect", std::move(args));
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   // 进程已经退出时也要收掉管道和句柄，不然适配器崩溃后这些资源一直挂着。
   if (transport_) transport_->stop();
@@ -187,6 +188,9 @@ void DapClient::configuration_done() {
 void DapClient::continue_() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  // 继续执行后旧栈帧就失效了，求值不能再带旧 frameId。
+  has_top_frame_ = false;
+  top_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(thread_id_));
   args.set("singleThread", Json(false));
@@ -196,6 +200,8 @@ void DapClient::continue_() {
 void DapClient::next() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  has_top_frame_ = false;
+  top_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(thread_id_));
   send_request("next", std::move(args));
@@ -204,6 +210,8 @@ void DapClient::next() {
 void DapClient::step_in() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  has_top_frame_ = false;
+  top_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(1));
   send_request("stepIn", std::move(args));
@@ -212,6 +220,8 @@ void DapClient::step_in() {
 void DapClient::step_out() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  has_top_frame_ = false;
+  top_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(1));
   send_request("stepOut", std::move(args));
@@ -300,6 +310,10 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   if (it == requests_.end()) return;
   const std::string command = it->second;
   requests_.erase(it);
+  // 停止过程中只处理 terminate/disconnect 的响应；栈/变量/求值回调会把界面又拉回调试态。
+  if (stopping_ && (command == "stackTrace" || command == "scopes" || command == "variables" ||
+                    command == "evaluate" || command == "launch"))
+    return;
   if (command == "evaluate" || command == "stackTrace" || command == "scopes" ||
       command == "variables") {
     const auto request = request_epochs_.find(request_seq);
@@ -368,6 +382,11 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
       Json args = Json::object();
       args.set("frameId", Json(top_frame_));
       send_frame_request("scopes", std::move(args));
+    } else {
+      // 线程没有栈帧（程序已跑完/未停住）时必须清掉旧帧，否则界面继续显示上一帧。
+      has_top_frame_ = false;
+      top_frame_ = 0;
+      if (on_stack) on_stack(frames);
     }
     return;
   }
@@ -445,6 +464,8 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
   if (event == "continued") {
     ++evaluation_epoch_;
     request_epochs_.clear();
+    has_top_frame_ = false;
+    top_frame_ = 0;
     if (on_continued) on_continued();
     return;
   }
@@ -454,6 +475,8 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     return;
   }
   if (event == "terminated" || event == "exited") {
+    // 有的适配器 exited 和 terminated 都发；只处理一次，避免界面状态被清理两遍。
+    if (terminated_) return;
     terminated_ = true;
     if (on_terminated) on_terminated();
     return;

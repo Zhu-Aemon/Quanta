@@ -101,6 +101,8 @@ class Document {
   void snapshot();
   std::string encode_bytes(std::string bytes) const;
   void checkpoint();
+  /// 编辑组内第一次真实修改时补落快照（begin_edit_group 不再立即 checkpoint）。
+  void group_checkpoint_if_needed();
   void mark_changed();
   void reset_history();
   void record_saved_baseline();
@@ -139,6 +141,10 @@ class Document {
   std::chrono::steady_clock::time_point erase_at_{};
   int edit_group_depth_ = 0;
   bool edit_group_typing_ = false;
+  /// 编辑组里是否已经有真实修改；空组不能落撤销快照，否则 Ctrl+Z 会「按了没反应」。
+  bool edit_group_dirty_ = false;
+  /// 组的快照延迟到第一次真实修改时才落，避免空操作清掉重做栈。
+  bool edit_group_needs_checkpoint_ = false;
 };
 
 }  // namespace core
