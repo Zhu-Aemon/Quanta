@@ -37,7 +37,7 @@ void Scm::set_status(std::string_view raw) {
     if (arrow != std::string::npos) e.path = e.path.substr(arrow + 4);
     entries_.push_back(std::move(e));
   }
-  scroll_ = 0;
+  scroll_.pos = 0;
   hot_ = -1;
 }
 
@@ -71,14 +71,12 @@ void Scm::mouse_move(double x, double y) {
     hot_ = -1;
     return;
   }
-  const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
-  hot_ = (idx >= 0 && idx < static_cast<int>(entries_.size())) ? idx : -1;
+  hot_ = scroll_.hit_row(y - top, row_h(), static_cast<int>(entries_.size()));
 }
 
 void Scm::scroll(double rows) {
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - header_h() - kFooterH) / row_h()));
-  const int max_scroll = std::max(0, static_cast<int>(entries_.size()) - visible_rows);
-  scroll_ = std::clamp(scroll_ + static_cast<int>(rows), 0, max_scroll);
+  const double vis_rows = std::max(1.0, (area_.h - header_h() - kFooterH) / row_h());
+  scroll_.scroll_by(rows, static_cast<int>(entries_.size()), vis_rows);
 }
 
 int Scm::mouse_down(double x, double y, std::string& path, bool& unstage) {
@@ -87,8 +85,8 @@ int Scm::mouse_down(double x, double y, std::string& path, bool& unstage) {
   if (x >= cb.x && x < cb.right() && y >= cb.y && y < cb.bottom()) return 3;
   const double top = area_.y + header_h();
   if (y < top) return 0;
-  const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
-  if (idx < 0 || idx >= static_cast<int>(entries_.size())) return 0;
+  const int idx = scroll_.hit_row(y - top, row_h(), static_cast<int>(entries_.size()));
+  if (idx < 0) return 0;
   path = entries_[static_cast<size_t>(idx)].path;
   unstage = entries_[static_cast<size_t>(idx)].staged();
   return x > area_.right() - 42 ? 2 : 1;
@@ -139,12 +137,18 @@ void Scm::draw(Painter& p, const Theme& t) {
 
   const double rh = row_h();
   const double top = area_.y + hh;
+  const double list_h = std::max(0.0, area_.h - hh - kFooterH);
+  const double vis_rows = std::max(1.0, list_h / rh);
+  const int n_entries = static_cast<int>(entries_.size());
+  scroll_.clamp(n_entries, vis_rows);
   p.save();
-  p.clip(Rect{area_.x, top, area_.w, std::max(0.0, area_.h - hh - kFooterH)});
-  const int visible_rows = static_cast<int>((area_.h - hh - kFooterH) / rh) + 1;
-  for (int i = scroll_; i < static_cast<int>(entries_.size()) && i < scroll_ + visible_rows; ++i) {
+  p.clip(Rect{area_.x, top, area_.w, list_h});
+  const int first = scroll_.first_row(n_entries);
+  const int end = scroll_.end_row(n_entries, vis_rows);
+  const double frac_y = scroll_.frac_y(rh);
+  for (int i = first; i < end; ++i) {
     const ScmEntry& e = entries_[static_cast<size_t>(i)];
-    const double y = top + (i - scroll_) * rh;
+    const double y = top + (i - first) * rh - frac_y;
     if (i == hot_) p.fill(Rect{area_.x, y, area_.w, rh}, t.hover);
     const double baseline = y + (rh - lh_) / 2 + asc_;
 

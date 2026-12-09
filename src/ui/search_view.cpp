@@ -85,7 +85,7 @@ void SearchView::replace_selection(TextEdit& e, std::string_view text) {
   e.cursor = begin + text.size();
   e.anchor = e.cursor;
   e.scroll = 0;
-  scroll_ = 0;
+  scroll_.pos = 0;
   selected_ = -1;
 }
 
@@ -149,12 +149,12 @@ bool SearchView::edit_key(TextEdit& e, const KeyEvent& ev) {
         e.cursor = begin;
         e.anchor = begin;
         e.scroll = 0;
-        scroll_ = 0;
+        scroll_.pos = 0;
         selected_ = -1;
       } else if (ev.key == Key::Delete && e.cursor < e.text.size()) {
         e.text.erase(e.cursor, core::next_codepoint(e.text, e.cursor) - e.cursor);
         e.scroll = 0;
-        scroll_ = 0;
+        scroll_.pos = 0;
         selected_ = -1;
       }
       return true;
@@ -280,7 +280,7 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
   error_ = std::move(error);
   searching_ = false;
   truncated_ = truncated;
-  scroll_ = 0;
+  scroll_.pos = 0;
   selected_ = -1;
   hot_ = -1;
 }
@@ -291,7 +291,7 @@ void SearchView::set_searching(std::string note) {
   error_.clear();
   searching_ = true;
   truncated_ = false;
-  scroll_ = 0;
+  scroll_.pos = 0;
   selected_ = -1;
   hot_ = -1;
 }
@@ -302,7 +302,7 @@ void SearchView::clear_results() {
   error_.clear();
   searching_ = false;
   truncated_ = false;
-  scroll_ = 0;
+  scroll_.pos = 0;
   selected_ = -1;
 }
 
@@ -345,9 +345,9 @@ int SearchView::visible_results() const {
 
 void SearchView::ensure_selected_visible() {
   if (selected_ < 0) return;
-  if (selected_ < scroll_) scroll_ = selected_;
-  if (selected_ >= scroll_ + visible_results())
-    scroll_ = selected_ - visible_results() + 1;
+  const double body = area_.bottom() - (option_rect(0).bottom() + 10 + lh_ + 6);
+  scroll_.ensure_visible(selected_, static_cast<int>(hits_.size()),
+                         std::max(1.0, body / row_h()));
 }
 
 void SearchView::draw_field(Painter& p, const Theme& t, Field field, const char* placeholder,
@@ -449,15 +449,17 @@ void SearchView::draw(Painter& p, const Theme& t) {
                                  : std::to_string(hits_.size()) + " 条结果";
     p.text(area_.x + 12, list_top + asc, elide(p, head, area_.w - 24), t.text_secondary);
 
-    const double body = area_.bottom() - (list_top + lh + 6);
-    const int rows = std::max(1, static_cast<int>(body / row_h()));
-    const int max_scroll = std::max(0, static_cast<int>(hits_.size()) - rows);
-    scroll_ = std::clamp(scroll_, 0, max_scroll);
+    const double body = std::max(0.0, area_.bottom() - (list_top + lh + 6));
+    const double vis_rows = std::max(1.0, body / row_h());
+    const int n_hits = static_cast<int>(hits_.size());
+    scroll_.clamp(n_hits, vis_rows);
 
     p.save();
     p.clip(Rect{area_.x, list_top + lh + 6, area_.w, body});
-    double y = list_top + lh + 6;
-    for (int i = scroll_; i < static_cast<int>(hits_.size()) && y < area_.bottom(); ++i) {
+    const int first = scroll_.first_row(n_hits);
+    const int end = scroll_.end_row(n_hits, vis_rows);
+    double y = list_top + lh + 6 - scroll_.frac_y(row_h());
+    for (int i = first; i < end; ++i) {
       if (i == selected_)
         p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
                        ui_active_row(t));
@@ -554,8 +556,8 @@ int SearchView::mouse_down(double x, double y, bool shift) {
   set_focus(false);
   const double top = option_rect(0).bottom() + 16 + lh_;
   if (y < top) return -1;
-  const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
-  if (idx < 0 || idx >= static_cast<int>(hits_.size())) return -1;
+  const int idx = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
+  if (idx < 0) return -1;
   selected_ = idx;
   return idx;
 }
@@ -574,15 +576,15 @@ void SearchView::mouse_move(double x, double y) {
   hot_ = -1;
   const double top = option_rect(0).bottom() + 16 + lh_;
   if (x >= area_.x && x < area_.right() && y >= top && y < area_.bottom()) {
-    const int idx = static_cast<int>((y - top) / row_h()) + scroll_;
-    if (idx >= 0 && idx < static_cast<int>(hits_.size())) hot_ = idx;
+    hot_ = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
   }
 }
 
 void SearchView::mouse_up() { dragging_ = false; }
 
 void SearchView::scroll(double rows) {
-  scroll_ = std::max(0, scroll_ - static_cast<int>(rows));
+  const double body = area_.bottom() - (option_rect(0).bottom() + 16 + lh_);
+  scroll_.scroll_by(rows, static_cast<int>(hits_.size()), std::max(1.0, body / row_h()));
 }
 
 }  // namespace ui

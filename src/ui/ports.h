@@ -5,6 +5,7 @@
 
 #include "core/ports.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -30,7 +31,7 @@ class Ports {
   const std::vector<core::PortInfo>& rows() const { return rows_; }
 
   void draw(Painter& p, const Theme& t);
-  void scroll(int delta);
+  void scroll(double rows);
 
  private:
   Rect area_;
@@ -38,7 +39,7 @@ class Ports {
   bool visible_ = false;
   bool show_header_ = true;
   double header_h_ = kHeaderH;
-  int scroll_ = 0;
+  ScrollModel scroll_;
 
   double adv_ = 8;
   double adv_wide_ = 16;

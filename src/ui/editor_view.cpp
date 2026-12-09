@@ -3,6 +3,7 @@
 #include "ui/emmet.h"
 #include "ui/offset_painter.h"
 #include "ui/snippets.h"
+#include "ui/syntax_paint.h"
 
 #include <algorithm>
 #include <regex>
@@ -51,20 +52,8 @@ int indent_of(std::string_view line) {
   return n;
 }
 
-// 记号类别 -> 颜色，语法制导和括号上色都要用
-Color tok_color(const Theme& t, core::Tok tok) {
-  switch (tok) {
-    case core::Tok::Keyword: return t.syntax_keyword;
-    case core::Tok::Type: return t.syntax_type;
-    case core::Tok::String: return t.syntax_string;
-    case core::Tok::Comment: return t.syntax_comment;
-    case core::Tok::Number: return t.syntax_number;
-    case core::Tok::Preproc: return t.syntax_preproc;
-    case core::Tok::Function: return t.syntax_function;
-    case core::Tok::Plain: break;
-  }
-  return t.syntax_plain;
-}
+// 记号类别 -> 颜色，直接转给共享语法绘图工具避免与其它视口分叉
+inline Color tok_color(const Theme& t, core::Tok tok) { return syntax_tok_color(t, tok); }
 
 bool ident_char(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||

@@ -6,6 +6,7 @@
 
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -84,7 +85,7 @@ class Problems {
   void draw(Painter& p, const Theme& t);
   void draw_filter(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
-  void scroll(int delta);
+  void scroll(double rows);
   /// 返回被点中的行号索引，没点到返回 -1。
   int mouse_down(double x, double y);
 
@@ -117,7 +118,7 @@ class Problems {
   bool show_header_ = true;
   double header_h_ = kHeaderH;
   double filter_h_ = 0;
-  int first_row_ = 0;
+  ScrollModel scroll_;
   int hot_row_ = -1;
   double adv_ = 9;
   double adv_wide_ = 16;

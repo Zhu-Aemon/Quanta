@@ -6,6 +6,7 @@
 
 #include "core/dap_client.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -79,7 +80,7 @@ class DebugPanel {
   bool exc_caught_ = false;
   Rect area_;
   bool visible_ = false;
-  int scroll_ = 0;
+  ScrollModel scroll_;
   int hot_ = -1;
   double adv_ = 9;
   double adv_wide_ = 18;

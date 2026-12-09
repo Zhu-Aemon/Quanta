@@ -13,10 +13,9 @@ void Ports::set_metrics(double advance, double advance_wide, double line_height,
 
 void Ports::resize(Rect area) { area_ = area; }
 
-void Ports::scroll(int delta) {
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - header_h_) / lh_));
-  const int max_first = std::max(0, static_cast<int>(rows_.size()) - visible_rows);
-  scroll_ = std::clamp(scroll_ + delta, 0, max_first);
+void Ports::scroll(double rows) {
+  const double vis_rows = std::max(1.0, (area_.h - header_h_) / lh_);
+  scroll_.scroll_by(rows, static_cast<int>(rows_.size()), vis_rows);
 }
 
 void Ports::draw(Painter& p, const Theme& t) {
@@ -41,17 +40,24 @@ void Ports::draw(Painter& p, const Theme& t) {
     return;
   }
 
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - header_h_) / lh_));
-  scroll_ = std::clamp(scroll_, 0, std::max(0, static_cast<int>(rows_.size()) - visible_rows));
-  const int end = std::min(static_cast<int>(rows_.size()), scroll_ + visible_rows);
-  for (int i = scroll_; i < end; ++i) {
+  const double body_h = std::max(0.0, area_.h - header_h_);
+  const double vis_rows = std::max(1.0, body_h / lh_);
+  const int n_rows = static_cast<int>(rows_.size());
+  scroll_.clamp(n_rows, vis_rows);
+  p.save();
+  p.clip(Rect{area_.x, area_.y + header_h_, area_.w, body_h});
+  const int first = scroll_.first_row(n_rows);
+  const int end = scroll_.end_row(n_rows, vis_rows);
+  const double frac_y = scroll_.frac_y(lh_);
+  for (int i = first; i < end; ++i) {
     const core::PortInfo& row = rows_[static_cast<size_t>(i)];
-    const double y = area_.y + header_h_ + (i - scroll_) * lh_;
+    const double y = area_.y + header_h_ + (i - first) * lh_ - frac_y;
     p.text(col_port, y + p.ascent(), std::to_string(row.port), t.accent);
     const std::string who = row.process.empty() ? "-" : row.process + " (" + std::to_string(row.pid) + ")";
     p.text(col_pid, y + p.ascent(), who, t.text_primary);
     p.text(col_addr, y + p.ascent(), row.address, t.text_tertiary);
   }
+  p.restore();
 }
 
 }  // namespace ui

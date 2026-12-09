@@ -2424,8 +2424,8 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     return;
   }
 
-  // 编辑区垂直精准触控板小数增量直接交由 EditorView::scroll_precise 做亚行滚动（不累加取整，避免尾段惯性顿挫）；
-  // 侧栏、列表、终端、Diff 等按整行滚动的控件在这里累计小数直到满 1 行再步进。
+  // 编辑区、差异视图及所有基于 ScrollModel 的侧栏/底栏列表直接消费浮点亚行增量；
+  // 仅菜单/选择器/终端 PTY 回滚这类按整行步进的协议需要在此累计小数。
   auto discrete_rows = [&]() -> double {
     if (std::fabs(rows - std::round(rows)) < 1e-6) {
       discrete_scroll_accum_ = 0;
@@ -2494,46 +2494,39 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
   if (in_side && search_view_.visible()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) search_view_.scroll(dr);
+    search_view_.scroll(rows);
     return;
   }
   if (in_side && debug_panel_.visible()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) debug_panel_.scroll(dr);
+    debug_panel_.scroll(rows);
     return;
   }
   if (in_side && outline_.visible()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) outline_.scroll(dr);
+    outline_.scroll(rows);
     return;
   }
   if (problems_view_.visible() && last_y_ >= work_bottom() - problems_view_.height() &&
       last_y_ < work_bottom()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) problems_view_.scroll(dr);
+    problems_view_.scroll(rows);
     return;
   }
   if (ports_view_.visible() && last_y_ >= work_bottom() - ports_view_.height() &&
       last_y_ < work_bottom()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) ports_view_.scroll(dr);
+    ports_view_.scroll(rows);
     return;
   }
   if (in_side && scm_.visible()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) scm_.scroll(dr);
+    scm_.scroll(rows);
     return;
   }
   if (in_side && sidebar_.visible()) {
     if (horizontal && !shift) return;
-    const double dr = discrete_rows();
-    if (dr != 0) sidebar_.scroll(dr);
+    sidebar_.scroll(rows);
     return;
   }
   if (Tab* t = active()) {

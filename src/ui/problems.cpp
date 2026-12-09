@@ -68,7 +68,7 @@ void Problems::rebuild_shown() {
     if (lower(r.name + " " + r.path + " " + r.message).find(q) != std::string::npos)
       shown_.push_back(static_cast<int>(i));
   }
-  first_row_ = 0;
+  scroll_.pos = 0;
   hot_row_ = -1;
   selected_row_ = -1;
 }
@@ -331,8 +331,7 @@ void Problems::filter_mouse_up() { filter_dragging_ = false; }
 int Problems::row_at(double y) const {
   const double top = list_top();
   if (y < top || y >= area_.bottom()) return -1;
-  const int index = static_cast<int>((y - top) / lh_) + first_row_;
-  return (index >= 0 && index < static_cast<int>(shown_.size())) ? index : -1;
+  return scroll_.hit_row(y - top, lh_, static_cast<int>(shown_.size()));
 }
 
 void Problems::clear_focus() {
@@ -347,9 +346,7 @@ int Problems::visible_rows() const {
 
 void Problems::ensure_selected_visible() {
   if (selected_row_ < 0) return;
-  if (selected_row_ < first_row_) first_row_ = selected_row_;
-  if (selected_row_ >= first_row_ + visible_rows())
-    first_row_ = selected_row_ - visible_rows() + 1;
+  scroll_.ensure_visible(selected_row_, static_cast<int>(shown_.size()), visible_rows());
 }
 
 bool Problems::list_key(const KeyEvent& ev, int& open_row) {
@@ -399,10 +396,10 @@ void Problems::mouse_move(double x, double y) {
   hot_row_ = visible_ ? row_at(y) : -1;
 }
 
-void Problems::scroll(int delta) {
+void Problems::scroll(double rows) {
   if (!visible_) return;
-  const int max_first = std::max(0, static_cast<int>(shown_.size()) - visible_rows());
-  first_row_ = std::clamp(first_row_ + delta, 0, max_first);
+  const double vis_rows = std::max(1.0, (area_.h - header_h_ - filter_h_) / lh_);
+  scroll_.scroll_by(rows, static_cast<int>(shown_.size()), vis_rows);
 }
 
 int Problems::mouse_down(double x, double y) {
@@ -443,11 +440,15 @@ void Problems::draw(Painter& p, const Theme& t) {
     return;
   }
 
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - header_h_ - filter_h_) / lh_));
-  const int end = std::min(static_cast<int>(shown_.size()), first_row_ + visible_rows);
-  for (int i = first_row_; i < end; ++i) {
+  const double vis_rows = std::max(1.0, (area_.h - header_h_ - filter_h_) / lh_);
+  const int n_shown = static_cast<int>(shown_.size());
+  scroll_.clamp(n_shown, vis_rows);
+  const int first = scroll_.first_row(n_shown);
+  const int end = scroll_.end_row(n_shown, vis_rows);
+  const double frac_y = scroll_.frac_y(lh_);
+  for (int i = first; i < end; ++i) {
     const Row& row = rows_[static_cast<size_t>(shown_[static_cast<size_t>(i)])];
-    const double y = list_top() + (i - first_row_) * lh_;
+    const double y = list_top() + (i - first) * lh_ - frac_y;
     if (list_focus_ && i == selected_row_)
       p.fill(Rect{area_.x, y, area_.w, lh_}, t.selection);
     else if (i == hot_row_)

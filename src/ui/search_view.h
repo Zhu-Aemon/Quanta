@@ -9,6 +9,7 @@
 #include "core/search.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -122,7 +123,7 @@ class SearchView {
   bool truncated_ = false;
   core::SearchOptions options_;
   bool options_changed_ = false;
-  int scroll_ = 0;
+  ScrollModel scroll_;
   int selected_ = -1;
   int hot_ = -1;
   int hot_option_ = -1;

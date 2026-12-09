@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -59,7 +60,7 @@ class Scm {
   Rect area_;
   Rect branch_rect_{0, 0, 0, 0};
   bool visible_ = false;
-  int scroll_ = 0;
+  ScrollModel scroll_;
   int hot_ = -1;
   double adv_ = 9;
   double adv_wide_ = 18;

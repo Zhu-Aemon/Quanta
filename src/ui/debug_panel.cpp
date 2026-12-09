@@ -38,32 +38,32 @@ void DebugPanel::set_metrics(double advance, double advance_wide, double line_he
 
 void DebugPanel::set_breakpoints(std::vector<BreakpointRow> rows) {
   breaks_ = std::move(rows);
-  scroll_ = 0;
+  scroll_.pos = 0;
 }
 
 void DebugPanel::set_frames(std::vector<core::DapFrame> frames) {
   frames_ = std::move(frames);
-  scroll_ = 0;
+  scroll_.pos = 0;
 }
 
 void DebugPanel::set_watches(std::vector<WatchRow> rows) { watches_ = std::move(rows); }
 
 void DebugPanel::set_variables(std::vector<core::DapVar> vars) {
   vars_ = std::move(vars);
-  scroll_ = 0;
+  scroll_.pos = 0;
 }
 
 void DebugPanel::clear() {
   frames_.clear();
   vars_.clear();
-  scroll_ = 0;
+  scroll_.pos = 0;
   hot_ = -1;
 }
 
 int DebugPanel::row_at(double y) const {
   const Rect b = body();
   if (y < b.y || y >= b.bottom()) return -1;
-  return static_cast<int>((y - b.y) / row_h()) + scroll_;
+  return scroll_.hit_row(y - b.y, row_h(), total_rows());
 }
 
 void DebugPanel::mouse_move(double x, double y) {
@@ -72,14 +72,12 @@ void DebugPanel::mouse_move(double x, double y) {
     hot_ = -1;
     return;
   }
-  const int idx = row_at(y);
-  hot_ = (idx >= 0 && idx < total_rows()) ? idx : -1;
+  hot_ = row_at(y);
 }
 
 void DebugPanel::scroll(double rows) {
-  const int visible_rows = std::max(1, static_cast<int>(body().h / row_h()));
-  const int max_scroll = std::max(0, total_rows() - visible_rows);
-  scroll_ = std::clamp(scroll_ + static_cast<int>(rows), 0, max_scroll);
+  const double vis_rows = std::max(1.0, body().h / row_h());
+  scroll_.scroll_by(rows, total_rows(), vis_rows);
 }
 
 int DebugPanel::mouse_down(double x, double y) {
@@ -120,13 +118,17 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
   p.text(area_.x + 14, hb, "运行和调试", t.text_secondary);
 
   const Rect b = body();
+  const int total = total_rows();
+  const double rh = row_h();
+  const double vis_rows = std::max(1.0, b.h / rh);
+  scroll_.clamp(total, vis_rows);
   p.save();
   p.clip(b);
-  const double rh = row_h();
-  const int visible_rows = static_cast<int>(b.h / rh) + 1;
-  int row = 0;
-  for (int i = scroll_; i < total_rows() && i < scroll_ + visible_rows; ++i, ++row) {
-    const double y = b.y + row * rh;
+  const int first = scroll_.first_row(total);
+  const int end = scroll_.end_row(total, vis_rows);
+  const double frac_y = scroll_.frac_y(rh);
+  for (int i = first; i < end; ++i) {
+    const double y = b.y + (i - first) * rh - frac_y;
     const double baseline = y + (rh - lh_) / 2 + asc_;
     if (i == hot_) p.fill(Rect{area_.x, y, area_.w, rh}, t.hover);
 

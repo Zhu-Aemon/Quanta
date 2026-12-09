@@ -6,6 +6,8 @@
 #include "core/highlight.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
+#include "ui/syntax_paint.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -30,25 +32,21 @@ class DiffView {
   /// 返回 true 表示事件被吃掉了。
   bool key(const KeyEvent& ev);
   void scroll(double rows, bool horizontal = false);
-  double scroll_pos() const { return scroll_pos_; }
+  double scroll_pos() const { return vscroll_.pos; }
+  const std::string& title() const { return title_; }
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
 
  private:
   enum class Kind { Same, Del, Add, Change };
   struct Row {
-    struct TokSpan {
-      size_t begin = 0;
-      size_t end = 0;
-      core::Tok tok = core::Tok::Plain;
-    };
     Kind kind = Kind::Same;
     int a = -1;  // 左侧行号（0 基），-1 表示空行
     int b = -1;
     std::string text_a;
     std::string text_b;
-    std::vector<TokSpan> spans_a;
-    std::vector<TokSpan> spans_b;
+    std::vector<SyntaxSpan> spans_a;
+    std::vector<SyntaxSpan> spans_b;
   };
   struct VisualRow {
     int row = 0;
@@ -77,7 +75,7 @@ class DiffView {
   int pending_anchor_row_ = -1;
   double wrapped_w_ = 0;
   int first_diff_row_ = -1;
-  double scroll_pos_ = 0;
+  ScrollModel vscroll_;
   double scroll_x_ = 0;
   double max_scroll_x_ = 0;
   int added_ = 0;

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -31,7 +32,7 @@ class Outline {
 
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
-  void scroll(int delta);
+  void scroll(double rows);
   /// 返回被点中的条目行号（0 基），没点到返回 -1。
   int mouse_down(double x, double y);
 
@@ -42,7 +43,7 @@ class Outline {
   Rect area_;
   std::vector<Entry> entries_;
   bool visible_ = false;
-  int first_row_ = 0;
+  ScrollModel scroll_;
   int hot_row_ = -1;
   int active_row_ = 0;
   double adv_ = 9;

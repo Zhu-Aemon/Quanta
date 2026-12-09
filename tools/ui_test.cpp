@@ -15,6 +15,7 @@
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/menu_bar.h"
+#include "ui/outline.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "ui/problems.h"
@@ -2928,6 +2929,72 @@ void test_editor_minimap_long_file_scroll() {
   }
 }
 
+void test_scroll_model_and_panel_smooth_scroll() {
+  ui::ScrollModel m;
+  m.scroll_by(0.25, 20, 5.0);
+  check(std::abs(m.pos - 0.25) < 1e-6 && m.first_row(20) == 0 &&
+            std::abs(m.frac_y(20.0) - 5.0) < 1e-6 &&
+            m.hit_row(14.0, 20.0, 20) == 0 && m.hit_row(16.0, 20.0, 20) == 1,
+        "ScrollModel 亚行偏移精确计算行内像素偏移与鼠标命中");
+  m.ensure_visible(19, 20, 5.4);
+  check(std::abs(m.pos - 15.0) < 1e-6, "ScrollModel::ensure_visible 按整行对齐底边");
+
+  ui::Outline outline;
+  outline.set_metrics(8, 16, 20, 14);
+  outline.set_visible(true);
+  outline.resize({0, 0, 240, 200});
+  std::vector<ui::Outline::Entry> entries;
+  for (int i = 0; i < 30; ++i) entries.push_back({"sym_" + std::to_string(i), i * 2, 0});
+  outline.set_entries(std::move(entries));
+
+  ui::Theme theme;
+  struct OutlinePainter : public ui::Painter {
+    struct T {
+      double baseline = 0;
+      std::string text;
+    };
+    int width() const override { return 240; }
+    int height() const override { return 200; }
+    void save() override {}
+    void restore() override {}
+    void clip(ui::Rect) override {}
+    void fill(ui::Rect, ui::Color) override {}
+    void frame(ui::Rect, ui::Color, double) override {}
+    void image(ui::Rect, const unsigned char*, int, int) override {}
+    void text(double, double baseline, std::string_view t, ui::Color) override {
+      items.push_back({baseline, std::string(t)});
+    }
+    double text_width(std::string_view t) const override {
+      return static_cast<double>(t.size()) * 8.0;
+    }
+    void icon(double, double, std::string_view, double, ui::Color) override {}
+    double icon_width(std::string_view, double s) const override { return s; }
+    double advance() const override { return 8; }
+    double line_height() const override { return 20; }
+    double ascent() const override { return 14; }
+    std::vector<T> items;
+  };
+  OutlinePainter p0;
+  outline.draw(p0, theme);
+  double y0 = -1;
+  for (const auto& t : p0.items) {
+    if (t.text == "sym_0") y0 = t.baseline;
+  }
+  outline.scroll(0.25);
+  OutlinePainter p1;
+  outline.draw(p1, theme);
+  double y1 = -1;
+  for (const auto& t : p1.items) {
+    if (t.text == "sym_0") y1 = t.baseline;
+  }
+  check(y0 > 0 && std::abs((y0 - y1) - 5.0) < 1e-6,
+        "侧栏大纲支持 0.25 行亚行连续滚动");
+
+  // 向下滚 0.25 行（5px）后，首行占满剩余 15px；点击首行下沿 14px 内仍命中 sym_0，16px 命中 sym_1。
+  check(outline.mouse_down(40, 34 + 14) == 0 && outline.mouse_down(40, 34 + 16) == 2,
+        "侧栏亚行滚动后点击坐标与视觉位置保持一致");
+}
+
 }  // namespace
 
 int main() {
@@ -3000,6 +3067,7 @@ int main() {
   test_diff_view_clip_and_scroll();
   test_editor_precise_fractional_scroll();
   test_editor_minimap_long_file_scroll();
+  test_scroll_model_and_panel_smooth_scroll();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

@@ -15,21 +15,20 @@ void Outline::resize(Rect area) { area_ = area; }
 
 void Outline::set_entries(std::vector<Entry> entries) {
   entries_ = std::move(entries);
-  first_row_ = 0;
+  scroll_.pos = 0;
   hot_row_ = -1;
 }
 
 void Outline::clear() {
   entries_.clear();
-  first_row_ = 0;
+  scroll_.pos = 0;
   hot_row_ = -1;
 }
 
 int Outline::row_at(double y) const {
   const double top = area_.y + header_h();
   if (y < top || y >= area_.bottom()) return -1;
-  const int index = static_cast<int>((y - top) / lh_) + first_row_;
-  return (index >= 0 && index < static_cast<int>(entries_.size())) ? index : -1;
+  return scroll_.hit_row(y - top, lh_, static_cast<int>(entries_.size()));
 }
 
 void Outline::mouse_move(double x, double y) {
@@ -40,11 +39,10 @@ void Outline::mouse_move(double x, double y) {
   hot_row_ = row_at(y);
 }
 
-void Outline::scroll(int delta) {
+void Outline::scroll(double rows) {
   if (!visible_) return;
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - header_h()) / lh_));
-  const int max_first = std::max(0, static_cast<int>(entries_.size()) - visible_rows);
-  first_row_ = std::clamp(first_row_ + delta, 0, max_first);
+  const double vis_rows = std::max(1.0, (area_.h - header_h()) / lh_);
+  scroll_.scroll_by(rows, static_cast<int>(entries_.size()), vis_rows);
 }
 
 int Outline::mouse_down(double x, double y) {
@@ -65,11 +63,18 @@ void Outline::draw(Painter& p, const Theme& t) {
   p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
   p.text(area_.x + 14, area_.y + (hh - lh_) / 2 + p.ascent(), "大纲", t.text_secondary);
 
-  const int visible_rows = std::max(1, static_cast<int>((area_.h - hh) / lh_));
-  const int end = std::min(static_cast<int>(entries_.size()), first_row_ + visible_rows);
-  for (int i = first_row_; i < end; ++i) {
+  const double body_h = std::max(0.0, area_.h - hh);
+  const double vis_rows = std::max(1.0, body_h / lh_);
+  const int n_entries = static_cast<int>(entries_.size());
+  scroll_.clamp(n_entries, vis_rows);
+  p.save();
+  p.clip(Rect{area_.x, area_.y + hh, area_.w, body_h});
+  const int first = scroll_.first_row(n_entries);
+  const int end = scroll_.end_row(n_entries, vis_rows);
+  const double frac_y = scroll_.frac_y(lh_);
+  for (int i = first; i < end; ++i) {
     const Entry& entry = entries_[static_cast<size_t>(i)];
-    const double y = area_.y + hh + (i - first_row_) * lh_;
+    const double y = area_.y + hh + (i - first) * lh_ - frac_y;
     const Rect row{area_.x + 6, y + 1, std::max(0.0, area_.w - 13), lh_ - 2};
     if (entry.row == active_row_)
       p.fill_rounded(row, 5, ui_active_row(t));
@@ -83,6 +88,7 @@ void Outline::draw(Painter& p, const Theme& t) {
     p.text(area_.x + 14, area_.y + hh + lh_ / 2 + p.ascent(), "无符号",
            t.text_tertiary);
   }
+  p.restore();
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
   p.restore();
 }

@@ -9,6 +9,7 @@
 #include "core/fs_tree.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -137,7 +138,7 @@ class Sidebar {
   Rect area_;
   double width_ = kWidth;
   bool visible_ = true;
-  int scroll_ = 0;
+  ScrollModel scroll_;
   bool scroll_drag_ = false;  // 正在拖右侧滚动条
   int hot_row_ = -1;
   bool focused_ = false;     // 键盘焦点是不是在文件树上
@@ -148,7 +149,7 @@ class Sidebar {
   std::vector<TimelineItem> timeline_;
   std::function<void(const std::string&)> on_timeline_;
   bool timeline_open_ = true;
-  int timeline_scroll_ = 0;
+  ScrollModel timeline_scroll_;
   int hot_timeline_ = -1;
 
   double adv_ = 8;
