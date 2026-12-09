@@ -900,6 +900,8 @@ class Workspace {
   size_t find_cur_ = static_cast<size_t>(-1);
   /// 命中表对应的文档版本；文档被编辑/撤销后必须重算，否则「替换」会按旧偏移改错位置。
   unsigned find_version_ = 0;
+  /// 大文件查找防抖到期时间；0 表示没有待处理的重算。
+  double find_refresh_due_ = 0;
   // “查找选区内”的范围：打开查找时抓一次，避免搜索跳到命中后选区被改掉。
   size_t find_scope_begin_ = 0;
   size_t find_scope_end_ = 0;

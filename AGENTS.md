@@ -166,8 +166,8 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - gdb 18.1 的 DAP 不认非 ASCII 路径：中文目录下 F5 调试的 `launch` 报 `Illegal byte sequence`，
   同一路径从命令行传参给 gdb 却正常。debugpy 与纯 Python 路径未复现，但中文目录的 Python 调试也未单独验收。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
-- 批量替换/多光标批量编辑对每个命中各做一次全文 splice 与视觉行重建；查找栏每次按键在 UI 线程
-  扫全文件；语法高亮仍是全量重扫。超大文件上这三处是已知性能瓶颈。
+- 批量替换/多光标批量编辑对每个命中各做一次全文 splice 与视觉行重建；语法高亮仍是全量重扫；
+  大文件（>256KB）查找有 90ms 防抖，但扫描本身仍跑在 UI 线程。这三处是已知性能瓶颈。
 - POSIX 子进程已把 stderr 分流到 /dev/null、忽略 SIGPIPE、写管道有 250ms 上限、停止时先 SIGTERM
   再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux 实机只做到
   CI 构建，这些行为还没有自动化测试覆盖。

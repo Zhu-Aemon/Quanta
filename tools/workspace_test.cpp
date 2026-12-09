@@ -4944,6 +4944,41 @@ void test_header_source_switch(const fs::path& root) {
         "Alt+O 再切回同名源文件");
 }
 
+void test_find_debounce_large_file(const fs::path& root) {
+  const fs::path file = root / "large-find.txt";
+  std::string body;
+  body.reserve(340 * 1024);
+  while (body.size() < 320 * 1024) body += "needle filler line\n";
+  write_file(file, body);
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path(file.string());
+  ui::KeyEvent open_find;
+  open_find.ctrl = true;
+  open_find.code = 'f';
+  workspace.key(open_find);
+  workspace.text("needle");
+  const auto has_count_status = [&workspace] {
+    PositionPainter painter;
+    workspace.draw(painter);
+    for (const auto& entry : painter.entries) {
+      const std::string& text = entry.text;
+      const size_t slash = text.find('/');
+      if (slash == std::string::npos || slash == 0 || slash + 1 >= text.size()) continue;
+      bool digits = true;
+      for (size_t i = 0; i < text.size() && digits; ++i)
+        if (i != slash && (text[i] < '0' || text[i] > '9')) digits = false;
+      if (digits) return true;
+    }
+    return false;
+  };
+  check(!has_count_status(), "大文件查找输入后先防抖，不立即全量扫描");
+  std::this_thread::sleep_for(std::chrono::milliseconds(130));
+  workspace.lsp_tick();
+  check(has_count_status(), "防抖到期后给出命中计数");
+}
+
 void test_find_replace_after_undo(const fs::path& root) {
   const fs::path file = root / "find-stale.txt";
   write_file(file, "foo foo\n");
@@ -5264,6 +5299,7 @@ int main() {
   test_timeline_commit_diff_click(temp.path);
   test_project_build_command(temp.path);
   test_find_replace_after_undo(temp.path);
+  test_find_debounce_large_file(temp.path);
   test_ctrl_k_chord_does_not_leak(temp.path);
   test_sidebar_search_escape_returns_to_editor(temp.path);
   test_repl_focus_scoped_to_input(temp.path);

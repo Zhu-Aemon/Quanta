@@ -5627,7 +5627,19 @@ void Workspace::show_commands() {
 
 void Workspace::find_action(FindAction a) {
   switch (a) {
-    case FindAction::Query: refresh_find(true); break;
+    case FindAction::Query: {
+      // 大文件里每次按键都全量扫描会卡 UI：先防抖 90ms，由 lsp_tick 重算；
+      // 小文件保持即时反馈（也保住既有测试与手感）。
+      Tab* t = active();
+      if (t && t->doc->text().size() > 256 * 1024) {
+        find_refresh_due_ = now_ms() + 90;
+        lsp_dirty_ = true;
+        break;
+      }
+      find_refresh_due_ = 0;
+      refresh_find(true);
+      break;
+    }
     case FindAction::Next:
       find_.remember();
       find_step(1);
@@ -5646,6 +5658,7 @@ void Workspace::find_action(FindAction a) {
       refresh_find(false);
       break;
     case FindAction::Close:
+      find_refresh_due_ = 0;
       find_hits_.clear();
       find_lens_.clear();
       find_texts_.clear();
@@ -9539,6 +9552,12 @@ bool Workspace::lsp_tick() {
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
   expire_lsp_pending();
+  // 大文件查找防抖到期：统一在这里做一次全量扫描，避免每次按键都卡一下。
+  if (find_refresh_due_ > 0 && now_ms() >= find_refresh_due_) {
+    find_refresh_due_ = 0;
+    refresh_find(true);
+    repaint = true;
+  }
   // 查找栏开着时文档可能被撤销/删行/注释改掉；命中表按版本失效，避免高亮与替换错位。
   if (find_.active()) {
     const Tab* t = active();
