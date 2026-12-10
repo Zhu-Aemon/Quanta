@@ -139,6 +139,13 @@ class Workspace {
   void set_repl_host(ProcessHost* host) { repl_ = host; }
   void toggle_repl();
   void set_dap_client(core::DapClient* dap) { dap_ = dap; }
+  /// 由入口注入 TCP 传输（UI 层不能直接 include platform）。
+  void set_dap_attach(
+      std::function<bool(core::DapClient&, const std::string&, int)> attach,
+      std::function<void(core::DapClient&)> reset_transport) {
+    dap_attach_ = std::move(attach);
+    dap_reset_transport_ = std::move(reset_transport);
+  }
   void toggle_breakpoint();
   /// 指定行（1 起）切换断点，行号列点击和 F9 共用。
   void toggle_breakpoint_at(int line);
@@ -158,7 +165,12 @@ class Workspace {
   void debug_step_in();
   void debug_step_out();
   void debug_stop();
+  bool debug_active() const { return debug_active_; }
   void debug_restart();
+  /// 附加到已经运行 debugpy.listen 的 Python 进程（host:port）。
+  void debug_attach_python(const std::string& endpoint);
+  /// 从 launch.json 选择配置，下一次 F5 使用它。
+  void choose_debug_configuration();
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
@@ -756,6 +768,19 @@ class Workspace {
   std::string timeline_path_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
+  bool outline_lsp_pending_ = false;
+  int outline_lsp_request_ = -1;
+  unsigned outline_lsp_version_ = ~0u;  // 哨兵：这个版本还没请求过 documentSymbol
+  int outline_lsp_tab_ = -1;
+  double outline_local_ms_ = 0;
+  double outline_lsp_ms_ = 0;
+  void on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms);
+  bool folds_lsp_pending_ = false;
+  int folds_lsp_request_ = -1;
+  unsigned folds_lsp_version_ = ~0u;
+  double folds_lsp_ms_ = 0;
+  double folds_change_ms_ = 0;
+  void on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange> ranges);
   std::function<std::string(const std::string&)> git_run_;
   std::function<std::vector<core::PortInfo>()> port_lister_;
   bool term_focus_ = false;
@@ -774,6 +799,8 @@ class Workspace {
 
   // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
   core::DapClient* dap_ = nullptr;
+  std::function<bool(core::DapClient&, const std::string&, int)> dap_attach_;
+  std::function<void(core::DapClient&)> dap_reset_transport_;
   std::map<std::string, std::set<int>> breakpoints_;
   std::map<std::string, std::map<int, std::string>> bp_conditions_;
   std::map<std::string, std::map<int, std::string>> bp_logs_;
@@ -788,6 +815,7 @@ class Workspace {
   /// 最近一次编译的真实目录：影子目录里编译出的相对诊断路径要按它还原。
   std::string last_compile_real_dir_;
   std::string debug_source_path_;  // 本次启动的源文件，重启始终回到这里
+  std::string debug_config_name_;  // 用户显式选择的 launch.json 配置名
   std::string debug_build_dir_;
 
   ProcessHost* repl_ = nullptr;
@@ -920,6 +948,13 @@ class Workspace {
   bool syms_pending_ = false;
   int syms_request_ = -1;
   double syms_sent_ms_ = 0;
+  bool doc_syms_pending_ = false;
+  int doc_syms_request_ = -1;
+  double doc_syms_sent_ms_ = 0;
+  std::vector<core::LspDocumentSymbol> doc_syms_cache_;
+  std::string doc_syms_path_;
+  unsigned doc_syms_version_ = ~0u;
+  void open_symbol_picker(const std::vector<core::LspDocumentSymbol>& symbols);
   int term_select_ = -1;  // 正在终端里拖选的终端下标
   std::string replace_query_;
   std::string replace_text_;

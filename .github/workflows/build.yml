@@ -83,13 +83,32 @@ jobs:
           file frame.png
           file frame.png | grep -q 'PNG image data, 1280 x 860'
 
+      - name: Linux 窗口冒烟（Xvfb）
+        timeout-minutes: 5
+        run: |
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          xvfb-run -a bash -c '
+            ./build/quanta samples/demo.cpp >/tmp/quanta-ui.log 2>&1 &
+            pid=$!
+            found=0
+            for i in $(seq 1 50); do
+              if xdotool search --name "[Qq]uanta" >/dev/null 2>&1; then found=1; break; fi
+              sleep 0.2
+            done
+            kill -0 "$pid"
+            [ "$found" = 1 ]
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+          '
+
       - name: 核心与界面自测
         timeout-minutes: 15
         run: |
           cmake -B build-tests -S . -DCMAKE_BUILD_TYPE=Debug -DQUANTA_BUILD_TESTS=ON
-          cmake --build build-tests --target quanta_core_test quanta_ui_test -j"$(nproc)"
+          cmake --build build-tests --target quanta_core_test quanta_ui_test quanta_posix_test -j"$(nproc)"
           ./build-tests/quanta_core_test
           ./build-tests/quanta_ui_test
+          ./build-tests/quanta_posix_test
 
       - name: 保存渲染结果
         if: always()
@@ -148,7 +167,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          # clangd（clang-tools-extra）：真实 LSP 集成回归（定义/引用/调用层级）需要它
+          # clangd：真实 LSP 集成回归（定义/引用/调用层级）需要它
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-gdb
@@ -207,9 +226,29 @@ jobs:
         # 真实 gdb + debugpy + 文件树/搜索/任务链；缺工具时测试内部会打印 SKIP。
         timeout-minutes: 20
         run: |
-          export QUANTA_TEST_PYTHON="$(cygpath -w "$(command -v python)")"
-          echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
-          ./build/quanta_workspace_test.exe
+          if python -m pip install --quiet --disable-pip-version-check debugpy &&
+             python -c "import debugpy" >/dev/null 2>&1; then
+            export QUANTA_TEST_PYTHON="$(cygpath -w "$(command -v python)")"
+            echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
+          else
+            echo "::warning::debugpy 安装/导入失败，跳过 Python 调试集成测试"
+          fi
+          set +e
+          ./build/quanta_workspace_test.exe > workspace-test.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo "工作区自测失败，输出尾部："
+            tail -60 workspace-test.log
+            # 把失败用例名/last 完成用例写成 annotation，公开日志里也能直接看到
+            grep -E '^FAIL|FAILURES' workspace-test.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            last_pass=$(grep '^PASS' workspace-test.log | tail -1 || true)
+            if [ -n "$last_pass" ]; then
+              echo "::error::最后完成用例：$last_pass"
+            fi
+          fi
+          exit $code
 
       - name: 打包 Windows 便携版
         if: always() && startsWith(github.ref, 'refs/tags/v')

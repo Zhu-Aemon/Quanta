@@ -154,6 +154,7 @@ const char* language_label(core::Lang lang) {
     case core::Lang::Css: return "CSS";
     case core::Lang::Markdown: return "Markdown";
     case core::Lang::Shell: return "Shell";
+    case core::Lang::CMake: return "CMake";
     case core::Lang::Plain: return "Plain Text";
   }
   return "Plain Text";
@@ -308,6 +309,179 @@ void EditorView::set_lang(core::Lang lang) {
   spans_version_ = static_cast<unsigned>(-1);  // 语言变了，着色必须重算
 }
 
+namespace {
+
+bool clean_highlight_state(const core::HighlightState& s) {
+  return !s.block_comment && s.triple == 0 && !s.template_string && !s.fence && !s.preproc &&
+         !s.markup_comment;
+}
+
+}  // namespace
+
+bool EditorView::refresh_spans_incremental(unsigned version, const core::Change& change,
+                                           int old_line_count) {
+  const std::string& text = doc_.text();
+  const int new_line_count = doc_.line_count();
+  if (old_line_count <= 0 || line_states_.size() != static_cast<size_t>(old_line_count))
+    return false;
+  if (change.version != version || change.pos > text.size()) return false;
+  const int delta_lines = new_line_count - old_line_count;
+  int line = doc_.row_of(std::min(change.pos, text.size()));
+  line = std::clamp(line, 0, std::max(0, old_line_count - 1));
+  // 从安全行首开始：状态不干净（在注释/字符串里）或旧片段跨过行首时继续往前走。
+  size_t start_off = doc_.line_begin(line);
+  for (int guard = 0; guard < old_line_count && guard < 256; ++guard) {
+    if (!clean_highlight_state(line_states_[static_cast<size_t>(line)])) {
+      if (line == 0) break;
+      --line;
+      start_off = doc_.line_begin(line);
+      continue;
+    }
+    size_t crossing_begin = std::string::npos;
+    const auto after = std::upper_bound(
+        spans_.begin(), spans_.end(), start_off,
+        [](size_t offset, const core::Span& span) { return offset < span.begin; });
+    if (after != spans_.begin()) {
+      const core::Span& previous = *(after - 1);
+      if (previous.begin < start_off && previous.end > start_off) crossing_begin = previous.begin;
+    }
+    if (crossing_begin == std::string::npos) break;
+    const int begin_line = doc_.row_of(crossing_begin);
+    if (begin_line >= line) break;
+    line = begin_line;
+    start_off = doc_.line_begin(line);
+  }
+  const core::HighlightState seed = line_states_[static_cast<size_t>(line)];
+  std::vector<core::HighlightState> scanned(static_cast<size_t>(new_line_count));
+  std::vector<char> have_state(static_cast<size_t>(new_line_count), 0);
+  scanned[static_cast<size_t>(line)] = seed;
+  have_state[static_cast<size_t>(line)] = 1;
+  std::vector<core::Span> fresh;
+  bool stopped = false;
+  size_t stop_off = text.size();
+  int stop_line = new_line_count;
+  const size_t change_end = change.pos + change.inserted;
+  core::highlight_from(
+      text, lang(), start_off, seed, fresh,
+      [&](size_t offset, const core::HighlightState& state) {
+        const int ln = doc_.row_of(offset);
+        if (ln >= 0 && ln < new_line_count) {
+          scanned[static_cast<size_t>(ln)] = state;
+          have_state[static_cast<size_t>(ln)] = 1;
+        }
+        if (offset < change_end) return true;
+        if (!clean_highlight_state(state)) return true;
+        const int old_line = ln - delta_lines;
+        if (old_line < 0 || old_line >= old_line_count) return true;
+        if (!(state == line_states_[static_cast<size_t>(old_line)])) return true;
+        stopped = true;
+        stop_off = offset;
+        stop_line = ln;
+        return false;
+      });
+  const long long byte_delta =
+      static_cast<long long>(change.inserted) - static_cast<long long>(change.removed);
+  long long old_stop = 0;
+  if (stopped) {
+    old_stop = static_cast<long long>(stop_off) - byte_delta;
+    if (old_stop < 0 || old_stop > static_cast<long long>(text.size())) return false;
+  }
+  std::vector<core::Span> merged;
+  merged.reserve(spans_.size() + fresh.size() + 8);
+  for (const core::Span& span : spans_) {
+    if (span.end <= start_off) merged.push_back(span);
+  }
+  for (const core::Span& span : fresh) {
+    if (span.end > span.begin && span.begin >= start_off) merged.push_back(span);
+  }
+  if (stopped) {
+    for (const core::Span& span : spans_) {
+      if (static_cast<long long>(span.begin) < old_stop) continue;
+      core::Span shifted{static_cast<size_t>(static_cast<long long>(span.begin) + byte_delta),
+                         static_cast<size_t>(static_cast<long long>(span.end) + byte_delta),
+                         span.tok};
+      merged.push_back(shifted);
+    }
+  }
+  for (size_t i = 0; i < merged.size(); ++i) {
+    if (merged[i].begin > merged[i].end) return false;
+    if (i > 0 && merged[i].begin < merged[i - 1].end) return false;
+  }
+  std::vector<core::HighlightState> states(static_cast<size_t>(new_line_count));
+  for (int i = 0; i < line; ++i) states[static_cast<size_t>(i)] = line_states_[static_cast<size_t>(i)];
+  for (int i = line; i < new_line_count; ++i) {
+    if (have_state[static_cast<size_t>(i)]) {
+      states[static_cast<size_t>(i)] = scanned[static_cast<size_t>(i)];
+      continue;
+    }
+    if (stopped) {
+      const int old_i = i - delta_lines;
+      if (i > stop_line && old_i >= 0 && old_i < old_line_count) {
+        states[static_cast<size_t>(i)] = line_states_[static_cast<size_t>(old_i)];
+        continue;
+      }
+    }
+    return false;
+  }
+  spans_ = std::move(merged);
+  line_states_ = std::move(states);
+  spans_line_count_ = new_line_count;
+  spans_lang_ = lang();
+  spans_version_ = version;
+  update_row_depth_incremental(change, old_line_count);
+  return true;
+}
+
+void EditorView::update_row_depth_incremental(const core::Change& change, int old_line_count) {
+  const int new_line_count = doc_.line_count();
+  if (row_depth_.size() != static_cast<size_t>(old_line_count) + 1) return;
+  const std::string& text = doc_.text();
+  const int delta_lines = new_line_count - old_line_count;
+  int line = std::clamp(doc_.row_of(std::min(change.pos, text.size())), 0,
+                        std::max(0, new_line_count - 1));
+  std::vector<int> depth(static_cast<size_t>(new_line_count) + 1, 0);
+  for (int i = 0; i < line; ++i) depth[static_cast<size_t>(i)] = row_depth_[static_cast<size_t>(i)];
+  int current = line == 0 ? 0 : row_depth_[static_cast<size_t>(line)];
+  const int change_end_line = doc_.row_of(std::min(change.pos + change.inserted, text.size()));
+  size_t sp = 0;
+  for (int r = line; r < new_line_count; ++r) {
+    depth[static_cast<size_t>(r)] = current;
+    const size_t lb = doc_.line_begin(r);
+    const size_t le = doc_.line_end(r);
+    for (size_t i = lb; i < le; ++i) {
+      while (sp < spans_.size() && spans_[sp].end <= i) ++sp;
+      const bool skip = sp < spans_.size() && spans_[sp].begin <= i &&
+                        (spans_[sp].tok == core::Tok::String || spans_[sp].tok == core::Tok::Comment ||
+                         spans_[sp].tok == core::Tok::Preproc);
+      if (skip) continue;
+      const char c = text[i];
+      if (c == '(' || c == '[' || c == '{') ++current;
+      else if ((c == ')' || c == ']' || c == '}') && current > 0) --current;
+    }
+    if (r >= change_end_line) {
+      const int old_next = r + 1 - delta_lines;
+      if (old_next >= 0 && old_next <= old_line_count &&
+          current == row_depth_[static_cast<size_t>(old_next)]) {
+        bool ok = true;
+        for (int k = r + 1; k <= new_line_count; ++k) {
+          const int old_k = k - delta_lines;
+          if (old_k < 0 || old_k > old_line_count) {
+            ok = false;
+            break;
+          }
+          depth[static_cast<size_t>(k)] = row_depth_[static_cast<size_t>(old_k)];
+        }
+        if (ok) {
+          row_depth_ = std::move(depth);
+          return;
+        }
+      }
+    }
+  }
+  depth[static_cast<size_t>(new_line_count)] = current;
+  row_depth_ = std::move(depth);
+}
+
 void EditorView::refresh_spans() {
   const unsigned version = doc_.version();
   if (spans_version_ == version) return;
@@ -316,19 +490,38 @@ void EditorView::refresh_spans() {
     span_dirty_version_ = version;
     span_dirty_at_ = now;
   }
-  // 大文件高亮一次几十毫秒；连续输入时先把旧色留着，停手 300ms 再重算，
-  // 否则每个字符都会卡一下。小文件直接算，避免颜色延迟。
+  const core::Change change = doc_.last_change();
+  const int old_line_count = spans_line_count_;
+  const bool can_try_incremental =
+      spans_version_ != ~0u && version == spans_version_ + 1 && change.valid &&
+      change.version == version && spans_lang_ == lang() && old_line_count > 0 &&
+      line_states_.size() == static_cast<size_t>(old_line_count);
+  if (can_try_incremental && refresh_spans_incremental(version, change, old_line_count)) return;
+  // 全量扫描才做防抖：大文件一次几十毫秒，连续输入时先把旧色留着。
   if (!spans_.empty() && doc_.text().size() > 200000 &&
       now - span_dirty_at_ < std::chrono::milliseconds(300))
     return;
-  core::highlight(doc_.text(), lang(), spans_);
-  spans_version_ = version;
-  // 括号深度：字符串、注释、预处理器行里的括号不参与配对
   const std::string& text = doc_.text();
-  row_depth_.assign(static_cast<size_t>(doc_.line_count()) + 1, 0);
+  const int line_count = doc_.line_count();
+  spans_.clear();
+  line_states_.clear();
+  line_states_.reserve(static_cast<size_t>(line_count));
+  line_states_.push_back(core::HighlightState{});
+  core::highlight_from(text, lang(), 0, core::HighlightState{}, spans_,
+                       [&](size_t, const core::HighlightState& state) {
+                         if (static_cast<int>(line_states_.size()) < line_count)
+                           line_states_.push_back(state);
+                         return true;
+                       });
+  line_states_.resize(static_cast<size_t>(line_count));
+  spans_version_ = version;
+  spans_line_count_ = line_count;
+  spans_lang_ = lang();
+  // 括号深度：字符串、注释、预处理器行里的括号不参与配对
+  row_depth_.assign(static_cast<size_t>(line_count) + 1, 0);
   size_t sp = 0;
   int depth = 0;
-  for (int r = 0; r < doc_.line_count(); ++r) {
+  for (int r = 0; r < line_count; ++r) {
     row_depth_[static_cast<size_t>(r)] = depth;
     const size_t lb = doc_.line_begin(r);
     const size_t le = doc_.line_end(r);
@@ -343,7 +536,7 @@ void EditorView::refresh_spans() {
       else if ((c == ')' || c == ']' || c == '}') && depth > 0) --depth;
     }
   }
-  row_depth_[static_cast<size_t>(doc_.line_count())] = depth;
+  row_depth_[static_cast<size_t>(line_count)] = depth;
 }
 
 void EditorView::set_folds(bool on) {
@@ -356,12 +549,33 @@ void EditorView::set_folds(bool on) {
   if (adv_ > 0) layout();
 }
 
+void EditorView::set_folding_ranges(std::vector<std::pair<int, int>> ranges, unsigned version) {
+  if (version != doc_.version()) return;
+  lsp_folds_.clear();
+  lsp_folds_.reserve(ranges.size());
+  for (const auto& [start, end] : ranges) {
+    if (start >= 0 && end > start) lsp_folds_.push_back({start, end});
+  }
+  std::sort(lsp_folds_.begin(), lsp_folds_.end());
+  lsp_folds_version_ = version;
+  folds_version_ = static_cast<size_t>(-1);
+  ++fold_rev_;
+  if (adv_ > 0) layout();
+}
+
 void EditorView::refresh_folds() {
   if (folds_version_ == doc_.version()) return;
   folds_version_ = doc_.version();
   folds_.clear();
   if (!folds_on_) return;  // 折叠关掉时不扫区间，行号列也就没有箭头
   const int total = doc_.line_count();
+  if (lsp_folds_version_ == doc_.version() && !lsp_folds_.empty()) {
+    for (const auto& [start, end] : lsp_folds_) {
+      if (start >= 0 && end > start && start < total) {
+        folds_.push_back({start, std::min(end, total)});
+      }
+    }
+  } else {
   const std::string& text = doc_.text();
   std::vector<int> indent(static_cast<size_t>(total), 0);
   std::vector<char> blank(static_cast<size_t>(total), 1);
@@ -392,6 +606,7 @@ void EditorView::refresh_folds() {
       folds_.push_back({r, end});
     }
     ++r;
+  }
   }
   // 折叠区间是嵌套的，记下每个折叠的父折叠，判断某行是否被藏起来时顺着父链往上找
   fold_parent_.assign(folds_.size(), -1);

@@ -30,6 +30,11 @@ std::string Settings::value_text(int index) const {
     case 5: return auto_save_ ? "开" : "关";
     case 6: return use_tabs_ ? "开" : "关";
     case 7: return smooth_scroll_ ? "开" : "关";
+    case 8: return trim_trailing_ ? "开" : "关";
+    case 9: return insert_final_newline_ ? "开" : "关";
+    case 10: return format_on_save_ ? "开" : "关";
+    case 11: return indent_guides_ ? "显示" : "隐藏";
+    case 12: return render_ws_ ? "显示" : "隐藏";
     default: return {};
   }
 }
@@ -63,6 +68,11 @@ void Settings::cycle(int index, int dir) {
       smooth_scroll_ = !smooth_scroll_;
       smooth_scroll_set_ = true;
       break;
+    case 8: trim_trailing_ = !trim_trailing_; break;
+    case 9: insert_final_newline_ = !insert_final_newline_; break;
+    case 10: format_on_save_ = !format_on_save_; break;
+    case 11: indent_guides_ = !indent_guides_; break;
+    case 12: render_ws_ = !render_ws_; break;
     default: return;
   }
   changed_ = true;
@@ -171,8 +181,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.save();
   p.clip(body);
 
-  static const char* kNames[kItems] = {"主题",     "行号",     "缩进宽度",   "字号",
-                                      "自动换行", "自动保存", "使用 Tab 缩进", "平滑滚动"};
+  static const char* kNames[kItems] = {
+      "主题",           "行号",         "缩进宽度",     "字号",       "自动换行",
+      "自动保存",       "使用 Tab 缩进", "平滑滚动",     "保存时删除行尾空格",
+      "保存时补最终换行", "保存时格式化",  "缩进参考线",   "显示空白字符"};
   static const char* kDescs[kItems] = {
       "切换编辑器、侧边栏与高亮主题配色",
       "在编辑器左侧显示行号槽与代码折叠箭头",
@@ -182,9 +194,15 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "停止输入短暂停顿后自动写入磁盘",
       "按 Tab 键插入真实制表符而非空格",
       "滚轮滚动时平滑补间动画（VNC/远程桌面建议关闭以单帧到位）",
+      "保存前删掉每行末尾的空格和制表符",
+      "保存前确保文件以换行结尾（空文件不加）",
+      "保存前调用 clang-format / black 等格式化器",
+      "在缩进层级处画竖直参考线",
+      "用点显示空格、用箭头显示 Tab",
   };
-  static const char* kSecTitle[kItems] = {"外观", "编辑器", nullptr, nullptr, nullptr,
-                                          "文件与缩进", nullptr, nullptr};
+  static const char* kSecTitle[kItems] = {
+      "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
+      nullptr,    nullptr,        "编辑器显示", nullptr};
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -363,6 +381,21 @@ void Settings::load(const core::Json& j) {
       smooth_scroll_set_ = true;
     }
   }
+  if (const core::Json* v = j.find("trim_trailing_whitespace")) {
+    if (v->is_bool()) trim_trailing_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("insert_final_newline")) {
+    if (v->is_bool()) insert_final_newline_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("format_on_save")) {
+    if (v->is_bool()) format_on_save_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("indent_guides")) {
+    if (v->is_bool()) indent_guides_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("render_whitespace")) {
+    if (v->is_bool()) render_ws_ = v->boolean();
+  }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -384,6 +417,11 @@ core::Json Settings::save() const {
   j.set("auto_save", core::Json(auto_save_));
   j.set("use_tabs", core::Json(use_tabs_));
   if (smooth_scroll_set_) j.set("smooth_scroll", core::Json(smooth_scroll_));
+  j.set("trim_trailing_whitespace", core::Json(trim_trailing_));
+  j.set("insert_final_newline", core::Json(insert_final_newline_));
+  j.set("format_on_save", core::Json(format_on_save_));
+  j.set("indent_guides", core::Json(indent_guides_));
+  j.set("render_whitespace", core::Json(render_ws_));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));

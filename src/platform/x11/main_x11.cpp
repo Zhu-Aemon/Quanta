@@ -28,6 +28,14 @@
 #include "platform/app_host.h"
 #include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
+#include "platform/ports.h"
+#include "platform/process.h"
+#include "platform/exec.h"
+#include "platform/path_alias.h"
+#include "platform/shell.h"
+#include "platform/encoding.h"
+#include "platform/subprocess.h"
+#include "platform/tcp.h"
 #include "platform/x11/clipboard_x11.h"
 #include "platform/x11/x11_surface.h"
 #include "ui/keys.h"
@@ -890,6 +898,11 @@ int main(int argc, char** argv) {
       g_added = static_cast<int>(nfds - g_base);
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
+    }
+    // 滚动缓动是 90ms 的动画，只有事件到达才画的话一帧就跳完了；动画期间按 8ms 出帧。
+    if (app.ws->animating()) {
+      wait_ms = std::min(wait_ms, 8);
+      dirty = true;
     }
     ::poll(fds, nfds, wait_ms);
     if (g_acquired) {

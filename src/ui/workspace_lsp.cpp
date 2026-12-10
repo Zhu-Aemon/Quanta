@@ -8,6 +8,7 @@
 #include <set>
 
 #include "core/file.h"
+#include "core/languages/builtin.h"
 #include "core/header_switch.h"
 #include "core/languages/language.h"
 #include "core/time.h"
@@ -371,14 +372,36 @@ core::LspPosition Workspace::document_position() const {
 void Workspace::request_completion(bool manual, char trigger) {
   Tab* t = active();
   if (!t) return;
-  const std::string path = absolute_path(t->doc->path());
-  core::LspClient* c = lsp_for(path);
-  if (!c || !c->running()) return;
   double cx = 0;
   double cy = 0;
   t->view->cursor_screen(cx, cy);
   comp_.x = editor_x_ + cx;
   comp_.y = editor_top_ + cy + lh_ + 2;
+  // CMake 没有语言服务器，用内置词表补全命令与常用变量；其余语言仍走 LSP。
+  if (t->view->lang() == core::Lang::CMake) {
+    const std::string prefix = t->view->word_before_caret();
+    std::string lower = prefix;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::vector<core::LspCompletion> items;
+    for (const std::string_view word : core::cmake_completion_words()) {
+      std::string lowered(word);
+      for (char& c : lowered) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (lowered.rfind(lower, 0) != 0) continue;
+      const bool variable = word.find("CMAKE_") == 0 || word.find("PROJECT_") == 0;
+      items.push_back({std::string(word), std::string(word),
+                       variable ? "CMake 变量" : "CMake 命令", variable ? 6 : 3});
+    }
+    comp_.pending = false;
+    comp_.request = -1;
+    comp_.items = std::move(items);
+    comp_.selected = 0;
+    comp_.active = !comp_.items.empty();
+    lsp_dirty_ = true;
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
   comp_.pending = true;
   comp_.selected = 0;
   comp_sent_ms_ = now_ms();
@@ -723,7 +746,87 @@ std::vector<Picker::Item> Workspace::symbol_items() {
 }
 
 
+void Workspace::open_symbol_picker(const std::vector<core::LspDocumentSymbol>& symbols) {
+  std::vector<Picker::Item> items;
+  items.reserve(symbols.size());
+  const std::string path = doc_syms_path_;
+  for (const core::LspDocumentSymbol& symbol : symbols) {
+    Picker::Item item;
+    item.label = std::string(static_cast<size_t>(std::max(0, symbol.depth)) * 2, ' ') + symbol.name;
+    item.detail = "第 " + std::to_string(symbol.row + 1) + " 行";
+    const int row = symbol.row;
+    item.run = [this, path, row] {
+      open_or_focus(path);
+      if (Tab* tab = active()) tab->view->goto_position(row, 0);
+      lsp_dirty_ = true;
+    };
+    items.push_back(std::move(item));
+  }
+  picker_.open("符号", std::move(items));
+}
+
+void Workspace::on_lsp_document_symbols(int id, std::vector<core::LspDocumentSymbol> syms) {
+  const bool for_picker = doc_syms_pending_ && id == doc_syms_request_;
+  if (for_picker) {
+    doc_syms_pending_ = false;
+    doc_syms_request_ = -1;
+  } else if (!outline_lsp_pending_ || id != outline_lsp_request_) {
+    return;
+  }
+  Tab* t = active();
+  if (!t) return;
+  const unsigned version = for_picker ? doc_syms_version_ : outline_lsp_version_;
+  const std::string path = for_picker ? doc_syms_path_ : absolute_path(t->doc->path());
+  if (t->doc->version() != version) return;
+  if (!syms.empty()) {
+    doc_syms_cache_ = syms;
+    doc_syms_path_ = path;
+    doc_syms_version_ = version;
+  }
+  if (for_picker) {
+    if (!syms.empty()) {
+      open_symbol_picker(syms);
+    } else {
+      auto items = symbol_items();
+      if (!items.empty()) picker_.open("符号", std::move(items));
+    }
+    return;
+  }
+  outline_lsp_pending_ = false;
+  outline_lsp_request_ = -1;
+  if (!outline_.visible() || active_ != outline_lsp_tab_) return;
+  if (syms.empty()) return;  // 服务器没给结果时保留本地大纲
+  std::vector<Outline::Entry> entries;
+  entries.reserve(syms.size());
+  for (const core::LspDocumentSymbol& sym : syms)
+    entries.push_back(Outline::Entry{sym.name, sym.row, sym.depth});
+  outline_.set_entries(std::move(entries));
+  outline_version_ = outline_lsp_version_;
+  outline_tab_ = outline_lsp_tab_;
+  lsp_dirty_ = true;
+}
+
 void Workspace::show_symbols() {
+  Tab* t = active();
+  if (!t) return;
+  const std::string path = absolute_path(t->doc->path());
+  const unsigned version = t->doc->version();
+  if (!path.empty() && doc_syms_path_ == path && doc_syms_version_ == version &&
+      !doc_syms_cache_.empty()) {
+    open_symbol_picker(doc_syms_cache_);
+    return;
+  }
+  if (!path.empty()) {
+    core::LspClient* client = lsp_for(path);
+    if (client && client->running()) {
+      doc_syms_pending_ = true;
+      doc_syms_request_ = client->document_symbols(path);
+      doc_syms_path_ = path;
+      doc_syms_version_ = version;
+      doc_syms_sent_ms_ = now_ms();
+      return;
+    }
+  }
   auto items = symbol_items();
   if (items.empty()) {
     panel_.set_visible(true);
@@ -1483,6 +1586,9 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     };
     c->on_symbols = [this](int id, std::vector<core::LspSymbol> syms) {
       on_lsp_symbols(id, std::move(syms));
+    };
+    c->on_document_symbols = [this](int id, std::vector<core::LspDocumentSymbol> syms) {
+      on_lsp_document_symbols(id, std::move(syms));
     };
     c->on_rename = [this](int id, core::Json edit) { on_lsp_rename(id, std::move(edit)); };
     c->on_code_action = [this](int id, core::Json actions) {

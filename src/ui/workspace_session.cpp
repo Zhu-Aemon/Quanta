@@ -154,6 +154,12 @@ void Workspace::init_commands() {
   commands_ = {
       {"run.buildProject", [this] { build_project(); }},
       {"run.rebuildProject", [this] { rebuild_project(); }},
+      {"debug.selectConfiguration", [this] { choose_debug_configuration(); }},
+      {"debug.attachPython", [this] {
+         prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678", [this](const std::string& text) {
+           if (!text.empty()) debug_attach_python(text);
+         });
+       }},
       {"file.new", [this] { new_blank(); }},
       {"file.save", [this] { save_active(); }},
       {"file.saveAll", [this] { save_all(); }},
@@ -455,6 +461,13 @@ void Workspace::build_menus() {
 
   Menu run{"运行", {}};
   run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
+  run.entries.push_back({"选择调试配置…", "", [this] { choose_debug_configuration(); }});
+  run.entries.push_back({"附加到 Python 调试端口…", "", [this] {
+                           prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
+                                        [this](const std::string& text) {
+                                          if (!text.empty()) debug_attach_python(text);
+                                        });
+                         }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
   run.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
@@ -1438,6 +1451,24 @@ void Workspace::reopen_closed_tab() {
 
 bool Workspace::save_document(Tab& t, const std::string& path) {
   try {
+    // 写盘前先按设置整理文本：删行尾空白 / 补最终换行 / 调格式化器。
+    if (settings_.trim_trailing_whitespace() || settings_.insert_final_newline()) {
+      const std::string before = t.doc->text();
+      const std::string after = core::normalize_save_text(
+          before, settings_.trim_trailing_whitespace(), settings_.insert_final_newline());
+      if (after != before) {
+        if (t.view) t.view->prepare_edit();
+        t.doc->splice(0, before.size(), after);
+      }
+    }
+    if (settings_.format_on_save() && formatter_ && !t.doc->path().empty()) {
+      const std::string before = t.doc->text();
+      const std::string after = formatter_(absolute_path(t.doc->path()), before, 0, 0);
+      if (!after.empty() && after != before) {
+        if (t.view) t.view->prepare_edit();
+        t.doc->splice(0, before.size(), after);
+      }
+    }
     if (path.empty())
       t.doc->save();
     else

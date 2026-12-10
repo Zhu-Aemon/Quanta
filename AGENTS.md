@@ -170,30 +170,41 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   自动建 ASCII junction 影子目录（mklink 目标可带 `\\?\`），gdb 在短路径里跑；LSP 的
   进程 cwd 用影子目录，initialize rootUri/文件 URI 仍用真实路径（LspClient::start 第三个参数）。
   不要对 `\\?\` 路径用 std::filesystem::directory_iterator/remove_all（libstdc++ 会返回
-  错误内容或死循环）。未验证：原生文件对话框在超长工程路径下的行为。
+  错误内容或死循环）。可执行文件通过 quanta.rc 嵌入 longPathAware=true 清单，shell/文件对话框
+  在系统开启长路径设置后也能处理超长路径。未验证：原生文件对话框在超长工程路径下的行为。
 - LSP 组帧支持 Content-Length 后带 Content-Type 等额外头（pylsp 会带）；真实 clangd /
   pylsp 回归覆盖定义、悬停、引用、补全（缺工具自动 SKIP）。代码操作请求会带
-  CodeActionContext.diagnostics（与本行相交的诊断），clangd quickfix 才有上下文。
+  CodeActionContext.diagnostics（与本行相交的诊断），initialize 声明 CodeAction literal 与
+  workspace.applyEdit；真实 clangd 的 insert ';' quickfix 已端到端验证（Ctrl+. → 应用 → 保存）。
+  大纲与文件符号（Ctrl+Shift+O）优先用 LSP documentSymbol，服务器无结果/超时回退本地解析；
+  折叠区间优先用 LSP foldingRange，版本失效后退回缩进启发式。
 - 真实调试回归：gdb（中文/超长路径）与 debugpy 覆盖断点、局部变量、求值、继续退出；
-  gdb 的 DAP 不支持 attach，debugpy 的 attach 需要目标进程配合，暂未实现 attach。
+  Python attach 已支持：运行 > 附加到 Python 调试端口…（host:port），连 debugpy.listen 暴露的
+  DAP 端口，断点/变量/求值可用；launch.json 的 `request: attach` + `connect.port` 同样走 attach。
+  「选择调试配置…」可从 launch.json 多个配置里挑一个，后续 F5 优先用它。
+  gdb 的 DAP 没有 attach 请求；gdb -p 需要 SeDebugPrivilege，普通权限实测 Access denied，
+  因此 C++ attach 暂不可用；compound 调试未做。
 - 外部文件变化：Windows 用 ReadDirectoryChangesW（platform/watch.h）监听工作区根，
-  变化后立即触发 disk_tick；POSIX 仍是 no-op，保留 2s 轮询兜底。监听线程回调只置
+  变化后立即触发 disk_tick；POSIX 用 inotify 递归监听（新目录自动挂载），CI 的
+  quanta_posix_test 覆盖监听回调。监听线程回调只置
   atomic 标志，不能在里面碰 UI。
 - tasks.json：支持 `dependsOn` 顺序、顶层 `dependsOrder: parallel`（依赖图互不共享；
   共享子任务/嵌套 parallel 明确报错；没有并行宿主时顺序执行并提示）、`inputs`
   （promptString/pickString）和 `options.envFile`；launch.json 也支持 `envFile`。
-  `compound` 调试/attach 还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
+  `compound` 调试还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
 - 编辑器分组不支持拖拽重排，没有并排比较视图。
 - 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
-  查找高亮按命中表二分到可见行。语法高亮仍是全量重扫，是剩余的主要性能瓶颈；
-  大文件（>256KB）查找有 90ms 防抖，但扫描本身仍跑在 UI 线程。
+  查找高亮按命中表二分到可见行。语法高亮按行首状态增量重扫（编辑后从脏行扫到状态
+  稳定点，括号深度也增量更新）；只有版本跳变/批量编辑/找不到稳定点才全量回退，大文件
+  全量回退仍有 300ms 防抖。大文件（>256KB）查找有 90ms 防抖，扫描仍在 UI 线程。
 - POSIX 子进程已把 stderr 分流到 /dev/null、忽略 SIGPIPE、写管道有 250ms 上限、停止时先 SIGTERM
-  再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux 实机只做到
-  CI 构建，这些行为还没有自动化测试覆盖。
+  再 SIGKILL（不再无限 waitpid）；Windows 子进程用句柄白名单 + Job Object。Linux CI 增加
+  Xvfb 窗口冒烟（真实 X11 窗口创建 + 事件循环），子进程细节仍未全部自动化测试。
 - 撤销栈是整文本快照，按 200 步 + 32MB 裁剪；本地历史写失败会打印 stderr，但不影响保存。
 - 热退出恢复快照在 `.quanta/recovery/<hash>.txt`（settings.json 只存索引）；旧版内嵌格式仍能读。
 - 保存是「写临时文件 → 核对长度 → fsync → 原子替换」；目标是符号链接时写真实目标，
-  保留链接本身。没有实现目录 fsync（Windows 无对应语义）。
+  保留链接本身。没有实现目录 fsync（Windows 无对应语义）。保存前可选删除行尾空白/
+  补最终换行/调用格式化器（设置面板「文件与缩进」与 .quanta/settings.json）。
 - IPython 输出里的 `In [n]:` 提示符未着色。
 - 插件机制刻意未做。
 

@@ -40,6 +40,7 @@ set(QUANTA_CORE_SOURCES
   src/core/languages/javascript.cpp
   src/core/languages/json.cpp
   src/core/languages/shell.cpp
+  src/core/languages/cmake.cpp
   src/core/languages/html.cpp
   src/core/languages/css.cpp
   src/core/languages/markdown.cpp
@@ -175,10 +176,13 @@ if(WIN32)
     src/platform/win32/file_ops.cpp
     src/platform/win32/path_alias.cpp
     src/platform/win32/watch.cpp
+    src/platform/win32/tcp.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/app_host.cpp)
-  set(QUANTA_ENTRY_SOURCES src/platform/win32/main_win32.cpp)
+  set(QUANTA_ENTRY_SOURCES
+    src/platform/win32/main_win32.cpp
+    src/platform/win32/quanta.rc)
 elseif(APPLE)
   enable_language(OBJCXX)
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
@@ -205,6 +209,7 @@ elseif(APPLE)
     src/platform/posix/file_ops.cpp
     src/platform/posix/path_alias.cpp
     src/platform/posix/watch.cpp
+    src/platform/posix/tcp.cpp
     src/platform/app_host.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm)
@@ -237,6 +242,7 @@ else()
     src/platform/posix/file_ops.cpp
     src/platform/posix/path_alias.cpp
     src/platform/posix/watch.cpp
+    src/platform/posix/tcp.cpp
     src/platform/app_host.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
@@ -292,6 +298,15 @@ if(QUANTA_BUILD_TESTS)
     add_executable(quanta_platform_test tools/platform_test_win32.cpp)
     target_link_libraries(quanta_platform_test PRIVATE quanta_platform_shared uuid Threads::Threads)
     target_compile_options(quanta_platform_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  endif()
+
+  if(UNIX AND NOT APPLE)
+    add_executable(quanta_posix_test
+      tools/posix_test.cpp
+      src/platform/posix/watch.cpp)
+    target_include_directories(quanta_posix_test PRIVATE src)
+    target_link_libraries(quanta_posix_test PRIVATE Threads::Threads)
+    target_compile_options(quanta_posix_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
   endif()
 
   add_executable(quanta_workspace_test tools/workspace_test.cpp)

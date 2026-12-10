@@ -5,6 +5,10 @@
 #include <filesystem>
 #include <limits>
 
+#include "core/build.h"
+#include "core/file.h"
+#include "core/header_switch.h"
+#include "core/languages/builtin.h"
 #include "core/languages/language.h"
 #include "core/time.h"
 
@@ -17,6 +21,7 @@ const char* line_comment_prefix(const std::string& path) {
   switch (core::lang_of(path)) {
     case core::Lang::Python:
     case core::Lang::Shell:
+    case core::Lang::CMake:
       return "#";
     case core::Lang::Cpp:
     case core::Lang::Js:

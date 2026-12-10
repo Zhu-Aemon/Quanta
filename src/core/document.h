@@ -19,6 +19,15 @@ struct Edit {
   std::string text;
 };
 
+/// 最近一次单区间修改（供增量高亮/增量深度使用；批量编辑视为无效）。
+struct Change {
+  size_t pos = 0;
+  size_t removed = 0;
+  size_t inserted = 0;
+  unsigned version = 0;
+  bool valid = false;
+};
+
 /// 一个打开的文件：整块 UTF-8 缓冲 + 行首索引。
 /// 编辑是一次 O(n) 的重建行索引，对几十万字符的源码足够；
 /// 撤销用整块快照，不做增量日志（M0 阶段够用）。
@@ -71,6 +80,8 @@ class Document {
   const std::string& eol() const { return eol_; }
   void set_eol(std::string eol);
   unsigned version() const { return version_; }
+  /// 最近一次修改（批量编辑/撤销/重载后 valid=false）。
+  Change last_change() const { return last_change_; }
   /// 撤销历史中的稳定状态编号；视图可据此保存和恢复光标。
   uint64_t state_id() const { return current_state_; }
   int line_count() const { return static_cast<int>(lines_.size()); }
@@ -147,6 +158,7 @@ class Document {
   std::string history_dir_;
   std::filesystem::file_time_type mtime_{};
   unsigned version_ = 0;
+  Change last_change_;
   bool typing_group_ = false;
   size_t typing_end_ = 0;
   std::chrono::steady_clock::time_point typing_at_{};

@@ -35,22 +35,33 @@
   Ctrl+Alt+P 留给「面板停靠右侧」（原来两个动作抢同一个键）。
 - 保存事务：临时文件写完后核对实际长度、fsync/FlushFileBuffers 刷盘，再做原子替换；
   目标是符号链接时写链接指向的真实文件，不再把链接本身替换成普通文件。
+- 保存前可选删除行尾空白/补最终换行/调用格式化器（设置面板「文件与缩进」与
+  .quanta/settings.json）；纯文本规整有单测，未开启时保存不改动空白。
 - 列选择按视觉列对齐（CJK 两格、Tab 展开），多行剪贴板在多光标下按行分发；
   列选跨越中文行不再错位，矩形粘贴不会把整块内容塞进每一行。
 - 真实 clangd 集成回归：定义跳转、悬停签名、引用、补全、签名帮助、重命名、调用层级
   （prepare + incoming）都对真实 clangd 23 验证；CI 的 Windows job 安装 clang-tools-extra，
   缺 clangd 时测试打印 SKIP。补全解析同时修正：clangd 的 label 前导空格不能带进插入文本，
   并支持只给 textEdit.newText 的服务器。
+- 折叠区间优先用 LSP textDocument/foldingRange（编辑停手 300ms 请求，版本匹配才替换；
+  版本变化后退回缩进启发式），真实 clangd 多行函数折叠回归通过。
+- 文件符号（Ctrl+Shift+O）优先使用 LSP documentSymbol，超时/无结果回退本地解析。
+- 大纲优先使用 LSP textDocument/documentSymbol（层级结构、选中行），在视图打开且 LSP 运行 250ms
+  后请求；服务器没结果/超时/未运行则保留本地解析器大纲。
 - 真实 pylsp（Python LSP）回归：定义/悬停/引用/补全全过。顺带修了组帧兼容性：
   服务器在 Content-Length 后带 Content-Type 等额外头（pylsp 就是）时不再被判非法长度。
-- 代码操作请求现在带 CodeActionContext.diagnostics（只取与本行相交的诊断），
-  clangd 的快速修复不再缺上下文。
+- 代码操作请求现在带 CodeActionContext.diagnostics（只取与本行相交的诊断），initialize
+  声明 CodeAction literal 与 workspace.applyEdit；真实 clangd 的 insert ';' quickfix 已端到端验证
+  （Ctrl+. → 应用 → 保存）。
 - 恢复快照改为独立文件 `.quanta/recovery/<hash>.txt`：settings.json 不再内嵌脏文档全文；
   旧格式（内嵌 text）仍可读取，保存/丢弃后自动清理过期快照。
 - 真实 clang-format 回归：Ctrl+Shift+I 走完整「临时文件 → clang-format -i → 读回 → 写回文档 →
   保存」链路；缺工具时 SKIP。
 - Document::apply_edits：一次应用多个非重叠编辑（单次重建行索引、单步撤销）；
   「全部替换」和多光标批量输入/删除都走批量路径。
+- 语法高亮增量重扫：编辑后从脏行开始，按行首状态扫到稳定点再拼接旧片段；行状态和
+  括号深度都增量更新，批量编辑/版本跳变/找不到稳定点才回退全量。随机 300 次编辑
+  与全量结果逐片段一致，Markdown 代码块/HTML 注释/C++ 块注释/Python 三引号都有覆盖。
 - 撤销栈按步数（200）+ 总字节（32MB）裁剪；本地历史目录/快照写失败会打印原因，
   不再静默重试上万次，也不会拖住保存。
 - LSP 组帧能跳过协议流里的垃圾并拒绝非法/超大 Content-Length；DAP 继续/单步后清空失效帧、
@@ -59,6 +70,10 @@
   用相对路径编译并让 gdb 在影子目录里跑；栈帧/诊断路径映射回真实文件。GitHub runner 与
   中文目录都验证过（GDB DAP 断点、继续、正常退出）。中文/超长路径的真实 gdb 用例还会检查
   局部变量 `value` 与求值 `value + 1 == 43`；真实 debugpy 用例检查局部变量与 `value + 10 == 11`。
+- 运行菜单「选择调试配置…」列出 launch.json 全部配置，选中后 F5 使用该配置。
+- Python attach：platform::TcpTransport 直连 `debugpy.listen` 的 DAP 端口，真实目标断点/
+  求值回归通过；运行菜单提供「附加到 Python 调试端口…」；launch.json 的
+  `request: attach` + `connect.port` 也会走 attach。
 - 全局搜索支持 `.vscode/settings.json` 的 `search.exclude` / `files.exclude`（VS Code 风格 glob，
   含 `**`、`!` 重新包含和目录专属规则）；替换支持保留大小写（侧栏 AB 开关、命令、查找栏 Alt+P）。
 - 调试适配器异常退出（崩溃、被外部杀掉）会被检测：栈/变量/断点高亮复位，提示可重新 F5，
@@ -113,12 +128,14 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   项目搜索、快速打开、文件树删除/复制/重命名都已支持；平台层另有 remove_tree/copy_tree。
   超长路径的编译/调试也走已有的 ASCII junction 影子目录（F5 真机回归命中断点/继续/退出）；
   LSP 同样用影子目录当进程 cwd、真实路径当 rootUri/文件 URI（clangd 长路径用例全过）。
+  可执行文件嵌入 longPathAware=true 清单，shell/文件对话框配合系统长路径设置。
   未验证：原生文件对话框在超长路径下的行为。
 - 中文目录下的 gdb 调试已修：通过 %TEMP% 下的 ASCII junction 影子目录编译与运行 gdb，
   栈帧/诊断路径映射回真实文件；真机回归覆盖断点命中/继续/退出，详见基线。
 - 继续覆盖文件被独占占用、磁盘不足、网络路径/符号链接，以及外部并发修改下保存冲突的交互。
 - 为关键崩溃路径增加最小复现，避免只修表面提示。
-- 本轮对抗审查确认、尚未修复：语法高亮仍全量重扫；任务 `dependsOrder` 的 parallel/inputs 未做。
+- 本轮对抗审查确认、尚未修复：compound 调试、长路径原生对话框、C++ attach（gdb -p 需要
+  SeDebugPrivilege，普通权限 Access denied；gdb DAP 无 attach 请求）。
 - 已修并有测试：本地历史快照失败会打印原因且只尝试 64 次（不再静默重试上万次）；
   撤销栈按步数 + 32MB 字节双上限裁剪；Windows 中文路径经 ASCII 影子目录编译/调试。
 - 已修但 Linux 未实测：POSIX 子进程 stderr 分流、SIGPIPE、stop 超时升级 SIGKILL；
@@ -130,7 +147,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
 
 - `dependsOrder: parallel`、task `inputs`（promptString/pickString）、tasks/launch 的 `envFile`
   已支持（parallel 只限顶层且依赖图不共享；没有并行宿主时顺序执行并提示）。
-  剩余：compound 调试、attach。
+  剩余：compound 调试。
 - 每项都要有真实进程或适配器测试；不支持的字段必须明确提示，不能静默忽略。
 - 增加更多 C++ 调试器配置和 Python 远程/附加场景的实际验收。
 
@@ -141,7 +158,7 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   批量替换/多光标批量输入改为单次 apply_edits，一次重建行索引。
 - 查找仍在 UI 线程扫描（>256KB 有 90ms 防抖），后续做后台增量扫描。
 - 全局搜索替换的路径变量（如 `${workspaceFolder}`、`${fileDirname}` 进入 exclude 与替换串）。
-- 文件树/文档外部修改：Windows 用 ReadDirectoryChangesW 目录监听，变化后立即刷新；
+- 文件树/文档外部修改：Windows 用 ReadDirectoryChangesW、POSIX 用 inotify 递归监听，变化后立即刷新；
   2s 轮询保留为兜底（监听失败、网络盘、POSIX 仍轮询）。
 - 审查符号链接、junction、网络路径和不同盘符的复制、移动、删除行为。
 

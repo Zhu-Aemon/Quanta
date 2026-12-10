@@ -497,6 +497,107 @@ std::string Workspace::from_shadow_path(const std::string& path) const {
 }
 
 
+void Workspace::debug_attach_python(const std::string& endpoint) {
+  if (!dap_) {
+    notify("当前平台没有接调试客户端");
+    return;
+  }
+  std::string host = "127.0.0.1";
+  std::string port_text = endpoint;
+  const size_t colon = endpoint.rfind(':');
+  if (colon != std::string::npos) {
+    host = endpoint.substr(0, colon);
+    port_text = endpoint.substr(colon + 1);
+  }
+  if (host.empty()) host = "127.0.0.1";
+  int port = 0;
+  try {
+    port = std::stoi(port_text);
+  } catch (...) {
+    notify("附加地址格式应为 host:port 或 port");
+    return;
+  }
+  if (port <= 0 || port > 65535) {
+    notify("调试端口超出范围");
+    return;
+  }
+  if (debug_active_) debug_stop();
+  if (!dap_attach_) {
+    notify("当前平台没有接 TCP 调试传输");
+    return;
+  }
+  panel_.set_visible(true);
+  panel_.set_title("调试");
+  panel_.clear();
+  panel_.append("附加到 " + host + ":" + std::to_string(port) + "\n");
+  if (!dap_attach_(*dap_, host, port)) {
+    panel_.append("连接失败：目标是否已 debugpy.listen？\n");
+    if (dap_reset_transport_) dap_reset_transport_(*dap_);
+    layout_views();
+    return;
+  }
+  Tab* t = active();
+  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  debug_active_ = true;
+  debug_paused_ = false;
+  debug_path_ = path;
+  debug_source_path_ = path;
+  if (!debug_panel_.visible()) {
+    sidebar_open_ = true;
+    side_tab_ = SideTab::Debug;
+    layout_views();
+  }
+  debug_row_ = -1;
+  lsp_dirty_ = true;
+}
+
+void Workspace::choose_debug_configuration() {
+  const Tab* t = active();
+  std::string root = root_dir_;
+  if (root.empty() && t && !t->doc->path().empty())
+    root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+  if (root.empty()) {
+    notify("没有工作区，无法读取 .vscode/launch.json");
+    return;
+  }
+  std::ifstream in(io_path(root + "/.vscode/launch.json"));
+  if (!in) {
+    notify("没有找到 .vscode/launch.json");
+    return;
+  }
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string err;
+  const core::Json json = core::Json::parse(text, &err);
+  const core::Json* list = json.find("configurations");
+  if (!err.empty() || !list || !list->array_items() || list->array_items()->empty()) {
+    notify("launch.json 没有可用配置");
+    return;
+  }
+  std::vector<Picker::Item> items;
+  int unnamed = 0;
+  for (const core::Json& cfg : *list->array_items()) {
+    if (!cfg.is_object()) continue;
+    const core::Json* name = cfg.find("name");
+    const core::Json* type = cfg.find("type");
+    Picker::Item item;
+    item.label = name && name->is_string() && !name->str().empty()
+                     ? name->str()
+                     : "未命名配置 " + std::to_string(++unnamed);
+    item.detail = type && type->is_string() ? type->str() : "未指定 type";
+    const std::string chosen = item.label;
+    item.run = [this, chosen] {
+      debug_config_name_ = chosen;
+      debug_start_or_continue();
+    };
+    items.push_back(std::move(item));
+  }
+  if (items.empty()) {
+    notify("launch.json 没有可用配置");
+    return;
+  }
+  picker_.open("选择调试配置", std::move(items));
+}
+
 void Workspace::debug_start_or_continue() {
   if (debug_active_ && dap_) {
     if (debug_paused_) {
@@ -549,18 +650,31 @@ void Workspace::debug_start_or_continue() {
       const core::Json* list = json.find("configurations");
       if (list && list->array_items() && !list->array_items()->empty()) {
         const core::Json* selected = &list->array_items()->front();
-        // 兼容常见的多语言 launch.json；旧配置没写 type 时仍沿用第一项。
-        for (const core::Json& candidate : *list->array_items()) {
-          const core::Json* type = candidate.find("type");
-          if (!type || !type->is_string()) continue;
-          const bool python = type->str() == "python" || type->str() == "debugpy";
-          const bool cpp = type->str() == "cppdbg" || type->str() == "gdb" ||
-                           type->str() == "cppvsdbg";
-          if ((ext == ".py" && python) || (ext != ".py" && cpp)) {
-            selected = &candidate;
-            break;
+        // 用户用「选择调试配置…」显式选过就优先用那一条，否则按当前语言猜。
+        bool named_selected = false;
+        if (!debug_config_name_.empty()) {
+          for (const core::Json& candidate : *list->array_items()) {
+            const core::Json* name = candidate.find("name");
+            if (name && name->is_string() && name->str() == debug_config_name_) {
+              selected = &candidate;
+              named_selected = true;
+              break;
+            }
           }
         }
+        // 兼容常见的多语言 launch.json；旧配置没写 type 时仍沿用第一项。
+        if (!named_selected)
+          for (const core::Json& candidate : *list->array_items()) {
+            const core::Json* type = candidate.find("type");
+            if (!type || !type->is_string()) continue;
+            const bool python = type->str() == "python" || type->str() == "debugpy";
+            const bool cpp = type->str() == "cppdbg" || type->str() == "gdb" ||
+                             type->str() == "cppvsdbg";
+            if ((ext == ".py" && python) || (ext != ".py" && cpp)) {
+              selected = &candidate;
+              break;
+            }
+          }
         const core::Json& cfg = *selected;
         const std::string folder = from_path(
             std::filesystem::absolute(to_path(lroot)).lexically_normal());

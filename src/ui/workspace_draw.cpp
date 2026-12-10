@@ -400,6 +400,24 @@ void Workspace::draw(Painter& p) {
         }
       }
       outline_.set_entries(std::move(entries));
+      outline_local_ms_ = now_ms();
+    }
+    // 本地大纲先显示；LSP 运行且文件稳定片刻后，用 documentSymbol 结果替换（更准）。
+    if (t && !outline_lsp_pending_ && version != outline_lsp_version_ &&
+        now_ms() - outline_local_ms_ > 250) {
+      const std::string path = absolute_path(t->doc->path());
+      core::LspClient* client = lsp_for(path);
+      if (client && client->running()) {
+        outline_lsp_pending_ = true;
+        outline_lsp_request_ = client->document_symbols(path);
+        outline_lsp_version_ = version;
+        outline_lsp_tab_ = active_;
+        outline_lsp_ms_ = now_ms();
+      }
+    }
+    if (outline_lsp_pending_ && now_ms() - outline_lsp_ms_ > 10000) {
+      outline_lsp_pending_ = false;
+      outline_lsp_request_ = -1;
     }
     if (t) outline_.set_active_row(t->view->cursor_row());
   }

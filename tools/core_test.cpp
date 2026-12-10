@@ -16,6 +16,8 @@
 #include "core/file.h"
 #include "core/frame_pacer.h"
 #include "core/fs_tree.h"
+#include "core/highlight.h"
+#include "core/languages/builtin.h"
 #include "core/lsp_client.h"
 #include "core/search.h"
 #include "core/text.h"
@@ -189,6 +191,16 @@ void test_history_snapshots_do_not_collide(const fs::path& dir) {
   }
   check(snapshots == 2, "同一秒连续保存生成两个历史版本");
   check(has_first && has_second, "历史版本内容不会被后一次保存覆盖");
+}
+
+void test_normalize_save_text() {
+  check(core::normalize_save_text("a  \nb\t\nc", true, true) == "a\nb\nc\n",
+        "保存规整：删行尾空格/制表符并补最终换行");
+  check(core::normalize_save_text("a  \r\nb\t\r\n", true, false) == "a\r\nb\r\n",
+        "保存规整：保留 CRLF");
+  check(core::normalize_save_text("a\n", false, true) == "a\n", "保存规整：已有最终换行不重复加");
+  check(core::normalize_save_text("", true, true).empty(), "保存规整：空文件不加换行");
+  check(core::normalize_save_text("a\n\n", true, true) == "a\n\n", "保存规整：保留空行");
 }
 
 void test_search_files(const fs::path& dir) {
@@ -912,6 +924,33 @@ void test_unicode_filesystem_paths(const fs::path& dir) {
   check(doc.text() == "target 中文\n", "中文路径中的文档内容可正常读取");
 }
 
+void test_cmake_language() {
+  check(core::lang_of("CMakeLists.txt") == core::Lang::CMake &&
+            core::lang_of("cmakelists.txt") == core::Lang::CMake,
+        "CMakeLists.txt 按文件名识别为 CMake");
+  check(core::lang_of("cmake/modules/Foo.cmake") == core::Lang::CMake, ".cmake 文件识别为 CMake");
+  check(core::lang_of("CMakeLists.txt.in") == core::Lang::Plain, ".in 模板不当成 CMake");
+  check(std::string(core::language_name(core::Lang::CMake)) == "CMake", "语言名显示为 CMake");
+  std::vector<core::Span> spans;
+  core::highlight("add_executable(app main.cpp)  # 注释\nif(WIN32)\nendif()\n", core::Lang::CMake,
+                  spans);
+  bool has_comment = false;
+  bool has_keyword = false;
+  for (const core::Span& span : spans) {
+    if (span.tok == core::Tok::Comment) has_comment = true;
+    if (span.tok == core::Tok::Keyword) has_keyword = true;
+  }
+  check(has_comment, "CMake 的 # 行注释能着色");
+  check(has_keyword, "CMake 命令名能着色");
+  const std::vector<std::string_view>& words = core::cmake_completion_words();
+  const auto has = [&words](std::string_view w) {
+    return std::find(words.begin(), words.end(), w) != words.end();
+  };
+  check(has("add_executable") && has("target_link_libraries") && has("CMAKE_BUILD_TYPE") &&
+            has("PROJECT_NAME"),
+        "内置补全词表覆盖命令与常用变量");
+}
+
 void test_project_build_plan(const fs::path& dir) {
   check(core::plan_project_build("", true).error.find("工作区") != std::string::npos,
         "没有工作区时构建方案明确报错");
@@ -1220,6 +1259,10 @@ void test_lsp_code_action_context() {
   core::LspClient client;
   client.attach(std::move(transport));
   check(client.start("mock", "."), "代码操作 context 测试启动");
+  check(raw->outgoing.find("\"applyEdit\":true") != std::string::npos,
+        "initialize 声明 workspace.applyEdit 能力");
+  check(raw->outgoing.find("\"codeActionLiteralSupport\"") != std::string::npos,
+        "initialize 声明 CodeAction literal 能力");
   core::Json range = core::Json::object();
   core::Json diag = core::Json::object();
   diag.set("message", core::Json("boom"));
@@ -1230,6 +1273,55 @@ void test_lsp_code_action_context() {
   check(raw->outgoing.find("\"diagnostics\":[") != std::string::npos &&
             raw->outgoing.find("\"boom\"") != std::string::npos,
         "codeAction 请求携带诊断上下文");
+  raw->alive_ = false;
+}
+
+void test_lsp_document_symbols() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspDocumentSymbol> symbols;
+  client.on_document_symbols = [&](int, std::vector<core::LspDocumentSymbol> value) {
+    symbols = std::move(value);
+  };
+  check(client.start("mock", "."), "documentSymbol 测试启动");
+  client.document_symbols("a.cpp");
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"name":"main","kind":12,"range":{"start":{"line":1,"character":0}},"children":[{"name":"inner","kind":12,"selectionRange":{"start":{"line":2,"character":2}}}]},{"name":"Foo","kind":5,"location":{"uri":"file:///c%3A/a.cpp","range":{"start":{"line":5,"character":0}}}}]})";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(symbols.size() == 3, "documentSymbol 展开层级后条目数正确");
+  if (symbols.size() == 3) {
+    check(symbols[0].name == "main" && symbols[0].row == 1 && symbols[0].depth == 0,
+          "DocumentSymbol 主符号名/行/层级正确");
+    check(symbols[1].name == "inner" && symbols[1].row == 2 && symbols[1].depth == 1,
+          "DocumentSymbol children 行号与层级正确");
+    check(symbols[2].name == "Foo" && symbols[2].row == 5, "SymbolInformation 位置解析正确");
+  }
+  raw->alive_ = false;
+}
+
+void test_lsp_folding_ranges() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  std::vector<core::LspFoldingRange> ranges;
+  client.on_folding_ranges = [&](int, std::vector<core::LspFoldingRange> value) {
+    ranges = std::move(value);
+  };
+  check(client.start("mock", "."), "foldingRange 测试启动");
+  client.folding_ranges("a.cpp");
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"startLine":0,"endLine":4,"kind":"region"},{"startLine":2,"endLine":3}]})";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(ranges.size() == 2 && ranges[0].start_line == 0 && ranges[0].end_line == 4 &&
+            ranges[0].kind == "region",
+        "foldingRange 解析 startLine/endLine/kind");
+  check(ranges.size() == 2 && ranges[1].start_line == 2 && ranges[1].end_line == 3,
+        "foldingRange 解析无 kind 区间");
   raw->alive_ = false;
 }
 
@@ -1625,6 +1717,7 @@ int main() {
   test_unicode_filesystem_paths(temp.path);
   test_invalid_utf8_is_sanitized(temp.path);
   test_utf8_bom_roundtrip(temp.path);
+  test_normalize_save_text();
   test_reload_preserves_gbk(temp.path);
   test_failed_encoding_never_overwrites(temp.path);
   test_interrupted_write_preserves_original(temp.path);
@@ -1640,6 +1733,7 @@ int main() {
   test_long_path_file_io(temp.path);
   test_search_files(temp.path);
   test_search_excludes(temp.path);
+  test_cmake_language();
   test_project_build_plan(temp.path);
   test_header_switch(temp.path);
   test_line_diff();
@@ -1660,6 +1754,8 @@ int main() {
   test_lsp_completion_parsing();
   test_lsp_content_type_header();
   test_lsp_code_action_context();
+  test_lsp_document_symbols();
+  test_lsp_folding_ranges();
   test_lsp_type_hierarchy();
   test_lsp_navigation_requests();
   test_vt_terminal();

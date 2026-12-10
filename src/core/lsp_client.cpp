@@ -259,7 +259,27 @@ bool LspClient::start(const std::string& command, const std::string& root_dir,
   td.set("declaration", Json::object());
   td.set("typeDefinition", Json::object());
   td.set("implementation", Json::object());
+  // 声明 CodeAction literal 支持，服务器才会返回带 edit 的 CodeAction 对象，
+  // 而不是退化成需要 executeCommand + applyEdit 的 Command 形式。
+  Json code_action = Json::object();
+  Json literal_support = Json::object();
+  Json action_kind = Json::object();
+  Json action_kinds = Json::array();
+  for (const char* kind : {"quickfix", "refactor", "refactor.extract", "refactor.inline",
+                           "refactor.rewrite", "source", "source.organizeImports"})
+    action_kinds.push(Json(kind));
+  action_kind.set("valueSet", std::move(action_kinds));
+  literal_support.set("codeActionKind", std::move(action_kind));
+  code_action.set("codeActionLiteralSupport", std::move(literal_support));
+  td.set("codeAction", std::move(code_action));
   caps.set("textDocument", std::move(td));
+  // 服务器只有在客户端声明支持时才走 workspace/applyEdit（clangd 的 quickfix 命令依赖它）。
+  Json workspace = Json::object();
+  workspace.set("applyEdit", Json(true));
+  Json workspace_edit = Json::object();
+  workspace_edit.set("documentChanges", Json(true));
+  workspace.set("workspaceEdit", std::move(workspace_edit));
+  caps.set("workspace", std::move(workspace));
 
   Json params = Json::object();
   params.set("processId", Json());
@@ -452,6 +472,18 @@ int LspClient::workspace_symbols(const std::string& query) {
   Json params = Json::object();
   params.set("query", Json(query));
   return send_request("workspace/symbol", std::move(params));
+}
+
+int LspClient::document_symbols(const std::string& path) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  return send_request("textDocument/documentSymbol", std::move(params));
+}
+
+int LspClient::folding_ranges(const std::string& path) {
+  Json params = Json::object();
+  params.set("textDocument", text_document(path));
+  return send_request("textDocument/foldingRange", std::move(params));
 }
 
 int LspClient::hover(const std::string& path, LspPosition pos) {
@@ -731,6 +763,59 @@ void LspClient::handle_response(int id, const Json& result) {
       }
     }
     if (on_symbols) on_symbols(id, std::move(syms));
+    return;
+  }
+
+  if (kind == "textDocument/documentSymbol") {
+    std::vector<LspDocumentSymbol> syms;
+    std::function<void(const Json&, int)> walk = [&](const Json& node, int depth) {
+      if (!node.is_object()) return;
+      LspDocumentSymbol sym;
+      sym.depth = depth;
+      if (const Json* n = node.find("name")) sym.name = n->str();
+      if (const Json* k = node.find("kind")) sym.kind = static_cast<int>(k->number());
+      const Json* range = node.find("selectionRange");
+      if (!range) range = node.find("range");
+      if (range) {
+        if (const Json* start = range->find("start")) {
+          if (const Json* line = start->find("line"))
+            sym.row = static_cast<int>(line->number());
+        }
+      }
+      if (const Json* location = node.find("location")) {
+        if (const Json* loc_range = location->find("range")) {
+          if (const Json* start = loc_range->find("start")) {
+            if (const Json* line = start->find("line"))
+              sym.row = static_cast<int>(line->number());
+          }
+        }
+      }
+      if (!sym.name.empty()) syms.push_back(sym);
+      if (const Json* children = node.find("children"); children && children->is_array()) {
+        for (const Json& child : *children->array_items()) walk(child, depth + 1);
+      }
+    };
+    if (result.is_array()) {
+      for (const Json& node : *result.array_items()) walk(node, 0);
+    }
+    if (on_document_symbols) on_document_symbols(id, std::move(syms));
+    return;
+  }
+
+  if (kind == "textDocument/foldingRange") {
+    std::vector<LspFoldingRange> ranges;
+    if (result.is_array()) {
+      for (const Json& item : *result.array_items()) {
+        LspFoldingRange range;
+        if (const Json* start = item.find("startLine"))
+          range.start_line = static_cast<int>(start->number());
+        if (const Json* end = item.find("endLine"))
+          range.end_line = static_cast<int>(end->number());
+        if (const Json* k = item.find("kind")) range.kind = k->str();
+        ranges.push_back(std::move(range));
+      }
+    }
+    if (on_folding_ranges) on_folding_ranges(id, std::move(ranges));
     return;
   }
 

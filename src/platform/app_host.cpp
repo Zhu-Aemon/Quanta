@@ -16,6 +16,7 @@
 #include "platform/file_ops.h"
 #include "platform/path_alias.h"
 #include "platform/ports.h"
+#include "platform/tcp.h"
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
@@ -185,6 +186,13 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   svc.dap.on_disconnect = [&ws] { ws.debug_on_adapter_exit(); };
   svc.dap.on_output = [&ws](const std::string& text) { ws.debug_output(text); };
   ws.set_dap_client(&svc.dap);
+  // Python attach：连到 debugpy.listen 暴露的 DAP 端口；失败时退回子进程适配器。
+  ws.set_dap_attach(
+      [](core::DapClient& dap, const std::string& host, int port) {
+        dap.attach(std::make_unique<TcpTransport>());
+        return dap.start_attach(host, port);
+      },
+      [](core::DapClient& dap) { dap.attach(std::make_unique<Subprocess>()); });
   ws.set_lsp_servers(&svc.lsp_cpp, &svc.lsp_py);
 }
 

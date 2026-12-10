@@ -423,6 +423,7 @@ void Document::mark_changed() {
   current_state_ = next_state_++;
   update_dirty();
   ++version_;
+  last_change_.valid = false;
 }
 
 void Document::reset_history() {
@@ -534,6 +535,7 @@ void Document::splice(size_t begin, size_t end, std::string_view with) {
   update_lines(begin, end, with);
   text_.replace(begin, end - begin, with);
   mark_changed();
+  last_change_ = {begin, end - begin, with.size(), version_, true};
 }
 
 bool Document::apply_edits(std::vector<Edit> edits) {

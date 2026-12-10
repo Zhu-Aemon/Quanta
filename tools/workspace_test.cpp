@@ -26,6 +26,7 @@
 #ifndef _WIN32
 #include <poll.h>
 #endif
+#include "platform/tcp.h"
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
@@ -1315,6 +1316,377 @@ void test_launch_json_comments(const fs::path& root) {
             scripted->outgoing.find("\".cpp\"") != std::string::npos &&
             scripted->outgoing.find("${fileDirname}") == std::string::npos,
         "带注释 launch.json 的程序目录和常用路径变量进入 DAP 启动请求");
+  dap.stop();
+}
+
+
+void test_real_clangd_quickfix(const fs::path& root) {
+  if (!tool_available("clangd")) {
+    std::printf("SKIP 未安装 clangd，跳过真实 quickfix 回归\n");
+    return;
+  }
+  const fs::path project = root / "real-quickfix";
+  const fs::path source = project / "bad.cpp";
+  std::error_code ec;
+  fs::create_directories(core::io_path(core::from_path(project)), ec);
+  check(!ec && core::write_all(core::from_path(source), "int main() { int x = 0 retrun 1; }\n"),
+        "真实 quickfix 用例源码写入");
+  if (ec) return;
+  core::LspClient client;
+  client.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  for (int i = 0; i < 300; ++i) {
+    client.pump();
+    workspace.lsp_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ui::KeyEvent actions;
+  actions.ctrl = true;
+  actions.code = '.';
+  workspace.key(actions);
+  for (int i = 0; i < 200; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  PositionPainter painter;
+  workspace.draw(painter);
+  const bool has_quickfix = std::any_of(painter.entries.begin(), painter.entries.end(),
+                                        [](const auto& entry) {
+                                          return entry.text.find("insert ';'") != std::string::npos;
+                                        });
+  check(has_quickfix, "真实 clangd：Ctrl+. 列出 insert ';' quickfix");
+  if (has_quickfix) {
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    workspace.key(enter);
+    for (int i = 0; i < 100; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ui::KeyEvent save_key;
+    save_key.ctrl = true;
+    save_key.code = 's';
+    workspace.key(save_key);
+    check(read_file(source) == "int main() { int x = 0; retrun 1; }\n",
+          "真实 clangd：应用 quickfix 后分号写回文档");
+  }
+  client.stop();
+  platform::remove_tree(core::from_path(project));
+}
+
+void test_workspace_outline_uses_lsp(const fs::path& root) {
+  const fs::path source = root / "outline-lsp.cpp";
+  write_file(source, "int local_fn() { return 0; }\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.toggle_outline();
+  workspace.lsp_tick();
+  const std::string init =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{"capabilities":{}}})";
+  scripted->incoming += "Content-Length: " + std::to_string(init.size()) + "\r\n\r\n" + init;
+  client.pump();
+  PositionPainter first;
+  workspace.draw(first);  // 本地大纲先出现并记录请求节流时间
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  PositionPainter second;
+  workspace.draw(second);  // 超过 250ms，发 textDocument/documentSymbol
+  const bool requested =
+      scripted->outgoing.find("textDocument/documentSymbol") != std::string::npos;
+  const std::string result =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"name":"lsp_symbol","kind":12,"range":{"start":{"line":0,"character":0}}}]})";
+  scripted->incoming +=
+      "Content-Length: " + std::to_string(result.size()) + "\r\n\r\n" + result;
+  client.pump();
+  PositionPainter third;
+  workspace.draw(third);
+  const bool shown = std::any_of(third.entries.begin(), third.entries.end(), [](const auto& entry) {
+    return entry.text.find("lsp_symbol") != std::string::npos;
+  });
+  check(requested, "大纲在大纲视图打开后会请求 LSP documentSymbol");
+  check(shown, "LSP 文档符号到达后替换大纲条目");
+  client.stop();
+}
+
+void test_python_attach_dap(const fs::path& root) {
+  const char* env_python = std::getenv("QUANTA_TEST_PYTHON");
+  const std::string python = env_python ? env_python : std::string();
+  if (python.empty()) {
+    std::printf("SKIP 未设置 QUANTA_TEST_PYTHON，跳过 debugpy attach 回归\n");
+    return;
+  }
+  const fs::path target = root / "attach_target.py";
+  const int port = 5793;
+  const std::string code =
+      "import debugpy, time\n"
+      "debugpy.listen(('127.0.0.1', " + std::to_string(port) + "))\n"
+      "print('listening', flush=True)\n"
+      "debugpy.wait_for_client()\n"
+      "value = 7\n"
+      "print('value', value, flush=True)\n"
+      "time.sleep(20)\n";
+  if (!core::write_all(core::from_path(target), code)) {
+    check(false, "attach 目标脚本写入");
+    return;
+  }
+  platform::ProcessHost debuggee;
+  debuggee.start(core::shell::quote(python) + " " + core::shell::quote(core::from_path(target)));
+  core::DapClient dap;
+  bool ready = false;
+  bool stopped = false;
+  bool have_stack = false;
+  int stack_line = 0;
+  std::string evaluated;
+  bool have_eval = false;
+  bool launched = false;
+  for (int attempt = 0; attempt < 50 && !launched; ++attempt) {
+    dap.attach(std::make_unique<platform::TcpTransport>());
+    if (dap.start_attach("127.0.0.1", port)) {
+      launched = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  check(launched, "debugpy attach：连上 listen 端口并发出 initialize");
+  if (!launched) {
+    debuggee.kill();
+    return;
+  }
+  dap.on_ready = [&] {
+    ready = true;
+    dap.set_breakpoints(core::from_path(target), {{6, "", ""}});
+    dap.configuration_done();
+  };
+  dap.on_stopped = [&](const std::string&, int, const std::string&) { stopped = true; };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) {
+      stack_line = frames.front().line;
+      have_stack = true;
+    }
+  };
+  dap.on_evaluate = [&](const std::string& text) {
+    evaluated = text;
+    have_eval = true;
+  };
+  for (int i = 0; i < 500 && !(stopped && have_stack); ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(ready && stopped, "debugpy attach：initialized 后 configurationDone 并在断点停下");
+  check(have_stack && stack_line == 6, "debugpy attach：断点行号正确");
+  dap.evaluate("value");
+  for (int i = 0; i < 200 && !have_eval; ++i) {
+    dap.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(have_eval && evaluated.find("7") != std::string::npos,
+        "debugpy attach：暂停时能求值 value");
+  dap.stop();
+  debuggee.kill();
+}
+
+void test_launch_json_python_attach(const fs::path& root) {
+  const char* env_python = std::getenv("QUANTA_TEST_PYTHON");
+  const std::string python = env_python ? env_python : std::string();
+  if (python.empty()) {
+    std::printf("SKIP 未设置 QUANTA_TEST_PYTHON，跳过 launch.json attach 回归\n");
+    return;
+  }
+  const fs::path project = root / "launch-attach";
+  const fs::path source = project / "target.py";
+  const int port = 5794;
+  std::error_code ec;
+  fs::create_directories(project / ".vscode", ec);
+  const std::string code =
+      "import debugpy, time\n"
+      "debugpy.listen(('127.0.0.1', " + std::to_string(port) + "))\n"
+      "print('listening', flush=True)\n"
+      "debugpy.wait_for_client()\n"
+      "print('attached', flush=True)\n"
+      "time.sleep(10)\n";
+  const std::string launch =
+      "{\"version\":\"0.2.0\",\"configurations\":[{\"name\":\"attach\",\"type\":\"python\","
+      "\"request\":\"attach\",\"connect\":{\"host\":\"127.0.0.1\",\"port\":" +
+      std::to_string(port) + "}}]}";
+  if (!core::write_all(core::from_path(source), code) ||
+      !core::write_all(core::from_path(project / ".vscode" / "launch.json"), launch)) {
+    check(false, "launch.json attach 用例写入");
+    return;
+  }
+  platform::ProcessHost debuggee;
+  debuggee.start(core::shell::quote(python) + " " + core::shell::quote(core::from_path(source)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  core::DapClient dap;
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_dap_client(&dap);
+  workspace.set_dap_attach(
+      [](core::DapClient& client, const std::string& host, int target_port) {
+        client.attach(std::make_unique<platform::TcpTransport>());
+        return client.start_attach(host, target_port);
+      },
+      [](core::DapClient& client) { client.attach(std::make_unique<platform::Subprocess>()); });
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  workspace.debug_start_or_continue();
+  check(workspace.debug_active() && dap.running(),
+        "launch.json request=attach 走 Python attach 而不是 launch");
+  workspace.debug_stop();
+  debuggee.kill();
+  fs::remove_all(core::from_path(project), ec);
+}
+
+void test_save_normalization(const fs::path& root) {
+  const fs::path project = root / "save-normalize";
+  std::error_code ec;
+  fs::create_directories(project / ".quanta", ec);
+  const fs::path source = project / "trail.cpp";
+  const std::string raw = "int a = 0;  \nint b = 1;\t";
+  core::write_all(core::from_path(source), raw);
+  core::write_all(core::from_path(project / ".quanta" / "settings.json"),
+                  "{\"trim_trailing_whitespace\":true,\"insert_final_newline\":true}");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  ui::KeyEvent save_key;
+  save_key.ctrl = true;
+  save_key.code = 's';
+  workspace.key(save_key);
+  check(read_file(source) == "int a = 0;\nint b = 1;\n",
+        "保存时删除行尾空格并补最终换行");
+  core::write_all(core::from_path(source), raw);
+  workspace.open_path(core::from_path(source));
+  const fs::path plain_root = root / "save-normalize-plain";
+  fs::create_directories(plain_root, ec);
+  const fs::path plain_source = plain_root / "trail.cpp";
+  core::write_all(core::from_path(plain_source), raw);
+  ui::Workspace plain(ui::Theme{});
+  plain.resize(1280, 860);
+  plain.open_folder(plain_root.string());
+  plain.open_path(core::from_path(plain_source));
+  ui::KeyEvent plain_save;
+  plain_save.ctrl = true;
+  plain_save.code = 's';
+  plain.key(plain_save);
+  check(read_file(plain_source) == raw, "未开启设置时保存不改动空白");
+  fs::remove_all(core::from_path(project), ec);
+  fs::remove_all(core::from_path(plain_root), ec);
+}
+
+void test_format_on_save(const fs::path& root) {
+  const fs::path project = root / "format-on-save";
+  std::error_code ec;
+  fs::create_directories(project / ".quanta", ec);
+  const fs::path source = project / "fmt.cpp";
+  core::write_all(core::from_path(source), "int x;\n");
+  core::write_all(core::from_path(project / ".quanta" / "settings.json"),
+                  "{\"format_on_save\":true}");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_formatter([](const std::string&, const std::string& text, int, int) {
+    std::string out = text;
+    const size_t at = out.find("int");
+    if (at != std::string::npos) out.replace(at, 3, "INT");
+    return out;
+  });
+  workspace.open_folder(project.string());
+  workspace.open_path(core::from_path(source));
+  ui::KeyEvent save_key;
+  save_key.ctrl = true;
+  save_key.code = 's';
+  workspace.key(save_key);
+  check(read_file(source) == "INT x;\n", "保存时格式化：设置开启后调用格式化器");
+  fs::remove_all(core::from_path(project), ec);
+}
+
+void test_workspace_file_symbols_uses_lsp(const fs::path& root) {
+  const fs::path source = root / "symbols-lsp.cpp";
+  write_file(source, "int local_fn() { return 0; }\n");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::LspClient client;
+  client.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.resize(1280, 860);
+  workspace.set_lsp_servers(&client, nullptr);
+  workspace.open_path(source.string());
+  workspace.lsp_tick();
+  const std::string init =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{"capabilities":{}}})";
+  scripted->incoming += "Content-Length: " + std::to_string(init.size()) + "\r\n\r\n" + init;
+  client.pump();
+  ui::KeyEvent key;
+  key.ctrl = true;
+  key.shift = true;
+  key.code = 'o';
+  workspace.key(key);
+  const bool requested =
+      scripted->outgoing.find("textDocument/documentSymbol") != std::string::npos;
+  const std::string result =
+      R"({"jsonrpc":"2.0","id":2,"result":[{"name":"lsp_symbol","kind":12,"range":{"start":{"line":0,"character":0}}}]})";
+  scripted->incoming +=
+      "Content-Length: " + std::to_string(result.size()) + "\r\n\r\n" + result;
+  client.pump();
+  PositionPainter painter;
+  workspace.draw(painter);
+  const bool shown = std::any_of(painter.entries.begin(), painter.entries.end(), [](const auto& entry) {
+    return entry.text.find("lsp_symbol") != std::string::npos;
+  });
+  check(requested, "Ctrl+Shift+O 会优先请求 LSP documentSymbol");
+  check(shown, "LSP 文档符号到达后用于文件符号选择器");
+  client.stop();
+}
+
+void test_debug_configuration_picker(const fs::path& root) {
+  const fs::path project = root / "debug-config-picker";
+  const fs::path source = project / "main.py";
+  write_file(source, "print('picker')\n");
+  write_file(project / ".vscode" / "launch.json", R"({
+    "configurations": [
+      {"name":"first","type":"debugpy","program":"${workspaceFolder}/first-target.py","args":["first-arg"]},
+      {"name":"second","type":"debugpy","program":"${workspaceFolder}/second-target.py","args":["second-arg"]}
+    ]
+  })");
+  auto transport = std::make_unique<ScriptedTransport>();
+  ScriptedTransport* scripted = transport.get();
+  core::DapClient dap;
+  dap.attach(std::move(transport));
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_dap_client(&dap);
+  workspace.open_folder(project.string());
+  workspace.open_path(source.string());
+  workspace.choose_debug_configuration();
+  PositionPainter list_painter;
+  workspace.draw(list_painter);
+  const auto has_entry = [&](const std::string& text) {
+    return std::any_of(list_painter.entries.begin(), list_painter.entries.end(),
+                       [&](const auto& entry) { return entry.text.find(text) != std::string::npos; });
+  };
+  check(has_entry("first") && has_entry("second"), "选择调试配置列出 launch.json 的全部配置");
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  workspace.key(down);
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  workspace.key(enter);
+  const std::string response =
+      R"({"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}})";
+  scripted->incoming += "Content-Length: " + std::to_string(response.size()) + "\r\n\r\n" + response;
+  dap.pump();
+  check(scripted->outgoing.find("second-target.py") != std::string::npos &&
+            scripted->outgoing.find("second-arg") != std::string::npos &&
+            scripted->outgoing.find("first-target.py") == std::string::npos,
+        "选择配置后 F5 使用该配置而不是第一个");
   dap.stop();
 }
 
@@ -2895,6 +3267,24 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
   std::vector<core::LspCall> incoming;
   bool have_rename = false;
   core::Json rename_edit;
+  bool have_symbols = false;
+  std::vector<core::LspSymbol> symbols;
+  client.on_symbols = [&](int, std::vector<core::LspSymbol> items) {
+    symbols = std::move(items);
+    have_symbols = true;
+  };
+  bool have_doc_symbols = false;
+  std::vector<core::LspDocumentSymbol> doc_symbols;
+  client.on_document_symbols = [&](int, std::vector<core::LspDocumentSymbol> items) {
+    doc_symbols = std::move(items);
+    have_doc_symbols = true;
+  };
+  bool have_folds = false;
+  std::vector<core::LspFoldingRange> folds;
+  client.on_folding_ranges = [&](int, std::vector<core::LspFoldingRange> items) {
+    folds = std::move(items);
+    have_folds = true;
+  };
   client.on_definition = [&](int, std::vector<core::LspLocation> locations) {
     if (!locations.empty()) {
       definition = locations.front();
@@ -2995,6 +3385,29 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
   check(have_rename && rename_text.find("add2") != std::string::npos,
         "真实 clangd：重命名返回包含新名字的 WorkspaceEdit");
 
+  client.workspace_symbols("add");
+  for (int i = 0; i < 300 && !have_symbols; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  bool symbol_add = false;
+  for (const auto& symbol : symbols)
+    if (symbol.name == "add") symbol_add = true;
+  check(have_symbols && symbol_add, "真实 clangd：工作区符号包含 add");
+  client.document_symbols(path);
+  for (int i = 0; i < 300 && !have_doc_symbols; ++i) {
+    client.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  bool doc_add = false;
+  bool doc_main = false;
+  for (const auto& symbol : doc_symbols) {
+    if (symbol.name == "add" && symbol.row == 0) doc_add = true;
+    if (symbol.name == "main") doc_main = true;
+  }
+  check(have_doc_symbols && doc_add && doc_main,
+        "真实 clangd：文档符号包含 add/main");
+
   client.prepare_call_hierarchy(path, call_pos);
   for (int i = 0; i < 500 && !have_items; ++i) {
     client.pump();
@@ -3012,6 +3425,20 @@ void test_real_clangd_symbols_and_call_hierarchy(const fs::path& root,
     for (const core::LspCall& call : incoming)
       if (call.item.name == "main") main_calls_it = true;
     check(have_incoming && main_calls_it, "真实 clangd：incomingCalls 里能看到 main 调用 add");
+  }
+  const fs::path fold_source = project / "fold.cpp";
+  const std::string fold_code = "int f() {\n  int a = 1;\n  int b = 2;\n  return a + b;\n}\n";
+  if (core::write_all(core::from_path(fold_source), fold_code)) {
+    client.did_open(core::from_path(fold_source), fold_code);
+    client.folding_ranges(core::from_path(fold_source));
+    for (int i = 0; i < 300 && !have_folds; ++i) {
+      client.pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    bool fold_function = false;
+    for (const auto& range : folds)
+      if (range.start_line == 0 && range.end_line >= 3) fold_function = true;
+    check(have_folds && fold_function, "真实 clangd：foldingRange 覆盖多行函数");
   }
   client.stop();
   platform::remove_tree(core::from_path(project));
@@ -4938,6 +5365,33 @@ void test_tab_context_reveal(const fs::path& root) {
 
   check(shown("在文件管理器中显示") && shown("在文件树中定位"),
         "标签右键菜单能直接在文件管理器中显示");
+}
+
+void test_cmake_completion(const fs::path& root) {
+  const fs::path project = root / "cmake-completion";
+  fs::create_directories(project);
+  write_file(project / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path((project / "CMakeLists.txt").string());
+  workspace.text("add_ex");
+  PositionPainter painter;
+  workspace.draw(painter);
+  const auto shown = [&painter](std::string_view needle) {
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  check(shown("add_executable"), "输入 CMake 命令前缀时自动弹出内置补全");
+  ui::KeyEvent space;
+  space.ctrl = true;
+  space.code = ' ';
+  workspace.key(space);
+  painter.entries.clear();
+  workspace.draw(painter);
+  check(shown("add_executable"), "Ctrl+Space 用内置词表补全 CMake 命令");
+  check(!shown("target_link_libraries"), "补全按光标前的前缀过滤");
 }
 
 void test_modal_right_click_isolation(const fs::path& root) {
@@ -6890,6 +7344,13 @@ void test_terminal_macos_cmd_and_arrow_keys() {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
+  // CI 卡死时不要干等 20 分钟：强制退出，日志里能保留最后完成的用例。
+  std::thread([] {
+    std::this_thread::sleep_for(std::chrono::minutes(8));
+    std::fprintf(stderr, "WORKSPACE TEST WATCHDOG: 8 分钟未结束，强制退出\n");
+    std::fflush(stderr);
+    std::_Exit(3);
+  }).detach();
   core::Document::set_replacer(platform::replace_file);
   core::Document::set_syncer(platform::sync_file);
   core::set_dir_lister(platform::list_dir);
@@ -6924,6 +7385,7 @@ int main() {
   test_launch_json_comments(temp.path);
   test_launch_env_file(temp.path);
   test_launch_language_selection(temp.path);
+  test_debug_configuration_picker(temp.path);
   test_launch_unicode_workspace_path(temp.path);
   test_prelaunch_task(temp.path);
   test_task_dependencies(temp.path);
@@ -6950,6 +7412,13 @@ int main() {
   test_real_clangd_symbols_and_call_hierarchy(temp.path, "real-clangd");
   test_real_clangd_symbols_and_call_hierarchy(temp.path, std::string(240, 'L'));
   test_real_pylsp_symbols(temp.path);
+  test_real_clangd_quickfix(temp.path);
+  test_workspace_outline_uses_lsp(temp.path);
+  test_workspace_file_symbols_uses_lsp(temp.path);
+  test_python_attach_dap(temp.path);
+  test_launch_json_python_attach(temp.path);
+  test_save_normalization(temp.path);
+  test_format_on_save(temp.path);
   test_real_clang_format(temp.path);
   test_formatter_failure_guidance(temp.path);
   test_format_shorter_document_cursor(temp.path);
@@ -6984,6 +7453,7 @@ int main() {
   test_terminal_tab_clicks();
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
+  test_cmake_completion(temp.path);
   test_tab_context_reveal(temp.path);
   test_modal_right_click_isolation(temp.path);
   test_settings_single_click(temp.path);

@@ -67,6 +67,21 @@ struct LspSymbol {
   LspLocation loc;
 };
 
+/// 文档大纲的一条符号（已按 children 层级展开）。
+struct LspDocumentSymbol {
+  std::string name;
+  int kind = 1;
+  int row = 0;
+  int depth = 0;
+};
+
+/// foldingRange 的一行区间（end_line 是闭区间，按 LSP 语义）。
+struct LspFoldingRange {
+  int start_line = 0;
+  int end_line = 0;
+  std::string kind;
+};
+
 /// 调用层级的一个符号节点。raw 是服务器给的原始 json：clangd 要求发起
 /// incoming/outgoing 请求时原样回传（可能带 data 等私有字段）。
 struct LspCallItem {
@@ -115,6 +130,10 @@ class LspClient {
   int references(const std::string& path, LspPosition pos);
   /// 全工作区按名字找符号（VS Code 的 Ctrl+T）。
   int workspace_symbols(const std::string& query);
+  /// 当前文件的符号大纲（DocumentSymbol/SymbolInformation 两种返回都认）。
+  int document_symbols(const std::string& path);
+  /// 当前文件可折叠区间（textDocument/foldingRange）。
+  int folding_ranges(const std::string& path);
   /// 悬停提示；结果内容已抽成纯文本，空串表示这里没有可说的。
   int hover(const std::string& path, LspPosition pos);
   /// 参数提示：光标在函数调用的实参里时，返回签名和当前参数。
@@ -142,6 +161,8 @@ class LspClient {
   std::function<void(int id, std::vector<LspLocation> locs)> on_definition;
   std::function<void(int id, std::vector<LspLocation> locs)> on_references;
   std::function<void(int id, std::vector<LspSymbol> syms)> on_symbols;
+  std::function<void(int id, std::vector<LspDocumentSymbol> syms)> on_document_symbols;
+  std::function<void(int id, std::vector<LspFoldingRange> ranges)> on_folding_ranges;
   std::function<void(int id, std::string text)> on_hover;
   std::function<void(int id, std::string text)> on_signature;
   std::function<void(int id, Json edit)> on_rename;
