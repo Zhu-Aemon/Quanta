@@ -22,6 +22,7 @@
 #include "core/build.h"
 #include "core/file.h"
 #include "core/header_switch.h"
+#include "core/languages/builtin.h"
 #include "core/languages/language.h"
 #include "core/paths.h"
 #include "core/ports.h"
@@ -202,6 +203,7 @@ const char* line_comment_prefix(const std::string& path) {
   switch (core::lang_of(path)) {
     case core::Lang::Python:
     case core::Lang::Shell:
+    case core::Lang::CMake:
       return "#";
     case core::Lang::Cpp:
     case core::Lang::Js:
@@ -8589,14 +8591,36 @@ core::LspPosition Workspace::document_position() const {
 void Workspace::request_completion(bool manual, char trigger) {
   Tab* t = active();
   if (!t) return;
-  const std::string path = absolute_path(t->doc->path());
-  core::LspClient* c = lsp_for(path);
-  if (!c || !c->running()) return;
   double cx = 0;
   double cy = 0;
   t->view->cursor_screen(cx, cy);
   comp_.x = editor_x_ + cx;
   comp_.y = editor_top_ + cy + lh_ + 2;
+  // CMake 没有语言服务器，用内置词表补全命令与常用变量；其余语言仍走 LSP。
+  if (t->view->lang() == core::Lang::CMake) {
+    const std::string prefix = t->view->word_before_caret();
+    std::string lower = prefix;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::vector<core::LspCompletion> items;
+    for (const std::string_view word : core::cmake_completion_words()) {
+      std::string lowered(word);
+      for (char& c : lowered) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (lowered.rfind(lower, 0) != 0) continue;
+      const bool variable = word.find("CMAKE_") == 0 || word.find("PROJECT_") == 0;
+      items.push_back({std::string(word), std::string(word),
+                       variable ? "CMake 变量" : "CMake 命令", variable ? 6 : 3});
+    }
+    comp_.pending = false;
+    comp_.request = -1;
+    comp_.items = std::move(items);
+    comp_.selected = 0;
+    comp_.active = !comp_.items.empty();
+    lsp_dirty_ = true;
+    return;
+  }
+  const std::string path = absolute_path(t->doc->path());
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
   comp_.pending = true;
   comp_.selected = 0;
   comp_sent_ms_ = now_ms();
@@ -10486,14 +10510,16 @@ bool Workspace::lsp_tick() {
     recovery_ms_ = 0;
   }
   Tab* t = active();
+  // 没有语言服务器时不要每帧都 close_lsp_document()：它会顺手 reset 掉补全浮层，
+  // CMake 这类靠内置词表补全的语言就永远弹不出来。
   if (!t || t->doc->path().empty()) {
-    close_lsp_document();
+    if (!lsp_synced_path_.empty()) close_lsp_document();
     return repaint;
   }
   const std::string path = absolute_path(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c) {
-    close_lsp_document();
+    if (!lsp_synced_path_.empty()) close_lsp_document();
     return repaint;
   }
 

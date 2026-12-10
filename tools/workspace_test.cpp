@@ -5333,6 +5333,33 @@ void test_tab_context_reveal(const fs::path& root) {
         "标签右键菜单能直接在文件管理器中显示");
 }
 
+void test_cmake_completion(const fs::path& root) {
+  const fs::path project = root / "cmake-completion";
+  fs::create_directories(project);
+  write_file(project / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\n");
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_path((project / "CMakeLists.txt").string());
+  workspace.text("add_ex");
+  PositionPainter painter;
+  workspace.draw(painter);
+  const auto shown = [&painter](std::string_view needle) {
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text.find(needle) != std::string::npos;
+    });
+  };
+  check(shown("add_executable"), "输入 CMake 命令前缀时自动弹出内置补全");
+  ui::KeyEvent space;
+  space.ctrl = true;
+  space.code = ' ';
+  workspace.key(space);
+  painter.entries.clear();
+  workspace.draw(painter);
+  check(shown("add_executable"), "Ctrl+Space 用内置词表补全 CMake 命令");
+  check(!shown("target_link_libraries"), "补全按光标前的前缀过滤");
+}
+
 void test_modal_right_click_isolation(const fs::path& root) {
   const fs::path source = root / "modal-right.cpp";
   write_file(source, "int main() {}\n");
@@ -6560,6 +6587,7 @@ int main() {
   test_terminal_tab_clicks();
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
+  test_cmake_completion(temp.path);
   test_tab_context_reveal(temp.path);
   test_modal_right_click_isolation(temp.path);
   test_settings_single_click(temp.path);

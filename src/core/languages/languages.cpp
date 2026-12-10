@@ -11,8 +11,8 @@ const std::vector<const LanguageDef*>& all_languages() {
   // 顺序就是语言切换菜单的顺序；Plain Text 永远兜底，放最后。
   static const std::vector<const LanguageDef*> table{
       &cpp_language(),      &python_language(),  &javascript_language(), &json_language(),
-      &shell_language(),    &html_language(),    &css_language(),        &markdown_language(),
-      &plain_language(),
+      &shell_language(),    &cmake_language(),   &html_language(),       &css_language(),
+      &markdown_language(), &plain_language(),
   };
   return table;
 }

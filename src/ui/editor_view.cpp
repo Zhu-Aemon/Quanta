@@ -165,6 +165,7 @@ const char* language_label(core::Lang lang) {
     case core::Lang::Css: return "CSS";
     case core::Lang::Markdown: return "Markdown";
     case core::Lang::Shell: return "Shell";
+    case core::Lang::CMake: return "CMake";
     case core::Lang::Plain: return "Plain Text";
   }
   return "Plain Text";

@@ -1148,6 +1148,11 @@ int main(int argc, char** argv) {
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
     }
+    // 滚动缓动是 90ms 的动画，只有事件到达才画的话一帧就跳完了；动画期间按 8ms 出帧。
+    if (app.ws->animating()) {
+      wait_ms = std::min(wait_ms, 8);
+      dirty = true;
+    }
     ::poll(fds, nfds, wait_ms);
     if (g_acquired) {
       for (int i = 0; i < g_added; ++i) {

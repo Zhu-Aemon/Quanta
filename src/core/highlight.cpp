@@ -128,7 +128,7 @@ class Scanner {
         block_from_ = i_;
         i_ += 2;
         block_comment_ = true;
-      } else if (c == '#' && (is_py() || lang_ == Lang::Shell)) {
+      } else if (c == '#' && (is_py() || lang_ == Lang::Shell || lang_ == Lang::CMake)) {
         line_comment();
       } else if (c == '#' && is_cpp() && line_head_) {
         preprocessor();

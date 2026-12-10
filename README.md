@@ -32,7 +32,7 @@
 ### 编辑
 
 - 多标签页、上下 / 左右分屏、标签拖拽、会话恢复（重开即回到上次的光标位置）
-- 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / HTML / XML / CSS / Markdown / Shell
+- 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / HTML / XML / CSS / Markdown / Shell / CMake
 - 括号匹配与彩虹括号、代码折叠、缩进参考线、空白字符显示、自动换行
 - 多光标（`Ctrl+D` 选择所有出现、上下加光标）、列选区、矩形粘贴
 - 查找替换（正则 / 全词 / 大小写 / 保留大小写）、项目内搜索替换（侧栏带包含 / 排除文件过滤，叠加 `search.exclude` 规则）、快速打开（`Ctrl+P`）
@@ -197,7 +197,7 @@ cmake --build build -j"$(nproc)"
 
 ## 语言支持
 
-内置：C / C++、Python、JavaScript / TypeScript、JSON、HTML / XML / SVG、CSS / SCSS / LESS、Markdown、Shell。
+内置：C / C++、Python、JavaScript / TypeScript、JSON、HTML / XML / SVG、CSS / SCSS / LESS、Markdown、Shell、CMake（`CMakeLists.txt` / `*.cmake`，命令与常用变量有内置补全，不需要语言服务器）。
 状态栏点语言名可临时切换高亮（不改文件），保存前不影响磁盘内容。
 
 ### 加一门语言

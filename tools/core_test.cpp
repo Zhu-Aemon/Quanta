@@ -15,6 +15,8 @@
 #include "core/document.h"
 #include "core/file.h"
 #include "core/fs_tree.h"
+#include "core/highlight.h"
+#include "core/languages/builtin.h"
 #include "core/lsp_client.h"
 #include "core/search.h"
 #include "core/text.h"
@@ -920,6 +922,33 @@ void test_unicode_filesystem_paths(const fs::path& dir) {
   check(doc.text() == "target 中文\n", "中文路径中的文档内容可正常读取");
 }
 
+void test_cmake_language() {
+  check(core::lang_of("CMakeLists.txt") == core::Lang::CMake &&
+            core::lang_of("cmakelists.txt") == core::Lang::CMake,
+        "CMakeLists.txt 按文件名识别为 CMake");
+  check(core::lang_of("cmake/modules/Foo.cmake") == core::Lang::CMake, ".cmake 文件识别为 CMake");
+  check(core::lang_of("CMakeLists.txt.in") == core::Lang::Plain, ".in 模板不当成 CMake");
+  check(std::string(core::language_name(core::Lang::CMake)) == "CMake", "语言名显示为 CMake");
+  std::vector<core::Span> spans;
+  core::highlight("add_executable(app main.cpp)  # 注释\nif(WIN32)\nendif()\n", core::Lang::CMake,
+                  spans);
+  bool has_comment = false;
+  bool has_keyword = false;
+  for (const core::Span& span : spans) {
+    if (span.tok == core::Tok::Comment) has_comment = true;
+    if (span.tok == core::Tok::Keyword) has_keyword = true;
+  }
+  check(has_comment, "CMake 的 # 行注释能着色");
+  check(has_keyword, "CMake 命令名能着色");
+  const std::vector<std::string_view>& words = core::cmake_completion_words();
+  const auto has = [&words](std::string_view w) {
+    return std::find(words.begin(), words.end(), w) != words.end();
+  };
+  check(has("add_executable") && has("target_link_libraries") && has("CMAKE_BUILD_TYPE") &&
+            has("PROJECT_NAME"),
+        "内置补全词表覆盖命令与常用变量");
+}
+
 void test_project_build_plan(const fs::path& dir) {
   check(core::plan_project_build("", true).error.find("工作区") != std::string::npos,
         "没有工作区时构建方案明确报错");
@@ -1576,6 +1605,7 @@ int main() {
   test_long_path_file_io(temp.path);
   test_search_files(temp.path);
   test_search_excludes(temp.path);
+  test_cmake_language();
   test_project_build_plan(temp.path);
   test_header_switch(temp.path);
   test_line_diff();

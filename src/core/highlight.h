@@ -7,7 +7,7 @@
 
 namespace core {
 
-enum class Lang { Cpp, Python, Js, Json, Html, Css, Markdown, Shell, Plain };
+enum class Lang { Cpp, Python, Js, Json, Html, Css, Markdown, Shell, Plain, CMake };
 
 enum class Tok : unsigned char {
   Plain,

@@ -40,6 +40,7 @@ set(QUANTA_CORE_SOURCES
   src/core/languages/javascript.cpp
   src/core/languages/json.cpp
   src/core/languages/shell.cpp
+  src/core/languages/cmake.cpp
   src/core/languages/html.cpp
   src/core/languages/css.cpp
   src/core/languages/markdown.cpp
@@ -176,7 +177,19 @@ if(QUANTA_BUILD_TESTS)
     src/core/search.cpp
     src/core/build.cpp
     src/core/header_switch.cpp
-    src/core/diff.cpp)
+    src/core/diff.cpp
+    src/core/highlight.cpp
+    src/core/languages/languages.cpp
+    src/core/languages/cmake.cpp
+    src/core/languages/cpp.cpp
+    src/core/languages/python.cpp
+    src/core/languages/javascript.cpp
+    src/core/languages/json.cpp
+    src/core/languages/shell.cpp
+    src/core/languages/html.cpp
+    src/core/languages/css.cpp
+    src/core/languages/markdown.cpp
+    src/core/languages/plain.cpp)
   target_include_directories(quanta_core_test PRIVATE src)
   target_compile_options(quanta_core_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
@@ -213,6 +226,7 @@ if(QUANTA_BUILD_TESTS)
     src/core/languages/javascript.cpp
     src/core/languages/json.cpp
     src/core/languages/shell.cpp
+    src/core/languages/cmake.cpp
     src/core/languages/html.cpp
     src/core/languages/css.cpp
     src/core/languages/markdown.cpp
