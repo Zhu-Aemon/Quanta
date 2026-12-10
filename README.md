@@ -4,14 +4,15 @@
 
 # Quanta
 
-**极简、原生、高性能的 C++ 代码编辑器**<br>
-为 C++ / Python / 量化研究打造 · 界面全自绘（Cairo + X11）· 不依赖任何 UI 框架
+**极简、原生、高性能的跨平台代码编辑器**<br>
+为 C++ / Python / 量化研究打造 · Linux / Windows / macOS · 界面全自绘（Cairo）· 不依赖任何 UI 框架
 
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](https://en.cppreference.com/w/cpp/20)
 [![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake)](https://cmake.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![build](https://github.com/kangseung/Quanta/actions/workflows/build.yml/badge.svg)](https://github.com/kangseung/Quanta/actions/workflows/build.yml)
-[![Lines](https://img.shields.io/badge/source-20k%20lines%20C%2B%2B-informational)](#架构)
+[![Lines](https://img.shields.io/badge/source-30k%20lines%20C%2B%2B-informational)](#架构)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-4B5563)](#快速开始)
 
 </div>
 
@@ -26,6 +27,15 @@
 
 面向的场景很具体：**看代码、改代码、编译、下断点、跑一遍**。JSON / Markdown / HTML 这类文件只要求
 看得清、有高亮、有基本语法提示，不需要运行能力。
+
+## 名字怎么来的
+
+**Quanta = quant + nota。**
+
+- `nota` 是拉丁语「记录、标记、记事本」，最早的项目代号就是 **Nota**；
+- 这个编辑器服务的场景是**量化（quant）**研究工作流：看代码、改代码、编译、下断点、跑一遍、试因子；
+- 两个词拼起来就是 **Quanta**。它在物理学里又是 `quantum` 的复数——「一份一份的最小单位」，
+  也正好对应这个项目的取舍：不堆功能，只把每天要用的那几件事做成最小、最利落的一份。
 
 ## 特性
 
@@ -60,7 +70,9 @@
 ### 工作区
 
 - 文件树：新建 / 重命名 / 删除 / 复制粘贴 / 在文件树中定位，90+ 扩展名与 26 个特殊文件名都有图标
-- 内置终端：多标签、拆分、终止；输出面板分类（编译 / 调试 / 任务 / Git）
+- 内置终端（[libghostty-vt](https://ghostty.org/) 内核）：多标签、拆分、终止；备用屏（`vim` / `btop` / `htop` / `ipython` 正常）、
+  24-bit TrueColor、`OSC 0/2` 标题、`OSC 7` 目录继承、`OSC 52` 剪贴板、括号粘贴、终端内搜索、
+  `Ctrl+Click` 跳 `file:line:col`、DEC 2026 同步锁帧 + 脏行增量重绘；输出面板分类（编译 / 调试 / 任务 / Git）
 - Git：状态、暂存、提交、分支切换、拉取 / 推送 / 同步、逐行 blame
 - 全局记忆：记住上次打开的工作区、最近工作区（≤10）、最近文件（≤20）
 
@@ -69,6 +81,8 @@
 - 5 套内置主题：**Quanta Light**（默认）/ Quanta Dark / Monokai / Solarized Light / Solarized Dark
 - 主题、语言、快捷键全部是可扩展的独立模块（见下文）
 - 禅模式、可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧
+- 亚行平滑滚动与保留帧脏区重绘（X11 走客户端光栅缓冲 + `XPutImage`，macOS 走 4 槽 IOSurface 零拷贝）
+- 设置页与差异视图都是顶栏一等标签页（可分屏、`Esc` / `×` 关闭，`Alt+Z` 统一 Word Wrap）
 - 代码区、终端、差异视图用 JetBrainsMono Nerd Font Mono（中英文混排自动切换 CJK 字体），菜单/侧栏/设置页等界面文字用随仓库带的 Allo 比例字体（© Josh Puckett，基于 Inter），
   界面图标用自带的 Bootstrap Icons 子集字体
 
@@ -88,25 +102,69 @@
 
 | 类型 | 需要 |
 | --- | --- |
-| 编译 | `g++` 13+（C++20）、`cmake` 3.20+、`pkg-config` |
-| 运行 | `libcairo2`、`libX11`、`libXext`（窗口缩放的同步协议）、`libjpeg`、`libwebp` |
+| 编译 | `g++` 13+ / MSVC 或 MSYS2 ucrt64 / Apple clang（C++20）、`cmake` 3.20+、`pkg-config` |
+| 前端 | **`libghostty-vt` 1.0+**（终端内核，必需）、`libcairo`、`libjpeg`、`libwebp` |
+| Linux | `libX11`、`libXext`（窗口缩放的同步协议）、`libglib2.0`（文件选择器的 portal） |
+| Windows | MSYS2 `ucrt64` 工具链 + Win32 / ConPTY（系统自带） |
+| macOS | Cocoa / QuartzCore / IOSurface / Carbon（系统自带），`.app` 由 `tools/package_macos_app.sh` 打包 |
 | 可选 | `clangd`、`pylsp`、`debugpy`、`ipython3`、`gdb` 10+、`git`、`xdg-desktop-portal`（或 `zenity` / `kdialog`）——打开文件、保存、选文件夹用系统选择器 |
 
-Debian / Ubuntu / LMDE：
+### 安装 libghostty-vt（三端都要）
+
+终端内核来自 [libghostty-vt](https://ghostty.org/)，是个 Zig 库；官方发布预编译源码包，编一次装到
+`~/.local` 或 `/usr/local` 即可（CI 也走同一套脚本）：
 
 ```bash
-sudo apt install build-essential cmake pkg-config libcairo2-dev libx11-dev libxext-dev libjpeg-dev libwebp-dev
-# 可选：语言服务器与调试适配器
-sudo apt install clangd python3-pylsp gdb && pip install debugpy ipython
+# 需要 Zig 0.17.x
+curl -sSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+tar -xf /tmp/zig.tar.xz -C /tmp && export PATH="/tmp/zig-x86_64-linux-0.17.1:$PATH"
+
+curl -sSL -o /tmp/vt.tar.gz      https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2.tar.gz
+curl -sSL -o /tmp/vt-deps.tar.gz https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2-deps.tar.gz
+mkdir -p /tmp/vt-build && tar -xf /tmp/vt.tar.gz -C /tmp/vt-build
+tar -xf /tmp/vt-deps.tar.gz -C /tmp/vt-build/libghostty-vt-1.0.2
+cd /tmp/vt-build/libghostty-vt-1.0.2
+zig build --prefix "$HOME/.local" \
+  --system /tmp/vt-build/libghostty-vt-1.0.2/libghostty-vt-1.0.2-deps \
+  -Doptimize=ReleaseFast -Dcpu=baseline
 ```
 
-### 构建与运行
+Windows 用官方 `libghostty-vt-1.0.2-x86_64-windows-gnu.zip` 解到 MSYS2 的 `ucrt64` 前缀；
+macOS 用 `...-aarch64-macos.tar.gz`（或 Intel 包）。CMake 会自动在 `$HOME/.local`、`/usr/local` 里找，
+也可以用 `-DCMAKE_PREFIX_PATH=<含 lib/cmake/ghostty-vt 的目录>` 指定。
+
+### Linux（X11 + Cairo）
 
 ```bash
-cmake -B build -S .
-cmake --build build -j"$(nproc)"
+sudo apt install build-essential cmake pkg-config libcairo2-dev libx11-dev libxext-dev \
+                 libglib2.0-dev libjpeg-dev libwebp-dev
+# 可选：语言服务器与调试适配器
+sudo apt install clangd python3-pylsp gdb && pip install debugpy ipython
+
+cmake -B build -S . && cmake --build build -j"$(nproc)"
 ./build/quanta                # 打开上次的工作区
 ./build/quanta path/to/file   # 直接打开文件
+```
+
+### Windows（Win32 + ConPTY）
+
+在 MSYS2 `ucrt64` 环境里（推荐 `-G Ninja`）：
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,cairo,libwebp,libjpeg-turbo}
+cmake -B build -S . -G Ninja && cmake --build build
+./build/quanta.exe path\\to\\file.cpp
+```
+
+发布包是一个 zip：`quanta.exe` + `assets/` + 需要的运行库 DLL，解压双击即可。
+
+### macOS（Cocoa + IOSurface）
+
+```bash
+brew install cmake cairo libwebp jpeg-turbo
+cmake -B build -S . && cmake --build build
+cmake --build build --target quanta_app   # 生成 Quanta.app 并签名
+open build/Quanta.app
 ```
 
 常用参数：
@@ -259,12 +317,15 @@ src/
 │   ├── keymap.*          自定义快捷键（keybindings.json）  ← 扩展点
 │   └── file_icons.h      Bootstrap Icons 文件图标表  ← 扩展点
 └── platform/           唯一碰系统 API 的层
+    ├── app_host.*       三端共享的宿主（进程 / LSP / DAP / PTY / 目录监听 / 命令行）
     ├── x11/              X11 窗口、事件循环、剪贴板、无头 PNG 渲染
-    └── posix/           进程、管道、信号
+    ├── win32/           Win32 窗口、ConPTY、原生对话框、job object
+    ├── macos/           Cocoa 窗口、IOSurface 呈现、原生菜单与选择器
+    └── posix/           进程、管道、信号、inotify、POSIX PTY
 ```
 
-分层规则只有一条：**`core` 不 include `ui`，`ui` 不 include `platform`，只有 `platform` 碰 X11 / POSIX。**
-这样换一个窗口系统（比如 Win32）只需要重写 `platform/`。
+分层规则只有一条：**`core` 不 include `ui`，`ui` 不 include `platform`，只有 `platform` 碰系统 API。**
+换一个窗口系统只要新写一份 `platform/<os>/` 并注入回调，`core` / `ui` 一行不用改。
 
 ## 开发
 
@@ -290,18 +351,19 @@ cmake --build build -j"$(nproc)"
 ./build/quanta_workspace_test   # 窗口骨架回归：替换、撤销、保存失败、终端、调试
 ```
 
-`quanta_workspace_test` 走各平台自己的 `platform/` 实现（Linux 用 posix/x11，Windows 用 win32），
-所以两个平台都要各跑一遍。Windows 上另有 `quanta_platform_test.exe` 覆盖进程、端口、编码、对话框。
+`quanta_workspace_test` 走各平台自己的 `platform/` 实现（Linux 用 posix/x11，Windows 用 win32，macOS 复用 posix + cocoa），
+所以三个平台都要各跑一遍。Linux 另有 `quanta_posix_test`（目录监听）、Windows 另有
+`quanta_platform_test.exe`（进程、端口、编码、原生对话框）。
 
 详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。当前阶段的后续任务与验收标准见 [NEXT_STEPS.md](NEXT_STEPS.md)。
 
 ## 维护计划
 
-只做 Linux 和 Windows 两个平台，不追大而全、不做插件生态；按「修 bug、磨流畅度、顺手」慢慢推：
+三端（Linux / Windows / macOS）已经跑通，不追大而全、不做插件生态；按「修 bug、磨流畅度、顺手」慢慢推：
 
-- [ ] Windows 平台层（Win32 + Direct2D），把 Linux 上已有的编辑 / 调试 / 终端体验搬过去
 - [ ] 编辑器分组的拖拽重排、并排比较
 - [ ] IPython 输出里的 `In [n]:` 着色
+- [ ] compound 调试配置、C/C++ attach
 - [ ] 插件机制（暂时刻意不做，先把内置体验做扎实）
 
 ## 贡献
@@ -312,15 +374,51 @@ cmake --build build -j"$(nproc)"
 2. 跑一次相关界面（或 `--png` 渲染）确认没有视觉回归；
 3. 提交信息用中文写清改动内容与验证方式（一个提交一个逻辑变更）。
 
+## 作者
+
+Quanta 是两个人一起做的，不是单人项目：
+
+- [@kangseung](https://github.com/kangseung) — 项目发起者：编辑器内核、UI 自绘、X11 / Win32 平台层、LSP / DAP 接入
+- [@Zhu-Aemon](https://github.com/Zhu-Aemon) — 联合开发者：`libghostty-vt` 终端内核接入、macOS 原生端（Cocoa / IOSurface）、
+  呈现帧调度与构建体系重构、亚行滚动与多处界面交互打磨
+
+两位作者共同维护这个仓库；issue / PR 找谁都行。
+
 ## 致谢
 
-界面里的图标和字体都不是项目自己画的，用到了这些开源作品：
+界面、终端和字体都不是项目自己从零画的，站在这帮开源项目肩上：
+
+**界面与图形**
+
+- [cairo](https://www.cairographics.org/) — 整个自绘界面的 2D 绘图引擎（LGPL/MPL）
+- [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) + [FreeType](https://freetype.org/) — 字体查找与栅格化
+- [GLib / GIO](https://gitlab.gnome.org/GNOME/glib) — Linux 上的 D-Bus / 事件循环（文件选择器 portal）
+
+**终端**
+
+- [Ghostty](https://ghostty.org/) 的 [libghostty-vt](https://github.com/ghostty-org/ghostty) — 终端仿真内核（VT 解析、备用屏、24-bit 色彩、
+  `OSC 52` 剪贴板、DEC 2026 同步锁帧），MIT
+- 终端 PTY：「Linux 用 `openpty`/`fork`，Windows 用 ConPTY，macOS 用 `posix_openpt`」——系统能力，不多说
+- [Nerd Fonts](https://www.nerdfonts.com/) 的 Symbols Nerd Font — 终端 / 状态栏里的图标字形（OFL）
+
+**字体与图标**
 
 - [Bootstrap Icons](https://github.com/twbs/icons) — `assets/fonts/QuantaIcons.ttf` 取自 1.13.1 版并做了子集化（MIT，许可见 [assets/fonts/LICENSE](assets/fonts/LICENSE)）
-- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — 编辑器等宽字体，中英文混排（OFL）
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — 编辑器等宽字体（OFL）
 - Allo — 界面比例字体（© Josh Puckett，基于 [Inter](https://github.com/rsms/inter)；OFL，许可见 [assets/fonts/Allo-OFL.txt](assets/fonts/Allo-OFL.txt)）
-- [cairo](https://www.cairographics.org/) — 整个自绘界面的 2D 绘图引擎（LGPL/MPL）
+- [Adwaita Mono](https://gitlab.gnome.org/GNOME/adwaita-fonts) — 备用等宽字体（OFL）
+
+**图像编解码**
+
+- [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)、[libwebp](https://chromium.googlesource.com/webm/libwebp) — 截图 / 粘贴图片的编解码
+
+**集成的外部工具**
+
+- [clangd](https://clangd.llvm.org/) / [pylsp](https://github.com/python-lsp/python-lsp-server) — 语言服务器
+- [gdb](https://www.sourceware.org/gdb/)（DAP 模式）/ [lldb-dap](https://lldb.llvm.org/) / [debugpy](https://github.com/microsoft/debugpy) — 调试适配器
+- [IPython](https://ipython.org/) — 交互式 REPL
+- [CMake](https://cmake.org/)、[Ninja](https://ninja-build.org/) — 项目构建
 
 ## 许可证
 
-[MIT](LICENSE) © Quanta contributors
+[MIT](LICENSE) © Quanta contributors（[@kangseung](https://github.com/kangseung) & [@Zhu-Aemon](https://github.com/Zhu-Aemon)）
