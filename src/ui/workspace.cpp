@@ -8853,7 +8853,8 @@ void Workspace::draw_completion(Painter& p) {
   if (comp_.selected >= visible) first = comp_.selected - visible + 1;
 
   p.fill({x, y, width, height}, theme_->elevated);
-  p.frame({x, y, width, height}, theme_->hairline, 1);
+  // 边框比 hairline 重一档，否则白底浮层压在浅色背景上几乎看不出边界。
+  p.frame({x, y, width, height}, theme_->border, 1);
   for (int i = 0; i < visible; ++i) {
     const int index = first + i;
     const double ry = y + 4 + i * 20;
