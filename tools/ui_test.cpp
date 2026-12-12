@@ -50,7 +50,13 @@ class RecordingPainter : public ui::Painter {
   void save() override {}
   void restore() override {}
   void clip(ui::Rect r) override { clips.push_back(r); }
-  void fill(ui::Rect r, ui::Color) override { fills.push_back(r); }
+  void fill(ui::Rect r, ui::Color c) override {
+    fills.push_back(r);
+    fill_colors.push_back(c);
+  }
+  void fill_powerline(ui::Rect r, char32_t cp, ui::Color c) override {
+    powerlines.push_back({r, cp, c});
+  }
   void frame(ui::Rect r, ui::Color, double) override { frames.push_back(r); }
   void image(ui::Rect, const unsigned char*, int, int) override {}
   void text(double x, double, std::string_view text, ui::Color color) override {
@@ -67,7 +73,14 @@ class RecordingPainter : public ui::Painter {
   double line_height() const override { return 20; }
   double ascent() const override { return 14; }
 
+  struct PowerlineCall {
+    ui::Rect r;
+    char32_t cp;
+    ui::Color c;
+  };
   std::vector<ui::Rect> fills;
+  std::vector<ui::Color> fill_colors;
+  std::vector<PowerlineCall> powerlines;
   std::vector<ui::Rect> frames;
   std::vector<ui::Rect> clips;
   std::vector<std::string> texts;
@@ -3216,6 +3229,50 @@ void test_scroll_model_and_panel_smooth_scroll() {
         "侧栏亚行滚动后点击坐标与视觉位置保持一致");
 }
 
+void test_terminal_powerline_and_shade_colors() {
+  ui::Terminal term;
+  term.set_visible(true);
+  term.resize({0, 0, 640, 200});
+  term.set_metrics(9, 18, 20, 16);
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  // Starship 典型提示符片段：░▒▓ + 󰣇(U+F08C7) + (U+E0B4) + ❯(U+276F)
+  term.feed(
+      "\x1b[38;2;203;166;247m\xe2\x96\x91\xe2\x96\x92\xe2\x96\x93"
+      "\x1b[48;2;203;166;247;38;2;17;17;27m \xf3\xb0\xa3\x87 "
+      "\x1b[48;2;137;180;250;38;2;203;166;247m\xee\x82\xb4"
+      "\x1b[48;2;49;50;68;38;2;69;71;90m\xee\x82\xb4\x1b[0m\r\n"
+      "\x1b[1;32m\xe2\x9d\xaf\x1b[0m ");
+  RecordingPainter p;
+  term.draw(p, light);
+
+  auto near_rgb = [](ui::Color c, int r, int g, int b) {
+    return std::abs(c.r * 255.0 - r) < 2.0 && std::abs(c.g * 255.0 - g) < 2.0 &&
+           std::abs(c.b * 255.0 - b) < 2.0;
+  };
+  bool saw_shade_25 = false;
+  bool saw_shade_75 = false;
+  for (const ui::Color& c : p.fill_colors) {
+    if (near_rgb(c, 203, 166, 247)) {
+      if (std::abs(c.a - 0.25) < 0.02) saw_shade_25 = true;
+      if (std::abs(c.a - 0.75) < 0.02) saw_shade_75 = true;
+    }
+  }
+  check(saw_shade_25 && saw_shade_75,
+        "浅色主题下 ░▒▓ 保留原始 RGB 过渡色与 0.25/0.75 透明度");
+  check(p.powerlines.size() == 2 && p.powerlines[0].cp == 0xE0B4 &&
+            near_rgb(p.powerlines[0].c, 203, 166, 247) &&
+            near_rgb(p.powerlines[1].c, 69, 71, 90),
+        "Powerline 胶囊头走满格矢量绘制且保持相邻背景原色不被 contrast 篡改");
+
+  bool saw_arch = false;
+  bool saw_prompt_arrow = false;
+  for (const std::string& t : p.texts) {
+    if (t.find("\xf3\xb0\xa3\x87") != std::string::npos) saw_arch = true;
+    if (t.find("\xe2\x9d\xaf") != std::string::npos) saw_prompt_arrow = true;
+  }
+  check(saw_arch && saw_prompt_arrow, "终端文本批处理保留 U+F08C7 与 U+276F");
+}
+
 }  // namespace
 
 int main() {
@@ -3292,6 +3349,7 @@ int main() {
   test_editor_precise_fractional_scroll();
   test_editor_minimap_long_file_scroll();
   test_scroll_model_and_panel_smooth_scroll();
+  test_terminal_powerline_and_shade_colors();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

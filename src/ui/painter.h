@@ -44,6 +44,11 @@ class Painter {
     (void)radius;
     frame(r, c, line_width);
   }
+  /// Powerline 分隔符（0xE0B0..0xE0BF）矢量绘制：满格对齐单元格高宽，避免字形偏矮留缝。
+  virtual void fill_powerline(Rect r, char32_t cp, Color c) {
+    (void)cp;
+    fill(r, c);
+  }
   /// 把预乘 ARGB32 位图（cairo 的 BGRA 字节序）缩放到 dst 画上去，图片预览用。
   virtual void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) = 0;
 

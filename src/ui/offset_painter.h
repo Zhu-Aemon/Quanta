@@ -26,6 +26,9 @@ class OffsetPainter : public Painter {
   void frame_rounded(Rect r, double radius, Color c, double line_width) override {
     inner_.frame_rounded(shift(r), radius, c, line_width);
   }
+  void fill_powerline(Rect r, char32_t cp, Color c) override {
+    inner_.fill_powerline(shift(r), cp, c);
+  }
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override {
     inner_.image(shift(dst), argb32, src_w, src_h);
   }

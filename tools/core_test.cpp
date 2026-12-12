@@ -1708,6 +1708,15 @@ void test_frame_pacer() {
   check(!d.draw_now && d.next_wake_ms == -1, "FramePacer 空闲后不再主动定时器唤醒");
 }
 
+void test_icon_codepoint_ranges() {
+  check(core::icon_codepoint(0xE0B4) && core::icon_codepoint(0xF418),
+        "BMP PUA 图标码点识别正确");
+  check(core::icon_codepoint(0xF08C7) && core::icon_codepoint(0x10FFFD),
+        "Nerd Fonts v3 Plane 15/16 扩展 PUA 识别为图标");
+  check(!core::icon_codepoint(0x276F) && !core::icon_codepoint(0x1F600),
+        "箭头符号与 Emoji 不误判为私有区图标");
+}
+
 }  // namespace
 
 int main() {
@@ -1760,6 +1769,7 @@ int main() {
   test_lsp_navigation_requests();
   test_vt_terminal();
   test_frame_pacer();
+  test_icon_codepoint_ranges();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

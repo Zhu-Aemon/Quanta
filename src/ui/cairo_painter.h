@@ -32,6 +32,7 @@ class CairoPainter : public Painter {
   void frame(Rect r, Color c, double line_width) override;
   void fill_rounded(Rect r, double radius, Color c) override;
   void frame_rounded(Rect r, double radius, Color c, double line_width) override;
+  void fill_powerline(Rect r, char32_t cp, Color c) override;
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;
 
   void text(double x, double baseline, std::string_view utf8, Color c) override;
@@ -71,7 +72,7 @@ class CairoPainter : public Painter {
   struct GlyphInfo {
     unsigned long index = 0;
     double advance = 0;
-    uint8_t font_slot = 0;  // 0=主字体, 1=nerd_scaled_, 2=sym_scaled_
+    uint8_t font_slot = 0;  // 0=主字体, 1=nerd_scaled_, 2=sym_scaled_, 3=emoji_scaled_
   };
   void draw_text(double x, double baseline, std::string_view utf8, Color c, uint8_t style);
   cairo_scaled_font_t* styled_mono_font(RunKind kind, uint8_t style);

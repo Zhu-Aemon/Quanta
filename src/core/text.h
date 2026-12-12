@@ -42,8 +42,11 @@ inline char32_t codepoint_at(std::string_view s, size_t pos) {
 
 inline bool utf8_wide(std::string_view s, size_t pos) { return wide_codepoint(codepoint_at(s, pos)); }
 
-/// 私有区码点由图标字体提供（界面图标都是这一段的单色图形，不是文字）。
-inline bool icon_codepoint(char32_t cp) { return cp >= 0xE000 && cp <= 0xF8FF; }
+/// 私有区码点由图标字体提供（涵盖 BMP PUA 与 Nerd Fonts v3 Plane 15/16 扩展图标）。
+inline bool icon_codepoint(char32_t cp) {
+  return (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD) ||
+         (cp >= 0x100000 && cp <= 0x10FFFD);
+}
 
 inline size_t prev_codepoint(const std::string& t, size_t i) {
   if (i == 0) return 0;
