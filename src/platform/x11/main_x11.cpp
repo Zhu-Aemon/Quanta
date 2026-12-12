@@ -6,7 +6,9 @@
 #include <X11/keysym.h>
 #include <glib.h>
 
+#include <dirent.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -314,6 +316,51 @@ void locate_assets() {
   }
 }
 
+/// 打开 X display：当本地桌面终端（如 zellij/tern daemon）丢掉 DISPLAY 环境变量时，
+/// 在非 SSH 会话下自动探测 /tmp/.X11-unix 中当前用户拥有的本机 X11/XWayland socket。
+Display* open_x_display() {
+  if (Display* dpy = XOpenDisplay(nullptr)) return dpy;
+  const char* disp = std::getenv("DISPLAY");
+  if ((disp && *disp) || std::getenv("SSH_CONNECTION") || std::getenv("SSH_TTY") ||
+      std::getenv("SSH_CLIENT")) {
+    return nullptr;
+  }
+  DIR* dir = opendir("/tmp/.X11-unix");
+  if (!dir) return nullptr;
+  std::vector<int> nums;
+  const uid_t me = geteuid();
+  while (const dirent* ent = readdir(dir)) {
+    const char* name = ent->d_name;
+    if (name[0] != 'X' || name[1] == '\0') continue;
+    bool all_digits = true;
+    int num = 0;
+    for (const char* q = name + 1; *q; ++q) {
+      if (*q < '0' || *q > '9') {
+        all_digits = false;
+        break;
+      }
+      num = num * 10 + (*q - '0');
+    }
+    if (!all_digits) continue;
+    struct stat st{};
+    const std::string path = std::string("/tmp/.X11-unix/") + name;
+    if (stat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode) && st.st_uid == me) {
+      nums.push_back(num);
+    }
+  }
+  closedir(dir);
+  std::sort(nums.begin(), nums.end());
+  for (int num : nums) {
+    const std::string cand = ":" + std::to_string(num);
+    if (Display* dpy = XOpenDisplay(cand.c_str())) {
+      setenv("DISPLAY", cand.c_str(), 1);
+      std::fprintf(stderr, "未设置 DISPLAY，已自动连接本机 %s\n", cand.c_str());
+      return dpy;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -467,9 +514,14 @@ int main(int argc, char** argv) {
   }
   platform::open_initial_workspace(*app.ws, cli.files);
 
-  app.dpy = XOpenDisplay(nullptr);
+  app.dpy = open_x_display();
   if (!app.dpy) {
-    std::fprintf(stderr, "打不开 X display（DISPLAY 未设置？）\n");
+    const char* disp = std::getenv("DISPLAY");
+    if (disp && *disp) {
+      std::fprintf(stderr, "打不开 X display（DISPLAY=%s）\n", disp);
+    } else {
+      std::fprintf(stderr, "打不开 X display（DISPLAY 未设置，且本机无可用 X11/XWayland socket）\n");
+    }
     return 1;
   }
   app.ws->set_smooth_scroll_default(platform::detect_x11_smooth_scroll(app.dpy));
@@ -578,9 +630,8 @@ int main(int argc, char** argv) {
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动。
   // IC 必须在窗口映射之后创建：映射前建的 IC 拿不到焦点，fcitx5 会把键全吃掉又不转发。
   XSetLocaleModifiers("");
-  if (std::getenv("WAYLAND_DISPLAY")) {
-    // Wayland 会话里 fcitx5 没有 XIM 前端，XOpenIM 只会阻塞到超时再失败；
-    // 输入走下面的 fcitx5 DBus 客户端协议即可。
+  if (std::getenv("WAYLAND_DISPLAY") || (app.fim && app.fim->available())) {
+    // Wayland 会话或已连上 fcitx5 DBus 时不再尝试 XIM，避免 XOpenIM 阻塞超时。
     app.xim_retried = true;
   } else {
     app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
