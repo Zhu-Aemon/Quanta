@@ -1490,6 +1490,46 @@ void test_settings_editor_display_toggles() {
   check(guides && guides->is_bool() && !guides->boolean() && spaces && spaces->is_bool() &&
             !spaces->boolean(),
         "设置保存缩进参考线/空白字符开关");
+
+  // 窄面板下长说明自动换行而不撞上右侧开关；后 5 项开关各自反映自身布尔状态（不误读 smooth_scroll_）。
+  settings.open();
+  RecordingPainter narrow;
+  ui::Theme theme = ui::resolve_theme("Quanta Light");
+  settings.draw(narrow, theme, 480, 900);
+  int wrapped_desc_chunks = 0;
+  for (size_t i = 0; i + 2 < narrow.texts.size(); ++i) {
+    if (narrow.texts[i] == "平滑滚动" &&
+        narrow.texts[i + 1].find("滚轮滚动时平滑") != std::string::npos &&
+        narrow.texts[i + 2] != "开" && narrow.texts[i + 2] != "关") {
+      wrapped_desc_chunks = 2;
+      break;
+    }
+  }
+  check(wrapped_desc_chunks >= 2, "设置页窄宽度下超长说明自动换行避免碰撞右侧开关");
+
+  int accent_tracks = 0;
+  for (size_t i = 0; i < narrow.fills.size(); ++i) {
+    const ui::Rect& r = narrow.fills[i];
+    const ui::Color& c = narrow.fill_colors[i];
+    if (std::abs(r.w - 38.0) < 0.5 && std::abs(r.h - 20.0) < 0.5 &&
+        std::abs(c.r - theme.accent.r) < 0.02 && std::abs(c.g - theme.accent.g) < 0.02) {
+      ++accent_tracks;
+    }
+  }
+  // 默认仅 行号(1) 与 平滑滚动(7) 为开启状态（indent_guides/render_whitespace 刚被设为 false）。
+  check(accent_tracks == 2, "设置页后五项开关各自独立反映自身状态");
+
+  class TallPainter : public RecordingPainter {
+   public:
+    double line_height() const override { return 32; }
+    double ascent() const override { return 25; }
+  } tall;
+  settings.draw(tall, theme, 1500, 1200);
+  double max_card_w = 0;
+  for (const ui::Rect& r : tall.fills) {
+    if (r.h > 70.0 && r.w > max_card_w && r.w < 1490.0) max_card_w = r.w;
+  }
+  check(max_card_w > 900.0, "设置页大字号宽屏下按行高比例放宽卡片列宽");
 }
 
 void test_lsp_folding_ranges_override_indent() {

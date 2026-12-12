@@ -13,6 +13,45 @@ bool inside(const Rect& r, double x, double y) {
   return !r.empty() && x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
 }
 
+// 按字符宽度把长说明折成至多两行，窄分屏下也绝不撞上右侧开关/按钮。
+std::vector<std::string> wrap_desc_lines(const Painter& p, std::string_view text, double max_w) {
+  if (max_w <= 16.0 || p.text_width(text) <= max_w) return {std::string(text)};
+  size_t split = 0;
+  size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    const size_t step = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+    const size_t next = std::min(text.size(), i + step);
+    if (p.text_width(text.substr(0, next)) > max_w) break;
+    split = next;
+    i = next;
+  }
+  if (split == 0) split = std::min(text.size(), size_t{1});
+  // 若断点落在 ASCII 单词/数字中间，优先回退到最近的空格或中文边界再折行，避免把 "px"/"Wrap" 拆半。
+  auto is_ascii_word = [](unsigned char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+  };
+  if (split < text.size() && is_ascii_word(static_cast<unsigned char>(text[split - 1])) &&
+      is_ascii_word(static_cast<unsigned char>(text[split]))) {
+    size_t back = split;
+    while (back > split / 2 && is_ascii_word(static_cast<unsigned char>(text[back - 1]))) --back;
+    if (back > split / 2) split = back;
+  }
+  std::string line1(text.substr(0, split));
+  std::string line2(text.substr(split));
+  while (!line2.empty() && line2.front() == ' ') line2.erase(line2.begin());
+  if (line2.empty()) return {line1};
+  if (p.text_width(line2) > max_w) {
+    while (line2.size() > 3 && p.text_width(line2 + "…") > max_w) {
+      size_t back = line2.size() - 1;
+      while (back > 0 && (static_cast<unsigned char>(line2[back]) & 0xC0) == 0x80) --back;
+      line2.resize(back);
+    }
+    line2 += "…";
+  }
+  return {std::move(line1), std::move(line2)};
+}
+
 }  // namespace
 
 Rect Settings::page_rect(double w, double h) const {
@@ -172,7 +211,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
 
   const double lh = p.line_height();
   const double asc = p.ascent();
-  const double col_w = std::min(740.0, std::max(280.0, box.w - 48.0));
+  // 最大列宽随行高成比例放宽（20px 行高维持 740px，23px 大字号扩至 ~1140px），避免大字号下两侧大块留白与文字拥挤。
+  const double max_col = std::max(740.0, lh * 37.0);
+  const double h_pad = std::clamp(box.w * 0.06, 24.0, 56.0);
+  const double col_w = std::min(max_col, std::max(280.0, box.w - h_pad * 2.0));
   const double col_x = box.x + (box.w - col_w) / 2.0;
   close_box_ = Rect{};
 
@@ -202,7 +244,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   };
   static const char* kSecTitle[kItems] = {
       "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
-      nullptr,    nullptr,        "编辑器显示", nullptr};
+      nullptr,    nullptr,        "编辑器显示", nullptr, nullptr};
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -211,14 +253,34 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   }
   for (int s = 0; s < 3; ++s) seg_boxes_[s] = Rect{};
 
-  const double card_h = std::max(58.0, lh * 2.1 + 16.0);
+  // 先估算每张卡片右侧控件占宽与说明折行结果，确保滚动总高与卡片高度精确匹配且绝不遮挡控件。
+  const double ctrl_h = std::max(26.0, lh + 6.0);
+  const double sw = lh > 21.0 ? std::round(lh * 1.8) : 38.0;
+  const double sh = lh > 21.0 ? std::round(lh * 0.95) : 20.0;
+  const double arrow_w = lh > 21.0 ? std::round(lh * 1.25) : 26.0;
+  const double seg_w = lh > 21.0 ? std::round(lh * 1.6) : 34.0;
+  const double btn_w = lh > 21.0 ? std::round(lh * 1.3) : 28.0;
+  auto ctrl_width = [&](int i) -> double {
+    if (i == 0) return arrow_w * 2 + std::max(120.0, p.text_width(theme_) + 20.0);
+    if (i == 2) return seg_w * 3.0;
+    if (i == 3) return btn_w * 2 + std::max(56.0, p.text_width(value_text(i)) + 16.0);
+    return sw + 10.0 + p.text_width(value_text(i));
+  };
+
+  std::vector<std::string> desc_lines[kItems];
+  double card_heights[kItems]{};
+  const double base_card_h = std::max(58.0, lh * 2.1 + 16.0);
   const double card_gap = 6.0;
   const double sec_h = std::max(28.0, lh + 10.0);
   const double intro_h = std::max(34.0, lh + 14.0);
   double total_h = 18.0 + intro_h + 6.0;
   for (int i = 0; i < kItems; ++i) {
+    const double text_max_w = std::max(40.0, col_w - 32.0 - ctrl_width(i) - 16.0);
+    desc_lines[i] = wrap_desc_lines(p, kDescs[i], text_max_w);
+    const int extra = std::max(0, static_cast<int>(desc_lines[i].size()) - 1);
+    card_heights[i] = base_card_h + extra * lh;
     if (kSecTitle[i]) total_h += (i == 0 ? 0.0 : 12.0) + sec_h;
-    total_h += card_h + card_gap;
+    total_h += card_heights[i] + card_gap;
   }
   total_h += 24.0;
   max_scroll_ = std::max(0.0, total_h - body.h);
@@ -236,6 +298,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       y += sec_h;
     }
 
+    const double card_h = card_heights[i];
     const Rect card{col_x, y, col_w, card_h};
     row_boxes_[i] = card;
     const bool selected = (i == index_);
@@ -252,19 +315,20 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     }
 
     const double title_y = card.y + 10.0 + asc;
-    const double desc_y = card.y + card.h - 10.0 - (lh - asc);
+    const double desc_y0 = card.y + 10.0 + lh * 1.1 + asc;
     p.text(card.x + 16, title_y, kNames[i], t.text_primary);
-    p.text(card.x + 16, desc_y, kDescs[i], t.text_tertiary);
+    for (size_t li = 0; li < desc_lines[i].size(); ++li) {
+      p.text(card.x + 16, desc_y0 + static_cast<double>(li) * lh, desc_lines[i][li],
+             t.text_tertiary);
+    }
 
     // 右侧现代交互控件（全部对齐垂直居中）
-    const double ctrl_h = std::max(26.0, lh + 6.0);
     const double ctrl_y = card.y + (card.h - ctrl_h) / 2.0;
     const double ctrl_base = ctrl_y + (ctrl_h - lh) / 2.0 + asc;
     const double right = card.right() - 16.0;
 
     if (i == 0) {
       // 主题选择器：<  Quanta Light  >
-      const double arrow_w = 26.0;
       const double label_w = std::max(120.0, p.text_width(theme_) + 20.0);
       const double box_w = arrow_w * 2 + label_w;
       const Rect pill{right - box_w, ctrl_y, box_w, ctrl_h};
@@ -281,7 +345,6 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     } else if (i == 2) {
       // 缩进宽度分段胶囊：[ 2 | 4 | 8 ]
       static constexpr int kVals[3] = {2, 4, 8};
-      const double seg_w = 34.0;
       const double box_w = seg_w * 3.0;
       const Rect pill{right - box_w, ctrl_y, box_w, ctrl_h};
       p.fill_rounded(pill, 6, t.elevated);
@@ -299,7 +362,6 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       }
     } else if (i == 3) {
       // 字号步进器：[ - | 21 px | + ]
-      const double btn_w = 28.0;
       const std::string val = value_text(i);
       const double mid_w = std::max(56.0, p.text_width(val) + 16.0);
       const double box_w = btn_w * 2 + mid_w;
@@ -314,15 +376,22 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       p.text(inc_boxes_[i].x + (btn_w - p.text_width("+")) / 2.0, ctrl_base, "+",
              t.text_secondary);
     } else {
-      // 现代 Switch 开关：行号 / 自动换行 / 自动保存 / 使用 Tab 缩进 / 平滑滚动
-      const bool on = (i == 1)   ? numbers_
-                      : (i == 4) ? wrap_
-                      : (i == 5) ? auto_save_
-                      : (i == 6) ? use_tabs_
-                                 : smooth_scroll_;
+      // 现代 Switch 开关：覆盖所有布尔开关条目，避免新增项误落回 smooth_scroll_。
+      bool on = false;
+      switch (i) {
+        case 1: on = numbers_; break;
+        case 4: on = wrap_; break;
+        case 5: on = auto_save_; break;
+        case 6: on = use_tabs_; break;
+        case 7: on = smooth_scroll_; break;
+        case 8: on = trim_trailing_; break;
+        case 9: on = insert_final_newline_; break;
+        case 10: on = format_on_save_; break;
+        case 11: on = indent_guides_; break;
+        case 12: on = render_ws_; break;
+        default: break;
+      }
       const std::string state = value_text(i);
-      const double sw = 38.0;
-      const double sh = 20.0;
       const double sy = card.y + (card.h - sh) / 2.0;
       const Rect track{right - sw, sy, sw, sh};
       p.fill_rounded(track, sh / 2.0, on ? t.accent : t.border);
