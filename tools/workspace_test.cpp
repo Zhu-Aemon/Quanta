@@ -7581,6 +7581,48 @@ void test_markdown_link_open_and_image_status_click(const fs::path& root) {
         "Markdown 带行号相对路径链接可打开目标文件并定位到对应行");
 }
 
+void test_terminal_ipython_repl_integration(const fs::path& root) {
+  const fs::path py = root / "factor.py";
+  {
+    std::ofstream out(py);
+    out << "alpha = 42\nbeta = alpha * 2\n";
+  }
+  PositionPainter painter;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.tool_checker = [](const std::string& bin) { return bin == "ipython3" || bin == "python3"; };
+  ws.open_path(py.string());
+
+  const int base_terms = ws.term_tab_count();
+  ws.toggle_repl();
+  check(ws.term_tab_count() == base_terms + 1 && ws.term_focused(),
+        "未注入旧 REPL 宿主时 toggle_repl 在 libghostty-vt 终端内打开 IPython 标签并聚焦");
+
+  std::string startup_in;
+  std::string dir;
+  const int ipy_idx = ws.term_tab_count() - 1;
+  ws.term_wants_start(ipy_idx, dir);
+  ws.term_set_running(ipy_idx, true);
+  ws.term_take_input(ipy_idx, startup_in);
+  check(startup_in.find("ipython3") != std::string::npos &&
+            startup_in.find("PYTHONIOENCODING=") != std::string::npos,
+        "IPython 终端标签启动时注入 UTF-8 环境与 ipython3 命令");
+
+  // 切回编辑器并发送代码到 IPython，不抢走编辑器焦点也不重复建标签。
+  ws.mouse_down(500, 95, false);
+  ws.mouse_up(500, 95);
+  ui::KeyEvent send;
+  send.ctrl = true;
+  send.alt = true;
+  send.key = ui::Key::Enter;
+  ws.key(send);
+  std::string code_in;
+  ws.term_take_input(ipy_idx, code_in);
+  check(!ws.term_focused() && ws.term_tab_count() == base_terms + 1 && code_in == "alpha = 42\n",
+        "Ctrl+Alt+Enter 发送当前行到 IPython 终端且保持编辑器焦点");
+}
+
 }  // namespace
 
 int main() {
@@ -7732,6 +7774,7 @@ int main() {
   test_editor_scroll_copy_pixel_equivalence();
   test_frame_hud_and_retained_scroll(temp.path);
   test_markdown_link_open_and_image_status_click(temp.path);
+  test_terminal_ipython_repl_integration(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

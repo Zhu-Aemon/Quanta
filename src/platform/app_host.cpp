@@ -165,7 +165,6 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   });
 
   ws.set_process_host(&svc.proc);
-  ws.set_repl_host(&svc.repl);
   svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
   svc.lsp_py.attach(&svc.lsp_py_transport);
   svc.dap.attach(std::make_unique<Subprocess>());

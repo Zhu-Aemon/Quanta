@@ -207,11 +207,67 @@ void Workspace::activate_bottom(int which) {
 }
 
 
+int Workspace::ensure_repl_terminal(bool focus_terminal) {
+  int idx = -1;
+  for (size_t i = 0; i < term_ids_.size(); ++i) {
+    if (term_ids_[i] == repl_term_id_) {
+      idx = static_cast<int>(i);
+      break;
+    }
+  }
+  const bool created = idx < 0;
+  if (created) {
+    term_new_tab();
+    idx = term_active_;
+    if (idx >= 0 && idx < static_cast<int>(term_ids_.size())) {
+      repl_term_id_ = term_ids_[static_cast<size_t>(idx)];
+    }
+    if (idx >= 0 && idx < static_cast<int>(terms_.size())) {
+      terms_[static_cast<size_t>(idx)]->feed("\x1b]0;IPython\x07");
+      std::string bin;
+      if (tool_checker && tool_checker(std::string(core::shell::kIpython)))
+        bin = std::string(core::shell::kIpython);
+      else if (tool_checker && tool_checker("ipython"))
+        bin = "ipython";
+      const std::string ipydir = core::cache_dir() + "/ipython";
+      const std::string cmd =
+          python_utf8_env() +
+          (!bin.empty() ? core::shell::env_prefix("IPYTHONDIR", ipydir) + bin +
+                              " --no-banner --no-confirm-exit\n"
+                        : std::string(core::shell::kPython) + " -i\n");
+      terms_[static_cast<size_t>(idx)]->text(cmd);
+    }
+  } else {
+    term_active_ = idx;
+    if (term_split_ == idx) {
+      term_focus_right_ = true;
+    } else {
+      term_focus_right_ = false;
+    }
+  }
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  repl_on_ = false;
+  repl_focus_ = false;
+  panel_visible_ = true;
+  term_focus_ = focus_terminal;
+  if (focus_terminal) {
+    sidebar_focus_ = false;
+    sidebar_.set_focused(false);
+    search_view_.set_focus(false);
+    problems_view_.set_filter_focus(false);
+  }
+  sync_term_views();
+  layout_views();
+  full_repaint_ = true;
+  return idx;
+}
+
+
 void Workspace::toggle_repl() {
   if (!repl_) {
-    panel_.set_visible(true);
-    panel_.set_title("Python 交互");
-    panel_.append("当前平台没有接进程宿主，无法启动交互式解释器\n");
+    ensure_repl_terminal(true);
     return;
   }
   if (!repl_->running()) {
@@ -253,13 +309,7 @@ void Workspace::repl_tick() {
 
 void Workspace::send_to_repl() {
   Tab* t = active();
-  if (!t) return;
-  if (!repl_ || !repl_->running()) {
-    toggle_repl();
-    if (!repl_ || !repl_->running()) return;
-  }
-  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
-  repl_focus_ = false;
+  if (!t || t->is_virtual()) return;
   std::string text = t->view->selection_text();
   if (text.empty()) {
     const int row = t->view->cursor_row();
@@ -268,6 +318,22 @@ void Workspace::send_to_repl() {
     text = t->doc->text().substr(begin, end - begin);
   }
   if (text.empty()) return;
+  if (!repl_) {
+    const int idx = ensure_repl_terminal(false);
+    if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
+    // 多行交给 exec()，保留缩进和换行，且不切走编辑器焦点。
+    const std::string payload =
+        text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")" : text;
+    terms_[static_cast<size_t>(idx)]->text(payload + "\n");
+    full_repaint_ = true;
+    return;
+  }
+  if (!repl_->running()) {
+    toggle_repl();
+    if (!repl_->running()) return;
+  }
+  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
+  repl_focus_ = false;
   // 多行交给 exec()，省得往交互式解释器里一行行喂缩进
   repl_input_ = text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")"
                                                       : text;

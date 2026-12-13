@@ -613,6 +613,7 @@ class Workspace {
   void repl_key(const KeyEvent& ev);
   void repl_submit();
   void send_to_repl();
+  int ensure_repl_terminal(bool focus_terminal);
   void draw_repl_input(Painter& p);
   void sync_side_visibility();
   void layout_views();
@@ -843,6 +844,7 @@ class Workspace {
   std::string debug_build_dir_;
 
   ProcessHost* repl_ = nullptr;
+  int repl_term_id_ = -1;
   bool repl_on_ = false;
   /// REPL 是否持有键盘焦点：只有显式打开/点击输入行时才抢键，否则编辑器正常输入。
   bool repl_focus_ = false;
