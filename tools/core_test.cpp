@@ -1706,6 +1706,13 @@ void test_frame_pacer() {
   check(d.draw_now && d.next_wake_ms == 16, "FramePacer 动画期按 16ms 节拍推进");
   d = pacer.evaluate(false, false, false, false, t0 + std::chrono::milliseconds(240));
   check(!d.draw_now && d.next_wake_ms == -1, "FramePacer 空闲后不再主动定时器唤醒");
+
+  const auto t_anim = t0 + std::chrono::milliseconds(220);
+  pacer.mark_presented(t_anim);
+  check(pacer.anim_wake_us(t_anim + std::chrono::microseconds(4000), 6250) == 2250,
+        "FramePacer 微秒级节拍精确计算 160Hz (6250us) 剩余唤醒时间");
+  check(pacer.anim_wake_us(t_anim + std::chrono::microseconds(6250), 6250) == 0,
+        "FramePacer 微秒级节拍到点返回 0");
 }
 
 void test_icon_codepoint_ranges() {

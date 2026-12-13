@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <string>
@@ -888,10 +889,10 @@ int main(int argc, char** argv) {
       app.im_dirty = false;
     }
 
-    // 使用 scroll_copy 像素平移后单帧降至 ~1ms，SHM 下可用 8ms (~125Hz) 兼顾高刷顺滑与低单核占用。
-    const int anim_interval_ms = app.surf.using_shm() ? 8 : 16;
+    // scroll_copy 像素平移下 SHM 走 6250us (精确 160Hz)，非 SHM 走 16ms (~62.5Hz)。
+    const long long anim_interval_us = app.surf.using_shm() ? 6250LL : 16000LL;
     const auto loop_now = std::chrono::steady_clock::now();
-    if (app.ws->animating() && app.pacer.anim_wake_ms(loop_now, anim_interval_ms) == 0) {
+    if (app.ws->animating() && app.pacer.anim_wake_us(loop_now, anim_interval_us) == 0) {
       dirty = true;
     }
 
@@ -956,12 +957,18 @@ int main(int argc, char** argv) {
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
     }
-    // 动画期间按上次落屏时间精确补足节拍，SHM 下保持高刷同时保证至少 2ms 休眠避免打满单核。
+    // 动画期间按上次落屏时间用微秒精度对齐 160Hz (6250us)，同时保留 >=2ms 休眠避免打满单核。
+    long long wait_us = static_cast<long long>(wait_ms) * 1000LL;
     if (app.ws->animating()) {
-      const int rem = app.pacer.anim_wake_ms(std::chrono::steady_clock::now(), anim_interval_ms);
-      wait_ms = std::min(wait_ms, std::max(2, rem));
+      const long long rem_us =
+          app.pacer.anim_wake_us(std::chrono::steady_clock::now(), anim_interval_us);
+      wait_us = std::min(wait_us, std::max(2000LL, rem_us));
     }
-    ::poll(fds, nfds, wait_ms);
+    struct timespec ts{
+        static_cast<time_t>(wait_us / 1000000LL),
+        static_cast<long>((wait_us % 1000000LL) * 1000LL),
+    };
+    ::ppoll(fds, nfds, &ts, nullptr);
     if (g_acquired) {
       for (int i = 0; i < g_added; ++i) {
         const short re = fds[g_base + static_cast<nfds_t>(i)].revents;
