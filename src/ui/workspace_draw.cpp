@@ -699,7 +699,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
 }
 
 
-void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane) {
+void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_scroll_blit) {
   if (t.is_settings) {
     settings_.place(pane);
     settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
@@ -710,12 +710,19 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane) {
     t.diff->draw(p, *theme_);
     return;
   }
+  if (!t.image.empty()) {
+    p.save();
+    p.clip(pane);
+    p.fill(pane, theme_->window);
+    draw_tab_image(p, t, pane.x, pane.y, pane.w, pane.h);
+    p.restore();
+    return;
+  }
   p.save();
   p.clip(pane);
   {
     OffsetPainter op(p, pane.x, pane.y);
-    t.view->draw(op);
-    draw_tab_image(p, t, pane.x, pane.y, pane.w, pane.h);
+    t.view->draw(op, allow_scroll_blit);
   }
   p.restore();
 }
@@ -761,13 +768,19 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
   const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
   const Rect editor_pane{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
   if (only_editor_scrolled && !full_repaint_) {
-    if (Tab* t = active()) draw_tab_pane(p, *t, editor_pane);
+    if (Tab* t = active()) draw_tab_pane(p, *t, editor_pane, true);
     drawn_state_ = cur;
     damage_out = editor_pane;
     return true;
   }
 
   draw(p);
+  if (cur.overlays_open) {
+    // 有弹出层盖在编辑器上方时，下帧不能直接把被遮住的像素 scroll_copy 平移。
+    for (Tab& t : tabs_) {
+      if (t.view) t.view->invalidate_scroll_cache();
+    }
+  }
   if (only_editor_scrolled) {
     damage_out = editor_pane;
   } else {

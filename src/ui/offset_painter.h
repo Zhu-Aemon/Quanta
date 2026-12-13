@@ -29,6 +29,7 @@ class OffsetPainter : public Painter {
   void fill_powerline(Rect r, char32_t cp, Color c) override {
     inner_.fill_powerline(shift(r), cp, c);
   }
+  bool scroll_copy(Rect r, double dy) override { return inner_.scroll_copy(shift(r), dy); }
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override {
     inner_.image(shift(dst), argb32, src_w, src_h);
   }

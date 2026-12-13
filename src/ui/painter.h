@@ -49,6 +49,13 @@ class Painter {
     (void)cp;
     fill(r, c);
   }
+  /// 在支持像素自拷贝的离屏画布上把区域 r 里的像素垂直平移 dy（>0 向下、<0 向上）；
+  /// 返回 true 表示已平移（调用方只需补绘新露出条带），false 表示不支持需整区重绘。
+  virtual bool scroll_copy(Rect r, double dy) {
+    (void)r;
+    (void)dy;
+    return false;
+  }
   /// 把预乘 ARGB32 位图（cairo 的 BGRA 字节序）缩放到 dst 画上去，图片预览用。
   virtual void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) = 0;
 

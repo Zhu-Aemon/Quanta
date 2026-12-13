@@ -39,7 +39,10 @@ class EditorView {
   bool offset_at_point(double x, double y, size_t& offset) const;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
-  void set_theme(const Theme& theme) { owned_theme_ = theme; }
+  void set_theme(const Theme& theme) {
+    owned_theme_ = theme;
+    scroll_cache_valid_ = false;
+  }
   /// 手动指定语言（状态栏切换语言模式用）；不调用就按扩展名猜。
   void set_lang(core::Lang lang);
   core::Lang lang() const { return lang_set_ ? lang_ : core::lang_of(doc_.path()); }
@@ -59,7 +62,9 @@ class EditorView {
            std::chrono::milliseconds(300);
   }
   void resize(int width, int height);
-  void draw(Painter& p);
+  void draw(Painter& p, bool allow_scroll_blit = false);
+  /// 标记当前滚动缓存失效（当外部覆盖物盖住过编辑器区域时调用）。
+  void invalidate_scroll_cache() const { scroll_cache_valid_ = false; }
   /// 独立绘制状态栏到指定窗口区域（工作区把状态栏固定在窗口最底边时使用）。
   void draw_status_bar(Painter& p, double x, double y, double w, double h);
 
@@ -168,7 +173,10 @@ class EditorView {
   /// 按比例滚到 0（顶）～1（底）。
   void scroll_to_frac(double f);
   /// 视图菜单里的「缩略图」开关。
-  void set_minimap(bool on) { minimap_on_ = on; }
+  void set_minimap(bool on) {
+    minimap_on_ = on;
+    scroll_cache_valid_ = false;
+  }
   bool minimap_on() const { return minimap_on_; }
   /// 视图菜单里的「代码折叠」开关；默认关闭，打开后行号列才出折叠箭头。
   void set_folds(bool on);
@@ -207,10 +215,22 @@ class EditorView {
   void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
   void set_use_tabs(bool on) { use_tabs_ = on; }
   /// 选区里是否把空格/制表符画成小点（VS Code 的 renderWhitespace=selection）。
-  void toggle_render_whitespace() { render_ws_ = !render_ws_; }
-  void set_render_whitespace(bool on) { render_ws_ = on; }
-  void set_indent_guides(bool on) { indent_guides_ = on; }
-  void set_debug_row(int row) { debug_row_ = row; }
+  void toggle_render_whitespace() {
+    render_ws_ = !render_ws_;
+    scroll_cache_valid_ = false;
+  }
+  void set_render_whitespace(bool on) {
+    render_ws_ = on;
+    scroll_cache_valid_ = false;
+  }
+  void set_indent_guides(bool on) {
+    indent_guides_ = on;
+    scroll_cache_valid_ = false;
+  }
+  void set_debug_row(int row) {
+    debug_row_ = row;
+    scroll_cache_valid_ = false;
+  }
   /// 面包屑：光标所在的外层作用域，从外到内，最后一项是当前行本身。
   struct Crumb {
     std::string name;
@@ -272,10 +292,19 @@ class EditorView {
     int severity = 1;  // 1 错误 2 警告 3 提示
     std::string message;
   };
-  void set_marks(std::vector<Mark> marks) { marks_ = std::move(marks); }
+  void set_marks(std::vector<Mark> marks) {
+    marks_ = std::move(marks);
+    scroll_cache_valid_ = false;
+  }
   /// 行号槽左侧的 Git 标记：'+' 新增，'~' 修改，'-' 删除。
-  void set_git_marks(std::map<int, char> marks) { git_marks_ = std::move(marks); }
-  void clear_marks() { marks_.clear(); }
+  void set_git_marks(std::map<int, char> marks) {
+    git_marks_ = std::move(marks);
+    scroll_cache_valid_ = false;
+  }
+  void clear_marks() {
+    marks_.clear();
+    scroll_cache_valid_ = false;
+  }
   const std::vector<Mark>& marks() const { return marks_; }
   void replace_range(size_t begin, size_t end, std::string_view with);
   /// 折叠（expand=false）或展开（expand=true）光标所在行。
@@ -450,6 +479,32 @@ class EditorView {
   mutable double minimap_adv_ = -1;
   mutable int minimap_first_row_ = -1;
   mutable int minimap_last_row_ = -1;
+  mutable bool scroll_cache_valid_ = false;
+  mutable int cached_w_ = 0;
+  mutable int cached_h_ = 0;
+  mutable unsigned cached_doc_ver_ = ~0u;
+  mutable unsigned cached_spans_ver_ = ~0u;
+  mutable unsigned cached_folds_ver_ = ~0u;
+  mutable int cached_fold_rev_ = -1;
+  mutable size_t cached_cursor_ = 0;
+  mutable size_t cached_anchor_ = 0;
+  mutable bool cached_selecting_ = false;
+  mutable size_t cached_extra_sel_ = 0;
+  mutable bool cached_wrap_ = false;
+  mutable double cached_scroll_x_ = 0;
+  mutable double cached_scroll_px_ = 0;
+  mutable int cached_debug_row_ = -1;
+  mutable int cached_inline_row_ = -1;
+  mutable bool cached_preedit_ = false;
+  mutable size_t cached_marks_count_ = 0;
+  mutable size_t cached_git_count_ = 0;
+  mutable size_t cached_finds_count_ = 0;
+  mutable size_t cached_find_cur_ = static_cast<size_t>(-1);
+  mutable size_t cached_bps_ = 0;
+  mutable bool cached_render_ws_ = false;
+  mutable bool cached_indent_guides_ = false;
+  mutable double cached_mm_ = -1;
+  mutable int cached_total_v_ = -1;
   int fold_rev_ = 0;
 
   struct WidthCheckpoint {

@@ -7412,6 +7412,44 @@ void test_image_tab_preview_layout(const fs::path& root) {
         "图片标签页 Ctrl+= 放大且 Ctrl+0 重置适应视口，不改编辑器字号");
 }
 
+void test_editor_scroll_copy_pixel_equivalence() {
+  core::Document doc = core::Document::blank();
+  std::string body;
+  for (int i = 0; i < 120; ++i) {
+    body += "int item_" + std::to_string(i) + " = " + std::to_string(i * 17) +
+            ";  // sample line for scroll_copy verification\n";
+  }
+  doc.insert(0, body);
+  const ui::Theme theme = ui::resolve_theme("Solarized Light");
+  auto render_full = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit,
+                         int steps) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 900, 500);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 900, 500, 18.0);
+    ev.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ev.resize(900, 500);
+    ev.set_status_visible(false);
+    ev.set_smooth_scroll(false);
+    ev.draw(cp, false);
+    for (int k = 0; k < steps; ++k) {
+      ev.scroll_rows(k % 2 == 0 ? 3 : -1);
+      ev.draw(cp, blit);
+    }
+    cairo_surface_flush(s);
+    const int stride = cairo_image_surface_get_stride(s);
+    out.assign(cairo_image_surface_get_data(s),
+               cairo_image_surface_get_data(s) + stride * 500);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  };
+  ui::EditorView ev_ref(doc, theme);
+  ui::EditorView ev_blit(doc, theme);
+  std::vector<unsigned char> px_ref, px_blit;
+  render_full(ev_ref, px_ref, false, 5);
+  render_full(ev_blit, px_blit, true, 5);
+  check(px_ref == px_blit, "EditorView scroll_copy 增量平移与整帧重绘像素完全一致");
+}
+
 }  // namespace
 
 int main() {
@@ -7560,6 +7598,7 @@ int main() {
   test_terminal_trackpad_horizontal_drift_ignored();
   test_terminal_macos_cmd_and_arrow_keys();
   test_image_tab_preview_layout(temp.path);
+  test_editor_scroll_copy_pixel_equivalence();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

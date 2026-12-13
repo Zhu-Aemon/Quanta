@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "core/text.h"
@@ -586,6 +587,47 @@ void CairoPainter::fill_powerline(Rect r, char32_t cp, Color c) {
       cairo_fill(cr_);
       break;
   }
+}
+
+bool CairoPainter::scroll_copy(Rect r, double dy) {
+  cairo_surface_t* surf = cairo_get_target(cr_);
+  if (!surf || cairo_surface_get_type(surf) != CAIRO_SURFACE_TYPE_IMAGE) return false;
+  const cairo_format_t fmt = cairo_image_surface_get_format(surf);
+  if (fmt != CAIRO_FORMAT_RGB24 && fmt != CAIRO_FORMAT_ARGB32) return false;
+
+  double sx = 1.0, sy = 1.0;
+  cairo_surface_get_device_scale(surf, &sx, &sy);
+  const int surf_w = cairo_image_surface_get_width(surf);
+  const int surf_h = cairo_image_surface_get_height(surf);
+  const int ix = std::max(0, static_cast<int>(std::floor(r.x * sx)));
+  const int iy = std::max(0, static_cast<int>(std::floor(r.y * sy)));
+  const int ix1 = std::min(surf_w, static_cast<int>(std::ceil(r.right() * sx)));
+  const int iy1 = std::min(surf_h, static_cast<int>(std::ceil(r.bottom() * sy)));
+  const int iw = ix1 - ix;
+  const int ih = iy1 - iy;
+  const int idy = static_cast<int>(std::lround(dy * sy));
+  if (idy == 0) return true;
+  if (iw <= 0 || ih <= 0 || std::abs(idy) >= ih) return false;
+
+  cairo_surface_flush(surf);
+  unsigned char* base = cairo_image_surface_get_data(surf);
+  const int stride = cairo_image_surface_get_stride(surf);
+  const size_t row_bytes = static_cast<size_t>(iw) * 4;
+  if (idy < 0) {
+    const int shift = -idy;
+    for (int y = 0; y < ih - shift; ++y) {
+      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                   base + static_cast<size_t>(iy + y + shift) * stride + ix * 4, row_bytes);
+    }
+  } else {
+    const int shift = idy;
+    for (int y = ih - 1; y >= shift; --y) {
+      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                   base + static_cast<size_t>(iy + y - shift) * stride + ix * 4, row_bytes);
+    }
+  }
+  cairo_surface_mark_dirty_rectangle(surf, ix, iy, iw, ih);
+  return true;
 }
 
 void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
