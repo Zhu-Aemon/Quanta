@@ -2421,15 +2421,16 @@ void Workspace::mouse_up(double x, double y) {
 
 
 void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool shift) {
-  full_repaint_ = true;
   last_x_ = x;
   last_y_ = y;
   if (prompt_.active() || picker_.active() || dialog_.active() ||
       menu_.open() || ctx_.active() || md_.visible()) {
+    full_repaint_ = true;
     scroll(rows, horizontal, shift);
     return;
   }
   if (!zen_ && inside(tab_viewport_, x, y)) {
+    full_repaint_ = true;
     tab_scroll_ = std::max(0.0, tab_scroll_ + rows * 60.0);
     return;
   }
@@ -2438,7 +2439,6 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
 
 
 void Workspace::scroll(double rows, bool horizontal, bool shift) {
-  full_repaint_ = true;
   if (rows == 0) return;
   const bool in_editor_body =
       !picker_.active() && !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
@@ -2449,11 +2449,15 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
     if (Tab* t = pane_tab_at(last_x_, last_y_)) {
       if (t->diff) {
+        full_repaint_ = true;
         t->diff->scroll(rows, horizontal);
         return;
       }
       if (horizontal) {
-        if (!t->is_virtual()) t->view->scroll_horizontal(rows * lh_ * 2);
+        if (!t->is_virtual()) {
+          if (split_on() || term_split_on()) full_repaint_ = true;
+          t->view->scroll_horizontal(rows * lh_ * 2);
+        }
         return;
       }
     }
@@ -2477,35 +2481,43 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
 
   if (picker_.active()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr != 0) picker_.scroll(dr);
     return;
   }
   if (any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) {
-    if (!horizontal) settings_.scroll(rows);
+    if (!horizontal) {
+      full_repaint_ = true;
+      settings_.scroll(rows);
+    }
     return;
   }
   if (prompt_.active()) return;
   if (dialog_.active()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr != 0) dialog_.scroll(dr);
     return;
   }
   if (!zen_ && menu_.open()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr != 0 && menu_.hit(last_x_, last_y_)) menu_.scroll(dr);
     return;
   }
   if (ctx_.active()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr != 0 && ctx_.hit(last_x_, last_y_)) ctx_.scroll(dr);
     return;
   }
   if (md_.visible()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     if (md_.in_scratch(last_x_, last_y_)) md_.scroll(static_cast<int>(rows * lh_));
     return;
   }
@@ -2513,6 +2525,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
     // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr == 0) return;
     for (auto& tm : terms_) {
@@ -2527,50 +2540,62 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
   if (in_side && search_view_.visible()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     search_view_.scroll(rows);
     return;
   }
   if (in_side && debug_panel_.visible()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     debug_panel_.scroll(rows);
     return;
   }
   if (in_side && outline_.visible()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     outline_.scroll(rows);
     return;
   }
   if (problems_view_.visible() && last_y_ >= work_bottom() - problems_view_.height() &&
       last_y_ < work_bottom()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     problems_view_.scroll(rows);
     return;
   }
   if (ports_view_.visible() && last_y_ >= work_bottom() - ports_view_.height() &&
       last_y_ < work_bottom()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     ports_view_.scroll(rows);
     return;
   }
   if (in_side && scm_.visible()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     scm_.scroll(rows);
     return;
   }
   if (in_side && sidebar_.visible()) {
     if (horizontal && !shift) return;
+    full_repaint_ = true;
     sidebar_.scroll(rows);
     return;
   }
   if (Tab* t = pane_tab_at(last_x_, last_y_)) {
     if (t->is_settings) {
-      if (!horizontal) settings_.scroll(rows);
+      if (!horizontal) {
+        full_repaint_ = true;
+        settings_.scroll(rows);
+      }
       return;
     }
     if (t->diff) {
+      full_repaint_ = true;
       t->diff->scroll(rows, horizontal);
       return;
     }
+    if (split_on() || term_split_on()) full_repaint_ = true;
     if (std::fabs(rows - std::round(rows)) > 1e-6)
       t->view->scroll_precise(rows);
     else

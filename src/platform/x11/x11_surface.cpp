@@ -3,6 +3,8 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <cairo-xlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 
 #include <algorithm>
 #include <cmath>
@@ -15,13 +17,26 @@
 
 namespace platform {
 
+namespace {
+bool g_shm_error = false;
+int shm_error_handler(Display*, XErrorEvent*) {
+  g_shm_error = true;
+  return 0;
+}
+}  // namespace
+
 void X11SurfacePresenter::teardown_device() {
   if (cr_) {
     cairo_destroy(cr_);
     cr_ = nullptr;
   }
+  if (shm_attached_ && dpy_) {
+    XShmDetach(dpy_, &shm_info_);
+    XSync(dpy_, False);
+    shm_attached_ = false;
+  }
   if (ximg_) {
-    // 像素缓冲归 Cairo image surface 所有，释放 XImage 前必须置空 data。
+    // 像素缓冲归 Cairo image surface 或 SysV SHM 所有，释放 XImage 前必须置空 data。
     ximg_->data = nullptr;
     XDestroyImage(ximg_);
     ximg_ = nullptr;
@@ -29,6 +44,14 @@ void X11SurfacePresenter::teardown_device() {
   if (surface_) {
     cairo_surface_destroy(surface_);
     surface_ = nullptr;
+  }
+  if (shm_info_.shmaddr && shm_info_.shmaddr != reinterpret_cast<char*>(-1)) {
+    shmdt(shm_info_.shmaddr);
+    shm_info_.shmaddr = nullptr;
+  }
+  if (shm_info_.shmid >= 0) {
+    shmctl(shm_info_.shmid, IPC_RMID, nullptr);
+    shm_info_.shmid = -1;
   }
   if (back_pix_ && dpy_) {
     XFreePixmap(dpy_, back_pix_);
@@ -59,14 +82,68 @@ void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& w
   }
   Visual* vis = DefaultVisual(dpy_, screen);
   const int depth = DefaultDepth(dpy_, screen);
+  shm_info_.shmid = -1;
+  shm_info_.shmaddr = nullptr;
   if ((depth == 24 || depth == 32) && ImageByteOrder(dpy_) == LSBFirst &&
       vis->red_mask == 0xFF0000 && vis->green_mask == 0xFF00 && vis->blue_mask == 0xFF) {
-    // 纯 CPU 客户区内存光栅 + 整帧一次 XPutImage：避免无 GPU 服务器上每帧上千次 XRender IPC 往返卡顿。
-    surface_ = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
-    ximg_ = XCreateImage(dpy_, vis, static_cast<unsigned>(depth), ZPixmap, 0,
-                         reinterpret_cast<char*>(cairo_image_surface_get_data(surface_)),
-                         static_cast<unsigned>(width), static_cast<unsigned>(height), 32,
-                         cairo_image_surface_get_stride(surface_));
+    // 本地 X11/XWayland 优先使用 MIT-SHM 零拷贝共享内存：4K 下避免每帧 30MB socket memcpy。
+    if (XShmQueryExtension(dpy_)) {
+      XImage* simg = XShmCreateImage(dpy_, vis, static_cast<unsigned>(depth), ZPixmap, nullptr,
+                                     &shm_info_, static_cast<unsigned>(width),
+                                     static_cast<unsigned>(height));
+      if (simg) {
+        const size_t bytes =
+            static_cast<size_t>(simg->bytes_per_line) * static_cast<size_t>(simg->height);
+        shm_info_.shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | 0600);
+        if (shm_info_.shmid >= 0) {
+          void* addr = shmat(shm_info_.shmid, nullptr, 0);
+          if (addr != reinterpret_cast<void*>(-1)) {
+            shm_info_.shmaddr = static_cast<char*>(addr);
+            shm_info_.readOnly = False;
+            simg->data = shm_info_.shmaddr;
+            XSync(dpy_, False);
+            g_shm_error = false;
+            auto prev_handler = XSetErrorHandler(shm_error_handler);
+            const Status ok = XShmAttach(dpy_, &shm_info_);
+            XSync(dpy_, False);
+            XSetErrorHandler(prev_handler);
+            if (ok && !g_shm_error) {
+              // 双方映射完成后立即标记 RMID，保证异常退出也能自动释放内核共享内存。
+              shmctl(shm_info_.shmid, IPC_RMID, nullptr);
+              shm_info_.shmid = -1;
+              shm_attached_ = true;
+              ximg_ = simg;
+              surface_ = cairo_image_surface_create_for_data(
+                  reinterpret_cast<unsigned char*>(shm_info_.shmaddr), CAIRO_FORMAT_RGB24, width,
+                  height, simg->bytes_per_line);
+            } else {
+              simg->data = nullptr;
+              XDestroyImage(simg);
+              shmdt(shm_info_.shmaddr);
+              shm_info_.shmaddr = nullptr;
+              shmctl(shm_info_.shmid, IPC_RMID, nullptr);
+              shm_info_.shmid = -1;
+            }
+          } else {
+            simg->data = nullptr;
+            XDestroyImage(simg);
+            shmctl(shm_info_.shmid, IPC_RMID, nullptr);
+            shm_info_.shmid = -1;
+          }
+        } else {
+          simg->data = nullptr;
+          XDestroyImage(simg);
+        }
+      }
+    }
+    // 远程转发或 SHM 不可用时退回普通客户端 image surface + XPutImage。
+    if (!ximg_) {
+      surface_ = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+      ximg_ = XCreateImage(dpy_, vis, static_cast<unsigned>(depth), ZPixmap, 0,
+                           reinterpret_cast<char*>(cairo_image_surface_get_data(surface_)),
+                           static_cast<unsigned>(width), static_cast<unsigned>(height), 32,
+                           cairo_image_surface_get_stride(surface_));
+    }
   }
   if (!ximg_) {
     if (surface_) {
@@ -93,6 +170,13 @@ void X11SurfacePresenter::blit(int x, int y, int w, int h) {
   const int bw = std::clamp(w < 0 ? width_ : w, 0, width_ - bx);
   const int bh = std::clamp(h < 0 ? height_ : h, 0, height_ - by);
   if (bw <= 0 || bh <= 0) return;
+  if (shm_attached_ && ximg_) {
+    XShmPutImage(dpy_, win_, blit_gc_, ximg_, bx, by, bx, by, static_cast<unsigned>(bw),
+                 static_cast<unsigned>(bh), False);
+    // 同步确认服务端读完 SHM 再返回，避免下一帧覆盖同一段共享内存产生撕裂。
+    XSync(dpy_, False);
+    return;
+  }
   if (ximg_) {
     XPutImage(dpy_, win_, blit_gc_, ximg_, bx, by, bx, by, static_cast<unsigned>(bw),
               static_cast<unsigned>(bh));

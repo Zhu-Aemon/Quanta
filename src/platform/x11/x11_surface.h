@@ -1,6 +1,7 @@
 #pragma once
 
 #include <X11/Xlib.h>
+#include <X11/extensions/XShm.h>
 #include <cairo.h>
 
 #include <memory>
@@ -27,6 +28,7 @@ class X11SurfacePresenter {
   void release_gc();
 
   bool has_backbuffer() const { return ximg_ != nullptr || back_pix_ != 0; }
+  bool using_shm() const { return shm_attached_; }
   void blit(int x = 0, int y = 0, int w = -1, int h = -1);
   bool render(ui::Workspace& ws);
 
@@ -39,6 +41,8 @@ class X11SurfacePresenter {
   Window win_ = 0;
   Pixmap back_pix_ = 0;
   XImage* ximg_ = nullptr;
+  XShmSegmentInfo shm_info_{};
+  bool shm_attached_ = false;
   GC blit_gc_ = nullptr;
   cairo_surface_t* surface_ = nullptr;
   cairo_t* cr_ = nullptr;

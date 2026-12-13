@@ -743,18 +743,22 @@ void EditorView::draw(Painter& p) {
   rebuild_segs();
   const int total_v = visual_total();
   if (scroll_animating_) {
-    const double t = std::clamp(
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                  scroll_anim_start_)
-                .count() /
-            90.0,
-        0.0, 1.0);
-    const double ease = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
-    draw_scroll_ = scroll_anim_from_ + (scroll_anim_to_ - scroll_anim_from_) * ease;
-    if (t >= 1.0) {
-      draw_scroll_ = scroll_anim_to_;
-      scroll_pos_ = scroll_anim_to_;
+    // 指数阻尼趋近目标行：连续滚轮时不重置初速，避免每格重算立方缓动导致的一顿一顿手感。
+    const auto now = std::chrono::steady_clock::now();
+    const double raw_dt =
+        std::chrono::duration<double, std::milli>(now - scroll_anim_start_).count();
+    scroll_anim_start_ = now;
+    if (raw_dt >= 120.0) {
+      draw_scroll_ = scroll_pos_;
       scroll_animating_ = false;
+    } else {
+      const double dt_ms = std::max(1.0, raw_dt);
+      const double alpha = 1.0 - std::exp(-dt_ms / 24.0);
+      draw_scroll_ += (scroll_pos_ - draw_scroll_) * alpha;
+      if (std::abs(scroll_pos_ - draw_scroll_) < 0.015) {
+        draw_scroll_ = scroll_pos_;
+        scroll_animating_ = false;
+      }
     }
   } else {
     draw_scroll_ = scroll_pos_;
@@ -2543,12 +2547,14 @@ void EditorView::scroll_rows(int rows) {
     cancel_scroll_animation();
     return;
   }
-  scroll_anim_from_ = scroll_animating_ ? draw_scroll_ : scroll_pos_;
-  scroll_anim_to_ = static_cast<double>(scroll_);
-  scroll_pos_ = scroll_anim_to_;
-  // 起步前移 15ms，让首帧立刻迈出 ~40% 位移，避免首帧白画一遍滚动前画面。
-  scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(15);
-  scroll_animating_ = true;
+  const double cur_draw = scroll_animating_ ? draw_scroll_ : scroll_pos_;
+  draw_scroll_ = cur_draw;
+  scroll_pos_ = static_cast<double>(scroll_);
+  if (!scroll_animating_) {
+    // 起步保留 6ms 首帧步进，既有即时跟手反馈，又不至于重演每格跳变 42%。
+    scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(6);
+    scroll_animating_ = true;
+  }
 }
 
 void EditorView::scroll_precise(double delta_rows) {

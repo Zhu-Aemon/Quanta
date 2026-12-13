@@ -679,8 +679,7 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
     return term().draw_incremental(p, *theme_, damage_out);
   }
 
-  // 仅单编辑器正文滚动时，内存后备画布仍完整同步，但向显示端只提交正文编辑区这一块紧凑矩形，
-  // 减少 VNC/X11 等高往返链路上传的无关像素（侧栏/标签/底栏不重复传输）。
+  // 仅单编辑器正文滚动且无其它脏区时，只重绘正文区，避免 4K 下陪跑重绘侧栏/终端/标签栏。
   const bool only_editor_scrolled =
       !zen_ && !cur.overlays_open && !drawn_state_.overlays_open &&
       cur.layout_gen == drawn_state_.layout_gen && cur.w == drawn_state_.w &&
@@ -695,10 +694,18 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       (cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
        cur.animating || drawn_state_.animating);
 
+  const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
+  const Rect editor_pane{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
+  if (only_editor_scrolled && !full_repaint_) {
+    if (Tab* t = active()) draw_tab_pane(p, *t, editor_pane);
+    drawn_state_ = cur;
+    damage_out = editor_pane;
+    return true;
+  }
+
   draw(p);
   if (only_editor_scrolled) {
-    const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
-    damage_out = Rect{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
+    damage_out = editor_pane;
   } else {
     damage_out = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
   }

@@ -82,6 +82,15 @@ class FramePacer {
 
   bool has_pending() const { return deferred_; }
 
+  /// 从上次落屏起算到下一动画帧还剩多少毫秒（0 表示已到点）。
+  int anim_wake_ms(std::chrono::steady_clock::time_point now,
+                   int interval_ms = kAnimIntervalMs) const {
+    if (!has_presented_) return 0;
+    const int elapsed = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_presented_at_).count());
+    return std::max(0, interval_ms - elapsed);
+  }
+
  private:
   bool deferred_ = false;
   bool hold_active_ = false;

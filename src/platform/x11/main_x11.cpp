@@ -837,9 +837,14 @@ int main(int argc, char** argv) {
       app.im_dirty = false;
     }
 
+    const int anim_interval_ms = app.surf.using_shm() ? 6 : 12;
+    const auto loop_now = std::chrono::steady_clock::now();
+    if (app.ws->animating() && app.pacer.anim_wake_ms(loop_now, anim_interval_ms) == 0) {
+      dirty = true;
+    }
+
     const core::FrameDecision dec = app.pacer.evaluate(
-        dirty, interactive_dirty, app.ws->has_render_hold(), app.ws->animating(),
-        std::chrono::steady_clock::now());
+        dirty, interactive_dirty, app.ws->has_render_hold(), app.ws->animating(), loop_now);
     if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);
@@ -899,10 +904,10 @@ int main(int argc, char** argv) {
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
     }
-    // 滚动缓动是 90ms 的动画，只有事件到达才画的话一帧就跳完了；动画期间按 8ms 出帧。
+    // 动画期间按上次落屏时间精确补足剩余节拍（MIT-SHM 下 ~160Hz，非 SHM ~80Hz），避免固定 sleep 拍频抖动。
     if (app.ws->animating()) {
-      wait_ms = std::min(wait_ms, 8);
-      dirty = true;
+      const int rem = app.pacer.anim_wake_ms(std::chrono::steady_clock::now(), anim_interval_ms);
+      wait_ms = std::min(wait_ms, std::max(1, rem));
     }
     ::poll(fds, nfds, wait_ms);
     if (g_acquired) {
