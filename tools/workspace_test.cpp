@@ -7340,6 +7340,78 @@ void test_terminal_macos_cmd_and_arrow_keys() {
         "macOS 终端 Command+V 粘贴剪贴板内容");
 }
 
+void test_image_tab_preview_layout(const fs::path& root) {
+  const fs::path png = root / "preview.png";
+  cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 1200);
+  cairo_t* cr = cairo_create(surf);
+  cairo_set_source_rgb(cr, 0.2, 0.4, 0.8);
+  cairo_paint(cr);
+  cairo_destroy(cr);
+  cairo_surface_write_to_png(surf, png.string().c_str());
+  cairo_surface_destroy(surf);
+
+  class ImageCheckPainter : public PositionPainter {
+   public:
+    double line_height() const override { return 31.0; }
+    double ascent() const override { return 25.0; }
+    double advance() const override { return 14.0; }
+    void image(ui::Rect dst, const unsigned char*, int sw, int sh) override {
+      last_dst = dst;
+      last_sw = sw;
+      last_sh = sh;
+      ++img_count;
+    }
+    ui::Rect last_dst{};
+    int last_sw = 0;
+    int last_sh = 0;
+    int img_count = 0;
+  } painter;
+
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 28.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(png.string());
+  ws.draw(painter);
+
+  bool saw_fake_line_num = false;
+  bool saw_top_caption = false;
+  bool saw_status_dims = false;
+  for (const auto& e : painter.entries) {
+    if (e.text == "1" && e.x >= 280.0 && e.x < 360.0 && e.baseline > 110.0) {
+      saw_fake_line_num = true;
+    }
+    if (e.text.find("preview.png") != std::string::npos &&
+        e.text.find("800") != std::string::npos) {
+      saw_top_caption = true;
+    }
+    if (e.text.find("800") != std::string::npos && e.text.find("1200") != std::string::npos &&
+        e.baseline > 820.0) {
+      saw_status_dims = true;
+    }
+  }
+  check(!saw_fake_line_num, "图片标签页不再在左侧误绘行号 1 与文本编辑器槽");
+  check(!saw_top_caption && saw_status_dims,
+        "图片上方不绘冗余文字，尺寸与缩放百分比展示在底部状态栏");
+  check(painter.img_count == 1 && painter.last_sw == static_cast<int>(painter.last_dst.w) &&
+            painter.last_sh == static_cast<int>(painter.last_dst.h),
+        "图片预览按展示像素预缩放缓存 1:1 传给 Painter");
+
+  // Ctrl+= / zoom(1) 放大图片而不改全局字号；zoom(0) 重置回自适应大小。
+  const double fit_w = painter.last_dst.w;
+  const int px_before = ws.font_px();
+  ws.zoom(1);
+  painter.entries.clear();
+  painter.img_count = 0;
+  ws.draw(painter);
+  const double zoomed_w = painter.last_dst.w;
+  ws.zoom(0);
+  painter.entries.clear();
+  ws.draw(painter);
+  const double reset_w = painter.last_dst.w;
+  check(ws.font_px() == px_before && zoomed_w > fit_w + 5.0 && std::abs(reset_w - fit_w) < 1.5,
+        "图片标签页 Ctrl+= 放大且 Ctrl+0 重置适应视口，不改编辑器字号");
+}
+
 }  // namespace
 
 int main() {
@@ -7487,6 +7559,7 @@ int main() {
   test_workspace_precise_trackpad_scroll(temp.path);
   test_terminal_trackpad_horizontal_drift_ignored();
   test_terminal_macos_cmd_and_arrow_keys();
+  test_image_tab_preview_layout(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

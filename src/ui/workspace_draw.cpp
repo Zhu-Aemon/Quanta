@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "core/languages/language.h"
 #include "ui/file_icons.h"
@@ -342,21 +343,84 @@ Rect Workspace::panel_body() const {
 }
 
 
+namespace {
+void rescale_argb32_viewport(const unsigned char* src, int sw, int sh, double fx0, double fy0,
+                             double scale, double vx0, double vy0, std::vector<unsigned char>& dst,
+                             int dw, int dh) {
+  dst.resize(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
+  const double inv_scale = 1.0 / scale;
+  for (int y = 0; y < dh; ++y) {
+    const double sy = ((vy0 + y + 0.5) - fy0) * inv_scale - 0.5;
+    const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, sh - 1);
+    const int y1 = std::min(sh - 1, y0 + 1);
+    const int fy = static_cast<int>(std::clamp(sy - y0, 0.0, 1.0) * 256.0 + 0.5);
+    const int iy = 256 - fy;
+    const unsigned char* r0 = src + static_cast<size_t>(y0) * sw * 4;
+    const unsigned char* r1 = src + static_cast<size_t>(y1) * sw * 4;
+    unsigned char* out = dst.data() + static_cast<size_t>(y) * dw * 4;
+    for (int x = 0; x < dw; ++x) {
+      const double sx = ((vx0 + x + 0.5) - fx0) * inv_scale - 0.5;
+      const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, sw - 1);
+      const int x1 = std::min(sw - 1, x0 + 1);
+      const int fx = static_cast<int>(std::clamp(sx - x0, 0.0, 1.0) * 256.0 + 0.5);
+      const int ix = 256 - fx;
+      const int w00 = ix * iy;
+      const int w10 = fx * iy;
+      const int w01 = ix * fy;
+      const int w11 = fx * fy;
+      const unsigned char* p00 = r0 + x0 * 4;
+      const unsigned char* p10 = r0 + x1 * 4;
+      const unsigned char* p01 = r1 + x0 * 4;
+      const unsigned char* p11 = r1 + x1 * 4;
+      for (int c = 0; c < 4; ++c) {
+        out[x * 4 + c] = static_cast<unsigned char>(
+            (p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11 + 32768) >> 16);
+      }
+    }
+  }
+}
+}  // namespace
+
 void Workspace::draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h) {
   if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0 || w <= 0 || h <= 0) return;
-  const double pad = 18;
-  const double avail_w = std::max(1.0, w - pad * 2);
-  const double avail_h = std::max(1.0, h - pad * 2 - 18);
-  const double scale = std::min(1.0, std::min(avail_w / t.image_w, avail_h / t.image_h));
-  const double dw = t.image_w * scale;
-  const double dh = t.image_h * scale;
-  const Rect dst{x + (w - dw) / 2, y + 18 + (avail_h - dh) / 2, dw, dh};
-  p.frame({dst.x - 1, dst.y - 1, dst.w + 2, dst.h + 2}, theme_->hairline, 1.0);
-  p.image(dst, t.image.data(), t.image_w, t.image_h);
-  const std::string cap = t.doc->name() + "    " + std::to_string(t.image_w) + " × " +
-                          std::to_string(t.image_h) + "    " +
-                          std::to_string(static_cast<int>(scale * 100 + 0.5)) + "%";
-  p.text(dst.x, dst.y - 7, cap, theme_->text_secondary);
+  const double pad = 16.0;
+  const double avail_w = std::max(1.0, w - pad * 2.0);
+  const double avail_h = std::max(1.0, h - pad * 2.0);
+  const double fit_scale = std::min(1.0, std::min(avail_w / t.image_w, avail_h / t.image_h));
+  const double scale = t.image_zoom > 0.0 ? t.image_zoom : fit_scale;
+  const double full_w = t.image_w * scale;
+  const double full_h = t.image_h * scale;
+  const double max_px = std::max(0.0, (full_w - w) * 0.5);
+  const double max_py = std::max(0.0, (full_h - h) * 0.5);
+  const double px = std::clamp(t.image_pan_x, -max_px, max_px);
+  const double py = std::clamp(t.image_pan_y, -max_py, max_py);
+  const double fx0 = std::round(x + (w - full_w) * 0.5 + px);
+  const double fy0 = std::round(y + (h - full_h) * 0.5 + py);
+
+  const double vx0 = std::max(x, fx0);
+  const double vy0 = std::max(y, fy0);
+  const double vx1 = std::min(x + w, fx0 + full_w);
+  const double vy1 = std::min(y + h, fy0 + full_h);
+  const int dw = static_cast<int>(std::lround(vx1 - vx0));
+  const int dh = static_cast<int>(std::lround(vy1 - vy0));
+  if (dw <= 0 || dh <= 0) return;
+
+  const int off_x = static_cast<int>(std::lround(vx0 - fx0));
+  const int off_y = static_cast<int>(std::lround(vy0 - fy0));
+  if (t.scaled_w != dw || t.scaled_h != dh || t.cache_sx != off_x || t.cache_sy != off_y ||
+      std::abs(t.cache_zoom - scale) > 1e-6 || t.scaled_image.empty()) {
+    rescale_argb32_viewport(t.image.data(), t.image_w, t.image_h, fx0, fy0, scale, vx0, vy0,
+                            t.scaled_image, dw, dh);
+    t.scaled_w = dw;
+    t.scaled_h = dh;
+    t.cache_sx = off_x;
+    t.cache_sy = off_y;
+    t.cache_zoom = scale;
+  }
+  p.frame({fx0 - 1, fy0 - 1, std::round(full_w) + 2, std::round(full_h) + 2}, theme_->hairline,
+          1.0);
+  p.image(Rect{vx0, vy0, static_cast<double>(dw), static_cast<double>(dh)},
+          t.scaled_image.data(), t.scaled_w, t.scaled_h);
 }
 
 
@@ -1201,6 +1265,19 @@ void Workspace::draw_status_bar(Painter& p) {
   const double status_y = work_bottom();
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
+  if (Tab* t = active(); t && !t->image.empty()) {
+    UiFontScope ui_font(p);
+    const Rect pane = tab_pane_rect(*t);
+    const double pad = 16.0;
+    const double fit_scale =
+        std::min(1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
+                               std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
+    const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
+    const std::string info = std::to_string(t->image_w) + " × " + std::to_string(t->image_h) +
+                             "    " + std::to_string(static_cast<int>(scale * 100 + 0.5)) + "%";
+    p.text(editor_x_ + 10.0, status_y + (st_h - lh_) / 2.0 + asc_, info, theme_->text_secondary);
+    return;
+  }
   if (Tab* t = active(); t && t->view && !t->is_virtual()) {
     t->view->draw_status_bar(p, editor_x_, status_y, content_w(), st_h);
   }

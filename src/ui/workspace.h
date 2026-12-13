@@ -371,6 +371,19 @@ class Workspace {
     std::vector<unsigned char> image;
     int image_w = 0;
     int image_h = 0;
+    /// 图片缩放和平移：image_zoom <= 0 表示自适应视口居中，> 0 为显式缩放倍率。
+    double image_zoom = 0.0;
+    double image_pan_x = 0.0;
+    double image_pan_y = 0.0;
+    /// 缓存当前可见裁剪块的预缩放位图，避免 4K 或高倍率缩放时每帧分配/重采样大图。
+    mutable std::vector<unsigned char> scaled_image;
+    mutable int scaled_w = 0;
+    mutable int scaled_h = 0;
+    mutable int cache_sx = -1;
+    mutable int cache_sy = -1;
+    mutable int cache_sw = 0;
+    mutable int cache_sh = 0;
+    mutable double cache_zoom = -1.0;
     /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
@@ -431,6 +444,8 @@ class Workspace {
                      const std::string& new_text, core::Lang lang_a, core::Lang lang_b,
                      bool reuse_key = true);
   Tab* pane_tab_at(double x, double y, int* index_out = nullptr);
+  Rect tab_pane_rect(const Tab& t) const;
+  void zoom_image_tab(Tab& t, double anchor_x, double anchor_y, int delta);
   void draw_tab_pane(Painter& p, Tab& t, const Rect& pane);
   /// preview=true 表示可被下一个预览文件顶掉的临时标签。
   void add_tab(core::Document doc, bool preview = false);
@@ -1097,6 +1112,9 @@ class Workspace {
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
   bool dragging_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
+  bool img_drag_ = false;
+  double img_drag_x_ = 0;
+  double img_drag_y_ = 0;
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
   std::string keymap_chord_;  // 用户自定义两键绑定的第一键规范串

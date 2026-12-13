@@ -1903,6 +1903,44 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   dragging_ = !ctrl;
   block_drag_ = alt;
   if (Tab* t = active()) {
+    if (!t->image.empty()) {
+      const double click_now = now_ms();
+      if (double_click || (click_now - last_click_ms_ < 500 &&
+                           std::fabs(x - last_click_x_) < 6 &&
+                           std::fabs(y - last_click_y_) < 6)) {
+        const Rect pane = tab_pane_rect(*t);
+        const double pad = 16.0;
+        const double fit_scale = std::min(
+            1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
+                          std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
+        const bool is_fit = t->image_zoom <= 0.0 || std::abs(t->image_zoom - fit_scale) < 0.02;
+        if (is_fit) {
+          const double target = fit_scale < 0.98 ? 1.0 : 2.0;
+          const double dx = x - (pane.x + pane.w * 0.5);
+          const double dy = y - (pane.y + pane.h * 0.5);
+          const double ratio = target / std::max(0.01, fit_scale);
+          t->image_zoom = target;
+          const double max_px = std::max(0.0, (t->image_w * target - pane.w) * 0.5);
+          const double max_py = std::max(0.0, (t->image_h * target - pane.h) * 0.5);
+          t->image_pan_x = std::clamp(dx - dx * ratio, -max_px, max_px);
+          t->image_pan_y = std::clamp(dy - dy * ratio, -max_py, max_py);
+        } else {
+          t->image_zoom = 0.0;
+          t->image_pan_x = 0.0;
+          t->image_pan_y = 0.0;
+        }
+        last_click_ms_ = 0;
+        return;
+      }
+      last_click_ms_ = click_now;
+      last_click_x_ = x;
+      last_click_y_ = y;
+      img_drag_ = true;
+      img_drag_x_ = x;
+      img_drag_y_ = y;
+      dragging_ = false;
+      return;
+    }
     // 缩略图和滚动条：按下就滚过去，按住拖动跟着走
     const double scroll_y = local_y(y);
     if (t->view->on_minimap(local_x(x), scroll_y)) {
@@ -2038,6 +2076,24 @@ void Workspace::mouse_move(double x, double y) {
   }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
+    move_redraw_ = true;
+    return;
+  }
+  if (img_drag_) {
+    if (Tab* t = active(); t && !t->image.empty()) {
+      const Rect pane = tab_pane_rect(*t);
+      const double pad = 16.0;
+      const double fit_scale = std::min(
+          1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
+                        std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
+      const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
+      const double max_px = std::max(0.0, (t->image_w * scale - pane.w) * 0.5);
+      const double max_py = std::max(0.0, (t->image_h * scale - pane.h) * 0.5);
+      t->image_pan_x = std::clamp(t->image_pan_x + (x - img_drag_x_), -max_px, max_px);
+      t->image_pan_y = std::clamp(t->image_pan_y + (y - img_drag_y_), -max_py, max_py);
+    }
+    img_drag_x_ = x;
+    img_drag_y_ = y;
     move_redraw_ = true;
     return;
   }
@@ -2307,6 +2363,7 @@ void Workspace::cancel_drags() {
   split_drag_ = false;
   panel_drag_ = false;
   ed_scroll_drag_ = false;
+  img_drag_ = false;
   dragging_ = false;
   block_drag_ = false;
   term_select_ = -1;
@@ -2342,6 +2399,7 @@ void Workspace::mouse_up(double x, double y) {
     return;
   }
   sidebar_.mouse_up();
+  img_drag_ = false;
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_up();
     term_select_ = -1;
@@ -2448,6 +2506,23 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (in_editor_body && last_x_ >= editor_x_ && last_x_ < content_right_ &&
       last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
     if (Tab* t = pane_tab_at(last_x_, last_y_)) {
+      if (!t->image.empty()) {
+        full_repaint_ = true;
+        const Rect pane = tab_pane_rect(*t);
+        const double pad = 16.0;
+        const double fit_scale = std::min(
+            1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
+                          std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
+        const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
+        const double max_px = std::max(0.0, (t->image_w * scale - pane.w) * 0.5);
+        const double max_py = std::max(0.0, (t->image_h * scale - pane.h) * 0.5);
+        if (horizontal || shift) {
+          t->image_pan_x = std::clamp(t->image_pan_x - rows * lh_ * 1.5, -max_px, max_px);
+        } else {
+          t->image_pan_y = std::clamp(t->image_pan_y - rows * lh_ * 1.5, -max_py, max_py);
+        }
+        return;
+      }
       if (t->diff) {
         full_repaint_ = true;
         t->diff->scroll(rows, horizontal);
