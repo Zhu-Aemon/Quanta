@@ -196,18 +196,25 @@ bool X11SurfacePresenter::render(ui::Workspace& ws) {
     XSync(dpy_, False);
     shm_busy_ = false;
   }
-  const auto t0 = std::chrono::steady_clock::now();
   ui::Rect dmg;
   if (!ws.draw_retained(*painter_, dmg) || dmg.empty()) return false;
-  const auto t1 = std::chrono::steady_clock::now();
   cairo_surface_flush(surface_);
-  const int dx = static_cast<int>(std::floor(dmg.x));
-  const int dy = static_cast<int>(std::floor(dmg.y));
-  const int dw = static_cast<int>(std::ceil(dmg.right())) - dx;
-  const int dh = static_cast<int>(std::ceil(dmg.bottom())) - dy;
-  blit(dx, dy, dw, dh);
+  const auto t1 = std::chrono::steady_clock::now();
+  int dx = static_cast<int>(std::floor(dmg.x));
+  int dy = static_cast<int>(std::floor(dmg.y));
+  int dr = static_cast<int>(std::ceil(dmg.right()));
+  int db = static_cast<int>(std::ceil(dmg.bottom()));
   double hx = 0, hy = 0, hw = 0, hh = 0;
-  if (ws.take_hud_damage(hx, hy, hw, hh)) {
+  const bool has_hud = ws.take_hud_damage(hx, hy, hw, hh);
+  if (has_hud && shm_attached_) {
+    // MIT-SHM 零拷贝传图下，将 HUD 与正文脏区合并为单次原子 XShmPutImage，避免合成器漏掉第二块脏区。
+    dx = std::min(dx, static_cast<int>(std::floor(hx)));
+    dy = std::min(dy, static_cast<int>(std::floor(hy)));
+    dr = std::max(dr, static_cast<int>(std::ceil(hx + hw)));
+    db = std::max(db, static_cast<int>(std::ceil(hy + hh)));
+  }
+  blit(dx, dy, dr - dx, db - dy);
+  if (has_hud && !shm_attached_) {
     const int ihx = static_cast<int>(std::floor(hx));
     const int ihy = static_cast<int>(std::floor(hy));
     const int ihw = static_cast<int>(std::ceil(hx + hw)) - ihx;
@@ -215,9 +222,8 @@ bool X11SurfacePresenter::render(ui::Workspace& ws) {
     blit(ihx, ihy, ihw, ihh);
   }
   const auto t2 = std::chrono::steady_clock::now();
-  const double draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
   const double present_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
-  ws.record_frame_timing(draw_ms, present_ms, t2);
+  ws.record_present_timing(present_ms);
   return true;
 }
 

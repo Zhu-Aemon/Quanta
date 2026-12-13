@@ -70,6 +70,7 @@ class Workspace {
   bool frame_hud_visible() const { return frame_hud_; }
   void record_frame_timing(double draw_ms, double present_ms,
                            std::chrono::steady_clock::time_point now);
+  void record_present_timing(double present_ms);
   bool take_hud_damage(double& x, double& y, double& w, double& h);
 
   void key(const KeyEvent& ev);
@@ -596,6 +597,7 @@ class Workspace {
   void draw_activity(Painter& p);
   void draw_activity_tip(Painter& p);
   void draw_toasts(Painter& p);
+  void update_hud_draw_stats(double draw_ms, std::chrono::steady_clock::time_point now);
   Rect draw_frame_hud(Painter& p, const Theme& t, bool clear_menu_slot);
   int activity_hit(double x, double y) const;
   void ensure_root(const std::string& hint);

@@ -7481,19 +7481,21 @@ void test_frame_hud_and_retained_scroll(const fs::path& root) {
   check(ws.frame_hud_visible() && saw_hud_in_menubar,
         "开启 view.frameHud 后在菜单栏右侧空白处绘出诊断条");
 
-  ws.record_frame_timing(1.25, 0.04, std::chrono::steady_clock::now());
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
   painter.entries.clear();
   ws.scroll_at(700, 400, 3);
   ws.draw_retained(painter, dmg);
   bool saw_editor_blit_hud = false;
+  bool saw_live_fps = false;
   for (const auto& e : painter.entries) {
     if (e.text.find("editor-blit") != std::string::npos && e.baseline < 32.0) {
       saw_editor_blit_hud = true;
+      if (e.text.rfind("0 fps", 0) != 0) saw_live_fps = true;
     }
   }
   const bool has_hud_dmg = ws.take_hud_damage(hx, hy, hw, hh);
-  check(saw_editor_blit_hud && dmg.y >= 80.0 && has_hud_dmg && hy < 32.0,
-        "开启帧诊断条时编辑区滚动仍走 editor-blit 局部脏区且菜单栏 HUD 独立刷新");
+  check(saw_editor_blit_hud && saw_live_fps && dmg.y >= 80.0 && has_hud_dmg && hy < 32.0,
+        "开启帧诊断条时编辑区滚动走 editor-blit 且当帧实时刷新 FPS 与 HUD 脏区");
 }
 
 void test_markdown_link_open_and_image_status_click(const fs::path& root) {

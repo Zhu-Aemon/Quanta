@@ -638,18 +638,30 @@ void Workspace::toggle_frame_hud() {
 
 void Workspace::record_frame_timing(double draw_ms, double present_ms,
                                     std::chrono::steady_clock::time_point now) {
+  update_hud_draw_stats(draw_ms, now);
+  record_present_timing(present_ms);
+}
+
+
+void Workspace::update_hud_draw_stats(double draw_ms, std::chrono::steady_clock::time_point now) {
   if (hud_fps_init_) {
     const double dt_ms = std::chrono::duration<double, std::milli>(now - hud_last_present_).count();
-    if (dt_ms > 0.5 && dt_ms < 400.0) {
+    if (dt_ms >= 500.0) {
+      hud_fps_ = 0.0;
+    } else if (dt_ms > 0.5) {
       const double inst = 1000.0 / dt_ms;
       hud_fps_ = hud_fps_ <= 0.0 ? inst : (hud_fps_ * 0.82 + inst * 0.18);
     }
   }
   hud_draw_ms_ = hud_draw_ms_ <= 0.0 ? draw_ms : (hud_draw_ms_ * 0.7 + draw_ms * 0.3);
-  hud_present_ms_ =
-      hud_present_ms_ <= 0.0 ? present_ms : (hud_present_ms_ * 0.7 + present_ms * 0.3);
   hud_last_present_ = now;
   hud_fps_init_ = true;
+}
+
+
+void Workspace::record_present_timing(double present_ms) {
+  hud_present_ms_ =
+      hud_present_ms_ <= 0.0 ? present_ms : (hud_present_ms_ * 0.7 + present_ms * 0.3);
 }
 
 

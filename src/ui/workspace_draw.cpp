@@ -590,7 +590,6 @@ void Workspace::draw(Painter& p) {
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   if (chrome && !native_menu_)
     menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
-  if (frame_hud_) draw_frame_hud(p, *theme_, false);
   if (chrome) draw_activity_tip(p);
   draw_toasts(p);
   prompt_.draw(p, *theme_);
@@ -769,6 +768,8 @@ Rect Workspace::draw_frame_hud(Painter& p, const Theme& t, bool clear_menu_slot)
 
 bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
   hud_damage_ = {};
+  const auto draw_t0 = frame_hud_ ? std::chrono::steady_clock::now()
+                                  : std::chrono::steady_clock::time_point{};
   const DrawnState cur = current_drawn_state();
   const bool can_term_incremental =
       !full_repaint_ && !zen_ && term().visible() && !term_split_on() && !cur.overlays_open &&
@@ -792,7 +793,12 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       hud_mode_ = "term-inc";
       hud_dmg_w_ = static_cast<int>(std::lround(damage_out.w));
       hud_dmg_h_ = static_cast<int>(std::lround(damage_out.h));
-      if (frame_hud_ && !zen_ && !native_menu_) hud_damage_ = draw_frame_hud(p, *theme_, true);
+      if (frame_hud_) {
+        const auto now = std::chrono::steady_clock::now();
+        update_hud_draw_stats(std::chrono::duration<double, std::milli>(now - draw_t0).count(),
+                              now);
+        if (!zen_ && !native_menu_) hud_damage_ = draw_frame_hud(p, *theme_, true);
+      }
     }
     return ch;
   }
@@ -820,7 +826,11 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
     hud_dmg_w_ = static_cast<int>(std::lround(editor_pane.w));
     hud_dmg_h_ = static_cast<int>(std::lround(editor_pane.h));
     if (Tab* t = active()) draw_tab_pane(p, *t, editor_pane, true);
-    if (frame_hud_) hud_damage_ = draw_frame_hud(p, *theme_, true);
+    if (frame_hud_) {
+      const auto now = std::chrono::steady_clock::now();
+      update_hud_draw_stats(std::chrono::duration<double, std::milli>(now - draw_t0).count(), now);
+      hud_damage_ = draw_frame_hud(p, *theme_, true);
+    }
     drawn_state_ = cur;
     damage_out = editor_pane;
     return true;
@@ -830,6 +840,11 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
   hud_dmg_w_ = only_editor_scrolled ? static_cast<int>(std::lround(editor_pane.w)) : w_;
   hud_dmg_h_ = only_editor_scrolled ? static_cast<int>(std::lround(editor_pane.h)) : h_;
   draw(p);
+  if (frame_hud_) {
+    const auto now = std::chrono::steady_clock::now();
+    update_hud_draw_stats(std::chrono::duration<double, std::milli>(now - draw_t0).count(), now);
+    draw_frame_hud(p, *theme_, false);
+  }
   if (cur.overlays_open || (frame_hud_ && (zen_ || native_menu_))) {
     // 有弹出层或编辑器区上方的诊断条遮挡时，下帧不能直接把被遮住的像素 scroll_copy 平移。
     for (Tab& t : tabs_) {
