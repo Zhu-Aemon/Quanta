@@ -888,7 +888,8 @@ int main(int argc, char** argv) {
       app.im_dirty = false;
     }
 
-    const int anim_interval_ms = app.surf.using_shm() ? 6 : 12;
+    // 高负载后台（如大规模因子计算）下按 16ms (~60fps) 调度动画，避免 4K 软光栅以 160Hz 打满单核。
+    const int anim_interval_ms = 16;
     const auto loop_now = std::chrono::steady_clock::now();
     if (app.ws->animating() && app.pacer.anim_wake_ms(loop_now, anim_interval_ms) == 0) {
       dirty = true;
@@ -955,10 +956,10 @@ int main(int argc, char** argv) {
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
     }
-    // 动画期间按上次落屏时间精确补足剩余节拍（MIT-SHM 下 ~160Hz，非 SHM ~80Hz），避免固定 sleep 拍频抖动。
+    // 动画期间按上次落屏时间补足 16ms 节拍，既流畅跟手又不会在高 CPU 负载时自旋占满单核。
     if (app.ws->animating()) {
       const int rem = app.pacer.anim_wake_ms(std::chrono::steady_clock::now(), anim_interval_ms);
-      wait_ms = std::min(wait_ms, std::max(1, rem));
+      wait_ms = std::min(wait_ms, std::max(2, rem));
     }
     ::poll(fds, nfds, wait_ms);
     if (g_acquired) {

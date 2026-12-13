@@ -395,10 +395,13 @@ void CairoPainter::clip(Rect r) {
 
 void CairoPainter::fill(Rect r, Color c) {
   if (r.empty()) return;
+  const bool opaque = c.a >= 1.0 - 1e-6;
+  if (opaque) cairo_set_operator(cr_, CAIRO_OPERATOR_SOURCE);
   cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
   cairo_new_path(cr_);
   cairo_rectangle(cr_, r.x, r.y, r.w, r.h);
   cairo_fill(cr_);
+  if (opaque) cairo_set_operator(cr_, CAIRO_OPERATOR_OVER);
 }
 
 void CairoPainter::frame(Rect r, Color c, double line_width) {
@@ -596,9 +599,13 @@ void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int s
   cairo_save(cr_);
   cairo_rectangle(cr_, dst.x, dst.y, dst.w, dst.h);
   cairo_clip(cr_);
-  cairo_translate(cr_, dst.x, dst.y);
-  cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
-  cairo_set_source_surface(cr_, src, 0, 0);
+  if (std::abs(dst.w - src_w) < 0.5 && std::abs(dst.h - src_h) < 0.5) {
+    cairo_set_source_surface(cr_, src, std::round(dst.x), std::round(dst.y));
+  } else {
+    cairo_translate(cr_, dst.x, dst.y);
+    cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
+    cairo_set_source_surface(cr_, src, 0, 0);
+  }
   cairo_paint(cr_);
   cairo_restore(cr_);
   cairo_surface_destroy(src);

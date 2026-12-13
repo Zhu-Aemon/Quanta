@@ -34,6 +34,7 @@ void X11SurfacePresenter::teardown_device() {
     XShmDetach(dpy_, &shm_info_);
     XSync(dpy_, False);
     shm_attached_ = false;
+    shm_busy_ = false;
   }
   if (ximg_) {
     // 像素缓冲归 Cairo image surface 或 SysV SHM 所有，释放 XImage 前必须置空 data。
@@ -173,8 +174,9 @@ void X11SurfacePresenter::blit(int x, int y, int w, int h) {
   if (shm_attached_ && ximg_) {
     XShmPutImage(dpy_, win_, blit_gc_, ximg_, bx, by, bx, by, static_cast<unsigned>(bw),
                  static_cast<unsigned>(bh), False);
-    // 同步确认服务端读完 SHM 再返回，避免下一帧覆盖同一段共享内存产生撕裂。
-    XSync(dpy_, False);
+    // 异步冲出后让 XWayland 在本进程 poll 休眠期间并行合成，仅在下一帧写入 SHM 前再 XSync 防撕裂。
+    XFlush(dpy_);
+    shm_busy_ = true;
     return;
   }
   if (ximg_) {
@@ -189,6 +191,10 @@ void X11SurfacePresenter::blit(int x, int y, int w, int h) {
 
 bool X11SurfacePresenter::render(ui::Workspace& ws) {
   if (!painter_ || !has_backbuffer() || !blit_gc_) return false;
+  if (shm_busy_ && dpy_) {
+    XSync(dpy_, False);
+    shm_busy_ = false;
+  }
   ui::Rect dmg;
   if (!ws.draw_retained(*painter_, dmg) || dmg.empty()) return false;
   cairo_surface_flush(surface_);

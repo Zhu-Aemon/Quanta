@@ -43,6 +43,7 @@ class X11SurfacePresenter {
   XImage* ximg_ = nullptr;
   XShmSegmentInfo shm_info_{};
   bool shm_attached_ = false;
+  bool shm_busy_ = false;
   GC blit_gc_ = nullptr;
   cairo_surface_t* surface_ = nullptr;
   cairo_t* cr_ = nullptr;
