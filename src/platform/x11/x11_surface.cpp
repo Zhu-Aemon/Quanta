@@ -7,6 +7,7 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -195,14 +196,28 @@ bool X11SurfacePresenter::render(ui::Workspace& ws) {
     XSync(dpy_, False);
     shm_busy_ = false;
   }
+  const auto t0 = std::chrono::steady_clock::now();
   ui::Rect dmg;
   if (!ws.draw_retained(*painter_, dmg) || dmg.empty()) return false;
+  const auto t1 = std::chrono::steady_clock::now();
   cairo_surface_flush(surface_);
   const int dx = static_cast<int>(std::floor(dmg.x));
   const int dy = static_cast<int>(std::floor(dmg.y));
   const int dw = static_cast<int>(std::ceil(dmg.right())) - dx;
   const int dh = static_cast<int>(std::ceil(dmg.bottom())) - dy;
   blit(dx, dy, dw, dh);
+  double hx = 0, hy = 0, hw = 0, hh = 0;
+  if (ws.take_hud_damage(hx, hy, hw, hh)) {
+    const int ihx = static_cast<int>(std::floor(hx));
+    const int ihy = static_cast<int>(std::floor(hy));
+    const int ihw = static_cast<int>(std::ceil(hx + hw)) - ihx;
+    const int ihh = static_cast<int>(std::ceil(hy + hh)) - ihy;
+    blit(ihx, ihy, ihw, ihh);
+  }
+  const auto t2 = std::chrono::steady_clock::now();
+  const double draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const double present_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+  ws.record_frame_timing(draw_ms, present_ms, t2);
   return true;
 }
 

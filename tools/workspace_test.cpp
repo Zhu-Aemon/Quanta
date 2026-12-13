@@ -7450,6 +7450,52 @@ void test_editor_scroll_copy_pixel_equivalence() {
   check(px_ref == px_blit, "EditorView scroll_copy 增量平移与整帧重绘像素完全一致");
 }
 
+void test_frame_hud_and_retained_scroll(const fs::path& root) {
+  const fs::path f = root / "hud_scroll.cpp";
+  {
+    std::ofstream out(f);
+    for (int i = 0; i < 80; ++i) out << "int line_" << i << " = " << i << ";\n";
+  }
+  PositionPainter painter;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(f.string());
+
+  ui::Rect dmg;
+  ws.draw_retained(painter, dmg);
+  double hx = 0, hy = 0, hw = 0, hh = 0;
+  check(!ws.frame_hud_visible() && !ws.take_hud_damage(hx, hy, hw, hh),
+        "默认关闭帧耗时诊断条时不产生 HUD 脏矩形");
+
+  ws.toggle_frame_hud();
+  painter.entries.clear();
+  ws.draw_retained(painter, dmg);
+  bool saw_hud_in_menubar = false;
+  for (const auto& e : painter.entries) {
+    if (e.text.find("fps") != std::string::npos && e.text.find("draw") != std::string::npos &&
+        e.baseline < 32.0 && e.x > 600.0) {
+      saw_hud_in_menubar = true;
+    }
+  }
+  check(ws.frame_hud_visible() && saw_hud_in_menubar,
+        "开启 view.frameHud 后在菜单栏右侧空白处绘出诊断条");
+
+  ws.record_frame_timing(1.25, 0.04, std::chrono::steady_clock::now());
+  painter.entries.clear();
+  ws.scroll_at(700, 400, 3);
+  ws.draw_retained(painter, dmg);
+  bool saw_editor_blit_hud = false;
+  for (const auto& e : painter.entries) {
+    if (e.text.find("editor-blit") != std::string::npos && e.baseline < 32.0) {
+      saw_editor_blit_hud = true;
+    }
+  }
+  const bool has_hud_dmg = ws.take_hud_damage(hx, hy, hw, hh);
+  check(saw_editor_blit_hud && dmg.y >= 80.0 && has_hud_dmg && hy < 32.0,
+        "开启帧诊断条时编辑区滚动仍走 editor-blit 局部脏区且菜单栏 HUD 独立刷新");
+}
+
 }  // namespace
 
 int main() {
@@ -7599,6 +7645,7 @@ int main() {
   test_terminal_macos_cmd_and_arrow_keys();
   test_image_tab_preview_layout(temp.path);
   test_editor_scroll_copy_pixel_equivalence();
+  test_frame_hud_and_retained_scroll(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

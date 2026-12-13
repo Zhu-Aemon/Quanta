@@ -590,6 +590,7 @@ void Workspace::draw(Painter& p) {
   // 菜单栏最后画：展开的下拉要盖住标签栏和编辑区（和真实窗口的层级一致）。
   if (chrome && !native_menu_)
     menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
+  if (frame_hud_) draw_frame_hud(p, *theme_, false);
   if (chrome) draw_activity_tip(p);
   draw_toasts(p);
   prompt_.draw(p, *theme_);
@@ -687,6 +688,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     s.wrap = t->diff ? t->diff->word_wrap() : t->view->word_wrap();
     s.animating = t->view->animating();
   }
+  s.frame_hud = frame_hud_;
   s.hot_tab = hot_tab_;
   s.hot_activity = hot_activity_;
   s.hot_bottom = hot_bottom_hit_;
@@ -728,7 +730,45 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_s
 }
 
 
+Rect Workspace::draw_frame_hud(Painter& p, const Theme& t, bool clear_menu_slot) {
+  char buf[128];
+  const int fps_i = static_cast<int>(std::lround(hud_fps_));
+  std::snprintf(buf, sizeof(buf), "%d fps  draw %.2fms  pres %.2fms  %s %dx%d", fps_i,
+                hud_draw_ms_, hud_present_ms_, hud_mode_, hud_dmg_w_, hud_dmg_h_);
+  UiFontScope ui_font(p);
+  const double tw = p.text_width(buf);
+  const double pad_x = 10.0;
+  const double dot_w = 10.0;
+  const double pw = std::ceil(tw + pad_x * 2.0 + dot_w);
+  const bool in_menu = !zen_ && !native_menu_ && w_ - pw - 12.0 > menu_.titles_right() + 14.0;
+  const double ph = in_menu ? std::max(18.0, menu_h() - 6.0) : std::max(20.0, lh_ + 4.0);
+  const double px = std::round(w_ - pw - 10.0);
+  const double py = in_menu ? std::round((menu_h() - ph) * 0.5)
+                            : std::round(menu_h() + 6.0);
+  if (px < 4.0 || py + ph > h_) return {};
+
+  const Rect pill{px, py, pw, ph};
+  Rect dirty = pill;
+  if (clear_menu_slot && in_menu) {
+    // 独立增量帧清宽一点，避免数字从 4 位数变 3 位数时菜单栏右侧留下旧文字尾巴。
+    const double clear_x = std::max(menu_.titles_right() + 8.0, px - 28.0);
+    dirty = Rect{clear_x, 0.0, static_cast<double>(w_) - clear_x, menu_h() - 1.0};
+    p.fill(dirty, t.panel);
+  }
+  const double total_ms = hud_draw_ms_ + hud_present_ms_;
+  const Color dot = total_ms < 8.0
+                        ? Color{0.16, 0.72, 0.36, 1.0}
+                        : (total_ms < 16.0 ? Color{0.88, 0.60, 0.12, 1.0} : t.syntax_error);
+  p.fill_rounded(pill, ph * 0.5, t.elevated);
+  p.frame_rounded(pill, ph * 0.5, t.border, 1.0);
+  p.fill_rounded(Rect{px + pad_x, py + (ph - 7.0) * 0.5, 7.0, 7.0}, 3.5, dot);
+  p.text(px + pad_x + dot_w, py + (ph - lh_) * 0.5 + asc_, buf, t.text_secondary);
+  return dirty;
+}
+
+
 bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
+  hud_damage_ = {};
   const DrawnState cur = current_drawn_state();
   const bool can_term_incremental =
       !full_repaint_ && !zen_ && term().visible() && !term_split_on() && !cur.overlays_open &&
@@ -742,12 +782,19 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       cur.has_tab == drawn_state_.has_tab && cur.is_virtual == drawn_state_.is_virtual &&
       cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
       cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
-      cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
-      cur.hot_tab == drawn_state_.hot_tab && cur.hot_activity == drawn_state_.hot_activity &&
-      cur.hot_bottom == drawn_state_.hot_bottom;
+      cur.wrap == drawn_state_.wrap && cur.frame_hud == drawn_state_.frame_hud &&
+      !cur.animating && !drawn_state_.animating && cur.hot_tab == drawn_state_.hot_tab &&
+      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom;
   if (can_term_incremental) {
     sync_term_focus();
-    return term().draw_incremental(p, *theme_, damage_out);
+    const bool ch = term().draw_incremental(p, *theme_, damage_out);
+    if (ch) {
+      hud_mode_ = "term-inc";
+      hud_dmg_w_ = static_cast<int>(std::lround(damage_out.w));
+      hud_dmg_h_ = static_cast<int>(std::lround(damage_out.h));
+      if (frame_hud_ && !zen_ && !native_menu_) hud_damage_ = draw_frame_hud(p, *theme_, true);
+    }
+    return ch;
   }
 
   // 仅单编辑器正文滚动且无其它脏区时，只重绘正文区，避免 4K 下陪跑重绘侧栏/终端/标签栏。
@@ -760,28 +807,36 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       cur.panel_visible == drawn_state_.panel_visible &&
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
       cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
-      cur.wrap == drawn_state_.wrap && cur.hot_tab == drawn_state_.hot_tab &&
-      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom &&
+      cur.wrap == drawn_state_.wrap && cur.frame_hud == drawn_state_.frame_hud &&
+      cur.hot_tab == drawn_state_.hot_tab && cur.hot_activity == drawn_state_.hot_activity &&
+      cur.hot_bottom == drawn_state_.hot_bottom &&
       (cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
        cur.animating || drawn_state_.animating);
 
   const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
   const Rect editor_pane{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
-  if (only_editor_scrolled && !full_repaint_) {
+  if (only_editor_scrolled && !full_repaint_ && !(frame_hud_ && (zen_ || native_menu_))) {
+    hud_mode_ = "editor-blit";
+    hud_dmg_w_ = static_cast<int>(std::lround(editor_pane.w));
+    hud_dmg_h_ = static_cast<int>(std::lround(editor_pane.h));
     if (Tab* t = active()) draw_tab_pane(p, *t, editor_pane, true);
+    if (frame_hud_) hud_damage_ = draw_frame_hud(p, *theme_, true);
     drawn_state_ = cur;
     damage_out = editor_pane;
     return true;
   }
 
+  hud_mode_ = "full";
+  hud_dmg_w_ = only_editor_scrolled ? static_cast<int>(std::lround(editor_pane.w)) : w_;
+  hud_dmg_h_ = only_editor_scrolled ? static_cast<int>(std::lround(editor_pane.h)) : h_;
   draw(p);
-  if (cur.overlays_open) {
-    // 有弹出层盖在编辑器上方时，下帧不能直接把被遮住的像素 scroll_copy 平移。
+  if (cur.overlays_open || (frame_hud_ && (zen_ || native_menu_))) {
+    // 有弹出层或编辑器区上方的诊断条遮挡时，下帧不能直接把被遮住的像素 scroll_copy 平移。
     for (Tab& t : tabs_) {
       if (t.view) t.view->invalidate_scroll_cache();
     }
   }
-  if (only_editor_scrolled) {
+  if (only_editor_scrolled && !(frame_hud_ && (zen_ || native_menu_))) {
     damage_out = editor_pane;
   } else {
     damage_out = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};

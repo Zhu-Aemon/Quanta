@@ -186,6 +186,7 @@ void Workspace::init_commands() {
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
+      {"view.frameHud", [this] { toggle_frame_hud(); }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
   };
 }
@@ -446,6 +447,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"自动换行 (Word Wrap)", "Alt+Z", [this] { toggle_word_wrap(); }});
   view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
   view.entries.push_back({"代码折叠", "", [this] { toggle_folds(); }});
+  view.entries.push_back({"帧耗时诊断", "", [this] { toggle_frame_hud(); }});
   view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"放大字号", "Ctrl+=", [this] { zoom(1); }});
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
@@ -620,6 +622,45 @@ void Workspace::ensure_root(const std::string& hint) {
   layout_views();
   scm_refresh();
   touch_workspace(root_dir_);  // 命令行打开单个文件时，工作区就是它的目录
+}
+
+
+void Workspace::toggle_frame_hud() {
+  frame_hud_ = !frame_hud_;
+  full_repaint_ = true;
+  hud_fps_init_ = false;
+  hud_fps_ = 0.0;
+  hud_draw_ms_ = 0.0;
+  hud_present_ms_ = 0.0;
+  hud_damage_ = {};
+}
+
+
+void Workspace::record_frame_timing(double draw_ms, double present_ms,
+                                    std::chrono::steady_clock::time_point now) {
+  if (hud_fps_init_) {
+    const double dt_ms = std::chrono::duration<double, std::milli>(now - hud_last_present_).count();
+    if (dt_ms > 0.5 && dt_ms < 400.0) {
+      const double inst = 1000.0 / dt_ms;
+      hud_fps_ = hud_fps_ <= 0.0 ? inst : (hud_fps_ * 0.82 + inst * 0.18);
+    }
+  }
+  hud_draw_ms_ = hud_draw_ms_ <= 0.0 ? draw_ms : (hud_draw_ms_ * 0.7 + draw_ms * 0.3);
+  hud_present_ms_ =
+      hud_present_ms_ <= 0.0 ? present_ms : (hud_present_ms_ * 0.7 + present_ms * 0.3);
+  hud_last_present_ = now;
+  hud_fps_init_ = true;
+}
+
+
+bool Workspace::take_hud_damage(double& x, double& y, double& w, double& h) {
+  if (hud_damage_.empty()) return false;
+  x = hud_damage_.x;
+  y = hud_damage_.y;
+  w = hud_damage_.w;
+  h = hud_damage_.h;
+  hud_damage_ = {};
+  return true;
 }
 
 
