@@ -298,7 +298,7 @@ void Workspace::layout_views() {
   prompt_.place(Rect{editor_x_, top_menu_h, content_right_ - editor_x_,
                      static_cast<double>(h_) - top_menu_h});
   picker_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  find_.set_metrics(adv_, adv_wide_);
+  find_.set_metrics(adv_, adv_wide_, lh_, asc_);
   picker_.place(Rect{editor_x_, top_menu_h, content_right_ - editor_x_,
                      static_cast<double>(h_) - top_menu_h});
   const int split_top_h = std::max(40, static_cast<int>(split_y_ - editor_top_ - 1));
@@ -1235,20 +1235,29 @@ void Workspace::draw_tabs(Painter& p) {
   p.text(plus_.x + (plus_.w - p.text_width("+")) / 2.0,
          baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
 
-  // 右上角编辑器动作：拆分 / 关闭分屏。没有图标的话只能靠 Ctrl+\ 猜。
+  // 右上角编辑器动作：拆分 / 关闭分屏。用居中缩放的小图标加悬停圆角底，不直接描死整个热区方框。
   split_btn_ = Rect{content_right_ - 8 - btn_h, btn_y, btn_h, btn_h};
   const bool split_hot = inside(split_btn_, last_x_, last_y_);
-  if (split_hot) p.fill(split_btn_, theme_->hover);
-  const Color split_color = split_on() ? theme_->accent : theme_->text_secondary;
-  p.frame(split_btn_, split_color, 1);
-  p.fill({split_btn_.x + split_btn_.w / 2, split_btn_.y + 2, 1, split_btn_.h - 4}, split_color);
+  if (split_on())
+    p.fill_rounded(split_btn_, 5, ui_active_row(*theme_));
+  else if (split_hot)
+    p.fill_rounded(split_btn_, 5, ui_hover(*theme_));
+  const Color split_color =
+      split_on() || split_hot ? theme_->text_primary : theme_->text_secondary;
+  const double iw = std::max(14.0, std::round(std::min(btn_h - 8.0, lh_ * 0.68)));
+  const double ih = std::max(12.0, std::round(iw * 0.86));
+  const double ix = std::round(split_btn_.x + (split_btn_.w - iw) * 0.5);
+  const double iy = std::round(split_btn_.y + (split_btn_.h - ih) * 0.5);
+  const double mid = std::round(ix + iw * 0.5);
+  p.frame_rounded({ix, iy, iw, ih}, 2.5, split_color, 1.2);
+  p.fill({mid - 0.5, iy + 1.0, 1.2, ih - 2.0}, split_color);
   if (split_on()) {
     close_split_btn_ = Rect{split_btn_.x - 6 - btn_h, btn_y, btn_h, btn_h};
-    if (inside(close_split_btn_, last_x_, last_y_)) p.fill(close_split_btn_, theme_->hover);
-    p.frame(close_split_btn_, theme_->text_tertiary, 1);
+    const bool close_hot = inside(close_split_btn_, last_x_, last_y_);
+    if (close_hot) p.fill_rounded(close_split_btn_, 5, ui_hover(*theme_));
     p.text(close_split_btn_.x + (close_split_btn_.w - p.text_width("×")) / 2.0,
-           baseline_in(close_split_btn_.y, close_split_btn_.h, lh, asc),
-           "×", theme_->text_secondary);
+           baseline_in(close_split_btn_.y, close_split_btn_.h, lh, asc), "×",
+           close_hot ? theme_->text_primary : theme_->text_secondary);
   } else {
     close_split_btn_ = Rect{};
   }

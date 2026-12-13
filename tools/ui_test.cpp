@@ -3313,6 +3313,66 @@ void test_terminal_powerline_and_shade_colors() {
   check(saw_arch && saw_prompt_arrow, "终端文本批处理保留 U+F08C7 与 U+276F");
 }
 
+void test_picker_and_find_high_dpi() {
+  struct PosPainter : RecordingPainter {
+    double lh = 31.0;
+    double asc = 25.0;
+    double adv = 14.0;
+    struct DrawText {
+      double x;
+      double baseline;
+      std::string text;
+    };
+    std::vector<DrawText> entries;
+    double line_height() const override { return lh; }
+    double ascent() const override { return asc; }
+    double advance() const override { return adv; }
+    double text_width(std::string_view s) const override {
+      return static_cast<double>(s.size()) * 14.0;
+    }
+    void text(double x, double baseline, std::string_view s, ui::Color) override {
+      entries.push_back({x, baseline, std::string(s)});
+    }
+  } p;
+
+  ui::Picker picker;
+  picker.set_metrics(p.adv, 28.0, p.lh, p.asc);
+  picker.place({0, 0, 1400, 900});
+  std::vector<ui::Picker::Item> items;
+  for (int i = 0; i < 20; ++i)
+    items.push_back({"命令项 " + std::to_string(i), "Ctrl+" + std::to_string(i), [] {}});
+  picker.open("命令", std::move(items));
+  picker.draw(p, ui::resolve_theme("Solarized Light"));
+
+  double row0_base = -1.0;
+  double row1_base = -1.0;
+  double input_base = -1.0;
+  for (const auto& t : p.entries) {
+    if (t.text == "命令") input_base = t.baseline;
+    if (t.text == "命令项 0") row0_base = t.baseline;
+    if (t.text == "命令项 1") row1_base = t.baseline;
+  }
+  check(input_base > 0 && row0_base > input_base + p.lh * 0.8 &&
+            (row1_base - row0_base) >= p.lh + 6.0,
+        "大字号下命令面板行距按 line_height 自适应放宽且输入栏与首行不重叠");
+
+  ui::FindBar find;
+  find.set_metrics(p.adv, 28.0, p.lh, p.asc);
+  find.open(true, "alpha");
+  find.set_status(1, 5, false);
+  find.place({0, 0, 1400, 900});
+  p.entries.clear();
+  find.draw(p, ui::resolve_theme("Solarized Light"));
+  double r1_y = -1.0;
+  double r2_y = -1.0;
+  for (const auto& t : p.entries) {
+    if (t.text == "alpha") r1_y = t.baseline;
+    if (t.text == "全部替换") r2_y = t.baseline;
+  }
+  check(r1_y > 0 && (r2_y - r1_y) >= p.lh + 6.0,
+        "大字号下查找替换框两行按 line_height 自适应放宽不拥挤");
+}
+
 }  // namespace
 
 int main() {
@@ -3390,6 +3450,7 @@ int main() {
   test_editor_minimap_long_file_scroll();
   test_scroll_model_and_panel_smooth_scroll();
   test_terminal_powerline_and_shade_colors();
+  test_picker_and_find_high_dpi();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

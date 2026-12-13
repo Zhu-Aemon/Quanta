@@ -69,6 +69,10 @@ class Picker {
   void replace_selection(std::string_view text);
   void move_cursor(size_t pos, bool selecting);
   double measure(std::string_view text) const;
+  double row_h() const;
+  double input_h() const;
+  double box_w() const;
+  int max_rows() const;
   size_t offset_at(double x) const;
   Rect box() const;
   int row_at(double y) const;

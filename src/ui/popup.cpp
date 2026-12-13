@@ -231,13 +231,22 @@ void Prompt::set_metrics(double advance, double advance_wide, double line_height
 }
 
 Rect Prompt::box() const {
-  const double w = std::min(520.0, std::max(240.0, area_.w - 120));
-  return {area_.x + (area_.w - w) / 2, area_.y + 110, w, 78};
+  if (lh_ <= 21.0) {
+    const double w = std::min(520.0, std::max(240.0, area_.w - 120));
+    return {area_.x + (area_.w - w) / 2, area_.y + 110, w, 78};
+  }
+  const double w = std::min(std::round(lh_ * 24.0), std::max(280.0, area_.w - 120));
+  const double title_h = std::round(lh_ + 14.0);
+  const double in_h = std::round(lh_ + 12.0);
+  return {area_.x + (area_.w - w) / 2, area_.y + 110, w, title_h + in_h + 14.0};
 }
 
 Rect Prompt::input_box() const {
   const Rect b = box();
-  return {b.x + 16, b.y + 38, b.w - 32, 30};
+  if (lh_ <= 21.0) return {b.x + 16, b.y + 38, b.w - 32, 30};
+  const double title_h = std::round(lh_ + 14.0);
+  const double in_h = std::round(lh_ + 12.0);
+  return {b.x + 16, b.y + title_h, b.w - 32, in_h};
 }
 
 bool Prompt::hit(double x, double y) const {
@@ -335,7 +344,7 @@ void Prompt::draw(Painter& p, const Theme& t) {
     UiFontScope ui_font(p);
     p.text(b.x + 18, b.y + 8 + asc_, title_, t.text_secondary);
   }
-  const Rect input{b.x + 16, b.y + 38, b.w - 32, 30};
+  const Rect input = input_box();
   p.fill(input, t.window);
   p.frame(input, t.accent, 1);
   p.save();

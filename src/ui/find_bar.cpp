@@ -1,6 +1,7 @@
 #include "ui/find_bar.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/text.h"
 #include "ui/clipboard.h"
@@ -99,9 +100,20 @@ void FindBar::move_cursor(size_t pos, bool selecting) {
   if (!selecting) anchor = cursor;
 }
 
-void FindBar::set_metrics(double advance, double advance_wide) {
+void FindBar::set_metrics(double advance, double advance_wide, double line_height,
+                          double ascent) {
   adv_ = advance;
   adv_wide_ = advance_wide;
+  lh_ = line_height;
+  asc_ = ascent;
+}
+
+double FindBar::row_h() const {
+  return lh_ <= 21.0 ? kRowH : std::round(lh_ + 8.0);
+}
+
+double FindBar::bar_w() const {
+  return lh_ <= 21.0 ? kBarW : std::round(lh_ * 22.0);
 }
 
 double FindBar::measure(std::string_view text) const {
@@ -133,40 +145,45 @@ bool FindBar::caret_view_rect(double& x, double& y, double& h) const {
 }
 
 void FindBar::place(Rect area) {
-  const double h = replace_mode_ ? kPad * 3 + kRowH * 2 : kPad * 2 + kRowH;
-  box_ = Rect{area.right() - kBarW - 18, area.y + 8, kBarW, h};
+  const double rh = row_h();
+  const double bw = bar_w();
+  const double h = replace_mode_ ? kPad * 3 + rh * 2 : kPad * 2 + rh;
+  box_ = Rect{area.right() - bw - 18, area.y + 8, bw, h};
   layout();
 }
 
 void FindBar::layout() {
+  const double rh = row_h();
+  const double btn = lh_ <= 21.0 ? kBtn : std::round(rh - 2.0);
+  const double wide_extra = lh_ <= 21.0 ? 10.0 : std::round(lh_ * 0.5);
   double x = box_.x + kPad;
   const double y = box_.y + kPad;
-  const double side = kBtn + kGap;  // 每个右侧小按钮占的宽度
 
   // 右侧按钮从右往左排：× ↑ ↓ Aa，替换模式下第二行放「替换」「全部替换」
-  close_ = Rect{box_.right() - kPad - kBtn, y, kBtn, kBtn};
-  next_ = Rect{close_.x - kGap - kBtn, y, kBtn, kBtn};
-  prev_ = Rect{next_.x - kGap - kBtn, y, kBtn, kBtn};
-  case_ = Rect{prev_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
-  word_ = Rect{case_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
-  regex_btn_ = Rect{word_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
-  sel_btn_ = Rect{regex_btn_.x - kGap - kBtn - 10, y, kBtn + 10, kBtn};
+  close_ = Rect{box_.right() - kPad - btn, y, btn, btn};
+  next_ = Rect{close_.x - kGap - btn, y, btn, btn};
+  prev_ = Rect{next_.x - kGap - btn, y, btn, btn};
+  case_ = Rect{prev_.x - kGap - btn - wide_extra, y, btn + wide_extra, btn};
+  word_ = Rect{case_.x - kGap - btn - wide_extra, y, btn + wide_extra, btn};
+  regex_btn_ = Rect{word_.x - kGap - btn - wide_extra, y, btn + wide_extra, btn};
+  sel_btn_ = Rect{regex_btn_.x - kGap - btn - wide_extra, y, btn + wide_extra, btn};
 
-  field_a_ = Rect{x, y, sel_btn_.x - kGap - x, kRowH};
+  field_a_ = Rect{x, y, std::max(40.0, sel_btn_.x - kGap - x), rh};
   field_b_ = Rect{0, 0, 0, 0};
   repl_one_ = Rect{0, 0, 0, 0};
   repl_all_ = Rect{0, 0, 0, 0};
   preserve_ = Rect{0, 0, 0, 0};
   if (replace_mode_) {
-    const double y2 = y + kRowH + kGap;
-    repl_all_ = Rect{box_.right() - kPad - 96, y2, 96, kRowH};
-    repl_one_ = Rect{repl_all_.x - kGap - 64, y2, 64, kRowH};
+    const double y2 = y + rh + kGap;
+    const double r_all_w = lh_ <= 21.0 ? 96.0 : std::round(lh_ * 4.4);
+    const double r_one_w = lh_ <= 21.0 ? 64.0 : std::round(lh_ * 3.0);
+    repl_all_ = Rect{box_.right() - kPad - r_all_w, y2, r_all_w, rh};
+    repl_one_ = Rect{repl_all_.x - kGap - r_one_w, y2, r_one_w, rh};
     // 保留大小写只在替换时有意义，放第二行最左边，和 VS Code 的 AB 开关一致。
-    preserve_ = Rect{x, y2, kBtn + 12, kRowH};
-    field_b_ = Rect{preserve_.right() + kGap, y2, repl_one_.x - kGap - (preserve_.right() + kGap),
-                    kRowH};
+    preserve_ = Rect{x, y2, btn + 12.0, rh};
+    field_b_ = Rect{preserve_.right() + kGap, y2,
+                    std::max(40.0, repl_one_.x - kGap - (preserve_.right() + kGap)), rh};
   }
-  (void)side;
 }
 
 void FindBar::draw(Painter& p, const Theme& t) {
@@ -249,7 +266,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
   }
   if (!status.empty()) {
     const double w = p.text_width(status);
-    const double x = word_.x - kGap - w;
+    const double x = field_a_.right() - 6 - w;
     if (x > field_a_.x + 40) {
       p.fill({x - 4, field_a_.y + 4, w + 8, field_a_.h - 8}, t.panel);
       p.text(x, field_a_.y + (field_a_.h - p.line_height()) / 2 + p.ascent(), status,

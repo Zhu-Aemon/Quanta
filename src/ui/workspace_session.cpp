@@ -447,7 +447,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"自动换行 (Word Wrap)", "Alt+Z", [this] { toggle_word_wrap(); }});
   view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
   view.entries.push_back({"代码折叠", "", [this] { toggle_folds(); }});
-  view.entries.push_back({"帧耗时诊断", "", [this] { toggle_frame_hud(); }});
+  view.entries.push_back({"帧耗时诊断 (Frame HUD)", "", [this] { toggle_frame_hud(); }});
   view.entries.push_back({"", "", {}, true});
   view.entries.push_back({"放大字号", "Ctrl+=", [this] { zoom(1); }});
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
