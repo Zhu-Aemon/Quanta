@@ -45,7 +45,6 @@ class MenuBar {
   /// 滚轮在展开的下拉里滚动条目（菜单比窗口高时必须能滚到底）。
   void scroll(double rows);
   bool hit(double x, double y) const;
-  double titles_right() const { return titles_.empty() ? 0.0 : titles_.back().x1; }
 
  private:
   struct Box {

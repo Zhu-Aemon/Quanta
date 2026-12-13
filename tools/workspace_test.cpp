@@ -7450,8 +7450,8 @@ void test_editor_scroll_copy_pixel_equivalence() {
   check(px_ref == px_blit, "EditorView scroll_copy 增量平移与整帧重绘像素完全一致");
 }
 
-void test_frame_hud_and_retained_scroll(const fs::path& root) {
-  const fs::path f = root / "hud_scroll.cpp";
+void test_retained_editor_scroll(const fs::path& root) {
+  const fs::path f = root / "retained_scroll.cpp";
   {
     std::ofstream out(f);
     for (int i = 0; i < 80; ++i) out << "int line_" << i << " = " << i << ";\n";
@@ -7464,38 +7464,11 @@ void test_frame_hud_and_retained_scroll(const fs::path& root) {
 
   ui::Rect dmg;
   ws.draw_retained(painter, dmg);
-  double hx = 0, hy = 0, hw = 0, hh = 0;
-  check(!ws.frame_hud_visible() && !ws.take_hud_damage(hx, hy, hw, hh),
-        "默认关闭帧耗时诊断条时不产生 HUD 脏矩形");
-
-  ws.toggle_frame_hud();
-  painter.entries.clear();
-  ws.draw_retained(painter, dmg);
-  bool saw_hud_in_menubar = false;
-  for (const auto& e : painter.entries) {
-    if (e.text.find("fps") != std::string::npos && e.text.find("draw") != std::string::npos &&
-        e.baseline < 32.0 && e.x > 600.0) {
-      saw_hud_in_menubar = true;
-    }
-  }
-  check(ws.frame_hud_visible() && saw_hud_in_menubar,
-        "开启 view.frameHud 后在菜单栏右侧空白处绘出诊断条");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
   painter.entries.clear();
   ws.scroll_at(700, 400, 3);
   ws.draw_retained(painter, dmg);
-  bool saw_editor_blit_hud = false;
-  bool saw_live_fps = false;
-  for (const auto& e : painter.entries) {
-    if (e.text.find("editor-blit") != std::string::npos && e.baseline < 32.0) {
-      saw_editor_blit_hud = true;
-      if (e.text.rfind("0 fps", 0) != 0) saw_live_fps = true;
-    }
-  }
-  const bool has_hud_dmg = ws.take_hud_damage(hx, hy, hw, hh);
-  check(saw_editor_blit_hud && saw_live_fps && dmg.y >= 80.0 && has_hud_dmg && hy < 32.0,
-        "开启帧诊断条时编辑区滚动走 editor-blit 且当帧实时刷新 FPS 与 HUD 脏区");
+  check(dmg.y >= 80.0 && dmg.h < 800.0,
+        "编辑区单滚动走局部脏矩形重绘，不陪跑重绘菜单栏与侧边栏");
 }
 
 void test_markdown_link_open_and_image_status_click(const fs::path& root) {
@@ -7774,7 +7747,7 @@ int main() {
   test_terminal_macos_cmd_and_arrow_keys();
   test_image_tab_preview_layout(temp.path);
   test_editor_scroll_copy_pixel_equivalence();
-  test_frame_hud_and_retained_scroll(temp.path);
+  test_retained_editor_scroll(temp.path);
   test_markdown_link_open_and_image_status_click(temp.path);
   test_terminal_ipython_repl_integration(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

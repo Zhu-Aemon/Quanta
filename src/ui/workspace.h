@@ -65,13 +65,6 @@ class Workspace {
   void invalidate_all() { full_repaint_ = true; }
   bool needs_full_repaint() const { return full_repaint_; }
   bool has_render_hold() const;
-  /// 帧耗时诊断悬浮条（视图菜单 / 命令面板 view.frameHud）。
-  void toggle_frame_hud();
-  bool frame_hud_visible() const { return frame_hud_; }
-  void record_frame_timing(double draw_ms, double present_ms,
-                           std::chrono::steady_clock::time_point now);
-  void record_present_timing(double present_ms);
-  bool take_hud_damage(double& x, double& y, double& w, double& h);
 
   void key(const KeyEvent& ev);
   /// 组合键第二个键（比如 Ctrl+K S）被吃掉后，别再当成字符插入文档。
@@ -597,8 +590,6 @@ class Workspace {
   void draw_activity(Painter& p);
   void draw_activity_tip(Painter& p);
   void draw_toasts(Painter& p);
-  void update_hud_draw_stats(double draw_ms, std::chrono::steady_clock::time_point now);
-  Rect draw_frame_hud(Painter& p, const Theme& t, bool clear_menu_slot);
   int activity_hit(double x, double y) const;
   void ensure_root(const std::string& hint);
   void toggle_sidebar();
@@ -1021,7 +1012,6 @@ class Workspace {
     double hscroll = -1;
     bool wrap = false;
     bool animating = false;
-    bool frame_hud = false;
     int hot_tab = -1;
     int hot_activity = -1;
     int hot_bottom = -1;
@@ -1185,16 +1175,6 @@ class Workspace {
   int ime_preedit_cursor_ = 0;
   std::chrono::steady_clock::time_point activity_hover_at_{};
   bool native_menu_ = false;
-  bool frame_hud_ = false;
-  const char* hud_mode_ = "full";
-  int hud_dmg_w_ = 0;
-  int hud_dmg_h_ = 0;
-  double hud_draw_ms_ = 0.0;
-  double hud_present_ms_ = 0.0;
-  double hud_fps_ = 0.0;
-  bool hud_fps_init_ = false;
-  std::chrono::steady_clock::time_point hud_last_present_{};
-  Rect hud_damage_{};
   std::string renderer_name_ = "Cairo 矢量绘制";
   std::string cpp_dap_command_;
   bool cpp_dap_warn_non_ascii_ = true;
