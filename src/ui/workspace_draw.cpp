@@ -152,8 +152,14 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
       p.fill_rounded(split_btn, 5, ui_hover(t));
     const Color sc =
         term_split_on() || hot_bottom_hit_ == 1007 ? t.text_primary : t.text_secondary;
-    p.frame_rounded({bx + 5, btop + 4, 14, bh - 8}, 2, sc, 1);
-    p.fill({bx + 12, btop + 5, 1, bh - 10}, sc);
+    // 按按钮边长与行高比例定宽高，高 DPI / 大字号下不退化成细长竖条。
+    const double iw = std::max(14.0, std::round(std::min(bw - 6.0, lh_ * 0.68)));
+    const double ih = std::max(12.0, std::round(iw * 0.86));
+    const double ix = std::round(bx + (bw - iw) * 0.5);
+    const double iy = std::round(btop + (bh - ih) * 0.5);
+    const double mid = std::round(ix + iw * 0.5);
+    p.frame_rounded({ix, iy, iw, ih}, 2.5, sc, 1.2);
+    p.fill({mid - 0.5, iy + 1.0, 1.2, ih - 2.0}, sc);
     bottom_hits_.push_back({bx, bw, 1007});
     bx -= bw + 3;
     draw_btn(1006, "+", false);
