@@ -689,6 +689,32 @@ Rect Workspace::tab_pane_rect(const Tab& t) const {
                    : Rect{editor_x_, editor_top_, left_w, eh};
 }
 
+void Workspace::toggle_image_fit_zoom(Tab& t, double anchor_x, double anchor_y) {
+  if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0) return;
+  full_repaint_ = true;
+  const Rect pane = tab_pane_rect(t);
+  const double pad = 16.0;
+  const double fit_scale = std::min(
+      1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t.image_w),
+                    std::max(1.0, pane.h - pad * 2.0) / std::max(1, t.image_h)));
+  const bool is_fit = t.image_zoom <= 0.0 || std::abs(t.image_zoom - fit_scale) < 0.02;
+  if (is_fit) {
+    const double target = fit_scale < 0.98 ? 1.0 : 2.0;
+    const double dx = anchor_x - (pane.x + pane.w * 0.5);
+    const double dy = anchor_y - (pane.y + pane.h * 0.5);
+    const double ratio = target / std::max(0.01, fit_scale);
+    t.image_zoom = target;
+    const double max_px = std::max(0.0, (t.image_w * target - pane.w) * 0.5);
+    const double max_py = std::max(0.0, (t.image_h * target - pane.h) * 0.5);
+    t.image_pan_x = std::clamp(dx - dx * ratio, -max_px, max_px);
+    t.image_pan_y = std::clamp(dy - dy * ratio, -max_py, max_py);
+  } else {
+    t.image_zoom = 0.0;
+    t.image_pan_x = 0.0;
+    t.image_pan_y = 0.0;
+  }
+}
+
 void Workspace::zoom_image_tab(Tab& t, double anchor_x, double anchor_y, int delta) {
   if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0) return;
   full_repaint_ = true;

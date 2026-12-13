@@ -452,6 +452,8 @@ class Workspace {
   Tab* pane_tab_at(double x, double y, int* index_out = nullptr);
   Rect tab_pane_rect(const Tab& t) const;
   void zoom_image_tab(Tab& t, double anchor_x, double anchor_y, int delta);
+  void toggle_image_fit_zoom(Tab& t, double anchor_x, double anchor_y);
+  bool try_open_link_at_cursor();
   void draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_scroll_blit = false);
   /// preview=true 表示可被下一个预览文件顶掉的临时标签。
   void add_tab(core::Document doc, bool preview = false);

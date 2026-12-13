@@ -1620,6 +1620,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
   if (Tab* t = active(); t && win_status_h() > 0 && y >= work_bottom() && y < h_) {
+    if (!t->image.empty()) {
+      if (x >= editor_x_ && x <= editor_x_ + 260.0) {
+        const Rect pane = tab_pane_rect(*t);
+        toggle_image_fit_zoom(*t, pane.x + pane.w * 0.5, pane.y + pane.h * 0.5);
+      }
+      return;
+    }
+    if (t->is_virtual()) return;
     // “Ln 12, Col 3”：点一下打开转到行
     const Rect ln = t->view->status_ln_rect();
     if (x >= ln.x - 6 && x <= ln.right() + 6 && y >= ln.y && y <= ln.bottom()) {
@@ -1908,27 +1916,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       if (double_click || (click_now - last_click_ms_ < 500 &&
                            std::fabs(x - last_click_x_) < 6 &&
                            std::fabs(y - last_click_y_) < 6)) {
-        const Rect pane = tab_pane_rect(*t);
-        const double pad = 16.0;
-        const double fit_scale = std::min(
-            1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
-                          std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
-        const bool is_fit = t->image_zoom <= 0.0 || std::abs(t->image_zoom - fit_scale) < 0.02;
-        if (is_fit) {
-          const double target = fit_scale < 0.98 ? 1.0 : 2.0;
-          const double dx = x - (pane.x + pane.w * 0.5);
-          const double dy = y - (pane.y + pane.h * 0.5);
-          const double ratio = target / std::max(0.01, fit_scale);
-          t->image_zoom = target;
-          const double max_px = std::max(0.0, (t->image_w * target - pane.w) * 0.5);
-          const double max_py = std::max(0.0, (t->image_h * target - pane.h) * 0.5);
-          t->image_pan_x = std::clamp(dx - dx * ratio, -max_px, max_px);
-          t->image_pan_y = std::clamp(dy - dy * ratio, -max_py, max_py);
-        } else {
-          t->image_zoom = 0.0;
-          t->image_pan_x = 0.0;
-          t->image_pan_y = 0.0;
-        }
+        toggle_image_fit_zoom(*t, x, y);
         last_click_ms_ = 0;
         return;
       }

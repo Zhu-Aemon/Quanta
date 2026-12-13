@@ -7496,6 +7496,91 @@ void test_frame_hud_and_retained_scroll(const fs::path& root) {
         "开启帧诊断条时编辑区滚动仍走 editor-blit 局部脏区且菜单栏 HUD 独立刷新");
 }
 
+void test_markdown_link_open_and_image_status_click(const fs::path& root) {
+  const fs::path figs = root / "figs";
+  fs::create_directories(figs);
+  const fs::path png = figs / "fig1_map.png";
+  cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1600, 1200);
+  cairo_t* cr = cairo_create(surf);
+  cairo_set_source_rgb(cr, 0.3, 0.6, 0.4);
+  cairo_paint(cr);
+  cairo_destroy(cr);
+  cairo_surface_write_to_png(surf, png.string().c_str());
+  cairo_surface_destroy(surf);
+
+  const fs::path notes = root / "notes.txt";
+  {
+    std::ofstream out(notes);
+    out << "line1\nline2\nline3 target\nline4\n";
+  }
+  const fs::path md = root / "report.md";
+  {
+    std::ofstream out(md);
+    out << "Look at ![map](figs/fig1_map.png)\nAnd [notes](notes.txt:3)\n";
+  }
+
+  PositionPainter painter;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(md.string());
+  ws.draw(painter);
+
+  // 把光标移到 Markdown 图片链接的括号内，F12 / Ctrl+Click 应直接打开图片标签页。
+  for (int i = 0; i < 18; ++i) {
+    ui::KeyEvent r;
+    r.key = ui::Key::Right;
+    ws.key(r);
+  }
+  ui::KeyEvent f12;
+  f12.key = ui::Key::F12;
+  ws.key(f12);
+  check(ws.title().find("fig1_map.png") != std::string::npos,
+        "Markdown 图片链接 F12 / Ctrl+Click 直接打开对应图片标签页");
+
+  painter.entries.clear();
+  ws.draw(painter);
+  bool saw_fit_pct = false;
+  for (const auto& e : painter.entries) {
+    if (e.text.find("1600") != std::string::npos && e.text.find("100%") == std::string::npos &&
+        e.baseline > 820.0) {
+      saw_fit_pct = true;
+    }
+  }
+  // 点状态栏左端尺寸/缩放文本，切换 Fit <-> 100%。
+  ws.mouse_down(320.0, 847.0, false);
+  ws.mouse_up(320.0, 847.0);
+  painter.entries.clear();
+  ws.draw(painter);
+  bool saw_100_pct = false;
+  for (const auto& e : painter.entries) {
+    if (e.text.find("1600") != std::string::npos && e.text.find("100%") != std::string::npos &&
+        e.baseline > 820.0) {
+      saw_100_pct = true;
+    }
+  }
+  check(saw_fit_pct && saw_100_pct, "点击图片状态栏尺寸/缩放信息可一键切换 Fit 与 100%");
+
+  // 切回 report.md，跳到第二行的 [notes](notes.txt:3) 并按 F12 跳转到第 3 行（offset 12）。
+  ws.open_or_focus(md.string());
+  {
+    ui::KeyEvent home;
+    home.key = ui::Key::Home;
+    ws.key(home);
+    ui::KeyEvent down;
+    down.key = ui::Key::Down;
+    ws.key(down);
+    for (int i = 0; i < 10; ++i) {
+      ui::KeyEvent r;
+      r.key = ui::Key::Right;
+      ws.key(r);
+    }
+  }
+  ws.key(f12);
+  check(ws.title().find("notes.txt") != std::string::npos && ws.caret_offset() == 12,
+        "Markdown 带行号相对路径链接可打开目标文件并定位到对应行");
+}
+
 }  // namespace
 
 int main() {
@@ -7646,6 +7731,7 @@ int main() {
   test_image_tab_preview_layout(temp.path);
   test_editor_scroll_copy_pixel_equivalence();
   test_frame_hud_and_retained_scroll(temp.path);
+  test_markdown_link_open_and_image_status_click(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

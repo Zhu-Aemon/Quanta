@@ -673,7 +673,137 @@ void Workspace::request_navigation(int kind, bool peek) {
 void Workspace::peek_definition() { request_navigation(0, true); }
 
 
-void Workspace::goto_definition() { request_navigation(0, false); }
+bool Workspace::try_open_link_at_cursor() {
+  Tab* t = active();
+  if (!t || t->is_virtual()) return false;
+  const size_t off = t->view->caret();
+  const int row = t->doc->row_of(off);
+  const size_t lb = t->doc->line_begin(row);
+  const size_t le = t->doc->line_end(row);
+  if (le <= lb) return false;
+  const std::string line = t->doc->text().substr(lb, le - lb);
+  const size_t col = off >= lb ? std::min(off - lb, line.size()) : 0;
+
+  std::string raw;
+  bool explicit_link = false;
+
+  // 1) Markdown 链接/图片：[...](target) 或 ![...](target)
+  size_t pos = 0;
+  while (pos < line.size()) {
+    const size_t lp = line.find("](", pos);
+    if (lp == std::string::npos) break;
+    const size_t rp = line.find(')', lp + 2);
+    if (rp == std::string::npos) break;
+    const size_t lb_br = line.rfind('[', lp);
+    const size_t span_start = lb_br == std::string::npos ? lp : lb_br;
+    if (col >= span_start && col <= rp) {
+      raw = line.substr(lp + 2, rp - (lp + 2));
+      explicit_link = true;
+      break;
+    }
+    pos = rp + 1;
+  }
+
+  // 2) 引号或空白分隔的本地路径片段
+  if (raw.empty()) {
+    auto is_delim = [](char c) {
+      return c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '`' || c == '<' ||
+             c == '>' || c == '(' || c == ')' || c == '[' || c == ']' || c == ',' || c == ';';
+    };
+    size_t l = col;
+    if (l == line.size() && l > 0) --l;
+    if (is_delim(line[l]) && col > 0 && !is_delim(line[col - 1])) l = col - 1;
+    if (!is_delim(line[l])) {
+      size_t r = l + 1;
+      while (l > 0 && !is_delim(line[l - 1])) --l;
+      while (r < line.size() && !is_delim(line[r])) ++r;
+      raw = line.substr(l, r - l);
+    }
+  }
+  while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '<'))
+    raw.erase(raw.begin());
+  while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '>'))
+    raw.pop_back();
+  if (explicit_link) {
+    // 去掉 Markdown 链接末尾可选的 "title"
+    const size_t sp = raw.find_first_of(" \t");
+    if (sp != std::string::npos) raw.resize(sp);
+  }
+  if (raw.empty() || raw.rfind("http://", 0) == 0 || raw.rfind("https://", 0) == 0)
+    return false;
+
+  int jump_line = -1;
+  int jump_col = 0;
+  if (const size_t hash_l = raw.rfind("#L"); hash_l != std::string::npos && hash_l > 0) {
+    const std::string tail = raw.substr(hash_l + 2);
+    if (!tail.empty() && std::all_of(tail.begin(), tail.end(),
+                                     [](unsigned char c) { return std::isdigit(c); })) {
+      jump_line = std::max(1, std::atoi(tail.c_str()));
+      raw.resize(hash_l);
+    }
+  } else {
+    const size_t colon = raw.rfind(':');
+    if (colon != std::string::npos && colon > 1) {
+      const std::string tail = raw.substr(colon + 1);
+      if (!tail.empty() && std::all_of(tail.begin(), tail.end(),
+                                       [](unsigned char c) { return std::isdigit(c); })) {
+        jump_line = std::max(1, std::atoi(tail.c_str()));
+        raw.resize(colon);
+        const size_t colon2 = raw.rfind(':');
+        if (colon2 != std::string::npos && colon2 > 1) {
+          const std::string tail2 = raw.substr(colon2 + 1);
+          if (!tail2.empty() && std::all_of(tail2.begin(), tail2.end(),
+                                            [](unsigned char c) { return std::isdigit(c); })) {
+            jump_col = std::max(0, jump_line - 1);
+            jump_line = std::max(1, std::atoi(tail2.c_str()));
+            raw.resize(colon2);
+          }
+        }
+      }
+    }
+  }
+
+  const bool looks_like_path = explicit_link || raw.find('/') != std::string::npos ||
+                               raw.find('\\') != std::string::npos ||
+                               raw.find('.') != std::string::npos;
+  if (!looks_like_path || raw.empty()) return false;
+
+  std::vector<std::filesystem::path> bases;
+  if (!t->doc->path().empty()) bases.push_back(to_path(t->doc->path()).parent_path());
+  if (!root_dir_.empty()) bases.push_back(to_path(root_dir_));
+  for (const std::string& er : extra_roots_) bases.push_back(to_path(er));
+
+  const std::filesystem::path rel = to_path(raw);
+  std::error_code ec;
+  std::filesystem::path found;
+  if (rel.is_absolute()) {
+    if (std::filesystem::is_regular_file(rel, ec)) found = rel;
+  } else {
+    for (const auto& base : bases) {
+      const std::filesystem::path cand = (base / rel).lexically_normal();
+      if (std::filesystem::is_regular_file(cand, ec)) {
+        found = cand;
+        break;
+      }
+    }
+  }
+  if (found.empty()) return false;
+
+  remember_cursor();
+  open_or_focus(from_path(found));
+  if (jump_line > 0) {
+    if (Tab* dest = active(); dest && !dest->is_virtual())
+      dest->view->goto_position(jump_line - 1, static_cast<size_t>(jump_col));
+  }
+  lsp_dirty_ = true;
+  return true;
+}
+
+
+void Workspace::goto_definition() {
+  if (try_open_link_at_cursor()) return;
+  request_navigation(0, false);
+}
 
 void Workspace::goto_declaration() { request_navigation(1, false); }
 
