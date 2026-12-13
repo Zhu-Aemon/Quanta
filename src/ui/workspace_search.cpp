@@ -481,12 +481,8 @@ void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
   size_t replacements = 0;
   size_t failed = 0;
   const auto set_history = [this](core::Document& doc, const std::string& path) {
-    if (root_dir_.empty()) return;
-    std::error_code ec;
-    std::string key = std::filesystem::relative(path, root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(path).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+    const std::string hdir = file_history_dir(path);
+    if (!hdir.empty()) doc.set_history_dir(hdir);
   };
   for (const auto& [path, file_hits] : by_path) {
     Tab* open = nullptr;
@@ -546,12 +542,8 @@ void Workspace::undo_global_replace() {
   size_t restored = 0;
   std::vector<ReplaceBackup> remaining;
   const auto set_history = [this](core::Document& doc, const std::string& path) {
-    if (root_dir_.empty()) return;
-    std::error_code ec;
-    std::string key = std::filesystem::relative(path, root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(path).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+    const std::string hdir = file_history_dir(path);
+    if (!hdir.empty()) doc.set_history_dir(hdir);
   };
   const auto splice_all = [](core::Document& doc, const std::string& text,
                              EditorView* view = nullptr) {
@@ -1232,11 +1224,7 @@ void Workspace::show_file_history() {
   // 本地快照排在前面：这些是没提交过的保存记录，回到旧版本最快
   if (!root_dir_.empty() && !t->doc->path().empty()) {
     std::error_code ec;
-    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    const std::filesystem::path dir =
-        std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
+    const std::filesystem::path dir = io_path(file_history_dir(t->doc->path()));
     std::vector<std::filesystem::path> snaps;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
@@ -1347,10 +1335,7 @@ void Workspace::refresh_timeline() {
     const std::string full = absolute_path(t->doc->path());
     const std::string root = root_for(full);
     std::error_code ec;
-    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
+    const std::filesystem::path dir = io_path(file_history_dir(t->doc->path()));
     std::vector<std::filesystem::path> snaps;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (entry.is_regular_file(ec)) snaps.push_back(entry.path());

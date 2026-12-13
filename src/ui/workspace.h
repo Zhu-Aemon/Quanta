@@ -118,6 +118,10 @@ class Workspace {
   void open_dropped_path(const std::string& path, bool allow_folder);
   /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
   void restore_session();
+  /// 当前工作区私有状态文件与恢复快照目录（位于用户配置目录下，不污染项目目录）。
+  std::string state_file_path() const { return workspace_state_file(); }
+  std::string recovery_dir_path() const { return workspace_recovery_dir(); }
+  std::string run_bin_dir_for(const std::string& dir) const { return single_file_bin_dir(dir); }
   /// 上次打开的工作区目录（全局记忆，存在 ~/.config/quanta/state.json）
   const std::string& last_workspace() const { return last_workspace_; }
 
@@ -527,7 +531,12 @@ class Workspace {
   void show_open_folder();
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
-  /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
+  std::string normalized_root_key(const std::string& dir) const;
+  std::string workspace_state_file() const;
+  std::string workspace_recovery_dir() const;
+  std::string file_history_dir(const std::string& file_path) const;
+  std::string single_file_bin_dir(const std::string& file_dir) const;
+  /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回本地工作区状态。
   void sync_sidebar_roots();
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);

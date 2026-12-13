@@ -838,14 +838,75 @@ void Workspace::show_recent_workspaces() {
 }
 
 
+std::string Workspace::normalized_root_key(const std::string& dir) const {
+  std::string norm = absolute_path(dir);
+  std::replace(norm.begin(), norm.end(), '\\', '/');
+  while (norm.size() > 1 && norm.back() == '/') {
+    if (norm.size() == 3 && norm[1] == ':') break;  // Windows 盘符根 C:/ 保留末尾 /
+    norm.pop_back();
+  }
+  return norm;
+}
+
+
+std::string Workspace::workspace_state_file() const {
+  if (root_dir_.empty()) return {};
+  return core::workspace_data_dir(normalized_root_key(root_dir_)) + "/state.json";
+}
+
+
+std::string Workspace::workspace_recovery_dir() const {
+  if (root_dir_.empty()) return {};
+  return core::workspace_data_dir(normalized_root_key(root_dir_)) + "/recovery";
+}
+
+
+std::string Workspace::file_history_dir(const std::string& file_path) const {
+  if (root_dir_.empty() || file_path.empty()) return {};
+  std::error_code ec;
+  std::string key = std::filesystem::relative(to_path(file_path), to_path(root_dir_), ec).string();
+  if (ec || key.empty()) key = core::from_path(to_path(file_path).filename());
+  std::replace(key.begin(), key.end(), '\\', '/');
+  std::replace(key.begin(), key.end(), '/', '_');
+  return core::workspace_cache_dir("history", normalized_root_key(root_dir_)) + "/" + key;
+}
+
+
+std::string Workspace::single_file_bin_dir(const std::string& file_dir) const {
+  const std::string norm = normalized_root_key(file_dir.empty() ? "." : file_dir);
+  std::string dir = core::workspace_cache_dir("run", norm);
+  if (has_non_ascii(norm) && has_non_ascii(dir)) {
+    // Windows 中文用户名下 LOCALAPPDATA 含非 ASCII 字符时，改用纯 ASCII 临时目录，不污染源码目录。
+    std::error_code ec;
+    const std::string tmp = core::from_path(std::filesystem::temp_directory_path(ec));
+    if (!ec && !tmp.empty() && !has_non_ascii(tmp)) {
+      return core::join_path(tmp, "quanta-run/" + core::workspace_hash(norm));
+    }
+  }
+  return dir;
+}
+
+
 void Workspace::load_settings() {
-  const std::string path = root_dir_ + "/.quanta/settings.json";
-  std::ifstream in(io_path(path));
-  if (!in) return;
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  std::string err;
-  const core::Json j = core::Json::parse(text, &err);
-  if (!err.empty() || !j.is_object()) return;
+  const std::string state_path = workspace_state_file();
+  const std::string project_cfg_path = root_dir_ + "/.quanta/settings.json";
+  auto read_json = [](const std::string& p, core::Json& out) -> bool {
+    std::ifstream in(io_path(p));
+    if (!in) return false;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string err;
+    out = core::Json::parse(text, &err);
+    return err.empty() && out.is_object();
+  };
+  core::Json j = core::Json::object();
+  bool has_state = !state_path.empty() && read_json(state_path, j);
+  core::Json proj_cfg = core::Json::object();
+  const bool has_proj = read_json(project_cfg_path, proj_cfg);
+  if (!has_state) {
+    if (!has_proj) return;
+    // 兼容旧版：首次迁移时读取一次项目内的 .quanta/settings.json，之后只写回用户状态目录。
+    j = proj_cfg;
+  }
   if (const core::Json* recent = j.find("recent"); recent && recent->is_array()) {
     if (const core::Json::Array* items = recent->array_items()) {
       for (const core::Json& item : *items)
@@ -858,6 +919,7 @@ void Workspace::load_settings() {
         if (item.is_string()) session_files_.push_back(item.str());
     }
   }
+  const std::string rec_dir = workspace_recovery_dir();
   if (const core::Json* recovery = j.find("recovery"); recovery && recovery->is_array()) {
     if (const core::Json::Array* items = recovery->array_items()) {
       for (const core::Json& item : *items) {
@@ -872,8 +934,13 @@ void Workspace::load_settings() {
           // 只接受快照目录里的普通文件名，settings 被手改也不能读目录外内容。
           if (!name.empty() && name.find('/') == std::string::npos &&
               name.find('\\') == std::string::npos) {
-            content = core::read_all(core::from_path(
-                std::filesystem::path(root_dir_) / ".quanta" / "recovery" / name));
+            if (!rec_dir.empty()) {
+              content = core::read_all(core::from_path(to_path(rec_dir) / name));
+            }
+            if (content.empty()) {
+              content = core::read_all(core::from_path(
+                  to_path(root_dir_) / ".quanta" / "recovery" / name));
+            }
           }
         }
         if (path && path->is_string() && !content.empty())
@@ -911,6 +978,10 @@ void Workspace::load_settings() {
     if (!extra_roots_.empty()) sync_sidebar_roots();
   }
   settings_.load(j);
+  if (has_state && has_proj) {
+    // 若用户手动在项目内建了 .quanta/settings.json（可进 Git 的团队规范），以只读方式叠加覆盖。
+    settings_.load(proj_cfg);
+  }
   settings_.take_changed();
   apply_settings_now();
   sidebar_.set_expanded(settings_.expanded());
@@ -920,10 +991,13 @@ void Workspace::load_settings() {
 
 void Workspace::save_settings() {
   if (root_dir_.empty()) return;
-  const std::filesystem::path dir = io_path(root_dir_) / ".quanta";
+  const std::string state_path = workspace_state_file();
+  if (state_path.empty()) return;
+  const std::filesystem::path state_file = io_path(state_path);
+  const std::filesystem::path dir = state_file.parent_path();
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
-  std::ofstream out(dir / "settings.json", std::ios::trunc);
+  std::ofstream out(state_file, std::ios::trunc);
   if (!out) return;
   core::Json saved = settings_.save();
   core::Json recent = core::Json::array();
@@ -934,7 +1008,7 @@ void Workspace::save_settings() {
   saved.set("roots", std::move(roots));
   core::Json recovery = core::Json::array();
   std::set<std::string> keep_recovery;
-  const std::filesystem::path recovery_dir = dir / "recovery";
+  const std::filesystem::path recovery_dir = io_path(workspace_recovery_dir());
   if (!suppress_recovery_) {
     std::filesystem::create_directories(recovery_dir, ec);
     for (const Tab& t : tabs_) {
@@ -1267,11 +1341,8 @@ void Workspace::toggle_split_down() {
 
 void Workspace::add_tab(core::Document doc, bool preview) {
   if (!doc.path().empty() && !root_dir_.empty()) {
-    std::error_code ec;
-    std::string key = std::filesystem::relative(doc.path(), root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(doc.path()).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+    const std::string hdir = file_history_dir(doc.path());
+    if (!hdir.empty()) doc.set_history_dir(hdir);
   }
   Tab t;
   t.doc = std::make_unique<core::Document>(std::move(doc));

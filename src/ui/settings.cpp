@@ -287,7 +287,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   scroll_ = std::clamp(scroll_, 0.0, max_scroll_);
 
   double y = body.y + 18.0 - scroll_;
-  p.text(col_x + 4, y + (intro_h - lh) / 2.0 + asc, "工作区配置 · .quanta/settings.json",
+  p.text(col_x + 4, y + (intro_h - lh) / 2.0 + asc, "工作区配置 · 本地用户目录自动保存",
          t.text_tertiary);
   p.fill(Rect{col_x, y + intro_h - 2, col_w, 1}, t.hairline);
   y += intro_h + 6.0;

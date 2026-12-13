@@ -829,11 +829,9 @@ void Workspace::debug_start_or_continue() {
     if (!cfg_program.empty()) program = cfg_program;
   } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::string stem = from_path(to_path(path).stem());
-    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .quanta/ 里；launch.json 可另行指定
-    program = cfg_program.empty()
-                  ? from_path(to_path(path).parent_path() / ".quanta" /
-                              core::shell::exe_name(stem))
-                  : cfg_program;
+    const std::filesystem::path bin_dir = to_path(single_file_bin_dir(fdir));
+    // 和 Ctrl+B 一致：单文件可执行文件放到用户缓存目录，不再在源码目录建 .quanta/；launch.json 可另行指定。
+    program = cfg_program.empty() ? from_path(bin_dir / core::shell::exe_name(stem)) : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
     const bool missing = !std::filesystem::exists(io_path(program));
@@ -854,17 +852,16 @@ void Workspace::debug_start_or_continue() {
         panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
         return;
       }
-      const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
       ensure_dir(bin_dir);
       std::string cmd;
       const std::string shadow_dir = to_shadow_path(fdir);
-      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir)) {
-        // 在 ASCII 影子目录里用相对名编译：g++/ld 不会拿到非 ASCII 参数。
+      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir) &&
+          !has_non_ascii(program)) {
+        // 在 ASCII 影子目录里编译，输出到纯 ASCII 缓存路径：g++/ld 与 gdb 均不会拿到非 ASCII 参数。
         const std::string rel_src = from_path(to_path(path).filename());
-        const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(stem));
-        cmd = compiler_temp_env(to_path(shadow_dir)) + std::string(core::shell::kCxx) +
+        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
               " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-              shell_quote(rel_exe) + " " + shell_quote(rel_src);
+              shell_quote(program) + " " + shell_quote(rel_src);
         cmd = core::shell::in_dir(shadow_dir, cmd);
       } else {
         cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
@@ -1638,19 +1635,19 @@ void Workspace::run_current(bool compile_only) {
   const std::string real_dir = from_path(p.parent_path());
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
-    const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
+    const std::filesystem::path bin_dir = to_path(single_file_bin_dir(real_dir));
     const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
     ensure_dir(bin_dir);
     setup_ascii_alias(real_dir);
     last_compile_real_dir_ = real_dir;
-    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir)) {
-      // 影子目录里用相对名编译：g++/ld 的 argv 全是 ASCII。
+    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir) &&
+        !has_non_ascii(from_path(bin))) {
+      // 影子目录里用相对源文件编译，输出放到纯 ASCII 缓存目录，不污染用户工程。
       const std::string rel_src = from_path(p.filename());
-      const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(p.stem().string()));
-      cmd = compiler_temp_env(to_path(alias_shadow_root_)) + std::string(core::shell::kCxx) +
+      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
             " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-            shell_quote(rel_exe) + " " + shell_quote(rel_src);
-      if (!compile_only) cmd += " && " + shell_quote("./" + rel_exe);
+            shell_quote(from_path(bin)) + " " + shell_quote(rel_src);
+      if (!compile_only) cmd += " && " + shell_quote(from_path(bin));
       cmd = core::shell::in_dir(alias_shadow_root_, cmd);
     } else {
       cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +

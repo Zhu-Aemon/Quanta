@@ -217,15 +217,20 @@ class FailingTransport : public core::LspTransport {
 void test_named_recovery(const fs::path& root) {
   const fs::path source = root / "main.cpp";
   write_file(source, "int main() {}\n");
+  std::string state_path;
+  std::string rec_dir;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_path(source.string());
     workspace.text("// recovered\n");
     workspace.save_settings();
-    const std::string settings_text = read_file(root / ".quanta" / "settings.json");
+    state_path = workspace.state_file_path();
+    rec_dir = workspace.recovery_dir_path();
+    const std::string settings_text = read_file(core::io_path(state_path));
     check(settings_text.find("recovered") == std::string::npos,
-          "未保存文本不再内嵌进 settings.json");
-    check(fs::exists(root / ".quanta" / "recovery"), "恢复快照写到独立目录");
+          "未保存文本不再内嵌进状态文件");
+    check(fs::exists(core::io_path(rec_dir)), "恢复快照写到独立用户目录");
+    check(!fs::exists(root / ".quanta"), "普通打开与恢复快照不在项目目录建 .quanta/");
   }
   {
     ui::Workspace workspace(ui::Theme{});
@@ -240,11 +245,11 @@ void test_named_recovery(const fs::path& root) {
     workspace.open_folder(root.string());
     workspace.save_settings();
   }
-  check(read_file(root / ".quanta" / "settings.json").find("\"recovery\":[]") != std::string::npos,
+  check(read_file(core::io_path(state_path)).find("\"recovery\":[]") != std::string::npos,
         "文档保存后清空过期恢复快照");
   size_t leftover = 0;
   std::error_code leftover_ec;
-  for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", leftover_ec))
+  for (const auto& entry : fs::directory_iterator(core::io_path(rec_dir), leftover_ec))
     if (entry.is_regular_file()) ++leftover;
   check(!leftover_ec && leftover == 0, "过期恢复快照文件也被清理");
 }
@@ -418,17 +423,19 @@ void test_split_recovery(const fs::path& root) {
     workspace.key(split());
     workspace.save_settings();
   }
+  std::string state_path;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(root.string());
     workspace.restore_session();
     workspace.save_settings();
-    check(read_file(root / ".quanta" / "settings.json").find("\"split\":0") != std::string::npos,
+    state_path = workspace.state_file_path();
+    check(read_file(core::io_path(state_path)).find("\"split\":0") != std::string::npos,
           "会话恢复分屏组");
     workspace.key(split());
     workspace.save_settings();
   }
-  check(read_file(root / ".quanta" / "settings.json").find("\"split\":-1") != std::string::npos,
+  check(read_file(core::io_path(state_path)).find("\"split\":-1") != std::string::npos,
         "恢复后的分屏可以正常关闭");
 }
 
@@ -443,13 +450,15 @@ void test_scroll_recovery(const fs::path& root) {
     workspace.scroll_at(600, 400, 12);
     workspace.save_settings();
   }
+  std::string state_path;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(root.string());
     workspace.restore_session();
     workspace.save_settings();
+    state_path = workspace.state_file_path();
   }
-  check(read_file(root / ".quanta" / "settings.json").find("\"scroll\":12") != std::string::npos,
+  check(read_file(core::io_path(state_path)).find("\"scroll\":12") != std::string::npos,
         "会话恢复滚动位置");
 }
 
@@ -940,8 +949,10 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
   output += process.take_output();
   if (code != 0) std::printf("%s\n", output.c_str());
   check(code == 0, "Workspace 编译不依赖系统临时目录");
-  check(fs::exists(root / ".quanta" / core::shell::exe_name("compile-temp")),
-        "Workspace 在项目目录生成真实可执行文件");
+  check(fs::exists(core::io_path(workspace.run_bin_dir_for(root.string())) /
+                   core::shell::exe_name("compile-temp")),
+        "Workspace 在用户缓存目录生成真实可执行文件");
+  check(!fs::exists(root / ".quanta"), "单文件编译不在源码目录建 .quanta/");
   // 恢复原始 TEMP/TMP：后面的用例（含非 ASCII 影子目录）依赖真实的临时目录。
   set_env("TMPDIR", saved_tmpdir.c_str());
   set_env("TEMP", saved_temp.c_str());
@@ -1097,9 +1108,11 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
                 stopped ? 1 : 0, stack_line, dap_log.c_str());
   check(stopped && stack_line == 3,
         (label + "：F5 命中源码断点（走 ASCII 影子路径）").c_str());
-  check(fs::exists(core::io_path(project_dir + "/.quanta/" +
-                                 core::shell::exe_name("main"))),
-        (label + "：编译出的程序落在真实目录").c_str());
+  check(fs::exists(core::io_path(workspace.run_bin_dir_for(project_dir)) /
+                   core::shell::exe_name("main")),
+        (label + "：编译出的程序落在用户缓存目录").c_str());
+  check(!fs::exists(core::io_path(project_dir + "/.quanta")),
+        (label + "：F5 编译调试不在源码目录建 .quanta/").c_str());
   if (stopped) {
     for (int i = 0; i < 500 && !have_value; ++i) {
       dap.pump();
@@ -4076,7 +4089,8 @@ void test_disk_reload_safety(const fs::path& root) {
           "脏文档保护不会擅自覆盖外部文件");
     bool recovered = false;
     std::error_code recovery_ec;
-    for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", recovery_ec))
+    for (const auto& entry :
+         fs::directory_iterator(core::io_path(workspace.recovery_dir_path()), recovery_ec))
       if (entry.is_regular_file() &&
           read_file(entry.path()).find("local unsaved") != std::string::npos)
         recovered = true;
@@ -4246,7 +4260,7 @@ void test_scm_multi_root_refresh(const fs::path& root) {
     workspace.poll_scm();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  check(read_file(main_root / ".quanta" / "settings.json").find("multi-extra") ==
+  check(read_file(core::io_path(workspace.state_file_path())).find("multi-extra") ==
             std::string::npos,
         "从工作区移除菜单删除新增根配置");
   check(main_statuses > before_remove && workspace.scm_change_count() == 0,
@@ -4474,17 +4488,20 @@ void test_unicode_workspace(const fs::path& root, const std::string& original_co
   const std::string utf8_config = core::from_path(config);
   set_env("XDG_CONFIG_HOME", utf8_config.c_str());
   set_env("APPDATA", utf8_config.c_str());
+  std::string proj_state_path;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(core::from_path(project));
     workspace.open_or_focus(core::from_path(source));
     workspace.text("// restored\n");
     workspace.save_settings();
+    proj_state_path = workspace.state_file_path();
   }
   check(fs::is_regular_file(config / "quanta" / "state.json"),
         "中文配置目录保存全局工作区状态");
-  check(fs::is_regular_file(project / ".quanta" / "settings.json"),
-        "中文工作区保存项目设置和恢复数据");
+  check(fs::is_regular_file(core::io_path(proj_state_path)),
+        "中文工作区在配置目录保存项目设置和恢复数据");
+  check(!fs::exists(project / ".quanta"), "中文工作区打开和保存不污染源码目录");
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(core::from_path(project));
@@ -4515,7 +4532,7 @@ void test_tree_external_sync(const fs::path& root) {
     workspace.resize(1280, 860);
     workspace.open_folder(core::from_path(project));
     check(visible(workspace, "原始.cpp") == false, "折叠目录不会提前展示内部文件");
-    workspace.disk_tick();  // 先吸收工作区初始化时创建的 .quanta 会话目录。
+    workspace.disk_tick();  // 空跑一轮文件树磁盘检测，确认稳态不重复刷新。
     std::this_thread::sleep_for(std::chrono::milliseconds(2100));
     check(!workspace.disk_tick(), "文件树稳定后没有磁盘变化时不重复刷新");
   }
@@ -5312,7 +5329,7 @@ void test_modal_drag_isolation(const fs::path& root) {
   workspace.mouse_down(288, 400, false);
   workspace.mouse_move(340, 400);
   workspace.mouse_up(340, 400);
-  core::Json saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  core::Json saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* initial_width = saved.find("sidebar_width");
   check(initial_width && initial_width->is_number() && initial_width->number() == 292,
         "侧栏分隔线在无弹窗时可正常拖动");
@@ -5322,7 +5339,7 @@ void test_modal_drag_isolation(const fs::path& root) {
   workspace.mouse_down(340, 400, false);
   workspace.mouse_move(400, 400);
   workspace.mouse_up(400, 400);
-  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* width = saved.find("sidebar_width");
   check(width && width->is_number() && width->number() == 292,
         "命令面板打开时拖动侧栏分隔线不改变后台布局");
@@ -5339,7 +5356,7 @@ void test_modal_drag_isolation(const fs::path& root) {
   workspace.mouse_down(340, 400, false);
   workspace.mouse_move(400, 400);
   workspace.mouse_up(400, 400);
-  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* search_width = saved.find("sidebar_width");
   check(search_width && search_width->is_number() && search_width->number() == 352,
         "搜索页聚焦时仍然能拖侧栏宽度");
@@ -5478,7 +5495,8 @@ void test_settings_single_click(const fs::path& root) {
   if (entry != painter.entries.end())
     workspace.mouse_down(entry->x + 1,
                          entry->baseline - painter.ascent() + painter.line_height() / 2, false);
-  const core::Json saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json saved =
+      core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* automatic = saved.find("auto_save");
   check(automatic && automatic->is_bool() && automatic->boolean(),
         "设置行单击一次即可启用自动保存");
@@ -5518,7 +5536,8 @@ void test_settings_single_click(const fs::path& root) {
     }
   }
   if (seg8_x > 0) workspace.mouse_down(seg8_x, seg8_y, false);
-  const core::Json saved2 = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json saved2 =
+      core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* indent8 = saved2.find("indent");
   check(saw_sidebar && saw_settings_tab && indent8 && indent8->is_number() &&
             indent8->number() == 8,
@@ -5542,7 +5561,7 @@ void test_settings_single_click(const fs::path& root) {
   PositionPainter p3;
   workspace.draw(p3);
   const bool still_open = std::any_of(p3.entries.begin(), p3.entries.end(), [](const auto& item) {
-    return item.text == "工作区配置 · .quanta/settings.json" ||
+    return item.text == "工作区配置 · 本地用户目录自动保存" ||
            (item.text == "设置" && item.baseline >= 30 && item.baseline < 64);
   });
   check(!still_open, "点击设置标签页 × 按钮可关闭设置页");
@@ -5579,7 +5598,7 @@ void test_settings_apply_and_persist(const fs::path& root) {
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
-  const std::string saved = read_file(project / ".quanta" / "settings.json");
+  const std::string saved = read_file(core::io_path(workspace.state_file_path()));
   core::Json settings = core::Json::parse(saved);
   const core::Json* indent = settings.find("indent");
   const core::Json* font = settings.find("font_size");
@@ -5837,7 +5856,7 @@ void test_command_arguments(const fs::path& root) {
   check(fs::equivalent(core::to_path(workspace.last_workspace()), first, ec) && !ec,
         "命令行首目录成为主工作区且后续目录保留");
   check(workspace.title().find("opened.cpp") != std::string::npos &&
-            read_file(first / ".quanta" / "settings.json").find("argument-second") !=
+            read_file(core::io_path(workspace.state_file_path())).find("argument-second") !=
                 std::string::npos,
         "目录与文件混合参数不会丢掉文件或新增根");
 }
@@ -5901,7 +5920,7 @@ void test_reopen_same_file(const fs::path& root) {
     close.code = 'w';
     reopened.key(close);
     reopened.open_path(upper.string());
-    const std::string saved = read_file(root / ".quanta" / "settings.json");
+    const std::string saved = read_file(core::io_path(reopened.state_file_path()));
     check(saved.find("case-open.txt") == std::string::npos &&
               saved.find("CASE-OPEN.TXT") != std::string::npos,
           "大小写变体重开后最近记录不保留重复旧路径");
@@ -5947,7 +5966,7 @@ void test_native_path_pickers(const fs::path& root) {
   workspace.key(enter);
   workspace.save_settings();
   check(folder_called, "添加文件夹到工作区调用原生路径选择器");
-  check(read_file(root / ".quanta" / "settings.json").find("added") != std::string::npos,
+  check(read_file(core::io_path(workspace.state_file_path())).find("added") != std::string::npos,
         "原生选择的工作区路径已加入并保存");
 
   const std::string before_cancel = workspace.title();
@@ -6074,7 +6093,7 @@ void test_timeline_commit_diff_click(const fs::path& root) {
   alt_z.alt = true;
   alt_z.code = 'z';
   workspace.key(alt_z);
-  const std::string saved_cfg = read_file(dir / ".quanta" / "settings.json");
+  const std::string saved_cfg = read_file(core::io_path(workspace.state_file_path()));
   const core::Json parsed_cfg = core::Json::parse(saved_cfg);
   const core::Json* wrap_cfg = parsed_cfg.find("word_wrap");
   check(wrap_cfg && wrap_cfg->is_bool() && wrap_cfg->boolean(),
@@ -6223,7 +6242,7 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   workspace.lsp_tick();  // 记录新版本、安排 1 秒后落盘
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
   workspace.lsp_tick();  // 真正写 settings.json 的热退出快照
-  const fs::path settings = project / ".quanta" / "settings.json";
+  const fs::path settings = core::io_path(workspace.state_file_path());
   const auto recovery_count = [&settings] {
     std::ifstream in(settings);
     if (!in) return static_cast<size_t>(999);
@@ -7093,6 +7112,8 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     ui::CairoPainter cp(cr, 1280, 860, 15);
     ws_drag.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
     ws_drag.resize(1280, 860);
+    fs::create_directories(root / "drag-ws");
+    ws_drag.open_folder((root / "drag-ws").string());
     ws_drag.new_blank();
     ws_drag.toggle_terminal();
     ui::Rect dmg;
@@ -7619,8 +7640,11 @@ int main() {
   }
   TempDir temp;
   const std::string config = (temp.path / "config").string();
+  const std::string cache = (temp.path / "cache").string();
   set_env("XDG_CONFIG_HOME", config.c_str());
   set_env("APPDATA", config.c_str());
+  set_env("XDG_CACHE_HOME", cache.c_str());
+  set_env("LOCALAPPDATA", cache.c_str());
   test_named_recovery(temp.path);
   test_deleted_source_recovery(temp.path);
   test_untitled_recovery(temp.path);
