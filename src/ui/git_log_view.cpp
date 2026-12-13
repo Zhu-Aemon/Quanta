@@ -1,0 +1,689 @@
+#include "ui/git_log_view.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+
+#include "core/text.h"
+#include "ui/theme.h"
+
+namespace ui {
+namespace {
+
+bool inside_rc(const Rect& r, double x, double y) {
+  return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+}
+
+std::string to_lower_ascii(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+Color lane_color(const Theme& t, int idx) {
+  const Color palette[6] = {
+      t.accent,          t.syntax_string,   t.syntax_type,
+      t.syntax_number,   t.syntax_function, t.syntax_preproc,
+  };
+  return palette[static_cast<unsigned>(idx) % 6u];
+}
+
+std::string ellipsize_end(const Painter& p, const std::string& s, double max_w) {
+  if (max_w <= 8.0 || s.empty() || p.text_width(s) <= max_w) return s;
+  const double ell = p.text_width("...");
+  if (max_w <= ell) return "";
+  size_t len = s.size();
+  while (len > 0) {
+    size_t prev = core::utf8_prev(s, len);
+    if (p.text_width(std::string_view(s).substr(0, prev)) + ell <= max_w) {
+      return s.substr(0, prev) + "...";
+    }
+    len = prev;
+  }
+  return "...";
+}
+
+}  // namespace
+
+void GitLogView::set_metrics(double advance, double advance_wide, double line_height,
+                             double ascent) {
+  adv_ = advance;
+  adv_wide_ = advance_wide;
+  lh_ = line_height;
+  asc_ = ascent;
+}
+
+double GitLogView::toolbar_h() const {
+  return lh_ <= 21.0 ? 38.0 : std::round(lh_ + 18.0);
+}
+
+void GitLogView::set_commits(std::vector<core::GitCommit> commits, bool all_branches,
+                             const std::string& current_branch) {
+  all_commits_ = std::move(commits);
+  all_branches_ = all_branches;
+  current_branch_ = current_branch;
+  loading_ = false;
+  rebuild_filter(true);
+  if (selected_filtered_ < 0 && !filtered_.empty()) {
+    selected_filtered_ = 0;
+    selected_hash_ = all_commits_[static_cast<size_t>(filtered_[0])].hash;
+  }
+  notify_selected();
+}
+
+void GitLogView::set_selected_files(const std::string& hash,
+                                    std::vector<core::GitCommitFile> files) {
+  if (selected_hash_ != hash) return;
+  detail_hash_ = hash;
+  detail_files_ = std::move(files);
+  files_scroll_.pos = 0;
+  hot_file_ = -1;
+}
+
+void GitLogView::select_hash(const std::string& hash) {
+  if (hash.empty()) return;
+  selected_hash_ = hash;
+  for (size_t i = 0; i < filtered_.size(); ++i) {
+    if (all_commits_[static_cast<size_t>(filtered_[i])].hash == hash) {
+      selected_filtered_ = static_cast<int>(i);
+      const double vis = std::max(1.0, list_area_.h / row_h());
+      list_scroll_.ensure_visible(selected_filtered_, vis, static_cast<int>(filtered_.size()));
+      notify_selected();
+      return;
+    }
+  }
+}
+
+const core::GitCommit* GitLogView::selected_commit() const {
+  if (selected_filtered_ < 0 || selected_filtered_ >= static_cast<int>(filtered_.size()))
+    return nullptr;
+  return &all_commits_[static_cast<size_t>(filtered_[static_cast<size_t>(selected_filtered_)])];
+}
+
+void GitLogView::rebuild_filter(bool keep_selection) {
+  filtered_.clear();
+  const std::string q = to_lower_ascii(query_);
+  for (size_t i = 0; i < all_commits_.size(); ++i) {
+    const core::GitCommit& c = all_commits_[i];
+    if (!q.empty()) {
+      const bool hit = to_lower_ascii(c.subject).find(q) != std::string::npos ||
+                       to_lower_ascii(c.author).find(q) != std::string::npos ||
+                       to_lower_ascii(c.hash).find(q) != std::string::npos ||
+                       std::any_of(c.refs.begin(), c.refs.end(), [&](const core::GitRef& r) {
+                         return to_lower_ascii(r.name).find(q) != std::string::npos;
+                       });
+      if (!hit) continue;
+    }
+    filtered_.push_back(static_cast<int>(i));
+  }
+  selected_filtered_ = -1;
+  if (keep_selection && !selected_hash_.empty()) {
+    for (size_t i = 0; i < filtered_.size(); ++i) {
+      if (all_commits_[static_cast<size_t>(filtered_[i])].hash == selected_hash_) {
+        selected_filtered_ = static_cast<int>(i);
+        break;
+      }
+    }
+  }
+  list_scroll_.clamp(static_cast<int>(filtered_.size()),
+                     std::max(1.0, list_area_.h / row_h()));
+}
+
+void GitLogView::notify_selected() {
+  const core::GitCommit* c = selected_commit();
+  if (!c) {
+    detail_hash_.clear();
+    detail_files_.clear();
+    return;
+  }
+  selected_hash_ = c->hash;
+  if (detail_hash_ != c->hash) {
+    detail_files_.clear();
+    if (actions_.on_select_commit) actions_.on_select_commit(*c);
+  }
+}
+
+bool GitLogView::caret_view_rect(double& x, double& y, double& h) const {
+  if (!search_focus_ || search_box_.empty()) return false;
+  const double text_x = search_box_.x + 10.0;
+  x = text_x;
+  y = search_box_.y + (search_box_.h - lh_) / 2.0;
+  h = lh_;
+  return true;
+}
+
+void GitLogView::draw(Painter& p, const Theme& t) {
+  if (area_.empty()) return;
+  UiFontScope ui_font(p);
+  p.save();
+  p.clip(area_);
+  p.fill(area_, t.window);
+
+  const double tb_h = toolbar_h();
+  const Rect tb{area_.x, area_.y, area_.w, tb_h};
+  p.fill(tb, t.sidebar);
+  p.fill(Rect{area_.x, tb.bottom() - 1, area_.w, 1}, t.hairline);
+
+  // 工具栏：搜索框 + 分支筛选 + 右侧操作按钮
+  toolbar_btns_.clear();
+  const double btn_h = std::max(24.0, tb_h - 12.0);
+  const double btn_y = area_.y + (tb_h - btn_h) / 2.0;
+  struct BtnSpec {
+    const char* label;
+    int id;
+  };
+  static constexpr BtnSpec kBtns[] = {
+      {"刷新", 1}, {"Fetch", 2}, {"Pull", 3}, {"Push", 4}, {"分支", 5}, {"Stash", 6},
+  };
+  double rx = area_.right() - 10.0;
+  for (int i = 5; i >= 0; --i) {
+    const double bw = p.text_width(kBtns[i].label) + 18.0;
+    rx -= bw;
+    Rect rc{rx, btn_y, bw, btn_h};
+    toolbar_btns_.push_back(ToolbarBtn{rc, kBtns[i].label, kBtns[i].id});
+    const bool hot = hot_btn_ == kBtns[i].id;
+    p.fill_rounded(rc, 5.0, hot ? ui_hover(t) : t.panel);
+    p.frame_rounded(rc, 5.0, t.border, 1.0);
+    p.text(rc.x + 9.0, rc.y + (rc.h - lh_) / 2.0 + asc_, kBtns[i].label,
+           hot ? t.text_primary : t.text_secondary);
+    rx -= 6.0;
+  }
+
+  const std::string br_label =
+      all_branches_ ? "全部分支" : (current_branch_.empty() ? "当前分支" : current_branch_);
+  const double br_w = p.text_width(br_label) + 22.0;
+  rx -= br_w;
+  branch_btn_ = Rect{rx, btn_y, br_w, btn_h};
+  const bool br_hot = hot_btn_ == 100;
+  p.fill_rounded(branch_btn_, 5.0, br_hot ? ui_hover(t) : t.panel);
+  p.frame_rounded(branch_btn_, 5.0, all_branches_ ? t.border : t.accent, 1.0);
+  p.text(branch_btn_.x + 11.0, branch_btn_.y + (branch_btn_.h - lh_) / 2.0 + asc_, br_label,
+         all_branches_ ? t.text_secondary : t.accent);
+  rx -= 10.0;
+
+  const double sx = area_.x + 10.0;
+  const double sw = std::max(120.0, rx - sx);
+  search_box_ = Rect{sx, btn_y, sw, btn_h};
+  p.fill_rounded(search_box_, 5.0, t.window);
+  p.frame_rounded(search_box_, 5.0, search_focus_ ? t.accent : t.border, 1.0);
+  p.save();
+  p.clip(Rect{search_box_.x + 6, search_box_.y, std::max(0.0, search_box_.w - 12), search_box_.h});
+  const double sb_base = search_box_.y + (search_box_.h - lh_) / 2.0 + asc_;
+  if (query_.empty()) {
+    p.text(search_box_.x + 10.0, sb_base, "过滤提交信息、分支、作者或 SHA...", t.text_tertiary);
+  } else {
+    p.text(search_box_.x + 10.0, sb_base, query_, t.text_primary);
+  }
+  if (search_focus_) {
+    const size_t cur = std::min(query_cursor_, query_.size());
+    const double cx = search_box_.x + 10.0 + p.text_width(std::string_view(query_).substr(0, cur));
+    p.fill(Rect{cx, search_box_.y + (search_box_.h - lh_) / 2.0, 1.5, lh_}, t.accent);
+  }
+  p.restore();
+
+  // 主分栏：左侧提交图谱表 + 右侧提交详情
+  const double body_y = tb.bottom();
+  const double body_h = std::max(0.0, area_.bottom() - body_y);
+  const double detail_w = std::clamp(area_.w * 0.36, 260.0, 440.0);
+  const bool show_detail = area_.w >= 620.0;
+  const double list_w = show_detail ? std::max(240.0, area_.w - detail_w) : area_.w;
+  list_area_ = Rect{area_.x, body_y, list_w, body_h};
+  detail_area_ = show_detail ? Rect{list_area_.right(), body_y, area_.w - list_w, body_h}
+                             : Rect{0, 0, 0, 0};
+
+  // 左栏：提交图谱列表
+  p.save();
+  p.clip(list_area_);
+  const double rh = row_h();
+  const double vis_rows = std::max(1.0, list_area_.h / rh);
+  const int n = static_cast<int>(filtered_.size());
+  list_scroll_.clamp(n, vis_rows);
+
+  if (n == 0) {
+    const char* empty_msg = loading_ ? "正在加载 Git 提交历史..." : "没有匹配的提交记录";
+    p.text(list_area_.x + 20.0, list_area_.y + 24.0 + asc_, empty_msg, t.text_tertiary);
+  } else {
+    const int first = list_scroll_.first_row(n);
+    const int end = list_scroll_.end_row(n, vis_rows);
+    const double frac_y = list_scroll_.frac_y(rh);
+    int max_lane = 1;
+    for (int i = first; i < end; ++i) {
+      const size_t ci = static_cast<size_t>(filtered_[static_cast<size_t>(i)]);
+      const core::GitCommit& c = all_commits_[ci];
+      max_lane = std::max(max_lane, c.lane + 1);
+      for (const auto& e : c.in_edges)
+        max_lane = std::max({max_lane, e.from_lane + 1, e.to_lane + 1});
+      for (const auto& e : c.out_edges)
+        max_lane = std::max({max_lane, e.from_lane + 1, e.to_lane + 1});
+    }
+    const double lane_step = 15.0;
+    const double graph_w = std::clamp(max_lane * lane_step + 18.0, 36.0, 148.0);
+    const double gx0 = list_area_.x + 14.0;
+    const bool show_meta = list_area_.w >= 460.0;
+    const double meta_w = show_meta ? std::min(255.0, list_area_.w * 0.38) : 0.0;
+
+    for (int i = first; i < end; ++i) {
+      const size_t ci = static_cast<size_t>(filtered_[static_cast<size_t>(i)]);
+      const core::GitCommit& c = all_commits_[ci];
+      const double y = list_area_.y + (i - first) * rh - frac_y;
+      const double cy = y + rh * 0.5;
+      const Rect row_rc{list_area_.x, y, list_area_.w, rh};
+      if (i == selected_filtered_) {
+        p.fill(row_rc, ui_active_row(t));
+      } else if (i == hot_row_) {
+        p.fill(row_rc, ui_hover(t));
+      }
+
+      // 1) 提交图泳道线（仅在无关键词过滤时完整展示真实 DAG 拓扑）
+      if (query_.empty()) {
+        p.save();
+        p.clip(Rect{list_area_.x, y, graph_w, rh});
+        const auto lane_x = [&](int lane) { return gx0 + lane * lane_step; };
+        for (const auto& e : c.in_edges) {
+          const double x1 = lane_x(e.from_lane);
+          const double x2 = lane_x(e.to_lane);
+          const Color col = lane_color(t, e.color_idx);
+          if (e.from_lane == e.to_lane) {
+            p.line(x1, y, x2, cy, 1.8, col);
+          } else {
+            p.curve(x1, y, x1, y + rh * 0.28, x2, y + rh * 0.22, x2, cy, 1.8, col);
+          }
+        }
+        for (const auto& e : c.out_edges) {
+          const double x1 = lane_x(e.from_lane);
+          const double x2 = lane_x(e.to_lane);
+          const Color col = lane_color(t, e.color_idx);
+          if (e.from_lane == e.to_lane) {
+            p.line(x1, cy, x2, y + rh, 1.8, col);
+          } else {
+            p.curve(x1, cy, x1, cy + rh * 0.25, x2, cy + rh * 0.25, x2, y + rh, 1.8, col);
+          }
+        }
+        const double cx = lane_x(c.lane);
+        const Color dot_col = lane_color(t, c.color_idx);
+        const double r = c.is_head ? 5.0 : (c.is_merge ? 4.4 : 4.0);
+        if (c.is_head) {
+          p.fill_rounded(Rect{cx - r - 2.0, cy - r - 2.0, (r + 2.0) * 2, (r + 2.0) * 2},
+                         r + 2.0, t.window);
+          p.frame_rounded(Rect{cx - r - 1.5, cy - r - 1.5, (r + 1.5) * 2, (r + 1.5) * 2},
+                          r + 1.5, dot_col, 1.8);
+          p.fill_rounded(Rect{cx - r + 1.5, cy - r + 1.5, (r - 1.5) * 2, (r - 1.5) * 2},
+                         r - 1.5, dot_col);
+        } else if (c.is_merge) {
+          p.fill_rounded(Rect{cx - r, cy - r, r * 2, r * 2}, r, t.window);
+          p.frame_rounded(Rect{cx - r, cy - r, r * 2, r * 2}, r, dot_col, 2.0);
+        } else {
+          p.fill_rounded(Rect{cx - r, cy - r, r * 2, r * 2}, r, dot_col);
+        }
+        p.restore();
+      } else {
+        const double cx = gx0;
+        p.fill_rounded(Rect{cx - 4.0, cy - 4.0, 8.0, 8.0}, 4.0, t.accent);
+      }
+
+      // 2) Ref 胶囊 + 提交标题 + 右侧作者/日期/SHA
+      double tx = list_area_.x + (query_.empty() ? graph_w : 28.0);
+      const double text_right = list_area_.right() - (show_meta ? meta_w + 14.0 : 12.0);
+      const double base = y + (rh - lh_) / 2.0 + asc_;
+      p.save();
+      p.clip(Rect{tx, y, std::max(0.0, text_right - tx), rh});
+      for (const core::GitRef& ref : c.refs) {
+        if (tx >= text_right - 20.0) break;
+        const Color rc = ref.kind == core::GitRef::Kind::Head
+                             ? t.accent
+                             : ref.kind == core::GitRef::Kind::Tag
+                                   ? t.syntax_type
+                                   : ref.kind == core::GitRef::Kind::Remote
+                                         ? t.syntax_function
+                                         : t.syntax_string;
+        const double pw = p.text_width(ref.name) + 12.0;
+        const double ph = std::max(16.0, lh_ - 2.0);
+        const Rect pill{tx, y + (rh - ph) / 2.0, pw, ph};
+        const double pa = ref.kind == core::GitRef::Kind::Head ? 0.24 : 0.14;
+        p.fill_rounded(pill, 4.0, rc.with_alpha(pa));
+        p.frame_rounded(pill, 4.0, rc.with_alpha(0.55), 1.0);
+        p.text(pill.x + 6.0, base, ref.name, rc);
+        tx += pw + 6.0;
+      }
+      const std::string subj = ellipsize_end(p, c.subject, std::max(0.0, text_right - tx));
+      const Color sc = i == selected_filtered_ ? t.text_primary : t.text_primary.with_alpha(0.92);
+      p.text(tx, base, subj, sc);
+      p.restore();
+
+      if (show_meta) {
+        const double mx = list_area_.right() - meta_w - 8.0;
+        const std::string meta = c.author + " · " + c.rel_date + " · " + c.short_hash;
+        const std::string shown_meta = ellipsize_end(p, meta, meta_w);
+        const double mw = p.text_width(shown_meta);
+        p.text(mx + std::max(0.0, meta_w - mw), base, shown_meta, t.text_tertiary);
+      }
+    }
+  }
+  p.restore();
+
+  // 右栏：Commit 详情与改动文件
+  if (show_detail) {
+    p.save();
+    p.clip(detail_area_);
+    p.fill(detail_area_, t.panel);
+    p.fill(Rect{detail_area_.x, detail_area_.y, 1, detail_area_.h}, t.border);
+    detail_btns_.clear();
+
+    const core::GitCommit* sel = selected_commit();
+    if (!sel) {
+      p.text(detail_area_.x + 16.0, detail_area_.y + 24.0 + asc_, "选择一个提交查看详情",
+             t.text_tertiary);
+      p.restore();
+      p.restore();
+      return;
+    }
+
+    double dy = detail_area_.y + 12.0;
+    const double dx = detail_area_.x + 14.0;
+    const double dw = std::max(80.0, detail_area_.w - 28.0);
+
+    // 快捷动作条：复制 SHA / Checkout / 分支 / Cherry-pick / 变基
+    struct DetailAct {
+      const char* label;
+      int id;
+    };
+    static constexpr DetailAct kActs[] = {
+        {"复制 SHA", 10}, {"Checkout", 11}, {"建分支", 12}, {"Cherry-pick", 13}, {"交互变基", 14},
+    };
+    double ax = dx;
+    const double ah = std::max(22.0, lh_ + 2.0);
+    for (const DetailAct& act : kActs) {
+      const double aw = p.text_width(act.label) + 14.0;
+      if (ax + aw > detail_area_.right() - 10.0) {
+        ax = dx;
+        dy += ah + 6.0;
+      }
+      Rect rc{ax, dy, aw, ah};
+      detail_btns_.push_back(ToolbarBtn{rc, act.label, act.id});
+      const bool hot = hot_btn_ == act.id;
+      p.fill_rounded(rc, 4.0, hot ? ui_hover(t) : t.window);
+      p.frame_rounded(rc, 4.0, t.border, 1.0);
+      p.text(rc.x + 7.0, rc.y + (rc.h - lh_) / 2.0 + asc_, act.label,
+             hot ? t.text_primary : t.text_secondary);
+      ax += aw + 6.0;
+    }
+    dy += ah + 10.0;
+    p.fill(Rect{detail_area_.x + 1, dy, detail_area_.w - 1, 1}, t.hairline);
+    dy += 10.0;
+
+    // 标题与正文
+    p.text(dx, dy + asc_, ellipsize_end(p, sel->subject, dw), t.text_primary);
+    dy += lh_ + 6.0;
+    if (!sel->body.empty()) {
+      size_t bp = 0;
+      int lines = 0;
+      while (bp < sel->body.size() && lines < 4) {
+        size_t eol = sel->body.find('\n', bp);
+        if (eol == std::string::npos) eol = sel->body.size();
+        const std::string line = sel->body.substr(bp, eol - bp);
+        bp = eol + 1;
+        if (!line.empty()) {
+          p.text(dx, dy + asc_, ellipsize_end(p, line, dw), t.text_secondary);
+          dy += lh_ + 2.0;
+          ++lines;
+        }
+      }
+      dy += 4.0;
+    }
+
+    p.text(dx, dy + asc_, ellipsize_end(p, "作者: " + sel->author + " <" + sel->email + ">", dw),
+           t.text_tertiary);
+    dy += lh_ + 2.0;
+    p.text(dx, dy + asc_, ellipsize_end(p, "时间: " + sel->date_iso + " (" + sel->rel_date + ")", dw),
+           t.text_tertiary);
+    dy += lh_ + 2.0;
+    p.text(dx, dy + asc_, ellipsize_end(p, "哈希: " + sel->hash, dw), t.text_tertiary);
+    dy += lh_ + 10.0;
+
+    p.fill(Rect{detail_area_.x + 1, dy, detail_area_.w - 1, 1}, t.hairline);
+    dy += 8.0;
+    const std::string hdr =
+        "改动文件 (" + std::to_string(detail_files_.size()) + ")  · 点击查看对比";
+    p.text(dx, dy + asc_, ellipsize_end(p, hdr, dw), t.text_secondary);
+    dy += lh_ + 6.0;
+
+    files_area_ = Rect{detail_area_.x + 1, dy, std::max(0.0, detail_area_.w - 1),
+                       std::max(0.0, detail_area_.bottom() - dy)};
+    p.save();
+    p.clip(files_area_);
+    const double frh = detail_row_h();
+    const double fvis = std::max(1.0, files_area_.h / frh);
+    const int nf = static_cast<int>(detail_files_.size());
+    files_scroll_.clamp(nf, fvis);
+    const int f0 = files_scroll_.first_row(nf);
+    const int f1 = files_scroll_.end_row(nf, fvis);
+    const double ffrac = files_scroll_.frac_y(frh);
+    for (int i = f0; i < f1; ++i) {
+      const core::GitCommitFile& f = detail_files_[static_cast<size_t>(i)];
+      const double fy = files_area_.y + (i - f0) * frh - ffrac;
+      if (i == hot_file_) p.fill(Rect{files_area_.x, fy, files_area_.w, frh}, ui_hover(t));
+      const double fbase = fy + (frh - lh_) / 2.0 + asc_;
+      const Color sc = f.status == 'D' ? t.syntax_error
+                       : f.status == 'A' ? t.syntax_string
+                       : f.status == 'R' ? t.syntax_function
+                                         : t.syntax_type;
+      p.text(dx, fbase, std::string(1, f.status), sc);
+      std::string stat;
+      if (f.added > 0) stat += "+" + std::to_string(f.added) + " ";
+      if (f.removed > 0) stat += "-" + std::to_string(f.removed);
+      const double sw_stat = stat.empty() ? 0.0 : p.text_width(stat) + 8.0;
+      const double name_max = std::max(20.0, dw - 18.0 - sw_stat);
+      p.text(dx + 18.0, fbase, ellipsize_end(p, f.path, name_max), t.text_primary);
+      if (!stat.empty()) {
+        p.text(detail_area_.right() - 12.0 - p.text_width(stat), fbase, stat, t.text_tertiary);
+      }
+    }
+    p.restore();
+    p.restore();
+  } else {
+    files_area_ = Rect{0, 0, 0, 0};
+  }
+  p.restore();
+}
+
+bool GitLogView::key(const KeyEvent& ev) {
+  if (ev.key == Key::Escape && search_focus_) {
+    search_focus_ = false;
+    return true;
+  }
+  if (search_focus_) {
+    if (ev.key == Key::Backspace) {
+      if (query_cursor_ > 0) {
+        const size_t prev = core::utf8_prev(query_, query_cursor_);
+        query_.erase(prev, query_cursor_ - prev);
+        query_cursor_ = prev;
+        rebuild_filter(true);
+        notify_selected();
+      }
+      return true;
+    }
+    if (ev.key == Key::Delete) {
+      if (query_cursor_ < query_.size()) {
+        const size_t next = core::utf8_next(query_, query_cursor_);
+        query_.erase(query_cursor_, next - query_cursor_);
+        rebuild_filter(true);
+        notify_selected();
+      }
+      return true;
+    }
+    if (ev.key == Key::Left) {
+      if (query_cursor_ > 0) query_cursor_ = core::utf8_prev(query_, query_cursor_);
+      return true;
+    }
+    if (ev.key == Key::Right) {
+      if (query_cursor_ < query_.size()) query_cursor_ = core::utf8_next(query_, query_cursor_);
+      return true;
+    }
+    if (ev.key == Key::Home) {
+      query_cursor_ = 0;
+      return true;
+    }
+    if (ev.key == Key::End) {
+      query_cursor_ = query_.size();
+      return true;
+    }
+    if (ev.key == Key::Enter) {
+      search_focus_ = false;
+      return true;
+    }
+    return false;
+  }
+
+  const int n = static_cast<int>(filtered_.size());
+  if (n == 0) return false;
+  const double vis = std::max(1.0, list_area_.h / row_h());
+  int next = selected_filtered_;
+  if (ev.key == Key::Down) {
+    next = std::min(n - 1, std::max(0, selected_filtered_ + 1));
+  } else if (ev.key == Key::Up) {
+    next = std::max(0, selected_filtered_ - 1);
+  } else if (ev.key == Key::PageDown) {
+    const int step = std::max(1, static_cast<int>(vis) - 1);
+    next = std::min(n - 1, std::max(0, selected_filtered_) + step);
+  } else if (ev.key == Key::PageUp) {
+    next = std::max(0, std::max(0, selected_filtered_) - std::max(1, static_cast<int>(vis) - 1));
+  } else if (ev.key == Key::Home) {
+    next = 0;
+  } else if (ev.key == Key::End) {
+    next = n - 1;
+  } else if (ev.key == Key::Enter) {
+    if (const core::GitCommit* c = selected_commit(); c && !detail_files_.empty() &&
+                                                      actions_.on_open_file_diff) {
+      actions_.on_open_file_diff(*c, detail_files_[0]);
+    }
+    return true;
+  } else {
+    return false;
+  }
+  if (next != selected_filtered_) {
+    selected_filtered_ = next;
+    list_scroll_.ensure_visible(selected_filtered_, vis, n);
+    notify_selected();
+  }
+  return true;
+}
+
+bool GitLogView::text(const std::string& utf8) {
+  if (!search_focus_ || utf8.empty()) return false;
+  query_.insert(query_cursor_, utf8);
+  query_cursor_ += utf8.size();
+  rebuild_filter(true);
+  notify_selected();
+  return true;
+}
+
+bool GitLogView::mouse_down(double x, double y, bool double_click) {
+  last_x_ = x;
+  last_y_ = y;
+  if (!inside_rc(area_, x, y)) {
+    search_focus_ = false;
+    return false;
+  }
+  if (inside_rc(search_box_, x, y)) {
+    search_focus_ = true;
+    query_cursor_ = query_.size();
+    return true;
+  }
+  search_focus_ = false;
+  if (inside_rc(branch_btn_, x, y)) {
+    if (actions_.on_toggle_branch_filter) {
+      actions_.on_toggle_branch_filter(all_branches_ ? current_branch_ : "");
+    }
+    return true;
+  }
+  for (const ToolbarBtn& btn : toolbar_btns_) {
+    if (inside_rc(btn.box, x, y)) {
+      if (btn.id == 1 && actions_.on_refresh) actions_.on_refresh();
+      else if (btn.id == 2 && actions_.on_fetch) actions_.on_fetch();
+      else if (btn.id == 3 && actions_.on_pull) actions_.on_pull();
+      else if (btn.id == 4 && actions_.on_push) actions_.on_push();
+      else if (btn.id == 5 && actions_.on_branches) actions_.on_branches();
+      else if (btn.id == 6 && actions_.on_stashes) actions_.on_stashes();
+      return true;
+    }
+  }
+  for (const ToolbarBtn& btn : detail_btns_) {
+    if (inside_rc(btn.box, x, y)) {
+      if (const core::GitCommit* c = selected_commit()) {
+        if (btn.id == 10 && actions_.on_copy) actions_.on_copy(c->hash);
+        else if (actions_.on_detail_action) actions_.on_detail_action(*c, btn.id);
+      }
+      return true;
+    }
+  }
+  if (inside_rc(list_area_, x, y)) {
+    const int idx =
+        list_scroll_.hit_row(y - list_area_.y, row_h(), static_cast<int>(filtered_.size()));
+    if (idx >= 0) {
+      selected_filtered_ = idx;
+      notify_selected();
+      if (double_click && !detail_files_.empty() && actions_.on_open_file_diff) {
+        if (const core::GitCommit* c = selected_commit())
+          actions_.on_open_file_diff(*c, detail_files_[0]);
+      }
+      return true;
+    }
+  }
+  if (inside_rc(files_area_, x, y)) {
+    const int fidx = files_scroll_.hit_row(y - files_area_.y, detail_row_h(),
+                                           static_cast<int>(detail_files_.size()));
+    if (fidx >= 0 && actions_.on_open_file_diff) {
+      if (const core::GitCommit* c = selected_commit()) {
+        actions_.on_open_file_diff(*c, detail_files_[static_cast<size_t>(fidx)]);
+        return true;
+      }
+    }
+  }
+  return true;
+}
+
+bool GitLogView::right_click(double x, double y) {
+  if (!inside_rc(list_area_, x, y)) return false;
+  const int idx =
+      list_scroll_.hit_row(y - list_area_.y, row_h(), static_cast<int>(filtered_.size()));
+  if (idx < 0) return false;
+  selected_filtered_ = idx;
+  notify_selected();
+  if (const core::GitCommit* c = selected_commit(); c && actions_.on_commit_context) {
+    actions_.on_commit_context(x, y, *c);
+    return true;
+  }
+  return false;
+}
+
+void GitLogView::mouse_move(double x, double y) {
+  last_x_ = x;
+  last_y_ = y;
+  hot_btn_ = -1;
+  hot_row_ = -1;
+  hot_file_ = -1;
+  if (!inside_rc(area_, x, y)) return;
+  if (inside_rc(branch_btn_, x, y)) hot_btn_ = 100;
+  for (const ToolbarBtn& b : toolbar_btns_)
+    if (inside_rc(b.box, x, y)) hot_btn_ = b.id;
+  for (const ToolbarBtn& b : detail_btns_)
+    if (inside_rc(b.box, x, y)) hot_btn_ = b.id;
+  if (inside_rc(list_area_, x, y)) {
+    hot_row_ = list_scroll_.hit_row(y - list_area_.y, row_h(), static_cast<int>(filtered_.size()));
+  } else if (inside_rc(files_area_, x, y)) {
+    hot_file_ = files_scroll_.hit_row(y - files_area_.y, detail_row_h(),
+                                        static_cast<int>(detail_files_.size()));
+  }
+}
+
+void GitLogView::scroll(double rows) {
+  if (inside_rc(files_area_, last_x_, last_y_)) {
+    const double fvis = std::max(1.0, files_area_.h / detail_row_h());
+    files_scroll_.scroll_by(rows, static_cast<int>(detail_files_.size()), fvis);
+    return;
+  }
+  const double vis = std::max(1.0, list_area_.h / row_h());
+  list_scroll_.scroll_by(rows, static_cast<int>(filtered_.size()), vis);
+}
+
+}  // namespace ui

@@ -16,11 +16,14 @@
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
+#include "ui/git_log_view.h"
 #include "ui/menu_bar.h"
 #include "ui/outline.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "ui/problems.h"
+#include "ui/rebase_view.h"
+#include "ui/scm.h"
 #include "ui/search_view.h"
 #include "ui/settings.h"
 #include "ui/sidebar.h"
@@ -3390,6 +3393,72 @@ void test_picker_scroll_not_hijacked_by_mouse_move() {
         "命令面板滚轮滚动后 mouse_move 悬停不会把焦点拉回鼠标所在行");
 }
 
+void test_git_log_and_scm_views() {
+  // 1) GitLogView：DAG 泳道、ref 胶囊、过滤输入、键盘上下选中、点击改动文件打开对比
+  ui::GitLogView log;
+  log.set_metrics(8, 16, 20, 15);
+  log.place({0, 0, 1100, 640});
+  std::string selected_sha;
+  std::string diff_file;
+  ui::GitLogView::Actions log_act;
+  log_act.on_select_commit = [&](const core::GitCommit& c) { selected_sha = c.hash; };
+  log_act.on_open_file_diff = [&](const core::GitCommit&, const core::GitCommitFile& f) {
+    diff_file = f.path;
+  };
+  log.set_actions(std::move(log_act));
+  auto commits = core::parse_git_log(
+      "h2\x1f" "h2\x1f" "h1\x1f" "HEAD -> main, origin/main\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-14\x1f" "1h\x1f" "feat: add git log\x1f\x1e"
+      "h1\x1f" "h1\x1f\x1f" "tag: v0.1\x1f" "Bob\x1f" "b@b\x1f"
+      "2026-12-13\x1f" "1d\x1f" "init repo\x1f\x1e");
+  core::compute_git_graph(commits);
+  log.set_commits(std::move(commits), true, "main");
+  check(selected_sha == "h2", "GitLogView 初始选中最新提交");
+  log.set_selected_files("h2", {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2}});
+
+  RecordingPainter cp;
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  log.draw(cp, light);
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  log.key(down);
+  check(selected_sha == "h1", "GitLogView 方向键切换选中提交");
+  ui::KeyEvent up;
+  up.key = ui::Key::Up;
+  log.key(up);
+  log.set_selected_files("h2", {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2}});
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  log.key(enter);
+  check(diff_file == "src/main.cpp", "GitLogView 回车直接打开当前提交改动文件的 Diff");
+
+  // 2) Scm：冲突/暂存/更改分组 + 内联提交框输入与 Ctrl+Enter 提交
+  ui::Scm scm;
+  scm.set_metrics(8, 16, 20, 15);
+  scm.resize({0, 0, 260, 500});
+  scm.set_visible(true);
+  scm.set_status("## main...origin/main [ahead 1]\nM  staged.cpp\n M work.cpp\n?? new.txt\n");
+  std::string committed;
+  bool committed_amend = false;
+  ui::Scm::Actions scm_act;
+  scm_act.on_commit = [&](const std::string& msg, bool amend, bool) {
+    committed = msg;
+    committed_amend = amend;
+  };
+  scm.set_actions(std::move(scm_act));
+  scm.draw(cp, light);
+  scm.mouse_down(40, 60);  // 聚焦提交输入框
+  double cx = 0, cy = 0, ch = 0;
+  check(scm.commit_focused() && scm.caret_view_rect(cx, cy, ch),
+        "Scm 内联提交框支持点击聚焦与 IME 坐标");
+  scm.text("feat: test");
+  ui::KeyEvent c_enter;
+  c_enter.ctrl = true;
+  c_enter.key = ui::Key::Enter;
+  scm.key(c_enter);
+  check(committed == "feat: test" && !committed_amend, "Scm Ctrl+Enter 触发内联提交");
+}
+
 }  // namespace
 
 int main() {
@@ -3469,6 +3538,7 @@ int main() {
   test_terminal_powerline_and_shade_colors();
   test_picker_and_find_high_dpi();
   test_picker_scroll_not_hijacked_by_mouse_move();
+  test_git_log_and_scm_views();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

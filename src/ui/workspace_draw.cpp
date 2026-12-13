@@ -441,6 +441,7 @@ void Workspace::draw_repl_input(Painter& p) {
 void Workspace::draw(Painter& p) {
   poll_scm();
   poll_git_marks();
+  poll_git_log();
   if (sidebar_.take_expanded_changed()) {
     settings_.set_expanded(sidebar_.expanded_paths());
     save_settings();
@@ -682,7 +683,10 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     s.is_virtual = t->is_virtual();
     s.doc_ver = t->doc->version();
     s.cursor = t->view->cursor_offset();
-    s.scroll = t->diff ? t->diff->scroll_pos() : t->view->visual_scroll_pos();
+    s.scroll = t->diff     ? t->diff->scroll_pos()
+               : t->git_log ? t->git_log->scroll_pos()
+               : t->rebase  ? t->rebase->scroll_pos()
+                            : t->view->visual_scroll_pos();
     s.hscroll = t->view->horizontal_scroll();
     s.wrap = t->diff ? t->diff->word_wrap() : t->view->word_wrap();
     s.animating = t->view->animating();
@@ -694,7 +698,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
       menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
       dialog_.active() || md_.visible() || comp_.active ||
       !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
-      git_diff_ready_;
+      git_diff_ready_ || git_log_ready_;
   return s;
 }
 
@@ -708,6 +712,18 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_s
   if (t.diff) {
     t.diff->place(pane);
     t.diff->draw(p, *theme_);
+    return;
+  }
+  if (t.git_log) {
+    t.git_log->set_metrics(adv_, adv_wide_, lh_, asc_);
+    t.git_log->place(pane);
+    t.git_log->draw(p, *theme_);
+    return;
+  }
+  if (t.rebase) {
+    t.rebase->set_metrics(adv_, adv_wide_, lh_, asc_);
+    t.rebase->place(pane);
+    t.rebase->draw(p, *theme_);
     return;
   }
   if (!t.image.empty()) {
@@ -799,6 +815,14 @@ std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) con
   }
   if (t->diff) {
     items.emplace_back(t->diff->title(), -1);
+    return items;
+  }
+  if (t->git_log) {
+    items.emplace_back("Git 提交图谱", -1);
+    return items;
+  }
+  if (t->rebase) {
+    items.emplace_back(t->rebase->title(), -1);
     return items;
   }
   items.emplace_back(t->doc->name(), -1);
@@ -954,6 +978,16 @@ void Workspace::draw_activity(Painter& p) {
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
     p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
            b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
+    if (i == 2 && scm_.change_count() > 0) {
+      const std::string badge =
+          scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
+      const double bw = std::max(15.0, p.text_width(badge) + 7.0);
+      const double bh = 15.0;
+      const Rect br{b.right() - bw - 4.0, b.y + 6.0, bw, bh};
+      p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
+      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - lh_) / 2.0 + asc_, badge,
+             t.window);
+    }
   }
   // 底部终端快捷按钮 + 设置齿轮（贴在全局状态栏上方）
   const double act_bottom = work_bottom();
@@ -1083,7 +1117,10 @@ void Workspace::draw_tabs(Painter& p) {
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string nm = tabs_[i].is_settings ? "设置"
-                     : (tabs_[i].diff ? tabs_[i].diff->title() : tabs_[i].doc->name());
+                     : (tabs_[i].diff     ? tabs_[i].diff->title()
+                     : (tabs_[i].git_log  ? "Git 日志"
+                     : (tabs_[i].rebase   ? tabs_[i].rebase->title()
+                                          : tabs_[i].doc->name())));
     if (nm.empty()) nm = "未命名";
     widths[i] = std::clamp(p.text_width(nm) + kTabPad + icon_gap + 34, kTabMin, kTabMax);
     total += widths[i];
@@ -1123,7 +1160,11 @@ void Workspace::draw_tabs(Painter& p) {
   p.clip(tab_viewport_);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
-    std::string name = t.is_settings ? "设置" : (t.diff ? t.diff->title() : t.doc->name());
+    std::string name = t.is_settings ? "设置"
+                     : (t.diff     ? t.diff->title()
+                     : (t.git_log  ? "Git 日志"
+                     : (t.rebase   ? t.rebase->title()
+                                   : t.doc->name())));
     if (name.empty()) name = "未命名";
     const double w = widths[i];
     t.box = Rect{x, menu_h(), w, tab_h()};
@@ -1142,7 +1183,8 @@ void Workspace::draw_tabs(Painter& p) {
     }
     if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
     const IconStyle icon = t.is_settings ? IconStyle{"\uf3e5", 0}
-                         : (t.diff ? IconStyle{"\uf69d", 0} : icon_for(name));
+                         : ((t.diff || t.git_log || t.rebase) ? IconStyle{"\uf69d", 0}
+                                                              : icon_for(name));
     const Color icon_col = t.is_virtual() ? theme_->accent : Color::hex(icon.color);
     p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, icon_col);
     p.save();
@@ -1282,11 +1324,40 @@ void Workspace::draw_completion(Painter& p) {
 
 
 void Workspace::draw_status_bar(Painter& p) {
+  status_git_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
   const double status_y = work_bottom();
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
+
+  double ed_left = editor_x_;
+  if (!scm_.branch().empty()) {
+    UiFontScope ui_font(p);
+    const core::GitStatus& st = scm_.status();
+    std::string git_lbl = scm_.branch();
+    if (st.ahead > 0) git_lbl += " ↑" + std::to_string(st.ahead);
+    if (st.behind > 0) git_lbl += " ↓" + std::to_string(st.behind);
+    if (st.conflicted_count > 0)
+      git_lbl += " · !" + std::to_string(st.conflicted_count);
+    else if (scm_.change_count() > 0)
+      git_lbl += " · " + std::to_string(scm_.change_count());
+    const double max_gw = editor_x_ > 100.0 ? editor_x_ - 16.0 : std::min(190.0, w_ * 0.25);
+    const double iw = std::max(13.0, p.icon_width("\uf69d", asc_));
+    const double gw = std::min(max_gw, iw + 16.0 + p.text_width(git_lbl));
+    status_git_rect_ = Rect{8.0, status_y + 2.0, gw, st_h - 4.0};
+    p.save();
+    p.clip(status_git_rect_);
+    const Color fg = st.conflicted_count > 0 ? theme_->syntax_error : theme_->accent;
+    if (inside(status_git_rect_, last_x_, last_y_))
+      p.fill_rounded(status_git_rect_, 4.0, ui_hover(*theme_));
+    const double base = status_y + (st_h - lh_) / 2.0 + asc_;
+    p.text(12.0, base, "\uf69d", fg);
+    p.text(12.0 + iw + 5.0, base, git_lbl, st.conflicted_count > 0 ? fg : theme_->text_secondary);
+    p.restore();
+    ed_left = std::max(editor_x_, status_git_rect_.right() + 6.0);
+  }
+
   if (Tab* t = active(); t && !t->image.empty()) {
     UiFontScope ui_font(p);
     const Rect pane = tab_pane_rect(*t);
@@ -1297,11 +1368,12 @@ void Workspace::draw_status_bar(Painter& p) {
     const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
     const std::string info = std::to_string(t->image_w) + " × " + std::to_string(t->image_h) +
                              "    " + std::to_string(static_cast<int>(scale * 100 + 0.5)) + "%";
-    p.text(editor_x_ + 10.0, status_y + (st_h - lh_) / 2.0 + asc_, info, theme_->text_secondary);
+    p.text(ed_left + 10.0, status_y + (st_h - lh_) / 2.0 + asc_, info, theme_->text_secondary);
     return;
   }
   if (Tab* t = active(); t && t->view && !t->is_virtual()) {
-    t->view->draw_status_bar(p, editor_x_, status_y, content_w(), st_h);
+    t->view->draw_status_bar(p, ed_left, status_y,
+                             std::max(0.0, editor_x_ + content_w() - ed_left), st_h);
   }
   draw_lsp_status(p);
 }

@@ -410,6 +410,10 @@ void Workspace::right_click(double x, double y) {
   if (!sidebar_open_ || (x >= editor_x_ && x < content_right_)) {
     if (Tab* t = pane_tab_at(x, y); t && y >= editor_top_ && y < work_bottom() - bottom_h_) {
       focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
+      if (t->git_log) {
+        t->git_log->right_click(x, y);
+        return;
+      }
       if (t->is_virtual()) return;
       t->view->click(x - editor_x_, local_y(y), false);
       lsp_dirty_ = true;
@@ -440,6 +444,13 @@ void Workspace::right_click(double x, double y) {
       ctx_.open(x, y, std::move(items));
       return;
     }
+  }
+  const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
+  const double side_x = sidebar_right_ ? content_right_ : act_w;
+  if (scm_.visible() && x >= side_x && x < side_x + side_w_ &&
+      y >= menu_h() && y < work_bottom()) {
+    scm_.right_click(x, y);
+    return;
   }
   std::string path;
   bool is_dir = false;
@@ -587,6 +598,9 @@ void Workspace::key(const KeyEvent& raw_ev) {
     }
     if (problems_view_.filter_key(ev)) return;
   }
+  if (!overlay_input && scm_.visible() && scm_.commit_focused()) {
+    if (scm_.key(ev)) return;
+  }
   if (!overlay_input && problems_view_.visible() && problems_view_.list_focus()) {
     int row = -1;
     if (problems_view_.list_key(ev, row)) {
@@ -605,6 +619,11 @@ void Workspace::key(const KeyEvent& raw_ev) {
   if (!term_focus_ && ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'z' || ev.code == 'Z') &&
       !prompt_.active() && !picker_.active() && !dialog_.active() && !menu_.open()) {
     toggle_word_wrap();
+    return;
+  }
+  if (!term_focus_ && ev.alt && !ev.ctrl && !ev.shift && (ev.code == 'b' || ev.code == 'B') &&
+      !prompt_.active() && !picker_.active() && !dialog_.active() && !menu_.open()) {
+    toggle_git_blame();
     return;
   }
   // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
@@ -1327,6 +1346,8 @@ void Workspace::key(const KeyEvent& raw_ev) {
     }
     return;
   }
+  if (Tab* t = active(); t && t->git_log && t->git_log->key(ev)) return;
+  if (Tab* t = active(); t && t->rebase && t->rebase->key(ev)) return;
   if (completion_key(ev)) return;
   editor_key(ev);
 }
@@ -1359,6 +1380,14 @@ void Workspace::text(std::string_view s) {
   // 侧栏搜索框拿到焦点后，输入的字符归它
   if (search_view_.visible() && search_view_.focus()) {
     search_view_.text(std::string(s));
+    return;
+  }
+  if (scm_.visible() && scm_.commit_focused()) {
+    scm_.text(std::string(s));
+    return;
+  }
+  if (Tab* t = active(); t && t->git_log && t->git_log->filter_focused()) {
+    t->git_log->text(std::string(s));
     return;
   }
   // 问题面板的筛选框拿到焦点后，输入的字符归它
@@ -1619,6 +1648,12 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
+  if (win_status_h() > 0 && y >= work_bottom() && y < h_) {
+    if (!status_git_rect_.empty() && inside(status_git_rect_, x, y)) {
+      show_branch_picker();
+      return;
+    }
+  }
   if (Tab* t = active(); t && win_status_h() > 0 && y >= work_bottom() && y < h_) {
     if (!t->image.empty()) {
       if (x >= editor_x_ && x <= editor_x_ + 260.0) {
@@ -1791,33 +1826,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
     if (scm_.visible()) {
-      if (scm_.branch_hit(x, y)) {
-        show_branch_picker();
-        return;
-      }
-      const int hh = scm_.header_hit(x, y);
-      if (hh == 1) {
-        git_pull();
-        return;
-      }
-      if (hh == 2) {
-        git_push();
-        return;
-      }
-      if (hh == 3) {
-        git_sync();
-        return;
-      }
-      std::string path;
-      bool unstage = false;
-      const int hit = scm_.mouse_down(x, y, path, unstage);
-      const std::string root = root_dir_.empty() ? "." : root_dir_;
-      if (hit == 1 && !path.empty())
-        open_or_focus(root + "/" + path);
-      else if (hit == 2 && !path.empty())
-        scm_act(path, unstage);
-      else if (hit == 3)
-        prompt_.open("提交信息", "", [this](const std::string& m) { scm_commit(m); });
+      scm_.mouse_down(x, y);
       return;
     }
     std::string opened;
@@ -1907,6 +1916,15 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
     return;
   }
+  if (Tab* t = active(); t && t->git_log) {
+    t->git_log->mouse_down(x, y, double_click);
+    return;
+  }
+  if (Tab* t = active(); t && t->rebase) {
+    t->rebase->mouse_down(x, y);
+    return;
+  }
+  scm_.clear_focus();
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
   block_drag_ = alt;
@@ -1948,8 +1966,18 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     // 行号列：按 VS Code 习惯点一下就切换该行断点
     const double lx = local_x(x);
     const double ly = local_y(y);
-    // 最左边 22px 是折叠箭头列，交给 EditorView::click 处理；其余行号列才是断点。
+    // 最左边 22px 是折叠箭头列，交给 EditorView::click 处理；其余行号列才是断点或 Blame。
     if (lx > 22 && lx < t->view->gutter_width()) {
+      if (t->view->blame_visible() && t->view->blame_width() > 0 &&
+          lx >= t->view->gutter_width() - t->view->blame_width()) {
+        const int line = t->view->line_at_y(ly);
+        if (const auto* bl = t->view->blame_at_line(line)) {
+          const std::string hash = bl->hash;
+          open_git_log();
+          if (Tab* gt = active(); gt && gt->git_log) gt->git_log->select_hash(hash);
+        }
+        return;
+      }
       size_t off = 0;
       if (t->view->offset_at_point(lx, ly, off)) toggle_breakpoint_at(t->doc->row_of(off) + 1);
       return;
@@ -2188,9 +2216,25 @@ void Workspace::mouse_move(double x, double y) {
     t->diff->mouse_move(x, y);
     any_diff_visible = true;
   }
+  if (Tab* t = active(); t && t->git_log) {
+    t->git_log->mouse_move(x, y);
+    any_diff_visible = true;
+  }
+  if (Tab* t = active(); t && t->rebase) {
+    t->rebase->mouse_move(x, y);
+    any_diff_visible = true;
+  }
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
     if (tabs_[static_cast<size_t>(split_tab_)].diff) {
       tabs_[static_cast<size_t>(split_tab_)].diff->mouse_move(x, y);
+      any_diff_visible = true;
+    }
+    if (tabs_[static_cast<size_t>(split_tab_)].git_log) {
+      tabs_[static_cast<size_t>(split_tab_)].git_log->mouse_move(x, y);
+      any_diff_visible = true;
+    }
+    if (tabs_[static_cast<size_t>(split_tab_)].rebase) {
+      tabs_[static_cast<size_t>(split_tab_)].rebase->mouse_move(x, y);
       any_diff_visible = true;
     }
   }
@@ -2232,7 +2276,8 @@ void Workspace::mouse_move(double x, double y) {
                  cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
                  hot_tab_ != prev_hot_tab || hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
-                 y >= work_bottom() - bottom_h_ || split_on();
+                 y >= work_bottom() - bottom_h_ || split_on() ||
+                 inside(status_git_rect_, x, y);
   }();
   if (move_redraw_) full_repaint_ = true;
 }
@@ -2315,6 +2360,9 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
   if (dialog_.active()) return overlay_caret(dialog_);
   if (ctx_.active() || menu_.open()) return false;
   if (search_view_.visible() && search_view_.focus()) return overlay_caret(search_view_);
+  if (scm_.visible() && scm_.commit_focused()) return overlay_caret(scm_);
+  if (const Tab* gt = active(); gt && gt->git_log && gt->git_log->filter_focused())
+    return overlay_caret(*gt->git_log);
   if (problems_view_.visible() && problems_view_.filter_focus())
     return overlay_caret(problems_view_);
   if (term_focus_ && term().visible() && !zen_) {
@@ -2515,6 +2563,16 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
         t->diff->scroll(rows, horizontal);
         return;
       }
+      if (t->git_log) {
+        full_repaint_ = true;
+        if (!horizontal) t->git_log->scroll(rows);
+        return;
+      }
+      if (t->rebase) {
+        full_repaint_ = true;
+        if (!horizontal) t->rebase->scroll(rows);
+        return;
+      }
       if (horizontal) {
         if (!t->is_virtual()) {
           if (split_on() || term_split_on()) full_repaint_ = true;
@@ -2655,6 +2713,16 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     if (t->diff) {
       full_repaint_ = true;
       t->diff->scroll(rows, horizontal);
+      return;
+    }
+    if (t->git_log) {
+      full_repaint_ = true;
+      if (!horizontal) t->git_log->scroll(rows);
+      return;
+    }
+    if (t->rebase) {
+      full_repaint_ = true;
+      if (!horizontal) t->rebase->scroll(rows);
       return;
     }
     if (split_on() || term_split_on()) full_repaint_ = true;

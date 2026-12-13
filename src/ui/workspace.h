@@ -18,16 +18,19 @@
 #include <vector>
 
 #include "core/document.h"
+#include "core/git_model.h"
 #include "core/lsp_client.h"
 #include "ui/clipboard.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
+#include "ui/git_log_view.h"
 #include "ui/keymap.h"
 #include "ui/search_view.h"
 #include "ui/keys.h"
 #include "ui/md_preview.h"
 #include "ui/menu_bar.h"
+#include "ui/rebase_view.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "core/dap_client.h"
@@ -397,8 +400,14 @@ class Workspace {
     /// 差异对比标签页：与普通文件/设置标签同级，支持分屏、缩放与独立滚动。
     std::unique_ptr<DiffView> diff;
     std::string diff_key;
+    std::unique_ptr<GitLogView> git_log;
+    std::unique_ptr<RebaseView> rebase;
     bool is_diff() const { return diff != nullptr; }
-    bool is_virtual() const { return is_settings || diff != nullptr; }
+    bool is_git_log() const { return git_log != nullptr; }
+    bool is_rebase() const { return rebase != nullptr; }
+    bool is_virtual() const {
+      return is_settings || diff != nullptr || git_log != nullptr || rebase != nullptr;
+    }
   };
 
   Tab* active();
@@ -555,6 +564,24 @@ class Workspace {
   void git_pull();
   void git_push();
   void git_sync();
+  void git_fetch();
+  void git_commit_ext(const std::string& msg, bool amend, bool push);
+  void open_git_log();
+  void refresh_git_log();
+  void poll_git_log();
+  void open_working_diff(const std::string& path, bool staged, bool untracked, bool conflicted);
+  void apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx, bool discard);
+  void scm_stage_all(bool stage_all);
+  void scm_discard(const std::string& path, bool untracked);
+  void scm_discard_all();
+  void scm_conflict_resolve(const std::string& path, int mode);
+  void scm_conflict_op(bool cont);
+  void git_branch_menu(const core::GitBranch& b);
+  void git_commit_menu(double x, double y, const core::GitCommit& c);
+  void show_stash_manager();
+  void open_interactive_rebase(const std::string& onto_ref);
+  void toggle_git_blame();
+  void refresh_active_blame();
   void checkout_branch(const std::string& name);
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
@@ -1075,6 +1102,21 @@ class Workspace {
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
+  bool scm_in_merge_ = false;
+  bool scm_in_rebase_ = false;
+
+  std::mutex git_log_mu_;
+  uint64_t git_log_generation_ = 0;
+  uint64_t git_log_result_gen_ = 0;
+  std::vector<core::GitCommit> git_log_commits_;
+  std::string git_log_branch_;
+  bool git_log_all_branches_ = true;
+  bool git_log_result_all_ = true;
+  std::atomic<bool> git_log_ready_{false};
+  bool git_log_running_ = false;
+  bool git_log_pending_ = false;
+  std::thread git_log_thread_;
+  Rect status_git_rect_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;
   std::atomic<bool> git_diff_running_{false};

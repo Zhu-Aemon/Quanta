@@ -401,40 +401,6 @@ void Workspace::git_sync() {
 }
 
 
-void Workspace::show_branch_picker() {
-  if (!git_run_ || root_dir_.empty()) {
-    notify("这里没有 git 仓库");
-    return;
-  }
-  const std::string out = git_run_(
-      "git -C " + shell_quote(root_dir_) + " branch --format='%(refname:short)'");
-  std::vector<Picker::Item> items;
-  size_t pos = 0;
-  while (pos < out.size()) {
-    size_t eol = out.find('\n', pos);
-    if (eol == std::string::npos) eol = out.size();
-    std::string name = out.substr(pos, eol - pos);
-    pos = eol + 1;
-    if (name.empty() || name == "*") continue;
-    if (name.rfind("* ", 0) == 0) name.erase(0, 2);
-    if (name.empty()) continue;
-    items.push_back({name, "", [this, name] { checkout_branch(name); }});
-  }
-  items.push_back({"＋ 新建分支…", "checkout -b", [this] {
-    prompt_.open("新分支名", "", [this](const std::string& name) {
-      if (name.empty() || !git_run_) return;
-      (void)git_run_("git -C " + shell_quote(root_dir_) + " checkout -b " + shell_quote(name) +
-                     " 2>&1");
-      notify("已创建并切换到分支 " + name);
-      if (scm_.visible()) scm_refresh();
-      sidebar_.reload();
-      lsp_dirty_ = true;
-    });
-  }});
-  picker_.open("切换分支", std::move(items));
-}
-
-
 void Workspace::checkout_branch(const std::string& name) {
   if (!git_run_) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
@@ -1430,6 +1396,12 @@ void Workspace::poll_scm() {
   if (generation == scm_generation_) {
     std::vector<std::string> roots = workspace_roots();
     if (roots.empty()) roots.push_back(".");
+    const std::string& main_root = roots[0];
+    std::error_code ec;
+    const std::filesystem::path gdir = io_path(main_root) / ".git";
+    scm_in_merge_ = std::filesystem::exists(gdir / "MERGE_HEAD", ec);
+    scm_in_rebase_ = std::filesystem::exists(gdir / "rebase-merge", ec) ||
+                     std::filesystem::exists(gdir / "rebase-apply", ec);
     std::map<std::string, char> marks;
     static const std::string kSep = "\n@@ROOT\n";
     size_t pos = 0;
@@ -1439,7 +1411,7 @@ void Workspace::poll_scm() {
       const std::string porcelain =
           out.substr(pos, cut == std::string::npos ? std::string::npos : cut - pos);
       // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
-      if (idx == 0) scm_.set_status(porcelain);
+      if (idx == 0) scm_.set_status(porcelain, scm_in_merge_, scm_in_rebase_);
       const std::string& root = roots[std::min(idx, roots.size() - 1)];
       for (size_t p0 = 0; p0 < porcelain.size();) {
         const size_t eol = porcelain.find('\n', p0);

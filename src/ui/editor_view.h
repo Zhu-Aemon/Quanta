@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/document.h"
+#include "core/git_model.h"
 #include "core/highlight.h"
 #include "core/text.h"
 #include "ui/painter.h"
@@ -301,6 +302,27 @@ class EditorView {
     git_marks_ = std::move(marks);
     scroll_cache_valid_ = false;
   }
+  /// Git Blame 边栏数据（1:1 按行索引）。
+  void set_blame_lines(std::vector<core::GitBlameLine> lines) {
+    blame_lines_ = std::move(lines);
+    scroll_cache_valid_ = false;
+    layout();
+  }
+  void set_blame_visible(bool on) {
+    if (blame_visible_ == on) return;
+    blame_visible_ = on;
+    scroll_cache_valid_ = false;
+    layout();
+  }
+  bool blame_visible() const { return blame_visible_; }
+  double blame_width() const { return blame_w_; }
+  const core::GitBlameLine* blame_at_line(int row) const {
+    if (row < 0 || static_cast<size_t>(row) >= blame_lines_.size()) return nullptr;
+    return blame_lines_[static_cast<size_t>(row)].hash.empty()
+               ? nullptr
+               : &blame_lines_[static_cast<size_t>(row)];
+  }
+  int line_at_y(double y) const;
   void clear_marks() {
     marks_.clear();
     scroll_cache_valid_ = false;
@@ -536,6 +558,9 @@ class EditorView {
 
   std::vector<Mark> marks_;
   std::map<int, char> git_marks_;
+  std::vector<core::GitBlameLine> blame_lines_;
+  bool blame_visible_ = false;
+  double blame_w_ = 0.0;
   std::vector<core::Span> spans_;
   /// 每个逻辑行行首的扫描状态，供增量重扫；和 spans_/spans_line_count_ 同版本。
   std::vector<core::HighlightState> line_states_;

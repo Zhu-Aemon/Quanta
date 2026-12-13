@@ -53,6 +53,7 @@ set(QUANTA_CORE_SOURCES
   src/core/build.cpp
   src/core/header_switch.cpp
   src/core/diff.cpp
+  src/core/git_model.cpp
 )
 
 set(QUANTA_UI_WIDGET_SOURCES
@@ -72,6 +73,8 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/output_panel.cpp
   src/ui/terminal.cpp
   src/ui/scm.cpp
+  src/ui/git_log_view.cpp
+  src/ui/rebase_view.cpp
   src/ui/search_view.cpp
   src/ui/settings.cpp
   src/ui/outline.cpp
@@ -92,6 +95,7 @@ set(QUANTA_WORKSPACE_SOURCES
   src/ui/workspace_lsp.cpp
   src/ui/workspace_debug.cpp
   src/ui/workspace_search.cpp
+  src/ui/workspace_git.cpp
 )
 
 find_package(PkgConfig REQUIRED)

@@ -452,6 +452,29 @@ void CairoPainter::frame_rounded(Rect r, double radius, Color c, double line_wid
   cairo_stroke(cr_);
 }
 
+void CairoPainter::line(double x1, double y1, double x2, double y2, double width, Color c) {
+  cairo_save(cr_);
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_line_width(cr_, width);
+  cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+  cairo_move_to(cr_, x1, y1);
+  cairo_line_to(cr_, x2, y2);
+  cairo_stroke(cr_);
+  cairo_restore(cr_);
+}
+
+void CairoPainter::curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+                         double x2, double y2, double width, Color c) {
+  cairo_save(cr_);
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_line_width(cr_, width);
+  cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+  cairo_move_to(cr_, x1, y1);
+  cairo_curve_to(cr_, cx1, cy1, cx2, cy2, x2, y2);
+  cairo_stroke(cr_);
+  cairo_restore(cr_);
+}
+
 void CairoPainter::fill_powerline(Rect r, char32_t cp, Color c) {
   if (r.empty()) return;
   constexpr double kPi = 3.14159265358979323846;

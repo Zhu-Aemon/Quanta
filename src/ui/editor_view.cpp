@@ -193,11 +193,21 @@ void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
   // 折叠箭头单独占一列，行号整体右移，避免箭头和行号贴在一起；折叠关掉时不占空列。
   constexpr double kFoldCol = 14;
-  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0);
+  blame_w_ = (blame_visible_ && !blame_lines_.empty())
+                 ? std::clamp(adv_ * 23.0, 140.0, std::max(140.0, static_cast<double>(w_) * 0.26))
+                 : 0.0;
+  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0) + blame_w_;
   const double top_pad = lh_ <= 21 ? kTopPad : 8.0;
   rows_ = std::max(1, static_cast<int>((h_ - status_h_ - top_pad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = top_pad;
+}
+
+int EditorView::line_at_y(double y) const {
+  if (segs_.empty() || lh_ <= 0) return -1;
+  const int vis = static_cast<int>(std::floor(visual_scroll_pos() + (y - top_) / lh_));
+  if (vis < 0 || vis >= static_cast<int>(segs_.size())) return -1;
+  return segs_[static_cast<size_t>(vis)].row;
 }
 
 void EditorView::rebuild_segs() const {
@@ -851,8 +861,37 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
         p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_},
                t.syntax_type.with_alpha(0.22));
       if (!head) continue;
+      // Git 冲突标记行淡色背景高亮（<<<<<<< / ======= / >>>>>>>）
+      {
+        const std::string_view line_sv =
+            std::string_view(text).substr(sg.begin, doc_.line_end(r) - sg.begin);
+        if (line_sv.rfind("<<<<<<<", 0) == 0)
+          p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_},
+                 t.accent.with_alpha(0.14));
+        else if (line_sv.rfind("=======", 0) == 0)
+          p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_},
+                 t.syntax_type.with_alpha(0.14));
+        else if (line_sv.rfind(">>>>>>>", 0) == 0)
+          p.fill({gutter_ + 1, y, static_cast<double>(w_) - gutter_ - 1 - mm, lh_},
+                 t.syntax_string.with_alpha(0.14));
+      }
+      if (blame_w_ > 0.0 && static_cast<size_t>(r) < blame_lines_.size()) {
+        const core::GitBlameLine& bl = blame_lines_[static_cast<size_t>(r)];
+        const bool same_prev =
+            r > 0 && blame_lines_[static_cast<size_t>(r - 1)].hash == bl.hash && !bl.hash.empty();
+        p.fill({gutter_ - blame_w_ + 2.0, y, blame_w_ - 6.0, lh_}, t.sidebar.with_alpha(0.55));
+        if (!same_prev && !bl.short_hash.empty()) {
+          p.save();
+          p.clip({gutter_ - blame_w_ + 4.0, y, blame_w_ - 10.0, lh_});
+          const std::string tag = bl.short_hash + " " + bl.author;
+          p.text(gutter_ - blame_w_ + 6.0, y + asc_, tag,
+                 r == row_ ? t.accent : t.text_tertiary);
+          p.restore();
+        }
+      }
+      const double num_edge = gutter_ - blame_w_;
       if (breakpoints_.count(r + 1)) {
-        p.fill({gutter_ - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
+        p.fill({num_edge - 11, y + lh_ / 2 - 3.5, 7, 7}, t.syntax_error);
       }
       if (folds_on_ && has_fold(r)) {
         p.text(4, y + asc_, folded_.count(r) ? "\uf285" : "\uf282",
@@ -867,7 +906,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       const std::string num = std::to_string(r + 1);
       const double nw = static_cast<double>(num.size()) * adv_;
       if (show_numbers_)
-        p.text(gutter_ - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
+        p.text(num_edge - 14 - nw, y + asc_, num, r == row_ ? t.text_secondary : t.text_tertiary);
     }
     p.restore();
   }

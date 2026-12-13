@@ -4965,9 +4965,9 @@ void test_activity_and_bottom_button_clicks(const fs::path& root) {
   check(click("\uf52a") && !shown("输入关键字后回车") && !shown("ui-buttons"),
         "再次点击当前搜索图标像 VS Code 一样收起侧边栏");
   check(click("\uf52a") && shown("输入关键字后回车"), "再次点击活动栏图标重新展开对应侧栏视图");
-  check(click("\uf69d") && shown("0 个改动") && !shown("输入关键字后回车"),
+  check(click("\uf69d") && shown("暂存 0 · 更改 0") && !shown("输入关键字后回车"),
         "活动栏图标打开源代码管理");
-  check(click("\uf1dc") && shown("调用栈") && !shown("0 个改动"), "活动栏图标打开运行和调试");
+  check(click("\uf1dc") && shown("调用栈") && !shown("暂存 0 · 更改 0"), "活动栏图标打开运行和调试");
   check(click("\uf3e5") && shown("自动保存"), "活动栏齿轮打开设置页");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
@@ -7619,6 +7619,132 @@ void test_terminal_ipython_repl_integration(const fs::path& root) {
         "Ctrl+Alt+Enter 发送当前行到 IPython 终端且保持编辑器焦点");
 }
 
+void test_rebased_git_workflow(const fs::path& root) {
+  if (platform::exec("git --version").code != 0) {
+    std::printf("SKIP 未安装 git，跳过 Rebased Git 集成回归\n");
+    return;
+  }
+  const fs::path repo = root / "rebased-git";
+  std::error_code ec;
+  fs::create_directories(repo, ec);
+  const auto git_sh = [&](const std::string& args) {
+    return platform::exec("git -C " + std::string(core::shell::quote(repo.string())) + " " + args);
+  };
+  check(git_sh("init -b main").code == 0, "初始化测试 git 仓库");
+  git_sh("config user.name TestUser");
+  git_sh("config user.email test@example.com");
+  write_file(repo / "app.cpp", "int v = 1;\nint k = 2;\n");
+  git_sh("add app.cpp");
+  git_sh("commit -m \"init commit\"");
+
+  // 制造分支与二次提交，形成真实历史和工作区修改
+  git_sh("checkout -b feat");
+  write_file(repo / "feat.cpp", "int feat = 1;\n");
+  git_sh("add feat.cpp");
+  git_sh("commit -m \"feat: add feature\"");
+  git_sh("checkout main");
+  write_file(repo / "app.cpp", "int v = 10;\nint k = 2;\n");
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+  ws.resize(1280, 860);
+  ws.set_metrics(8, 16, 20, 15);
+  ws.open_folder(repo.string());
+  for (int i = 0; i < 2000 && ws.scm_change_count() == 0; ++i) {
+    ws.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(ws.scm_change_count() == 1, "SCM 自动检测真实 git 仓库工作区改动");
+
+  // 1) 通过活动栏切换到 SCM 面板并点击 app.cpp 打开工作区 DiffView（带 Hunk 暂存按钮）
+  ws.toggle_scm();
+  const auto find_text = [&](std::string_view needle, double min_x = 0.0) {
+    PositionPainter pp;
+    ws.draw(pp);
+    for (const auto& e : pp.entries) {
+      if (e.x >= min_x && e.text.find(needle) != std::string::npos) return e;
+    }
+    return PositionPainter::Entry{};
+  };
+  const auto app_entry = find_text("app.cpp");
+  check(!app_entry.text.empty(), "SCM 面板显示工作区修改文件 app.cpp");
+  ws.mouse_down(app_entry.x + 10, app_entry.baseline - 4, false);
+
+  const auto hunk_btn = find_text("暂存块", 288.0);
+  check(!hunk_btn.text.empty(), "工作区 DiffView 展示 Hunk 级暂存按钮");
+  ws.mouse_down(hunk_btn.x + 8, hunk_btn.baseline - 4, false);
+  for (int i = 0; i < 2000; ++i) {
+    ws.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (git_sh("diff --cached --name-only").out.find("app.cpp") != std::string::npos) break;
+  }
+  check(git_sh("diff --cached --name-only").out.find("app.cpp") != std::string::npos,
+        "点击 + 暂存块 真正把单块修改暂存到 git index");
+
+  // 2) 点击 SCM 内联提交框输入消息并用 Ctrl+Enter 提交，再点击「日志」打开 GitLogView
+  const auto hint_entry = find_text("提交消息");
+  check(!hint_entry.text.empty(), "SCM 面板展示内联提交输入框");
+  ws.mouse_down(hint_entry.x + 8, hint_entry.baseline, false);
+  ws.text("chore: update v");
+  ui::KeyEvent c_enter;
+  c_enter.ctrl = true;
+  c_enter.key = ui::Key::Enter;
+  ws.key(c_enter);
+  check(git_sh("log -1 --pretty=%s").out.find("chore: update v") != std::string::npos,
+        "SCM 内联提交框 Ctrl+Enter 写入 git 仓库");
+
+  const auto log_btn = find_text("日志");
+  check(!log_btn.text.empty(), "SCM 标题栏展示 Git 日志按钮");
+  ws.mouse_down(log_btn.x + 6, log_btn.baseline - 4, false);
+  for (int i = 0; i < 2000; ++i) {
+    PositionPainter pp;
+    ws.draw(pp);
+    const bool saw_log = std::any_of(pp.entries.begin(), pp.entries.end(), [](const auto& e) {
+      return e.text.find("chore: update v") != std::string::npos;
+    });
+    if (saw_log) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  // 选中 chore: update v 提交行，验证改动文件列表与详情
+  const auto commit_entry = find_text("chore: update v", 288.0);
+  if (!commit_entry.text.empty()) ws.mouse_down(commit_entry.x + 10, commit_entry.baseline - 4, false);
+  PositionPainter pp_log;
+  ws.draw(pp_log);
+  const bool saw_commits = std::any_of(pp_log.entries.begin(), pp_log.entries.end(), [](const auto& e) {
+    return e.text.find("chore: update v") != std::string::npos;
+  }) && std::any_of(pp_log.entries.begin(), pp_log.entries.end(), [](const auto& e) {
+    return e.text.find("feat: add feature") != std::string::npos;
+  });
+  const bool saw_file_stat = std::any_of(pp_log.entries.begin(), pp_log.entries.end(), [](const auto& e) {
+    return e.text == "app.cpp";
+  });
+  check(saw_commits && saw_file_stat,
+        "GitLogView 在主编辑区标签页渲染多分支历史图谱与选中提交的改动文件");
+
+  // 3) 真实渲染 GitLogView + SCM 到 PNG 并验证 Alt+B Blame 边栏
+  {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 1280, 860, 15);
+    ws.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ws.draw(cp);
+    cairo_surface_write_to_png(s, "build/agent/rebased-git-log.png");
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  }
+  ws.open_or_focus((repo / "app.cpp").string());
+  ui::KeyEvent alt_b;
+  alt_b.alt = true;
+  alt_b.code = 'b';
+  ws.key(alt_b);
+  PositionPainter pp_blame;
+  ws.draw(pp_blame);
+  const bool saw_blame = std::any_of(pp_blame.entries.begin(), pp_blame.entries.end(), [](const auto& e) {
+    return e.text.find("TestUser") != std::string::npos;
+  });
+  check(saw_blame, "Alt+B 打开编辑器 Git Blame 边栏并展示作者与提交哈希");
+}
+
 }  // namespace
 
 int main() {
@@ -7774,6 +7900,7 @@ int main() {
   test_retained_editor_scroll(temp.path);
   test_markdown_link_open_and_image_status_click(temp.path);
   test_terminal_ipython_repl_integration(temp.path);
+  test_rebased_git_workflow(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

@@ -26,6 +26,14 @@ class OffsetPainter : public Painter {
   void frame_rounded(Rect r, double radius, Color c, double line_width) override {
     inner_.frame_rounded(shift(r), radius, c, line_width);
   }
+  void line(double x1, double y1, double x2, double y2, double width, Color c) override {
+    inner_.line(x1 + dx_, y1 + dy_, x2 + dx_, y2 + dy_, width, c);
+  }
+  void curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+             double x2, double y2, double width, Color c) override {
+    inner_.curve(x1 + dx_, y1 + dy_, cx1 + dx_, cy1 + dy_, cx2 + dx_, cy2 + dy_, x2 + dx_,
+                 y2 + dy_, width, c);
+  }
   void fill_powerline(Rect r, char32_t cp, Color c) override {
     inner_.fill_powerline(shift(r), cp, c);
   }

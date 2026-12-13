@@ -137,6 +137,68 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
     }
     open_path(key);
   });
+  Scm::Actions scm_act_cb;
+  scm_act_cb.on_open_log = [this] { open_git_log(); };
+  scm_act_cb.on_pull = [this] { git_pull(); };
+  scm_act_cb.on_push = [this] { git_push(); };
+  scm_act_cb.on_fetch = [this] { git_fetch(); };
+  scm_act_cb.on_stash = [this] { show_stash_manager(); };
+  scm_act_cb.on_refresh = [this] { scm_refresh(); };
+  scm_act_cb.on_branches = [this] { show_branch_picker(); };
+  scm_act_cb.on_commit = [this](const std::string& msg, bool amend, bool push) {
+    git_commit_ext(msg, amend, push);
+  };
+  scm_act_cb.on_open_diff = [this](const std::string& path, bool staged, bool untracked,
+                                   bool conflicted) {
+    open_working_diff(path, staged, untracked, conflicted);
+  };
+  scm_act_cb.on_open_file = [this](const std::string& path) {
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    open_or_focus(core::join_path(root, path));
+  };
+  scm_act_cb.on_toggle_stage = [this](const std::string& path, bool unstage) {
+    scm_act(path, unstage);
+  };
+  scm_act_cb.on_stage_all = [this](bool stage_all) { scm_stage_all(stage_all); };
+  scm_act_cb.on_discard = [this](const std::string& path, bool untracked) {
+    scm_discard(path, untracked);
+  };
+  scm_act_cb.on_discard_all = [this] { scm_discard_all(); };
+  scm_act_cb.on_conflict_op = [this](bool cont) { scm_conflict_op(cont); };
+  scm_act_cb.on_context_menu = [this](double mx, double my, const ScmEntry& entry, bool staged) {
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    const std::string full = core::join_path(root, entry.path);
+    std::vector<ContextMenu::Item> items;
+    if (entry.conflicted()) {
+      items.push_back({"接受当前更改 (Ours)",
+                       [this, p = entry.path] { scm_conflict_resolve(p, 0); }});
+      items.push_back({"接受传入更改 (Theirs)",
+                       [this, p = entry.path] { scm_conflict_resolve(p, 1); }});
+      items.push_back({"标记为已解决 (git add)",
+                       [this, p = entry.path] { scm_conflict_resolve(p, 2); }});
+      items.push_back({"", nullptr, true});
+    } else if (!entry.untracked()) {
+      items.push_back({"查看对比 (Diff)", [this, p = entry.path, staged] {
+                         open_working_diff(p, staged, false, false);
+                       }});
+    }
+    items.push_back({"打开原文件", [this, full] { open_or_focus(full); }});
+    if (!entry.conflicted()) {
+      items.push_back({staged ? "取消暂存 (Unstage)" : "暂存更改 (Stage)",
+                       [this, p = entry.path, staged] { scm_act(p, staged); }});
+    }
+    if (!staged && !entry.conflicted()) {
+      items.push_back({"放弃更改 (Rollback)…",
+                       [this, p = entry.path, u = entry.untracked()] { scm_discard(p, u); }});
+    }
+    items.push_back({"", nullptr, true});
+    items.push_back({"复制相对路径", [this, p = entry.path] {
+                       if (clipboard_) clipboard_->set(p);
+                       notify("已复制路径：" + p);
+                     }});
+    ctx_.open(mx, my, std::move(items));
+  };
+  scm_.set_actions(std::move(scm_act_cb));
   // 自定义键位读不到就当没配置，内置快捷键照常
   {
     std::ifstream in(io_path(keybindings_path()));
@@ -186,6 +248,13 @@ void Workspace::init_commands() {
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
+      {"git.log", [this] { open_git_log(); }},
+      {"git.branches", [this] { show_branch_picker(); }},
+      {"git.stash", [this] { show_stash_manager(); }},
+      {"git.pull", [this] { git_pull(); }},
+      {"git.push", [this] { git_push(); }},
+      {"git.fetch", [this] { git_fetch(); }},
+      {"git.blame", [this] { toggle_git_blame(); }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
   };
 }
@@ -213,6 +282,7 @@ Workspace::~Workspace() {
   if (search_thread_.joinable()) search_thread_.join();
   if (scm_thread_.joinable()) scm_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
+  if (git_log_thread_.joinable()) git_log_thread_.join();
 }
 
 
@@ -508,12 +578,17 @@ void Workspace::build_menus() {
                           }});
 
   Menu menu_scm{"源代码管理", {}};
-  menu_scm.entries.push_back({"拉取", "", [this] { git_pull(); }});
-  menu_scm.entries.push_back({"推送", "", [this] { git_push(); }});
+  menu_scm.entries.push_back({"打开提交图谱 (Git Log)", "", [this] { open_git_log(); }});
+  menu_scm.entries.push_back({"分支与标签管理…", "", [this] { show_branch_picker(); }});
+  menu_scm.entries.push_back({"储藏管理 (Stash)…", "", [this] { show_stash_manager(); }});
+  menu_scm.entries.push_back({"切换 Git Blame 边栏", "Alt+B", [this] { toggle_git_blame(); }});
+  menu_scm.entries.push_back({"", "", {}, true});
+  menu_scm.entries.push_back({"获取 (Fetch)", "", [this] { git_fetch(); }});
+  menu_scm.entries.push_back({"拉取 (Pull)", "", [this] { git_pull(); }});
+  menu_scm.entries.push_back({"推送 (Push)", "", [this] { git_push(); }});
   menu_scm.entries.push_back({"同步", "", [this] { git_sync(); }});
   menu_scm.entries.push_back({"", "", {}, true});
-  menu_scm.entries.push_back({"切换分支…", "", [this] { show_branch_picker(); }});
-  menu_scm.entries.push_back({"刷新", "", [this] { scm_refresh(); }});
+  menu_scm.entries.push_back({"刷新状态", "", [this] { scm_refresh(); }});
 
   Menu help{"帮助", {}};
   help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});

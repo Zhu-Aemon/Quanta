@@ -32,6 +32,9 @@ class CairoPainter : public Painter {
   void frame(Rect r, Color c, double line_width) override;
   void fill_rounded(Rect r, double radius, Color c) override;
   void frame_rounded(Rect r, double radius, Color c, double line_width) override;
+  void line(double x1, double y1, double x2, double y2, double width, Color c) override;
+  void curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+             double x2, double y2, double width, Color c) override;
   void fill_powerline(Rect r, char32_t cp, Color c) override;
   bool scroll_copy(Rect r, double dy) override;
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;

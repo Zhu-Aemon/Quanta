@@ -44,6 +44,23 @@ class Painter {
     (void)radius;
     frame(r, c, line_width);
   }
+  /// 矢量线段与三次贝塞尔曲线（用于 Git 提交图泳道等），默认空实现供极简测试 Painter 跳过。
+  virtual void line(double x1, double y1, double x2, double y2, double width, Color c) {
+    (void)x1;
+    (void)y1;
+    (void)x2;
+    (void)y2;
+    (void)width;
+    (void)c;
+  }
+  virtual void curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+                     double x2, double y2, double width, Color c) {
+    (void)cx1;
+    (void)cy1;
+    (void)cx2;
+    (void)cy2;
+    line(x1, y1, x2, y2, width, c);
+  }
   /// Powerline 分隔符（0xE0B0..0xE0BF）矢量绘制：满格对齐单元格高宽，避免字形偏矮留缝。
   virtual void fill_powerline(Rect r, char32_t cp, Color c) {
     (void)cp;
