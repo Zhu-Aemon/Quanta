@@ -2030,8 +2030,7 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (picker_.active()) {
-    picker_.mouse_move(x, y);
-    move_redraw_ = true;
+    move_redraw_ = picker_.mouse_move(x, y);
     return;
   }
   if (find_.active()) {

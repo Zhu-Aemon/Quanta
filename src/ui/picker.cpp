@@ -64,12 +64,18 @@ void Picker::open(std::string title, std::vector<Item> items) {
   input_scroll_ = 0;
   selected_ = 0;
   first_ = 0;
+  hot_ = -1;
+  last_mouse_x_ = -1.0;
+  last_mouse_y_ = -1.0;
   refilter();
 }
 
 void Picker::close() {
   active_ = false;
   dragging_ = false;
+  hot_ = -1;
+  last_mouse_x_ = -1.0;
+  last_mouse_y_ = -1.0;
   query_.clear();
   cursor_ = 0;
   anchor_ = 0;
@@ -193,6 +199,7 @@ void Picker::refilter() {
   for (const auto& s : scored) hits_.push_back(s.second);
   selected_ = 0;
   first_ = 0;
+  hot_ = -1;
 }
 
 Rect Picker::box() const {
@@ -216,6 +223,12 @@ int Picker::row_at(double y) const {
   const int visible = std::min<int>(max_rows(), static_cast<int>(hits_.size()));
   if (row < 0 || row >= visible) return -1;
   return first_ + row;
+}
+
+int Picker::row_at(double x, double y) const {
+  const Rect b = box();
+  if (x < b.x || x > b.right()) return -1;
+  return row_at(y);
 }
 
 void Picker::draw(Painter& p, const Theme& t) {
@@ -291,7 +304,11 @@ void Picker::draw(Painter& p, const Theme& t) {
   for (int i = 0; i < visible; ++i) {
     const size_t index = hits_[static_cast<size_t>(first_ + i)];
     const double ry = top + i * rh;
-    if (first_ + i == selected_) {
+    const int abs_row = first_ + i;
+    if (abs_row == hot_ && abs_row != selected_) {
+      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10 - scroll_pad, rh - 2}, 5, ui_hover(t));
+    }
+    if (abs_row == selected_) {
       p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10 - scroll_pad, rh - 2}, 5,
                      ui_active_row(t));
     }
@@ -371,18 +388,22 @@ bool Picker::key(const KeyEvent& ev) {
       return true;
     }
     case Key::Up:
+      hot_ = -1;
       if (selected_ > 0) --selected_;
       if (selected_ < first_) first_ = selected_;
       return true;
     case Key::Down:
+      hot_ = -1;
       if (selected_ + 1 < static_cast<int>(hits_.size())) ++selected_;
       if (selected_ >= first_ + max_rows()) first_ = selected_ - max_rows() + 1;
       return true;
     case Key::PageUp:
+      hot_ = -1;
       selected_ = std::max(0, selected_ - max_rows());
       first_ = std::max(0, first_ - max_rows());
       return true;
     case Key::PageDown:
+      hot_ = -1;
       if (!hits_.empty()) {
         const int mr = max_rows();
         selected_ = std::min<int>(static_cast<int>(hits_.size()) - 1, selected_ + mr);
@@ -441,11 +462,16 @@ bool Picker::key(const KeyEvent& ev) {
 
 void Picker::scroll(double rows) {
   if (!active_ || hits_.empty() || rows == 0) return;
+  hot_ = -1;
+  last_mouse_x_ = -1.0;
+  last_mouse_y_ = -1.0;
   const int mr = max_rows();
+  const int max_f = std::max(0, static_cast<int>(hits_.size()) - mr);
   const int step = rows > 0 ? 3 : -3;
+  if (step < 0 && first_ > 0) first_ = std::max(0, first_ + step);
   selected_ = std::clamp(selected_ + step, 0, static_cast<int>(hits_.size()) - 1);
   if (selected_ < first_) first_ = selected_;
-  if (selected_ >= first_ + mr) first_ = selected_ - mr + 1;
+  if (selected_ >= first_ + mr) first_ = std::min(max_f, selected_ - mr + 1);
 }
 
 void Picker::text(std::string_view s) {
@@ -472,16 +498,31 @@ size_t Picker::offset_at(double x) const {
   return query_.size();
 }
 
-void Picker::mouse_move(double x, double y) {
-  if (!active_) return;
+bool Picker::mouse_move(double x, double y) {
+  if (!active_) return false;
   if (dragging_) {
     move_cursor(offset_at(x), true);
-    return;  // 输入框拖选不能同时改变下面的候选项。
+    return true;  // 输入框拖选不能同时改变下面的候选项。
   }
-  const int row = row_at(y);
-  if (row < 0) return;
-  selected_ = row;
-  (void)x;
+  const Rect b = box();
+  if (x < b.x || x > b.right() || y < b.y || y > b.bottom()) {
+    if (hot_ != -1) {
+      hot_ = -1;
+      return true;
+    }
+    return false;
+  }
+  // 滚轮刚清空位置后，过滤掉 2px 内的鼠标微颤，且悬停只改 hot_ 不抢夺滚轮/键盘焦点 selected_。
+  if (last_mouse_x_ >= 0.0 &&
+      std::hypot(x - last_mouse_x_, y - last_mouse_y_) < 2.0) {
+    return false;
+  }
+  last_mouse_x_ = x;
+  last_mouse_y_ = y;
+  const int row = row_at(x, y);
+  if (row == hot_) return false;
+  hot_ = row;
+  return true;
 }
 
 void Picker::mouse_down(double x, double y, bool shift) {
@@ -498,7 +539,7 @@ void Picker::mouse_down(double x, double y, bool shift) {
     dragging_ = true;
     return;
   }
-  const int row = row_at(y);
+  const int row = row_at(x, y);
   if (row < 0) return;
   selected_ = row;
   std::function<void()> run = items_[hits_[static_cast<size_t>(row)]].run;

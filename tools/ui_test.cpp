@@ -3373,6 +3373,23 @@ void test_picker_and_find_high_dpi() {
         "大字号下查找替换框两行按 line_height 自适应放宽不拥挤");
 }
 
+void test_picker_scroll_not_hijacked_by_mouse_move() {
+  ui::Picker picker;
+  std::vector<int> calls(40, 0);
+  std::vector<ui::Picker::Item> items;
+  for (int i = 0; i < 40; ++i)
+    items.push_back({"Cmd " + std::to_string(i), "", [&, i] { ++calls[static_cast<size_t>(i)]; }});
+  picker.place({0, 0, 1000, 700});
+  picker.open("命令", std::move(items));
+  for (int i = 0; i < 6; ++i) picker.scroll(1);
+  // 滚轮滚动后，即使鼠标落在面板内其它行或抖动，也不能抢回键盘/滚轮焦点 selected_。
+  picker.mouse_move(300, 95);
+  picker.mouse_move(320, 115);
+  picker.key(key(ui::Key::Enter));
+  check(calls[18] == 1 && calls[0] == 0 && calls[1] == 0,
+        "命令面板滚轮滚动后 mouse_move 悬停不会把焦点拉回鼠标所在行");
+}
+
 }  // namespace
 
 int main() {
@@ -3451,6 +3468,7 @@ int main() {
   test_scroll_model_and_panel_smooth_scroll();
   test_terminal_powerline_and_shade_colors();
   test_picker_and_find_high_dpi();
+  test_picker_scroll_not_hijacked_by_mouse_move();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }
