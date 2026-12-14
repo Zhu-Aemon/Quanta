@@ -488,8 +488,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"聚焦资源管理器", "Ctrl+Shift+E", [this] {
                            sidebar_open_ = true;
                            side_tab_ = SideTab::Explorer;
-                           sidebar_focus_ = true;
-                           sidebar_.set_focused(true);
+                           set_focus(FocusArea::Sidebar);
                            sidebar_.focus_row();
                            layout_views();
                          }});
@@ -1286,12 +1285,7 @@ void Workspace::open_settings_tab() {
     }
   }
   settings_.open();
-  term_focus_ = false;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
-  sync_term_focus();
+  set_focus(FocusArea::Editor);
   layout_views();
 }
 
@@ -1337,12 +1331,7 @@ void Workspace::open_diff_tab(std::string key, std::string title, const std::str
   t.diff->set_metrics(adv_, adv_wide_, lh_, asc_);
   t.diff->set_word_wrap(settings_.wrap());
   t.diff->open(std::move(title), old_text, new_text, lang_a, lang_b);
-  term_focus_ = false;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
-  sync_term_focus();
+  set_focus(FocusArea::Editor);
   layout_views();
 }
 
@@ -1899,7 +1888,7 @@ void Workspace::apply_open_folder(const std::string& path) {
   active_ = -1;
   split_tab_ = -1;
   focus_right_ = false;
-  sidebar_focus_ = false;
+  set_focus(FocusArea::Editor);
   ed_scroll_drag_ = false;
   md_.hide();
   panel_.clear();

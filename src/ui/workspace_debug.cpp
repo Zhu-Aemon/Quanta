@@ -173,23 +173,18 @@ void Workspace::activate_bottom(int which) {
     panel_.set_visible(false);
     problems_view_.set_visible(false);
     ports_view_.set_visible(false);
-    term_focus_ = true;
-    sidebar_focus_ = false;
-    sidebar_.set_focused(false);
-    search_view_.set_focus(false);
-    problems_view_.clear_focus();
-    sync_term_focus();
+    set_focus(FocusArea::Terminal);
   } else if (which == 1000) {
     const bool already = panel_.visible();
     term().set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     problems_view_.set_visible(false);
     ports_view_.set_visible(false);
     panel_.set_visible(!already);
   } else if (which == 1001) {
     const bool already = problems_view_.visible();
     term().set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     ports_view_.set_visible(false);
     problems_view_.set_visible(!already);
@@ -197,7 +192,7 @@ void Workspace::activate_bottom(int which) {
   } else {
     const bool already = ports_view_.visible();
     term().set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     problems_view_.set_visible(false);
     ports_view_.set_visible(!already);
@@ -249,14 +244,11 @@ int Workspace::ensure_repl_terminal(bool focus_terminal) {
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   repl_on_ = false;
-  repl_focus_ = false;
   panel_visible_ = true;
-  term_focus_ = focus_terminal;
   if (focus_terminal) {
-    sidebar_focus_ = false;
-    sidebar_.set_focused(false);
-    search_view_.set_focus(false);
-    problems_view_.set_filter_focus(false);
+    set_focus(FocusArea::Terminal);
+  } else if (term_focused() || repl_focused()) {
+    set_focus(FocusArea::Editor);
   }
   sync_term_views();
   layout_views();
@@ -283,7 +275,7 @@ void Workspace::toggle_repl() {
     repl_->start(cmd);
   }
   repl_on_ = true;
-  repl_focus_ = true;  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
+  set_focus(FocusArea::Repl);  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
   repl_input_.clear();
   repl_hist_ = -1;
   lsp_dirty_ = true;
@@ -301,7 +293,7 @@ void Workspace::repl_tick() {
   if (code >= 0 && repl_on_) {
     panel_.append("\n[进程已退出，退出码 " + std::to_string(code) + "]\n");
     repl_on_ = false;
-    repl_focus_ = false;
+    if (repl_focused()) set_focus(FocusArea::Editor);
     lsp_dirty_ = true;
   }
 }
@@ -333,7 +325,7 @@ void Workspace::send_to_repl() {
     if (!repl_->running()) return;
   }
   // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
-  repl_focus_ = false;
+  if (repl_focused()) set_focus(FocusArea::Editor);
   // 多行交给 exec()，省得往交互式解释器里一行行喂缩进
   repl_input_ = text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")"
                                                       : text;
@@ -389,7 +381,7 @@ void Workspace::repl_key(const KeyEvent& ev) {
       return;
     case Key::Escape:
       repl_on_ = false;
-      repl_focus_ = false;
+      if (repl_focused()) set_focus(FocusArea::Editor);
       lsp_dirty_ = true;
       return;
     default:
@@ -1362,19 +1354,23 @@ void Workspace::hide_bottom() {
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   // 仅隐藏底部面板时保留终端分屏配对关系，再次唤起时原样恢复左右分屏。
-  term_focus_ = false;
+  if (term_focused() || repl_focused() || focus_area_ == FocusArea::ProblemsFilter ||
+      focus_area_ == FocusArea::ProblemsList) {
+    set_focus(FocusArea::Editor);
+  } else {
+    sync_term_focus();
+  }
   panel_max_ = false;
-  sync_term_focus();
   layout_views();
 }
 
 
 void Workspace::toggle_panel() {
   for (auto& tm : terms_) tm->set_visible(false);
-  term_focus_ = false;
+  if (term_focused()) set_focus(FocusArea::Editor);
+  else sync_term_focus();
   panel_max_ = false;
   panel_.toggle();
-  sync_term_focus();
   layout_views();
 }
 
@@ -1382,8 +1378,8 @@ void Workspace::toggle_panel() {
 void Workspace::toggle_terminal() {
   if (term().visible()) {
     for (auto& tm : terms_) tm->set_visible(false);
-    term_focus_ = false;
-    sync_term_focus();
+    if (term_focused()) set_focus(FocusArea::Editor);
+    else sync_term_focus();
     layout_views();
     return;
   }
@@ -1391,16 +1387,11 @@ void Workspace::toggle_terminal() {
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   sync_term_views();
-  term_focus_ = true;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
+  set_focus(FocusArea::Terminal);
   if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
   if (term_split_on() && !terms_[static_cast<size_t>(term_split_)]->running()) {
     term_pending_[static_cast<size_t>(term_split_)] = 1;
   }
-  sync_term_focus();
   layout_views();
 }
 
@@ -1436,16 +1427,11 @@ void Workspace::toggle_term_split() {
     term_split_ = (term_active_ + 1) % static_cast<int>(terms_.size());
   }
   term_focus_right_ = true;
-  term_focus_ = true;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
+  set_focus(FocusArea::Terminal);
   if (term_split_ >= 0 && !terms_[static_cast<size_t>(term_split_)]->running()) {
     term_pending_[static_cast<size_t>(term_split_)] = 1;
   }
   sync_term_views();
-  sync_term_focus();
   layout_views();
 }
 
@@ -1489,12 +1475,7 @@ void Workspace::term_new_tab() {
   sync_term_views();
   panel_.set_visible(false);
   problems_view_.set_visible(false);
-  term_focus_ = true;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
-  sync_term_focus();
+  set_focus(FocusArea::Terminal);
   layout_views();
 }
 
@@ -1512,8 +1493,8 @@ void Workspace::term_close_tab(int idx) {
     term_active_ = 0;
     term_split_ = -1;
     term_focus_right_ = false;
-    term_focus_ = false;
-    sync_term_focus();
+    if (term_focused()) set_focus(FocusArea::Editor);
+    else sync_term_focus();
     layout_views();
     return;
   }
@@ -1544,11 +1525,11 @@ void Workspace::term_close_tab(int idx) {
 
 
 void Workspace::sync_term_focus() {
-  if (term_focus_) scm_.clear_focus();
+  const bool active_term = term_focused();
   const int focus_idx = term_focus_index();
   for (int i = 0; i < static_cast<int>(terms_.size()); ++i) {
     terms_[static_cast<size_t>(i)]->set_focused(
-        term_focus_ && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
+        active_term && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
   }
 }
 
@@ -2141,7 +2122,7 @@ void Workspace::toggle_ports() {
   ports_view_.set_visible(on);
   if (on) {
     for (auto& tm : terms_) tm->set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     problems_view_.set_visible(false);
     refresh_ports();

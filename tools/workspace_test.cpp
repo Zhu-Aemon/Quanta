@@ -8093,6 +8093,25 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
               local_prof.glyph_mode == ui::GlyphRasterMode::Default,
           "X11DisplayCaps 本地显示策略启用平滑滚动、3 行步长与 Default 字形");
 
+    // 统一 FocusArea 路由：切换焦点的同时自动清除其他控件残留输入状态，彻底杜绝串键。
+    ws.open_or_focus(file.string());
+    ui::KeyEvent open_search_ev;
+    open_search_ev.ctrl = true;
+    open_search_ev.shift = true;
+    open_search_ev.code = 'f';
+    ws.key(open_search_ev);
+    check(ws.focus_area() == ui::Workspace::FocusArea::SearchView,
+          "Ctrl+Shift+F 将统一焦点切换到 SearchView");
+    ws.text("leak_check");
+    ws.toggle_terminal();
+    check(ws.focus_area() == ui::Workspace::FocusArea::Terminal && ws.term_focused(),
+          "toggle_terminal 将焦点切换到 Terminal 并自动撤销 SearchView 焦点");
+    ws.text("echo ok");
+    check(!ws.dirty(), "FocusArea 互斥路由确保搜索与终端输入均不泄漏进编辑器正文");
+    ws.toggle_terminal();
+    check(ws.focus_area() == ui::Workspace::FocusArea::Editor && !ws.term_focused(),
+          "关闭终端后焦点自动回归 Editor");
+
     platform::X11DisplayCaps vnc_caps{};
     vnc_caps.vnc_extension = true;
     const platform::X11DisplayProfile vnc_prof = platform::resolve_x11_display_profile(vnc_caps);

@@ -324,7 +324,22 @@ class Workspace {
     return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->rows()
                                                              : 30;
   }
-  bool term_focused() const { return term_focus_; }
+  enum class FocusArea {
+    Editor,
+    Sidebar,
+    SearchView,
+    ScmCommit,
+    Terminal,
+    Repl,
+    ProblemsFilter,
+    ProblemsList,
+    GitLogFilter,
+  };
+  void set_focus(FocusArea target);
+  FocusArea focus_area() const { return focus_area_; }
+  bool term_focused() const { return focus_area_ == FocusArea::Terminal; }
+  bool sidebar_focused() const { return focus_area_ == FocusArea::Sidebar; }
+  bool repl_focused() const { return focus_area_ == FocusArea::Repl; }
   /// 启用系统原生菜单栏（macOS）：隐藏自绘菜单条、保留命令清单，界面区域向上贴紧标题栏。
   void set_native_menu(bool on);
   bool native_menu() const { return native_menu_; }
@@ -859,7 +874,7 @@ class Workspace {
   void on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange> ranges);
   std::function<std::string(const std::string&)> git_run_;
   std::function<std::vector<core::PortInfo>()> port_lister_;
-  bool term_focus_ = false;
+  FocusArea focus_area_ = FocusArea::Editor;
   std::vector<char> term_pending_;  // 每个标签各自的待启动标记
   std::vector<char> term_kill_;     // 每个标签各自的终止请求
   std::vector<int> term_ids_;       // 标签 id，与 terms_ 一一对应
@@ -897,8 +912,6 @@ class Workspace {
   ProcessHost* repl_ = nullptr;
   int repl_term_id_ = -1;
   bool repl_on_ = false;
-  /// REPL 是否持有键盘焦点：只有显式打开/点击输入行时才抢键，否则编辑器正常输入。
-  bool repl_focus_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
@@ -1199,7 +1212,6 @@ class Workspace {
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
   std::string keymap_chord_;  // 用户自定义两键绑定的第一键规范串
-  bool sidebar_focus_ = false;
   double sb_click_ms_ = 0;  // 侧栏双击判定：单击只选中，400ms 内同位置再点才打开
   double sb_click_x_ = 0;
   double sb_click_y_ = 0;

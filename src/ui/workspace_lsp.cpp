@@ -1573,7 +1573,7 @@ void Workspace::toggle_problems() {
   problems_view_.set_visible(on);
   if (on) {
     for (auto& tm : terms_) tm->set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     refresh_problems();
   }

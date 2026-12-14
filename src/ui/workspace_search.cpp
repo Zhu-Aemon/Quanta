@@ -191,6 +191,7 @@ void Workspace::project_search() {
   side_tab_ = SideTab::Search;
   layout_views();
   search_view_.set_focus(true);
+  set_focus(FocusArea::SearchView);
 }
 
 
@@ -355,7 +356,7 @@ void Workspace::open_search_hit(int index) {
   if (index < 0 || index >= static_cast<int>(search_view_.hit_count())) return;
   // 打开文件会改变侧栏状态，先复制结果并把文本焦点交给编辑器。
   const SearchView::Hit selected = search_view_.hit(static_cast<size_t>(index));
-  search_view_.set_focus(false);
+  set_focus(FocusArea::Editor);
   open_or_focus(selected.path);
   if (Tab* t = active()) t->view->goto_position(selected.line - 1, selected.col);
 }

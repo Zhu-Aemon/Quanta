@@ -497,10 +497,8 @@ void Workspace::draw(Painter& p) {
   const Tab* act = active();
   const bool ed_ime = !ime_preedit_.empty() && act && !act->is_virtual() && !picker_.active() &&
                       !find_.active() && !prompt_.active() && !dialog_.active() &&
-                      !ctx_.active() && !menu_.open() &&
-                      !(search_view_.visible() && search_view_.focus()) &&
-                      !(problems_view_.visible() && problems_view_.filter_focus()) &&
-                      !term_focus_ && !zen_;
+                      !ctx_.active() && !menu_.open() && focus_area_ == FocusArea::Editor &&
+                      !zen_;
   for (Tab& t : tabs_) {
     const auto it = breakpoints_.find(absolute_path(t.doc->path()));
     t.view->set_breakpoints(it == breakpoints_.end() ? std::set<int>() : it->second);
@@ -1410,10 +1408,7 @@ void Workspace::tab_mouse_down(double x, double y) {
   for (size_t i = 0; i < tabs_.size(); ++i) {
     const Rect& r = tabs_[i].box;
     if (!inside(tab_viewport_, x, y) || !inside(r, x, y)) continue;
-    term_focus_ = false;
-    sidebar_focus_ = false;
-    sidebar_.set_focused(false);
-    sync_term_focus();
+    set_focus(FocusArea::Editor);
     if (x >= r.right() - 26) {
       focus_tab(static_cast<int>(i));
       close_tabs({static_cast<int>(i)});
