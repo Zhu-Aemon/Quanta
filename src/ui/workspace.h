@@ -1063,9 +1063,12 @@ class Workspace {
     bool wrap = false;
     bool animating = false;
     int hot_tab = -1;
+    int hot_breadcrumb = -1;
+    bool hot_status_git = false;
     int hot_activity = -1;
     int hot_bottom = -1;
     bool overlays_open = false;
+    bool operator==(const DrawnState&) const = default;
   } drawn_state_;
   DrawnState current_drawn_state() const;
   bool metrics_ready_ = false;

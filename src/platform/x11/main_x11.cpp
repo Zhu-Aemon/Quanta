@@ -659,6 +659,11 @@ int main(int argc, char** argv) {
       XNextEvent(app.dpy, &ev);
       // 事件先过 XIM：组字键和上屏键被 fcitx5 接走，返回 true 就跳过本次分发。
       // 第二参数必须传 None（xterm 同款），传具体窗口 fcitx5 会认为事件不属于它的上下文。
+      bool size_changed = false;
+      bool move_redraw = false;
+      bool client_dirty = false;
+      bool drop_opened = false;
+      bool key_eaten_by_im = false;
       try {
         switch (ev.type) {
           case Expose:
@@ -678,7 +683,7 @@ int main(int argc, char** argv) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
               // 窗口放大后只重建 surface 不重画，屏幕上就是「左上角一块界面 + 其余全白」，
               // 点哪里都不变，看起来就是卡死。
-              dirty = true;
+              size_changed = true;
             }
             app.win_root_valid = false;
             update_ime_rect(app);
@@ -689,8 +694,10 @@ int main(int argc, char** argv) {
             const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
             const bool ctrl_grave = keysym == XK_grave && (ev.xkey.state & ControlMask) != 0;
             if (app.fim && app.fim->available() && !ctrl_grave) {
-              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time))
+              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) {
+                key_eaten_by_im = true;
                 break;
+              }
             }
             handle_key(app, ev.xkey);
             break;
@@ -776,27 +783,26 @@ int main(int argc, char** argv) {
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
-            if (app.ws->take_move_redraw()) {
-              dirty = true;
-              interactive_dirty = true;
-            }
+            if (app.ws->take_move_redraw()) move_redraw = true;
             break;
           }
           case ClientMessage: {
             const Atom mt = ev.xclient.message_type;
             if (mt == app.wm_protocols &&
                 static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
-              if (app.ws->dirty())
+              if (app.ws->dirty()) {
                 app.ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
-              else
+                client_dirty = true;
+              } else {
                 running = false;
+              }
             } else if (mt == app.wm_protocols &&
                        static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_sync_request) {
               // 记下窗口管理器要的帧号，这一帧画完再回给它
               XSyncIntsToValue(&app.sync_value, static_cast<unsigned>(ev.xclient.data.l[2]),
                                static_cast<int>(ev.xclient.data.l[3]));
               app.sync_pending = true;
-              dirty = true;
+              client_dirty = true;
             } else if (mt == app.xdnd_enter) {
               app.drop_src = static_cast<Window>(ev.xclient.data.l[0]);
             } else if (mt == app.xdnd_position) {
@@ -835,7 +841,10 @@ int main(int argc, char** argv) {
               const std::string text(reinterpret_cast<const char*>(data),
                                      strnlen(reinterpret_cast<const char*>(data), n));
               XFree(data);
-              for (const std::string& path : drop_uri_paths(text)) app.ws->open_path(path);
+              for (const std::string& path : drop_uri_paths(text)) {
+                app.ws->open_path(path);
+                drop_opened = true;
+              }
             }
             XDeleteProperty(app.dpy, app.win, app.drop_prop);
             XEvent fin = {};
@@ -862,17 +871,12 @@ int main(int argc, char** argv) {
         if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
         running = false;
       }
-      const bool is_wheel_release =
-          ev.type == ButtonRelease &&
-          (ev.xbutton.button == Button4 || ev.xbutton.button == Button5);
-      if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
-          ev.type != SelectionRequest && ev.type != NoExpose && ev.type != GraphicsExpose &&
-          !is_wheel_release) {
-        dirty = true;
-        if (ev.type == KeyPress || ev.type == ButtonPress || ev.type == ButtonRelease ||
-            ev.type == ConfigureNotify) {
-          interactive_dirty = true;
-        }
+      if (!key_eaten_by_im) {
+        const platform::X11EventDisposition disp = platform::classify_x11_dirty_event(
+            ev.type, ev.type == ButtonRelease ? ev.xbutton.button : 0U, size_changed, move_redraw,
+            client_dirty, drop_opened);
+        if (disp.dirty) dirty = true;
+        if (disp.interactive) interactive_dirty = true;
       }
     }
     if (app.modal_quit) {

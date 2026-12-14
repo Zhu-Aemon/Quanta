@@ -661,6 +661,7 @@ void Workspace::draw(Painter& p) {
   }
   drawn_state_ = current_drawn_state();
   full_repaint_ = false;
+  lsp_dirty_ = false;
 }
 
 
@@ -693,6 +694,8 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     s.animating = t->view->animating();
   }
   s.hot_tab = hot_tab_;
+  s.hot_breadcrumb = hot_breadcrumb_;
+  s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
   s.hot_activity = hot_activity_;
   s.hot_bottom = hot_bottom_hit_;
   s.overlays_open =
@@ -748,8 +751,8 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_s
 bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
   const DrawnState cur = current_drawn_state();
   const bool can_term_incremental =
-      !full_repaint_ && !zen_ && term().visible() && !term_split_on() && !cur.overlays_open &&
-      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
+      !full_repaint_ && !lsp_dirty_ && !zen_ && term().visible() && !term_split_on() &&
+      !cur.overlays_open && !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
       cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
       cur.term_split == drawn_state_.term_split &&
@@ -760,8 +763,9 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
       cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
       cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
-      cur.hot_tab == drawn_state_.hot_tab && cur.hot_activity == drawn_state_.hot_activity &&
-      cur.hot_bottom == drawn_state_.hot_bottom;
+      cur.hot_tab == drawn_state_.hot_tab && cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
+      cur.hot_status_git == drawn_state_.hot_status_git &&
+      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom;
   if (can_term_incremental) {
     sync_term_focus();
     return term().draw_incremental(p, *theme_, damage_out);
@@ -769,7 +773,7 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
 
   // 仅单编辑器正文滚动且无其它脏区时，只重绘正文区，避免 4K 下陪跑重绘侧栏/终端/标签栏。
   const bool only_editor_scrolled =
-      !zen_ && !cur.overlays_open && !drawn_state_.overlays_open &&
+      !lsp_dirty_ && !zen_ && !cur.overlays_open && !drawn_state_.overlays_open &&
       cur.layout_gen == drawn_state_.layout_gen && cur.w == drawn_state_.w &&
       cur.h == drawn_state_.h && cur.active == drawn_state_.active && cur.has_tab &&
       !cur.is_virtual && cur.split_tab < 0 && cur.term_split < 0 &&
@@ -778,6 +782,8 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
       cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
       cur.wrap == drawn_state_.wrap && cur.hot_tab == drawn_state_.hot_tab &&
+      cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
+      cur.hot_status_git == drawn_state_.hot_status_git &&
       cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom &&
       (cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
        cur.animating || drawn_state_.animating);
@@ -789,6 +795,13 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
     drawn_state_ = cur;
     damage_out = editor_pane;
     return true;
+  }
+
+  // 严格不变短路：无重绘标记、无浮层/分屏终端且全部界面快照未变时，零绘制零提交。
+  if (!full_repaint_ && !lsp_dirty_ && !cur.overlays_open && !drawn_state_.overlays_open &&
+      !cur.term_visible && cur == drawn_state_) {
+    damage_out = Rect{};
+    return false;
   }
 
   draw(p);

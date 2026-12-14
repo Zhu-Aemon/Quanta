@@ -171,6 +171,9 @@ void X11SurfacePresenter::blit(int x, int y, int w, int h) {
   const int bw = std::clamp(w < 0 ? width_ : w, 0, width_ - bx);
   const int bh = std::clamp(h < 0 ? height_ : h, 0, height_ - by);
   if (bw <= 0 || bh <= 0) return;
+  ++blit_count_;
+  last_blit_rect_ = ui::Rect{static_cast<double>(bx), static_cast<double>(by),
+                             static_cast<double>(bw), static_cast<double>(bh)};
   if (shm_attached_ && ximg_) {
     XShmPutImage(dpy_, win_, blit_gc_, ximg_, bx, by, bx, by, static_cast<unsigned>(bw),
                  static_cast<unsigned>(bh), False);
@@ -288,6 +291,31 @@ bool detect_x11_smooth_scroll(Display* dpy) {
   if (has_vnc) return false;
   if (std::getenv("SSH_CONNECTION") && !has_dri3 && !has_xwayland) return false;
   return true;
+}
+
+X11EventDisposition classify_x11_dirty_event(int ev_type, unsigned int button, bool size_changed,
+                                            bool move_redraw, bool client_dirty,
+                                            bool drop_opened) {
+  switch (ev_type) {
+    case KeyPress:
+    case ButtonPress:
+      return {true, true};
+    case ButtonRelease:
+      return button == Button1 ? X11EventDisposition{true, true} : X11EventDisposition{};
+    case MotionNotify:
+      return move_redraw ? X11EventDisposition{true, true} : X11EventDisposition{};
+    case ConfigureNotify:
+      return size_changed ? X11EventDisposition{true, true} : X11EventDisposition{};
+    case FocusIn:
+    case FocusOut:
+      return {true, false};
+    case ClientMessage:
+      return client_dirty ? X11EventDisposition{true, false} : X11EventDisposition{};
+    case SelectionNotify:
+      return drop_opened ? X11EventDisposition{true, true} : X11EventDisposition{};
+    default:
+      return {};
+  }
 }
 
 }  // namespace platform

@@ -14,9 +14,11 @@
 #include <thread>
 
 #include "core/file.h"
+#include "core/frame_pacer.h"
 #include "core/json.h"
 #include "core/paths.h"
 #include "core/shell.h"
+#include "platform/app_host.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
 #include "platform/path_alias.h"
@@ -30,6 +32,9 @@
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include "platform/x11/x11_surface.h"
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -7786,6 +7791,149 @@ void test_rebased_git_workflow(const fs::path& root) {
   check(!leaked_to_scm, "点击 SCM 面板外（标签栏等）正确释放提交框焦点，后续按键不再串入提交框");
 }
 
+void test_x11_scroll_and_retained_invariants(const fs::path& root) {
+  const fs::path dir = root / "x11-scroll-inv";
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const fs::path file = dir / "scroll.cpp";
+  {
+    std::ofstream out(file);
+    for (int i = 0; i < 200; ++i) {
+      out << "int row_" << i << " = " << i << ";\n";
+    }
+  }
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_smooth_scroll_default(false);
+  ws.open_folder(dir.string());
+  ws.open_or_focus(file.string());
+
+  cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* cr = cairo_create(surf);
+  ui::CairoPainter cp(cr, 1280, 860, 15);
+  ws.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+  ws.resize(1280, 860);
+
+  platform::HostServices svc;
+  platform::pump_workspace_runtime(ws, svc);
+
+  ui::Rect dmg;
+  check(ws.draw_retained(cp, dmg) && !dmg.empty(), "首帧 draw_retained 正常绘制整窗");
+  dmg = ui::Rect{};
+  check(!ws.draw_retained(cp, dmg) && dmg.empty(),
+        "状态未变化时 draw_retained 严格短路（零绘制零提交）");
+
+  // 已经在第 0 行继续向上滚轮：不应触发重绘或整窗 blit。
+  ws.scroll_at(600, 300, -3, false);
+  dmg = ui::Rect{};
+  check(!ws.draw_retained(cp, dmg) && dmg.empty(),
+        "第 0 行边界继续向上滚轮不触发冗余重绘");
+
+  // 开平滑滚动后，pump_workspace_runtime 在 animating() 期间不得重置 full_repaint_。
+  ws.set_smooth_scroll_default(true);
+  ws.draw_retained(cp, dmg);
+  ws.scroll_at(600, 300, 3, false);
+  check(ws.animating(), "开启平滑滚动后滚轮进入动画态");
+  const bool pump_dirty = platform::pump_workspace_runtime(ws, svc);
+  check(pump_dirty && !ws.needs_full_repaint(),
+        "pump_workspace_runtime 在 animating 期间不污染 full_repaint_");
+  dmg = ui::Rect{};
+  check(ws.draw_retained(cp, dmg) && dmg.w < 1280.0,
+        "动画帧仅局部重绘编辑区而不退化为整窗重绘");
+
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+  // X11 事件白名单分类契约：滚轮松手/同尺寸 ConfigureNotify/NoExpose 一律不置脏。
+  const auto d_press =
+      platform::classify_x11_dirty_event(ButtonPress, Button5, false, false, false, false);
+  const auto d_wheel_rel5 =
+      platform::classify_x11_dirty_event(ButtonRelease, Button5, false, false, false, false);
+  const auto d_wheel_rel4 =
+      platform::classify_x11_dirty_event(ButtonRelease, Button4, false, false, false, false);
+  const auto d_left_rel =
+      platform::classify_x11_dirty_event(ButtonRelease, Button1, false, false, false, false);
+  const auto d_cfg_same =
+      platform::classify_x11_dirty_event(ConfigureNotify, 0, false, false, false, false);
+  const auto d_cfg_diff =
+      platform::classify_x11_dirty_event(ConfigureNotify, 0, true, false, false, false);
+  const auto d_noexp =
+      platform::classify_x11_dirty_event(NoExpose, 0, false, false, false, false);
+  const auto d_mot_idle =
+      platform::classify_x11_dirty_event(MotionNotify, 0, false, false, false, false);
+  check(d_press.dirty && d_press.interactive, "X11 ButtonPress(Button5) 触发交互帧");
+  check(!d_wheel_rel5.dirty && !d_wheel_rel4.dirty,
+        "X11 滚轮 ButtonRelease(Button4/5) 不触发冗余渲染");
+  check(d_left_rel.dirty && d_left_rel.interactive, "X11 左键 ButtonRelease(Button1) 正常触发");
+  check(!d_cfg_same.dirty && d_cfg_diff.dirty,
+        "X11 同尺寸 ConfigureNotify 不置脏，尺寸变化才置脏");
+  check(!d_noexp.dirty && !d_mot_idle.dirty,
+        "X11 NoExpose 与未触发悬停的 MotionNotify 不置脏");
+
+  // 真实 X11 Surface / Presenter 端到端测试（DISPLAY 可用或 xvfb-run 下执行）。
+  if (Display* dpy = XOpenDisplay(nullptr)) {
+    const int scr = DefaultScreen(dpy);
+    Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, 1280, 860, 0,
+                                     BlackPixel(dpy, scr), WhitePixel(dpy, scr));
+    ui::Workspace xws(ui::resolve_theme("Quanta Light"));
+    xws.open_folder(dir.string());
+    xws.open_or_focus(file.string());
+    // 模拟在打开工作区后才检测到 VNC / 禁用平滑滚动的真实启动顺序。
+    xws.set_smooth_scroll_default(false);
+    platform::X11SurfacePresenter pres;
+    pres.make_device(dpy, win, xws, 1280, 860);
+
+    core::FramePacer pacer;
+    auto now = std::chrono::steady_clock::now();
+    check(pres.render(xws), "X11SurfacePresenter 首帧渲染成功");
+    pacer.mark_presented(now);
+
+    const uint64_t before_blits = pres.blit_count();
+    // 模拟 1 次滚轮 Press + Release 依次经过白名单、pump 与 FramePacer。
+    bool dirty = false;
+    bool interactive = false;
+    {
+      const auto dp =
+          platform::classify_x11_dirty_event(ButtonPress, Button5, false, false, false, false);
+      xws.scroll_at(600, 300, 3, false);
+      if (dp.dirty) dirty = true;
+      if (dp.interactive) interactive = true;
+      if (platform::pump_workspace_runtime(xws, svc)) dirty = true;
+      const auto dec = pacer.evaluate(dirty, interactive, xws.has_render_hold(), xws.animating(),
+                                      now + std::chrono::milliseconds(1));
+      if (dec.draw_now) {
+        pres.render(xws);
+        pacer.mark_presented(now + std::chrono::milliseconds(1));
+      }
+    }
+    check(pres.blit_count() == before_blits + 1 && pres.last_blit_rect().w < 1280.0,
+          "X11 单次滚轮 Press 仅触发 1 次局部 editor_pane blit");
+
+    // 紧接着到达滚轮 ButtonRelease(Button5) 与空 pump，不得再增加任何 blit。
+    dirty = false;
+    interactive = false;
+    {
+      const auto dr =
+          platform::classify_x11_dirty_event(ButtonRelease, Button5, false, false, false, false);
+      if (dr.dirty) dirty = true;
+      if (dr.interactive) interactive = true;
+      if (platform::pump_workspace_runtime(xws, svc)) dirty = true;
+      const auto dec = pacer.evaluate(dirty, interactive, xws.has_render_hold(), xws.animating(),
+                                      now + std::chrono::milliseconds(38));
+      if (dec.draw_now) pres.render(xws);
+    }
+    check(pres.blit_count() == before_blits + 1,
+          "X11 滚轮 Release 与后续空闲 pump 不再产生第 2 次 blit");
+
+    pres.teardown_device();
+    pres.release_gc();
+    XDestroyWindow(dpy, win);
+    XCloseDisplay(dpy);
+  }
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -7942,6 +8090,7 @@ int main() {
   test_markdown_link_open_and_image_status_click(temp.path);
   test_terminal_ipython_repl_integration(temp.path);
   test_rebased_git_workflow(temp.path);
+  test_x11_scroll_and_retained_invariants(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

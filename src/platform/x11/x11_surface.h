@@ -34,6 +34,8 @@ class X11SurfacePresenter {
 
   int width() const { return width_; }
   int height() const { return height_; }
+  uint64_t blit_count() const { return blit_count_; }
+  ui::Rect last_blit_rect() const { return last_blit_rect_; }
   ui::CairoPainter* painter() const { return painter_.get(); }
 
  private:
@@ -50,7 +52,19 @@ class X11SurfacePresenter {
   std::unique_ptr<ui::CairoPainter> painter_;
   int width_ = 0;
   int height_ = 0;
+  uint64_t blit_count_ = 0;
+  ui::Rect last_blit_rect_{};
 };
+
+struct X11EventDisposition {
+  bool dirty = false;
+  bool interactive = false;
+};
+
+/// 显式白名单判定 X11 事件是否允许触发下一帧渲染，避免滚轮释放/空事件引发多余重绘。
+X11EventDisposition classify_x11_dirty_event(int ev_type, unsigned int button, bool size_changed,
+                                            bool move_redraw, bool client_dirty,
+                                            bool drop_opened);
 
 void set_x11_window_icon(Display* dpy, Window win);
 bool detect_x11_smooth_scroll(Display* dpy);
