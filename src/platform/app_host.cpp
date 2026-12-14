@@ -14,14 +14,22 @@
 #include "platform/encoding.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
+#include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/ports.h"
 #include "platform/tcp.h"
 #include "ui/cairo_painter.h"
+#include "ui/font_provider.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
 
 namespace platform {
+
+namespace {
+void ensure_font_provider() {
+  if (!ui::font_provider()) ui::set_font_provider(make_platform_font_provider());
+}
+}  // namespace
 
 CliArgs parse_cli_args(const std::vector<std::string>& raw_args, const char* version) {
   CliArgs out;
@@ -75,6 +83,7 @@ CliArgs parse_cli_args(int argc, char** argv, const char* version) {
 
 int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& files,
                         const std::string& out, int width, int height, int font_px) {
+  ensure_font_provider();
   cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   cairo_t* cr = cairo_create(img);
   {
@@ -120,6 +129,7 @@ bool HostServices::has_activity(const ui::Workspace& ws) const {
 
 void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,
                          const std::string& cpp_dap_command, bool warn_non_ascii_dap) {
+  ensure_font_provider();
   core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
     return to_utf8 ? iconv_to_utf8(enc, data) : iconv_from_utf8(enc, data);
   });

@@ -88,6 +88,7 @@ set(QUANTA_UI_WIDGET_SOURCES
 )
 
 set(QUANTA_WORKSPACE_SOURCES
+  src/ui/font_provider.cpp
   src/ui/glyph_sink.cpp
   src/ui/cairo_painter.cpp
   src/ui/workspace.cpp
@@ -184,6 +185,7 @@ if(WIN32)
     src/platform/win32/tcp.cpp
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
+    src/platform/win32/font_provider_win32.cpp
     src/platform/app_host.cpp)
   set(QUANTA_ENTRY_SOURCES
     src/platform/win32/main_win32.cpp
@@ -199,8 +201,9 @@ elseif(APPLE)
   find_library(CARBON_FRAMEWORK Carbon REQUIRED)
   find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
   find_library(ICONV_LIBRARY iconv REQUIRED)
-  list(APPEND QUANTA_GRAPHICS_LIBS PkgConfig::FREETYPE PkgConfig::LIBJPEG PkgConfig::LIBWEBP)
+  list(APPEND QUANTA_GRAPHICS_LIBS PkgConfig::LIBJPEG PkgConfig::LIBWEBP)
   set(QUANTA_OS_LIBS
+    PkgConfig::FREETYPE
     "${ICONV_LIBRARY}"
     "${COCOA_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${IOSURFACE_FRAMEWORK}"
     "${CARBON_FRAMEWORK}" "${COREGRAPHICS_FRAMEWORK}")
@@ -216,6 +219,7 @@ elseif(APPLE)
     src/platform/posix/watch.cpp
     src/platform/posix/tcp.cpp
     src/platform/app_host.cpp
+    src/platform/macos/font_provider_macos.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm)
   set(QUANTA_ENTRY_SOURCES
@@ -235,8 +239,8 @@ else()
   else()
     set(QUANTA_JPEG_LIB jpeg)
   endif()
-  list(APPEND QUANTA_GRAPHICS_LIBS PkgConfig::FREETYPE "${QUANTA_JPEG_LIB}" webp)
-  set(QUANTA_OS_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO util)
+  list(APPEND QUANTA_GRAPHICS_LIBS "${QUANTA_JPEG_LIB}" webp)
+  set(QUANTA_OS_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO PkgConfig::FREETYPE util)
   set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
@@ -251,6 +255,7 @@ else()
     src/platform/app_host.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
+    src/platform/linux/font_provider_linux.cpp
     src/platform/x11/clipboard_x11.cpp)
   set(QUANTA_ENTRY_SOURCES
     src/platform/x11/x11_surface.cpp

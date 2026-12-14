@@ -22,6 +22,7 @@
 #include "platform/app_host.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
+#include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/process.h"
 #include "platform/shell.h"
@@ -8174,6 +8175,7 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
+  ui::set_font_provider(platform::make_platform_font_provider());
   // CI 卡死时不要干等 20 分钟：强制退出，日志里能保留最后完成的用例。
   std::thread([] {
     std::this_thread::sleep_for(std::chrono::minutes(8));

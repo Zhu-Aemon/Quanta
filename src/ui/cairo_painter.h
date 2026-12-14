@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ui/font_provider.h"
 #include "ui/glyph_sink.h"
 #include "ui/painter.h"
 
@@ -143,6 +144,7 @@ class CairoPainter : public Painter {
   bool ui_font_ = false;
   bool ui_compact_ = false;
   std::unique_ptr<GlyphSink> glyph_sink_;
+  std::shared_ptr<FontProvider> fp_;
   /// 码点 → (字形索引, 步进宽)。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，
   /// 预先取一次 glyph index 后用 show_glyphs 画；UI 比例字体同步缓存字符真实步进宽。
   mutable std::unordered_map<uint64_t, GlyphInfo> glyph_cache_;

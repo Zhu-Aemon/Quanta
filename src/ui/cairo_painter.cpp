@@ -1,7 +1,5 @@
 #include "ui/cairo_painter.h"
 
-#include <fontconfig/fontconfig.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,119 +9,29 @@
 #include <string>
 
 #include "core/text.h"
-#include "ui/embedded_assets.h"
-
-#ifndef _WIN32
-#include <cairo-ft.h>
-#include <ft2build.h>
-#include FT_FREETYPE_H
-#endif
 
 namespace ui {
 namespace {
 
-#ifdef _WIN32
-// Windows 上通常没有 Nerd Font / Noto CJK，先试它们，再退到系统自带等宽字体。
-// 只要一项能用就行：等宽是 Paint 接口的硬假设，比例字体（Segoe UI）只能兜底。
-constexpr const char* kLatinFamilies[] = {"JetBrainsMono Nerd Font Mono", "Consolas", "Courier New"};
-constexpr const char* kCjkFamilies[] = {"Noto Sans Mono CJK SC", "Microsoft YaHei", "SimHei"};
-constexpr const char* kUiLatinFamilies[] = {"Allo", "Segoe UI", "Arial"};
-constexpr const char* kUiCjkFamilies[] = {"Noto Sans CJK SC", "Microsoft YaHei", "SimHei"};
-constexpr const char* kEmojiFamilies[] = {"Segoe UI Emoji", "Segoe UI Symbol"};
-constexpr const char* kNerdFamilies[] = {"Symbols Nerd Font", "FiraCode Nerd Font Mono",
-                                         "JetBrainsMono Nerd Font Mono", "Consolas"};
-constexpr const char* kSymFamilies[] = {"Adwaita Mono", "Segoe UI Symbol", "DejaVu Sans Mono",
-                                        "Consolas"};
-#elif defined(__APPLE__)
-constexpr const char* kLatinFamilies[] = {
-    "JetBrains Mono", "Menlo", "SF Mono", "Monaco", "monospace"};
-constexpr const char* kCjkFamilies[] = {
-    "PingFang SC", "Hiragino Sans GB", "Noto Sans Mono CJK SC", "STHeiti", "sans-serif"};
-constexpr const char* kUiLatinFamilies[] = {"Allo", "SF Pro Text", "Helvetica Neue", "sans-serif"};
-constexpr const char* kUiCjkFamilies[] = {
-    "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "STHeiti", "sans-serif"};
-constexpr const char* kEmojiFamilies[] = {"Apple Color Emoji", "Noto Color Emoji"};
-constexpr const char* kNerdFamilies[] = {
-    "Symbols Nerd Font", "FiraCode Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "Menlo"};
-constexpr const char* kSymFamilies[] = {
-    "Adwaita Mono", "Apple Symbols", "Menlo", "DejaVu Sans Mono"};
-#else
-constexpr const char* kLatinFamilies[] = {
-    "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Fira Code",
-    "Adwaita Mono",                 "DejaVu Sans Mono", "Liberation Mono",
-    "Noto Sans Mono",               "monospace"};
-constexpr const char* kCjkFamilies[] = {
-    "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei Mono",
-    "Source Han Sans SC",    "sans-serif"};
-constexpr const char* kUiLatinFamilies[] = {"Allo", "Inter", "Noto Sans", "sans-serif"};
-constexpr const char* kUiCjkFamilies[] = {
-    "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "Noto Sans Mono CJK SC",
-    "sans-serif"};
-constexpr const char* kEmojiFamilies[] = {"Noto Color Emoji", "Noto Emoji"};
-constexpr const char* kNerdFamilies[] = {
-    "Symbols Nerd Font", "FiraCode Nerd Font Mono", "JetBrainsMono Nerd Font Mono",
-    "Noto Sans Mono"};
-constexpr const char* kSymFamilies[] = {
-    "Adwaita Mono", "Noto Sans Symbols 2", "DejaVu Sans Mono", "FreeMono", "Noto Sans Mono"};
-#endif
-constexpr const char* kIconFamily = "Quanta Icons";
-
-/// fontconfig 里能不能解析到这个族名（解析不到时 cairo 会悄悄退回别的字体，字宽就对不上了）。
-bool family_exists(const char* name) {
-  FcPattern* pat = FcPatternCreate();
-  FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(name));
-  FcConfigSubstitute(nullptr, pat, FcMatchPattern);
-  FcDefaultSubstitute(pat);
-  FcResult result = FcResultNoMatch;
-  FcPattern* match = FcFontMatch(nullptr, pat, &result);
-  bool ok = false;
-  if (match) {
-    FcChar8* found = nullptr;
-    // 中文/日文系统语言下，FcFontMatch 第 0 项常返回本地化族名（如「冬青黑体简体中文」），
-    // 需要遍历全部别名，不能只比第 0 项否则直接退回 sans-serif (Verdana) 导致全屏豆腐块。
-    for (int idx = 0; FcPatternGetString(match, FC_FAMILY, idx, &found) == FcResultMatch; ++idx) {
-      if (std::string(reinterpret_cast<char*>(found)) == name) {
-        ok = true;
-        break;
-      }
-    }
-    FcPatternDestroy(match);
+ResolvedFont fallback_resolve(FontRole role) {
+  auto fam = [](const char* f, bool bold = false, bool italic = false) {
+    return ResolvedFont{nullptr, f, bold, italic, false};
+  };
+  switch (role) {
+    case FontRole::MonoRegular: return fam("monospace");
+    case FontRole::MonoBold: return fam("monospace", true, false);
+    case FontRole::MonoItalic: return fam("monospace", false, true);
+    case FontRole::MonoBoldItalic: return fam("monospace", true, true);
+    case FontRole::UiLatin: return fam("sans-serif");
+    case FontRole::CjkMono: return fam("sans-serif");
+    case FontRole::CjkUi: return fam("sans-serif");
+    case FontRole::Emoji: return fam("Noto Color Emoji");
+    case FontRole::Nerd: return fam("monospace");
+    case FontRole::Sym: return fam("monospace");
+    case FontRole::Icon: return fam("Quanta Icons");
   }
-  FcPatternDestroy(pat);
-  return ok;
+  return fam("sans-serif");
 }
-
-template <size_t N>
-const char* pick_family(const char* const (&candidates)[N]) {
-  for (const char* name : candidates)
-    if (family_exists(name)) return name;
-  return candidates[N - 1];
-}
-
-#ifdef __APPLE__
-// macOS 上 cairo_select_font_face 走 Quartz/CoreText，不经过 Fontconfig；
-// 用 Cairo 自己实测是否能映射出「中」字形，确保 PingFang SC / Hiragino Sans GB 永不退化成 Verdana。
-template <size_t N>
-const char* pick_apple_cjk_family(cairo_t* cr, double size, const char* const (&candidates)[N]) {
-  cairo_save(cr);
-  for (size_t i = 0; i + 1 < N; ++i) {
-    cairo_select_font_face(cr, candidates[i], CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, size);
-    cairo_scaled_font_t* sf = cairo_get_scaled_font(cr);
-    cairo_glyph_t* glyphs = nullptr;
-    int count = 0;
-    cairo_scaled_font_text_to_glyphs(sf, 0, 0, "中", 3, &glyphs, &count, nullptr, nullptr, nullptr);
-    const bool ok = count > 0 && glyphs[0].index != 0;
-    if (glyphs) cairo_glyph_free(glyphs);
-    if (ok) {
-      cairo_restore(cr);
-      return candidates[i];
-    }
-  }
-  cairo_restore(cr);
-  return pick_family(candidates);
-}
-#endif
 
 bool emoji_at(std::string_view text, size_t pos) {
   const char32_t cp = core::codepoint_at(text, pos);
@@ -159,49 +67,6 @@ int emoji_fallback_cells(std::string_view text) {
   return cells;
 }
 
-#ifndef _WIN32
-struct EmbeddedFaces {
-  FT_Library ft = nullptr;
-  cairo_font_face_t* quanta_icons = nullptr;
-  cairo_font_face_t* allo = nullptr;
-  cairo_font_face_t* jb_regular = nullptr;
-  cairo_font_face_t* jb_bold = nullptr;
-  cairo_font_face_t* jb_italic = nullptr;
-  cairo_font_face_t* jb_bold_italic = nullptr;
-  cairo_font_face_t* adwaita_mono = nullptr;
-  cairo_font_face_t* nerd_symbols = nullptr;
-};
-
-const EmbeddedFaces& embedded_faces() {
-  static const EmbeddedFaces ef = [] {
-    EmbeddedFaces f;
-    if (FT_Init_FreeType(&f.ft) != 0) return f;
-    auto load = [&](assets::Blob blob) -> cairo_font_face_t* {
-      if (!blob.data || blob.size == 0) return nullptr;
-      FT_Face ft_face = nullptr;
-      if (FT_New_Memory_Face(f.ft, blob.data, static_cast<FT_Long>(blob.size), 0, &ft_face) != 0)
-        return nullptr;
-      cairo_font_face_t* cf = cairo_ft_font_face_create_for_ft_face(ft_face, 0);
-      static cairo_user_data_key_t kFtKey;
-      cairo_font_face_set_user_data(
-          cf, &kFtKey, ft_face,
-          [](void* p) { FT_Done_Face(static_cast<FT_Face>(p)); });
-      return cf;
-    };
-    f.quanta_icons = load(assets::font_quanta_icons());
-    f.allo = load(assets::font_allo());
-    f.jb_regular = load(assets::font_jb_regular());
-    f.jb_bold = load(assets::font_jb_bold());
-    f.jb_italic = load(assets::font_jb_italic());
-    f.jb_bold_italic = load(assets::font_jb_bold_italic());
-    f.adwaita_mono = load(assets::font_adwaita_mono());
-    f.nerd_symbols = load(assets::font_nerd_symbols());
-    return f;
-  }();
-  return ef;
-}
-#endif
-
 }  // namespace
 
 CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
@@ -214,29 +79,13 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
       w_(width),
       h_(height),
       font_size_(font_size),
-      glyph_sink_(glyph_sink ? std::move(glyph_sink) : create_native_glyph_sink()) {
+      glyph_sink_(glyph_sink ? std::move(glyph_sink) : create_native_glyph_sink()),
+      fp_(font_provider()) {
   // 必须在创建任意 scaled_font 与测量字号前让可插拔字形后端配置好字体选项。
   glyph_sink_->configure_font_options(cr_);
-#ifdef _WIN32
-  const char* latin_name = pick_family(kLatinFamilies);
-  const char* ui_latin_name = pick_family(kUiLatinFamilies);
-#else
-  const EmbeddedFaces& ef = embedded_faces();
-  const char* latin_name = "JetBrains Mono";
-#endif
-#ifdef __APPLE__
-  const char* cjk_name = pick_apple_cjk_family(cr_, font_size, kCjkFamilies);
-#else
-  const char* cjk_name = pick_family(kCjkFamilies);
-#endif
-  latin_family_ = latin_name;
-  cjk_family_ = cjk_name;
-#ifdef __APPLE__
-  const char* ui_cjk_name = pick_apple_cjk_family(cr_, font_size, kUiCjkFamilies);
-#else
-  const char* ui_cjk_name = pick_family(kUiCjkFamilies);
-#endif
-  const char* emoji_name = pick_family(kEmojiFamilies);
+  auto resolve = [&](FontRole role) -> ResolvedFont {
+    return fp_ ? fp_->resolve(role, cr_, font_size) : fallback_resolve(role);
+  };
   auto make_scaled = [this] {
     cairo_matrix_t fm{};
     cairo_matrix_t ctm{};
@@ -248,21 +97,23 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
     cairo_font_options_destroy(opts);
     return sf;
   };
-#ifdef _WIN32
-  cairo_select_font_face(cr_, latin_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-#else
-  if (ef.jb_regular) {
-    latin_ = cairo_font_face_reference(ef.jb_regular);
-    cairo_set_font_face(cr_, latin_);
-  } else {
-    cairo_select_font_face(cr_, pick_family(kLatinFamilies), CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-  cairo_set_font_size(cr_, font_size);
-#endif
+  auto acquire_face = [&](const ResolvedFont& rf, double size) -> cairo_font_face_t* {
+    if (rf.face) {
+      cairo_set_font_face(cr_, rf.face);
+      cairo_set_font_size(cr_, size);
+      return rf.face;  // 拥有一次引用，由 ~CairoPainter 销毁。
+    }
+    cairo_select_font_face(
+        cr_, rf.family.c_str(),
+        rf.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
+        rf.bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr_, size);
+    return cairo_font_face_reference(cairo_get_font_face(cr_));
+  };
+
+  const ResolvedFont mono_rf = resolve(FontRole::MonoRegular);
+  latin_family_ = mono_rf.family;
+  latin_ = acquire_face(mono_rf, font_size);
   latin_scaled_ = make_scaled();
   latin_styled_[0] = latin_scaled_;
 
@@ -275,51 +126,25 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
   cairo_text_extents(cr_, "M", &te);
   adv_ = te.x_advance;
 
-#ifdef _WIN32
-  cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-#else
-  if (ef.quanta_icons) {
-    icon_ = cairo_font_face_reference(ef.quanta_icons);
-  } else {
-    cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-#endif
-  cairo_set_font_face(cr_, icon_);
-  cairo_set_font_size(cr_, font_size);
+  // 图标字体先于 CJK 初始化：Windows 上首次注册内嵌字体会让 fontconfig 缓存重建，
+  // 放在 CJK 之前可避免 CJK face 走逐字 GDI 回退。
+  icon_ = acquire_face(resolve(FontRole::Icon), font_size);
   icon_scaled_ = make_scaled();
   small_font_size_ = std::max(10.0, std::round(font_size * 0.85));
   cairo_set_font_size(cr_, small_font_size_);
   icon_small_ = make_scaled();
   cairo_set_font_size(cr_, font_size);
 
-  // 宽字符按同样的字号量一次，避免全角字符错位。放在图标字体注册之后：
-  // Windows 上 AddFontResourceEx 会让 fontconfig 缓存失效，先建的 CJK face 会走
-  // 逐字回退，show_text 从 0.02ms 涨到 1ms 以上。
-  cairo_select_font_face(cr_, cjk_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  cjk_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  const ResolvedFont cjk_rf = resolve(FontRole::CjkMono);
+  cjk_family_ = cjk_rf.family;
+  cjk_ = acquire_face(cjk_rf, font_size);
   cjk_scaled_ = make_scaled();
   cairo_text_extents_t tw{};
   cairo_text_extents(cr_, "中", &tw);
   adv_wide_ = tw.x_advance;
   if (adv_wide_ <= 0) adv_wide_ = adv_ * 2;
 
-#ifdef _WIN32
-  cairo_select_font_face(cr_, ui_latin_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  ui_latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-#else
-  if (ef.allo) {
-    ui_latin_ = cairo_font_face_reference(ef.allo);
-    cairo_set_font_face(cr_, ui_latin_);
-  } else {
-    cairo_select_font_face(cr_, pick_family(kUiLatinFamilies), CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    ui_latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-#endif
-  cairo_set_font_size(cr_, font_size);
+  ui_latin_ = acquire_face(resolve(FontRole::UiLatin), font_size);
   ui_latin_scaled_ = make_scaled();
   cairo_set_font_size(cr_, small_font_size_);
   ui_latin_small_ = make_scaled();
@@ -330,57 +155,22 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
     small_lh_ = sfe.height;
   }
 
-  cairo_select_font_face(cr_, ui_cjk_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  ui_cjk_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  ui_cjk_ = acquire_face(resolve(FontRole::CjkUi), font_size);
   ui_cjk_scaled_ = make_scaled();
   cairo_set_font_size(cr_, small_font_size_);
   ui_cjk_small_ = make_scaled();
   cairo_set_font_size(cr_, font_size);
 
-  cairo_select_font_face(cr_, emoji_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  emoji_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  emoji_ = acquire_face(resolve(FontRole::Emoji), font_size);
   emoji_scaled_ = make_scaled();
 
-#ifdef _WIN32
-  const char* nerd_name = pick_family(kNerdFamilies);
-  has_nerd_ = std::string_view(nerd_name) != "Consolas";
-  cairo_select_font_face(cr_, nerd_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  nerd_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  cairo_set_font_size(cr_, font_size);
+  const ResolvedFont nerd_rf = resolve(FontRole::Nerd);
+  has_nerd_ = nerd_rf.has_nerd;
+  nerd_ = acquire_face(nerd_rf, font_size);
   nerd_scaled_ = make_scaled();
 
-  const char* sym_name = pick_family(kSymFamilies);
-  cairo_select_font_face(cr_, sym_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  sym_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  cairo_set_font_size(cr_, font_size);
+  sym_ = acquire_face(resolve(FontRole::Sym), font_size);
   sym_scaled_ = make_scaled();
-#else
-  if (ef.nerd_symbols) {
-    has_nerd_ = true;
-    nerd_ = cairo_font_face_reference(ef.nerd_symbols);
-    cairo_set_font_face(cr_, nerd_);
-  } else {
-    const char* nerd_name = pick_family(kNerdFamilies);
-    has_nerd_ = family_exists(nerd_name) && std::string_view(nerd_name) != "Noto Sans Mono";
-    cairo_select_font_face(cr_, nerd_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    nerd_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-  cairo_set_font_size(cr_, font_size);
-  nerd_scaled_ = make_scaled();
-
-  if (ef.adwaita_mono) {
-    sym_ = cairo_font_face_reference(ef.adwaita_mono);
-    cairo_set_font_face(cr_, sym_);
-  } else {
-    cairo_select_font_face(cr_, pick_family(kSymFamilies), CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    sym_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-  cairo_set_font_size(cr_, font_size);
-  sym_scaled_ = make_scaled();
-#endif
 
   cairo_set_scaled_font(cr_, latin_scaled_);
   text_batch_.reserve(256);
@@ -845,24 +635,20 @@ cairo_scaled_font_t* CairoPainter::styled_mono_font(RunKind kind, uint8_t style)
   const uint8_t s = style & 3;
   if (!latin_styled_[s]) {
     cairo_save(cr_);
-#ifndef _WIN32
-    const EmbeddedFaces& ef = embedded_faces();
-    cairo_font_face_t* custom =
-        s == 1 ? ef.jb_bold : s == 2 ? ef.jb_italic : s == 3 ? ef.jb_bold_italic : ef.jb_regular;
-    if (custom) {
-      cairo_set_font_face(cr_, custom);
+    const FontRole role = s == 1 ? FontRole::MonoBold
+                          : s == 2 ? FontRole::MonoItalic
+                          : s == 3 ? FontRole::MonoBoldItalic
+                                   : FontRole::MonoRegular;
+    ResolvedFont rf = fp_ ? fp_->resolve(role, cr_, font_size_) : fallback_resolve(role);
+    if (rf.face) {
+      cairo_set_font_face(cr_, rf.face);
+      cairo_font_face_destroy(rf.face);
     } else {
       cairo_select_font_face(
-          cr_, latin_family_.c_str(),
+          cr_, rf.family.empty() ? latin_family_.c_str() : rf.family.c_str(),
           (s & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
           (s & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     }
-#else
-    cairo_select_font_face(
-        cr_, latin_family_.c_str(),
-        (s & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
-        (s & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
-#endif
     cairo_set_font_size(cr_, font_size_);
     cairo_matrix_t fm{}, ctm{};
     cairo_get_font_matrix(cr_, &fm);

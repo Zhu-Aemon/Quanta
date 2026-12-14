@@ -36,7 +36,6 @@
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
 #include "ui/cairo_painter.h"
-#include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -218,28 +217,6 @@ void make_device(App& app, int width, int height) {
                       app.painter->ascent());
   app.ws->resize(width, height);
   app.pacer.reset();
-}
-
-void register_win_embedded_fonts() {
-  static bool done = false;
-  if (done) return;
-  done = true;
-  auto add_mem = [](ui::assets::Blob b, const char* label) {
-    if (!b.data || b.size == 0) return;
-    DWORD count = 0;
-    if (!::AddFontMemResourceEx(const_cast<void*>(static_cast<const void*>(b.data)),
-                                static_cast<DWORD>(b.size), nullptr, &count)) {
-      std::fprintf(stderr, "内嵌字体加载失败：%s\n", label);
-    }
-  };
-  add_mem(ui::assets::font_quanta_icons(), "QuantaIcons");
-  add_mem(ui::assets::font_allo(), "Allo");
-  add_mem(ui::assets::font_jb_regular(), "JetBrains Mono Regular");
-  add_mem(ui::assets::font_jb_bold(), "JetBrains Mono Bold");
-  add_mem(ui::assets::font_jb_italic(), "JetBrains Mono Italic");
-  add_mem(ui::assets::font_jb_bold_italic(), "JetBrains Mono BoldItalic");
-  add_mem(ui::assets::font_adwaita_mono(), "Adwaita Mono");
-  add_mem(ui::assets::font_nerd_symbols(), "Symbols Nerd Font");
 }
 
 void render(App& app) {
@@ -580,7 +557,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.clipboard = platform::ClipboardWin32();
   app.ws->set_clipboard(&app.clipboard);
 
-  register_win_embedded_fonts();
   set_title(app, app.ws->title());
   RECT rc{};
   ::GetClientRect(app.hwnd, &rc);
