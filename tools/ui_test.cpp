@@ -62,10 +62,11 @@ class RecordingPainter : public ui::Painter {
   }
   void frame(ui::Rect r, ui::Color, double) override { frames.push_back(r); }
   void image(ui::Rect, const unsigned char*, int, int) override {}
-  void text(double x, double, std::string_view text, ui::Color color) override {
+  void text(double x, double y, std::string_view text, ui::Color color) override {
     texts.emplace_back(text);
     text_colors.push_back(color);
     text_xs.push_back(x);
+    text_ys.push_back(y);
   }
   double text_width(std::string_view text) const override {
     return static_cast<double>(text.size()) * 8;
@@ -89,6 +90,7 @@ class RecordingPainter : public ui::Painter {
   std::vector<std::string> texts;
   std::vector<ui::Color> text_colors;
   std::vector<double> text_xs;
+  std::vector<double> text_ys;
 };
 
 class MemoryClipboard : public ui::Clipboard {
@@ -3522,6 +3524,93 @@ void test_git_log_and_scm_views() {
   check(!scm.commit_focused(), "Scm clear_focus 正确释放输入框焦点");
 }
 
+void test_editor_sticky_scroll_and_gutter() {
+  core::Document doc;
+  std::string src =
+      "void test_fn() {\n"            // 1
+      "  int a = 1;\n"                // 2
+      "  bool ready = false;\n"       // 3
+      "  for (int i = 0; i < 9; ++i) {\n"  // 4
+      "    ready = poll();\n"         // 5
+      "    if (!ready) wait();\n"     // 6
+      "  }\n"                         // 7
+      "  done();\n";                  // 8
+  for (int i = 9; i <= 40; ++i) src += "  int k" + std::to_string(i) + " = 0;\n";
+  src += "}\n";
+  doc.insert(0, src);
+
+  ui::EditorView view(doc, ui::Theme{});
+  view.set_metrics(8.0, 16.0, 20.0, 14.0);
+  view.resize(800, 400);
+  view.set_smooth_scroll(false);
+
+  auto find_text_at_row_slot = [](const RecordingPainter& rp, int slot,
+                                  std::string_view needle) -> bool {
+    const double target_y = static_cast<double>(slot) * 20.0 + 14.0;
+    for (size_t i = 0; i < rp.texts.size(); ++i) {
+      if (std::abs(rp.text_ys[i] - target_y) < 0.5 &&
+          rp.texts[i].find(needle) != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto count_sticky_gutter_at_slot = [&](const RecordingPainter& rp, int slot,
+                                         std::string_view line_num) -> bool {
+    const double target_y = static_cast<double>(slot) * 20.0 + 14.0;
+    for (size_t i = 0; i < rp.texts.size(); ++i) {
+      if (std::abs(rp.text_ys[i] - target_y) < 0.5 && rp.text_xs[i] < 60.0 &&
+          rp.texts[i] == line_num) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 1) scroll = 2.0 (第 3 行 bool ready 在顶部, 第 4 行 for 在槽位 1 下方):
+  //    槽位 0 冻结第 1 行 void test_fn() 且左侧行号也冻结为 "1"，for 不提前重复冻结
+  {
+    RecordingPainter rp;
+    view.scroll_precise(2.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 0, "void") && count_sticky_gutter_at_slot(rp, 0, "1"),
+          "Sticky Scroll 槽位 0 连同左侧行号 1 一起冻结");
+    check(!find_text_at_row_slot(rp, 1, "for"),
+          "for 尚未滑入槽位 0 时不提前重复冻结在槽位 1");
+  }
+
+  // 2) scroll = 3.0 (第 4 行 for 刚滑入槽位 0 覆盖区):
+  //    for 必须立刻接管槽位 1 并把行号冻结为 "4"，绝不消失一帧后再出现
+  {
+    RecordingPainter rp;
+    view.scroll_precise(1.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 0, "void") && count_sticky_gutter_at_slot(rp, 0, "1"),
+          "scroll=3 时槽位 0 保持 void test_fn() 及其行号 1");
+    check(find_text_at_row_slot(rp, 1, "for") && count_sticky_gutter_at_slot(rp, 1, "4"),
+          "scroll=3 for 滑入顶部覆盖区时立即在槽位 1 冻结并显示行号 4");
+  }
+
+  // 3) scroll = 4.0 (第 5 行 ready=poll() 在顶部, 第 7 行 } 在槽位 2 下面):
+  //    for 保持冻结在槽位 1
+  {
+    RecordingPainter rp;
+    view.scroll_precise(1.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 1, "for") && count_sticky_gutter_at_slot(rp, 1, "4"),
+          "scroll=4 循环体内继续保持 for 冻结在槽位 1");
+  }
+
+  // 4) scroll = 5.0 (第 7 行 } 到达槽位 1): for 干净解除冻结，不遮挡 }
+  {
+    RecordingPainter rp;
+    view.scroll_precise(1.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 0, "void") && !find_text_at_row_slot(rp, 1, "for"),
+          "scroll=5 右花括号到达槽位 1 时 for 干净解除冻结");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -3602,6 +3691,7 @@ int main() {
   test_picker_and_find_high_dpi();
   test_picker_scroll_not_hijacked_by_mouse_move();
   test_git_log_and_scm_views();
+  test_editor_sticky_scroll_and_gutter();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

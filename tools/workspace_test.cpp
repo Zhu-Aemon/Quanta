@@ -7476,6 +7476,50 @@ void test_editor_scroll_copy_pixel_equivalence() {
   render_full(ev_ref, px_ref, false, 5);
   render_full(ev_blit, px_blit, true, 5);
   check(px_ref == px_blit, "EditorView scroll_copy 增量平移与整帧重绘像素完全一致");
+
+  // Retina 2.0x + 中文注释 + sticky header 进出切换场景，像素必须与整帧重绘完全一致（无横切/残影）
+  core::Document zh_doc = core::Document::blank();
+  std::string zh_body =
+      "namespace ui {\n"
+      "\n"
+      "/// 独立图片预览标签页：封装预乘 ARGB32 原图、视口裁剪缩放缓存。\n"
+      "class ImageTabContent {\n"
+      " public:\n";
+  for (int i = 0; i < 60; ++i) {
+    zh_body += "  /// 第 " + std::to_string(i) + " 行中文注释测试：保持完整不割裂\n";
+    zh_body += "  int field_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+  }
+  zh_body += "};\n}\n";
+  zh_doc.insert(0, zh_body);
+  auto render_retina_sticky = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1800, 1000);
+    cairo_surface_set_device_scale(s, 2.0, 2.0);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 900, 500, 15.0);
+    ev.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ev.resize(900, 500);
+    ev.set_status_visible(false);
+    ev.set_smooth_scroll(false);
+    ev.draw(cp, false);
+    const double deltas[] = {1.3, 2.4, 3.0, -2.5, -2.7, -1.5, 0.8};
+    for (const double d : deltas) {
+      ev.scroll_precise(d);
+      ev.draw(cp, blit);
+    }
+    cairo_surface_flush(s);
+    const int stride = cairo_image_surface_get_stride(s);
+    out.assign(cairo_image_surface_get_data(s),
+               cairo_image_surface_get_data(s) + stride * 1000);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  };
+  ui::EditorView zh_ref(zh_doc, theme);
+  ui::EditorView zh_blit(zh_doc, theme);
+  std::vector<unsigned char> zpx_ref, zpx_blit;
+  render_retina_sticky(zh_ref, zpx_ref, false);
+  render_retina_sticky(zh_blit, zpx_blit, true);
+  check(zpx_ref == zpx_blit,
+        "Retina 2x 中文注释与 Sticky Header 进出切换时 scroll_copy 与整帧重绘像素完全一致");
 }
 
 void test_retained_editor_scroll(const fs::path& root) {

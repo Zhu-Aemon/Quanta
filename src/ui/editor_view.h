@@ -501,6 +501,7 @@ class EditorView {
   mutable int minimap_first_row_ = -1;
   mutable int minimap_last_row_ = -1;
   mutable bool scroll_cache_valid_ = false;
+  mutable bool cached_sticky_ = false;
   mutable FrameUpdate last_frame_update_;
   mutable int cached_w_ = 0;
   mutable int cached_h_ = 0;
@@ -548,8 +549,8 @@ class EditorView {
     if (text[pos] == '\t') return adv_ * std::max(1, indent_width_);
     return core::utf8_wide(text, pos) ? adv_wide_ : adv_;
   }
-  /// 当前顶部行所属的作用域链（外层缩进更小的行），粘性滚动用。
-  std::vector<int> sticky_rows() const;
+  /// 根据当前视觉滚动位置计算顶部粘性作用域行（最多 3 行）。
+  std::vector<int> sticky_rows(double pos) const;
 
   std::vector<size_t> matches_;
   std::vector<size_t> match_lens_;
