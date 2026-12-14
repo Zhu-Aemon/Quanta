@@ -63,15 +63,25 @@ class Scm {
   void clear_commit_input() {
     commit_msg_.clear();
     commit_cursor_ = 0;
+    select_all_ = false;
     amend_ = false;
   }
+  void set_log_active(bool on) { log_active_ = on; }
 
   size_t change_count() const { return status_.files.size(); }
   const core::GitStatus& status() const { return status_; }
   const std::string& branch() const { return status_.branch; }
   bool commit_focused() const { return commit_focus_; }
-  void clear_focus() { commit_focus_ = false; }
+  void clear_focus() {
+    commit_focus_ = false;
+    select_all_ = false;
+  }
   bool caret_view_rect(double& x, double& y, double& h) const;
+  bool copy_commit_text(std::string& out) const;
+  bool cut_commit_text(std::string& out);
+  void select_all_commit() {
+    if (!commit_msg_.empty()) select_all_ = true;
+  }
 
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
@@ -110,14 +120,22 @@ class Scm {
 
   void rebuild_rows();
   double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
-  double row_h() const { return lh_ + 7; }
-  double commit_area_h() const { return lh_ * 3.0 + 42.0; }
+  double row_h() const { return lh_ + 8.0; }
+  double branch_bar_h() const { return status_.branch.empty() ? 0.0 : std::max(24.0, lh_ + 4.0); }
+  double commit_area_h() const {
+    const double box_h = std::max(lh_ * 2.0 + 12.0, 52.0);
+    const double meta_h = std::max(20.0, lh_);
+    const double act_h = std::max(26.0, lh_ + 6.0);
+    const double br_h = branch_bar_h() > 0.0 ? branch_bar_h() + 6.0 : 0.0;
+    return 8.0 + box_h + 6.0 + meta_h + 6.0 + act_h + 8.0 + br_h;
+  }
   Rect list_rect() const;
 
   Actions actions_;
   core::GitStatus status_;
   bool in_merge_ = false;
   bool in_rebase_ = false;
+  bool log_active_ = false;
   std::string message_;
   Rect area_;
   Rect branch_rect_{0, 0, 0, 0};
@@ -127,11 +145,13 @@ class Scm {
   std::string commit_msg_;
   size_t commit_cursor_ = 0;
   bool commit_focus_ = false;
+  bool select_all_ = false;
   bool amend_ = false;
   Rect commit_input_rc_;
   Rect commit_btn_rc_;
   Rect commit_push_rc_;
   Rect amend_rc_;
+  Rect empty_log_rc_;
   Rect op_continue_rc_;
   Rect op_abort_rc_;
 
@@ -146,6 +166,7 @@ class Scm {
   int hot_header_btn_ = 0;
   bool hot_branch_ = false;
   bool hot_commit_box_ = false;
+  bool hot_empty_log_ = false;
   int hot_commit_act_ = 0;  // 1=commit, 2=commit+push, 3=amend, 4=continue, 5=abort
   bool visible_ = false;
 

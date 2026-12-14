@@ -520,6 +520,7 @@ void Workspace::draw(Painter& p) {
   sidebar_.draw(p, *theme_, active_path);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   search_view_.draw(p, *theme_);
+  scm_.set_log_active(act && act->git_log != nullptr);
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
@@ -806,28 +807,51 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
 }
 
 
-std::vector<std::pair<std::string, int>> Workspace::breadcrumb_items(Tab* t) const {
-  std::vector<std::pair<std::string, int>> items;
+std::vector<Workspace::BreadcrumbItem> Workspace::breadcrumb_items(Tab* t) const {
+  std::vector<BreadcrumbItem> items;
   if (!t) return items;
   if (t->is_settings) {
-    items.emplace_back("设置", -1);
+    items.push_back({"设置", "", -1, false, false});
     return items;
   }
   if (t->diff) {
-    items.emplace_back(t->diff->title(), -1);
+    items.push_back({t->diff->title(), "", -1, false, false});
     return items;
   }
   if (t->git_log) {
-    items.emplace_back("Git 提交图谱", -1);
+    items.push_back({"Git 提交图谱", "", -1, false, false});
     return items;
   }
   if (t->rebase) {
-    items.emplace_back(t->rebase->title(), -1);
+    items.push_back({t->rebase->title(), "", -1, false, false});
     return items;
   }
-  items.emplace_back(t->doc->name(), -1);
+  const std::string full = absolute_path(t->doc->path());
+  const std::string base = !full.empty() ? root_for(full) : root_dir_;
+  if (!full.empty() && !base.empty()) {
+    std::error_code ec;
+    const std::filesystem::path base_p = to_path(base);
+    const std::filesystem::path rel = to_path(full).lexically_relative(base_p);
+    if (!rel.empty() && rel.begin() != rel.end() && rel.begin()->string() != ".." &&
+        rel.begin()->string() != ".") {
+      std::filesystem::path acc = base_p;
+      const std::filesystem::path parent_rel = rel.parent_path();
+      for (const auto& part : parent_rel) {
+        const std::string seg = core::from_path(part);
+        if (seg.empty() || seg == ".") continue;
+        acc /= part;
+        if (std::filesystem::is_directory(acc, ec)) {
+          items.push_back({seg, core::from_path(acc), -1, false, false});
+        } else {
+          items.push_back({seg, "", -1, false, false});
+        }
+      }
+    }
+  }
+  const std::string fname = t->doc->name().empty() ? "未命名" : t->doc->name();
+  items.push_back({fname, full, -1, true, false});
   for (const auto& crumb : t->view->breadcrumb()) {
-    if (!crumb.name.empty()) items.emplace_back(crumb.name, crumb.row);
+    if (!crumb.name.empty()) items.push_back({crumb.name, "", crumb.row, false, true});
   }
   return items;
 }
@@ -922,28 +946,94 @@ void Workspace::draw_breadcrumbs(Painter& p, Tab* t) {
   breadcrumb_hits_.clear();
   const double bh = breadcrumb_h();
   if (bh <= 0) return;
-  UiFontScope ui_font(p);
+  UiCompactScope compact(p);
   const double top = menu_h() + tab_h();
   const double width = content_w();
   p.fill(Rect{editor_x_, top, width, bh}, theme_->window);
   p.fill(Rect{editor_x_, top, width, 1}, theme_->hairline);
-  if (!t) return;
-  const auto items = breadcrumb_items(t);
-  const double baseline = top + (bh - lh_) / 2 + asc_;
-  double x = editor_x_ + 12;
-  for (size_t i = 0; i < items.size(); ++i) {
+  p.fill(Rect{editor_x_, editor_top_ - 1, width, 1}, theme_->hairline);
+  if (!t || width <= 24.0) return;
+
+  std::vector<BreadcrumbItem> items = breadcrumb_items(t);
+  if (items.empty()) return;
+
+  const double slh = p.compact_line_height();
+  const double sasc = p.compact_ascent();
+  const double sep_w = p.text_width("›");
+  const double sep_gap = 5.0;
+  const double icon_pad = 5.0;
+  auto item_width = [&](const BreadcrumbItem& it) {
+    double w = p.text_width(it.label);
+    if (it.is_file) {
+      const IconStyle fi = icon_for(it.label);
+      w += p.text_width(fi.glyph) + icon_pad;
+    } else if (it.is_symbol) {
+      w += p.text_width("\uf362") + icon_pad;
+    }
+    return w;
+  };
+  auto total_width = [&](size_t start_idx, bool with_ellipsis) {
+    double total = with_ellipsis ? (p.text_width("…") + sep_gap * 2.0 + sep_w) : 0.0;
+    for (size_t i = start_idx; i < items.size(); ++i) {
+      total += item_width(items[i]);
+      if (i + 1 < items.size()) total += sep_gap * 2.0 + sep_w;
+    }
+    return total;
+  };
+
+  size_t start_idx = 0;
+  bool with_ellipsis = false;
+  const double avail_w = std::max(40.0, width - 24.0);
+  while (start_idx + 1 < items.size() && !items[start_idx].is_file &&
+         !items[start_idx].is_symbol && total_width(start_idx, with_ellipsis) > avail_w) {
+    with_ellipsis = true;
+    ++start_idx;
+  }
+
+  p.save();
+  p.clip(Rect{editor_x_ + 4.0, top + 1.0, std::max(0.0, width - 8.0), std::max(0.0, bh - 2.0)});
+  const double baseline = top + (bh - slh) / 2.0 + sasc;
+  const double pill_h = std::max(16.0, std::min(bh - 4.0, slh + 4.0));
+  const double pill_y = top + (bh - pill_h) / 2.0;
+  double x = editor_x_ + 12.0;
+
+  if (with_ellipsis) {
+    p.text(x, baseline, "…", theme_->text_tertiary);
+    x += p.text_width("…");
+    p.text(x + sep_gap, baseline, "›", theme_->text_tertiary);
+    x += sep_gap * 2.0 + sep_w;
+  }
+
+  for (size_t i = start_idx; i < items.size(); ++i) {
+    const BreadcrumbItem& it = items[i];
     const bool last = i + 1 == items.size();
-    p.text(x, baseline, items[i].first,
-           last ? theme_->text_primary : theme_->text_secondary);
-    const double tw = p.text_width(items[i].first);
-    breadcrumb_hits_.emplace_back(Rect{x - 4, top, tw + 8, bh}, items[i].second);
-    x += tw;
+    const double iw = item_width(it);
+    const Rect hit_rc{x - 4.0, pill_y, iw + 8.0, pill_h};
+    const int hit_idx = static_cast<int>(breadcrumb_hits_.size());
+    if (hit_idx == hot_breadcrumb_) {
+      p.fill_rounded(hit_rc, 4.0, ui_hover(*theme_));
+    }
+    double cx = x;
+    if (it.is_file) {
+      const IconStyle fi = icon_for(it.label);
+      p.text(cx, baseline, fi.glyph, Color::hex(fi.color));
+      cx += p.text_width(fi.glyph) + icon_pad;
+    } else if (it.is_symbol) {
+      p.text(cx, baseline, "\uf362", theme_->accent.with_alpha(0.85));
+      cx += p.text_width("\uf362") + icon_pad;
+    }
+    const Color fg = (last || hit_idx == hot_breadcrumb_) ? theme_->text_primary
+                     : it.is_file                         ? theme_->text_secondary
+                                                          : theme_->text_tertiary;
+    p.text(cx, baseline, it.label, fg);
+    breadcrumb_hits_.push_back(BreadcrumbHit{hit_rc, it.path, it.row, it.is_file});
+    x += iw;
     if (!last) {
-      const double sw = p.text_width("›");
-      p.text(x + 6, baseline, "›", theme_->text_tertiary);
-      x += 6 + sw + 6;
+      p.text(x + sep_gap, baseline, "›", theme_->text_tertiary);
+      x += sep_gap * 2.0 + sep_w;
     }
   }
+  p.restore();
 }
 
 
@@ -1106,7 +1196,9 @@ int Workspace::activity_hit(double x, double y) const {
 void Workspace::draw_tabs(Painter& p) {
   UiFontScope ui_font(p);
   p.fill(Rect{editor_x_, menu_h(), content_w(), tab_h()}, theme_->panel);
-  p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
+  if (breadcrumb_h() <= 0) {
+    p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
+  }
 
   const double lh = p.line_height();
   const double asc = p.ascent();

@@ -67,6 +67,10 @@ class OffsetPainter : public Painter {
   double ascent() const override { return inner_.ascent(); }
   void set_ui_font(bool ui) override { inner_.set_ui_font(ui); }
   bool ui_font() const override { return inner_.ui_font(); }
+  void set_ui_compact(bool compact) override { inner_.set_ui_compact(compact); }
+  bool ui_compact() const override { return inner_.ui_compact(); }
+  double compact_line_height() const override { return inner_.compact_line_height(); }
+  double compact_ascent() const override { return inner_.compact_ascent(); }
 
  private:
   Rect shift(Rect r) const { return Rect{r.x + dx_, r.y + dy_, r.w, r.h}; }

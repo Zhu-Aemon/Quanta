@@ -3451,12 +3451,20 @@ void test_git_log_and_scm_views() {
   double cx = 0, cy = 0, ch = 0;
   check(scm.commit_focused() && scm.caret_view_rect(cx, cy, ch),
         "Scm 内联提交框支持点击聚焦与 IME 坐标");
+  scm.text("line1");
+  ui::KeyEvent enter_nl;
+  enter_nl.key = ui::Key::Enter;
+  scm.key(enter_nl);
+  scm.text("line2");
+  scm.select_all_commit();
   scm.text("feat: test");
   ui::KeyEvent c_enter;
   c_enter.ctrl = true;
   c_enter.key = ui::Key::Enter;
   scm.key(c_enter);
   check(committed == "feat: test" && !committed_amend, "Scm Ctrl+Enter 触发内联提交");
+  scm.clear_focus();
+  check(!scm.commit_focused(), "Scm clear_focus 正确释放输入框焦点");
 }
 
 }  // namespace

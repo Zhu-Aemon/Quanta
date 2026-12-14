@@ -322,10 +322,11 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     non_term_dirty = true;
   }
   ws.poll_scm();
-  if (ws.needs_highlight() || ws.animating()) {
+  if (ws.needs_highlight()) {
     dirty = true;
     non_term_dirty = true;
   }
+  if (ws.animating()) dirty = true;
   if (non_term_dirty) ws.invalidate_all();
   return dirty;
 }

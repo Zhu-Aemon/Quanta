@@ -599,6 +599,41 @@ void Workspace::key(const KeyEvent& raw_ev) {
     if (problems_view_.filter_key(ev)) return;
   }
   if (!overlay_input && scm_.visible() && scm_.commit_focused()) {
+    const char sc = ev.code >= 'A' && ev.code <= 'Z' ? static_cast<char>(ev.code - 'A' + 'a')
+                                                     : ev.code;
+    if ((ev.ctrl || ev.super) && !ev.alt) {
+      if (sc == 'a') {
+        scm_.select_all_commit();
+        return;
+      }
+      if (sc == 'c') {
+        std::string txt;
+        if (scm_.copy_commit_text(txt) && clipboard_) clipboard_->set(txt);
+        return;
+      }
+      if (sc == 'x') {
+        std::string txt;
+        if (scm_.cut_commit_text(txt) && clipboard_) clipboard_->set(txt);
+        return;
+      }
+      if (sc == 'v') {
+        if (clipboard_) {
+          std::string raw = clipboard_->get();
+          std::string clean;
+          clean.reserve(raw.size());
+          for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\r') {
+              if (i + 1 < raw.size() && raw[i + 1] == '\n') continue;
+              clean.push_back('\n');
+            } else {
+              clean.push_back(raw[i]);
+            }
+          }
+          scm_.text(clean);
+        }
+        return;
+      }
+    }
     if (scm_.key(ev)) return;
   }
   if (!overlay_input && problems_view_.visible() && problems_view_.list_focus()) {
@@ -1483,6 +1518,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   const bool modal = prompt_.active() || ctx_.active() || picker_.active() ||
                      dialog_.active() || menu_.open() || md_.visible();
+  {
+    const double smin = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
+    const double smax =
+        sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
+    const bool in_scm_side = !modal && !zen_ && sidebar_open_ && scm_.visible() &&
+                             y >= menu_h() && x >= smin && x < smax;
+    if (!in_scm_side) scm_.clear_focus();
+  }
   // REPL 输入行只在面板可见、点击落在输入条上时才接管键盘；点别处立刻把焦点还给编辑器。
   if (repl_on_ && panel_.visible()) {
     const double top = h_ - panel_.height();
@@ -1826,6 +1869,12 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
     if (scm_.visible()) {
+      sidebar_focus_ = false;
+      sidebar_.set_focused(false);
+      search_view_.set_focus(false);
+      problems_view_.clear_focus();
+      term_focus_ = false;
+      sync_term_focus();
       scm_.mouse_down(x, y);
       return;
     }
@@ -1869,15 +1918,17 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   if (y < editor_top_) {
-    for (const auto& [box, row] : breadcrumb_hits_) {
-      if (x >= box.x && x < box.right() && !(box.w <= 0)) {
-        if (row >= 0) {
+    for (const BreadcrumbHit& hit : breadcrumb_hits_) {
+      if (x >= hit.box.x && x < hit.box.right() && !(hit.box.w <= 0)) {
+        if (hit.row >= 0) {
           if (Tab* t = active()) {
-            t->view->goto_position(row, 0);
+            t->view->goto_position(hit.row, 0);
             lsp_dirty_ = true;
           }
-        } else {
+        } else if (hit.is_file) {
           picker_.open("转到符号", symbol_items());
+        } else if (!hit.path.empty()) {
+          open_breadcrumb_dir(hit.path);
         }
         return;
       }
@@ -2011,6 +2062,7 @@ void Workspace::mouse_move(double x, double y) {
   [&] {
   const int prev_cur = last_cursor_;
   const int prev_hot_tab = hot_tab_;
+  const int prev_hot_crumb = hot_breadcrumb_;
   const int prev_hot_act = hot_activity_;
   const bool prev_hover = !hover_text_.empty() || sig_box_ || peek_show_;
   const bool any_drag = side_drag_ || panel_drag_ || split_drag_ || ed_scroll_drag_ ||
@@ -2183,6 +2235,7 @@ void Workspace::mouse_move(double x, double y) {
     outline_.mouse_move(-1, -1);
     problems_view_.mouse_move(-1, -1);
     hot_tab_ = -1;
+    hot_breadcrumb_ = -1;
     hot_bottom_hit_ = -1;
     hot_term_row_ = -1;
     hot_activity_ = -1;
@@ -2260,10 +2313,19 @@ void Workspace::mouse_move(double x, double y) {
     }
   }
   hot_tab_ = -1;
+  hot_breadcrumb_ = -1;
   if (y >= menu_h() && y < menu_h() + tab_h()) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
     for (size_t i = 0; i < tabs_.size(); ++i)
       if (inside(tab_viewport_, x, y) && inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
+  }
+  if (!zen_ && y >= menu_h() + tab_h() && y < editor_top_) {
+    for (size_t i = 0; i < breadcrumb_hits_.size(); ++i) {
+      if (inside(breadcrumb_hits_[i].box, x, y)) {
+        hot_breadcrumb_ = static_cast<int>(i);
+        break;
+      }
+    }
   }
   if (dragging_)
     if (Tab* t = active()) {
@@ -2274,7 +2336,8 @@ void Workspace::mouse_move(double x, double y) {
     }
   move_redraw_ = any_drag || any_overlay || prev_hover || any_diff_visible ||
                  cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
-                 hot_tab_ != prev_hot_tab || hot_activity_ != prev_hot_act ||
+                 hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
+                 hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
                  y >= work_bottom() - bottom_h_ || split_on() ||
                  inside(status_git_rect_, x, y);
@@ -2734,7 +2797,50 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
 }
 
 
+void Workspace::open_breadcrumb_dir(const std::string& dir) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path dp = io_path(dir);
+  if (!fs::is_directory(dp, ec)) return;
+  struct Entry {
+    std::string name;
+    std::string full;
+    bool is_dir = false;
+  };
+  std::vector<Entry> entries;
+  for (const auto& de : fs::directory_iterator(dp, ec)) {
+    const std::string nm = core::from_path(de.path().filename());
+    if (nm.empty() || nm == ".git") continue;
+    std::error_code dec;
+    const bool is_d = de.is_directory(dec);
+    entries.push_back({nm, core::from_path(de.path()), is_d});
+  }
+  std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+    if (a.is_dir != b.is_dir) return a.is_dir;
+    return a.name < b.name;
+  });
+  std::vector<Picker::Item> items;
+  if (!root_dir_.empty() && dir != absolute_path(root_dir_)) {
+    const fs::path parent = dp.parent_path();
+    const std::string pstr = core::from_path(parent);
+    if (!pstr.empty() && pstr != dir) {
+      items.push_back({"..", "上一级目录", [this, pstr] { open_breadcrumb_dir(pstr); }});
+    }
+  }
+  for (const Entry& e : entries) {
+    if (e.is_dir) {
+      items.push_back({e.name + "/", "目录", [this, full = e.full] { open_breadcrumb_dir(full); }});
+    } else {
+      items.push_back({e.name, "", [this, full = e.full] { open_or_focus(full); }});
+    }
+  }
+  const std::string title = core::from_path(dp.filename());
+  picker_.open(title.empty() ? dir : title, std::move(items));
+}
+
+
 void Workspace::focus_cycle(int dir) {
+  scm_.clear_focus();
   std::vector<int> order{0};
   if (sidebar_.visible()) order.push_back(1);
   if (term().visible()) order.push_back(2);

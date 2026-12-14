@@ -862,8 +862,12 @@ int main(int argc, char** argv) {
         if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
         running = false;
       }
+      const bool is_wheel_release =
+          ev.type == ButtonRelease &&
+          (ev.xbutton.button == Button4 || ev.xbutton.button == Button5);
       if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
-          ev.type != SelectionRequest && ev.type != NoExpose && ev.type != GraphicsExpose) {
+          ev.type != SelectionRequest && ev.type != NoExpose && ev.type != GraphicsExpose &&
+          !is_wheel_release) {
         dirty = true;
         if (ev.type == KeyPress || ev.type == ButtonPress || ev.type == ButtonRelease ||
             ev.type == ConfigureNotify) {

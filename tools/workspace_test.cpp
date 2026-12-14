@@ -7743,6 +7743,47 @@ void test_rebased_git_workflow(const fs::path& root) {
     return e.text.find("TestUser") != std::string::npos;
   });
   check(saw_blame, "Alt+B 打开编辑器 Git Blame 边栏并展示作者与提交哈希");
+
+  // 4) 验证仓库相对路径面包屑 + SCM 焦点隔离（点击编辑器/标签/终端后不残留输入框焦点）
+  fs::create_directories(repo / "src" / "ui", ec);
+  {
+    std::ofstream out(repo / "src" / "ui" / "widget.cpp");
+    out << "void widget_fn() {}\n";
+  }
+  ws.open_or_focus((repo / "src" / "ui" / "widget.cpp").string());
+  PositionPainter pp_crumb;
+  ws.draw(pp_crumb);
+  const auto saw_src =
+      std::find_if(pp_crumb.entries.begin(), pp_crumb.entries.end(),
+                   [](const auto& e) { return e.text == "src" && e.baseline < 100.0; });
+  const auto saw_ui =
+      std::find_if(pp_crumb.entries.begin(), pp_crumb.entries.end(),
+                   [](const auto& e) { return e.text == "ui" && e.baseline < 100.0; });
+  check(saw_src != pp_crumb.entries.end() && saw_ui != pp_crumb.entries.end(),
+        "面包屑展示相对仓库根目录的多级目录层级");
+  if (saw_ui != pp_crumb.entries.end()) {
+    ws.mouse_down(saw_ui->x + 4, saw_ui->baseline - 4, false);
+    PositionPainter pp_pick;
+    ws.draw(pp_pick);
+    const bool opened_dir_picker =
+        std::any_of(pp_pick.entries.begin(), pp_pick.entries.end(),
+                    [](const auto& e) { return e.text == "widget.cpp"; });
+    check(opened_dir_picker, "点击面包屑目录段弹出同级文件选择器");
+    ui::KeyEvent esc;
+    esc.key = ui::Key::Escape;
+    ws.key(esc);
+  }
+  const auto hint2 = find_text("提交消息");
+  check(!hint2.text.empty(), "再次定位 SCM 提交框");
+  ws.mouse_down(hint2.x + 8, hint2.baseline, false);
+  ws.mouse_down(400, 48, false);  // 点击顶部标签栏（在编辑器外部）
+  ws.text("Q");
+  PositionPainter pp_after_tab;
+  ws.draw(pp_after_tab);
+  const bool leaked_to_scm =
+      std::any_of(pp_after_tab.entries.begin(), pp_after_tab.entries.end(),
+                  [](const auto& e) { return e.text == "Q" && e.x < 288.0; });
+  check(!leaked_to_scm, "点击 SCM 面板外（标签栏等）正确释放提交框焦点，后续按键不再串入提交框");
 }
 
 }  // namespace

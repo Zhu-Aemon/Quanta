@@ -442,10 +442,24 @@ class Workspace {
   double local_x(double x) const {
     return x - (split_on() && focus_right_ && !split_h_ ? split_x_ + 1 : editor_x_);
   }
-  /// 面包屑每段的文字与目标行（-1 表示文件本身）。
-  std::vector<std::pair<std::string, int>> breadcrumb_items(Tab* t) const;
+  struct BreadcrumbItem {
+    std::string label;
+    std::string path;
+    int row = -1;
+    bool is_file = false;
+    bool is_symbol = false;
+  };
+  struct BreadcrumbHit {
+    Rect box;
+    std::string path;
+    int row = -1;
+    bool is_file = false;
+  };
+  /// 面包屑每段（仓库相对目录层级 + 文件名 + 符号路径）。
+  std::vector<BreadcrumbItem> breadcrumb_items(Tab* t) const;
   void draw_breadcrumbs(Painter& p, Tab* t);
-  std::vector<std::pair<Rect, int>> breadcrumb_hits_;
+  void open_breadcrumb_dir(const std::string& dir);
+  std::vector<BreadcrumbHit> breadcrumb_hits_;
   const Tab* active() const;
   int find_settings_tab() const;
   bool settings_tab_active() const;
@@ -656,7 +670,7 @@ class Workspace {
   double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
   double breadcrumb_h() const {
     if (!split_on() && settings_tab_active()) return 0.0;
-    return lh_ <= 21 ? 22.0 : std::round(lh_ + 10.0);
+    return lh_ <= 21 ? 24.0 : std::round(lh_ + 10.0);
   }
   double bottom_tab_h() const { return lh_ <= 21 ? kBottomTabH : std::round(lh_ + 14.0); }
   struct BottomTabHit {
@@ -1157,6 +1171,7 @@ class Workspace {
   std::vector<Tab> tabs_;
   int active_ = -1;
   int hot_tab_ = -1;
+  int hot_breadcrumb_ = -1;
   double tab_scroll_ = 0;
   Rect tab_viewport_;
   const core::Document* tab_active_doc_ = nullptr;

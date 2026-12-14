@@ -1544,6 +1544,7 @@ void Workspace::term_close_tab(int idx) {
 
 
 void Workspace::sync_term_focus() {
+  if (term_focus_) scm_.clear_focus();
   const int focus_idx = term_focus_index();
   for (int i = 0; i < static_cast<int>(terms_.size()); ++i) {
     terms_[static_cast<size_t>(i)]->set_focused(

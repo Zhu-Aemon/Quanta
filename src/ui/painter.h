@@ -107,6 +107,11 @@ class Painter {
   /// 测试用假 Painter 不必重写，保留原有行为。
   virtual void set_ui_font(bool ui) { (void)ui; }
   virtual bool ui_font() const { return false; }
+  /// 紧凑型 UI 字体（约 0.85× 字号，用于面包屑、辅助元信息）；默认 false。
+  virtual void set_ui_compact(bool compact) { (void)compact; }
+  virtual bool ui_compact() const { return false; }
+  virtual double compact_line_height() const { return line_height(); }
+  virtual double compact_ascent() const { return ascent(); }
 };
 
 /// 作用域内切到指定字体模式，离开作用域恢复原状，避免跨控件污染。
@@ -119,6 +124,24 @@ struct UiFontScope {
   ~UiFontScope() { painter.set_ui_font(prev); }
   UiFontScope(const UiFontScope&) = delete;
   UiFontScope& operator=(const UiFontScope&) = delete;
+};
+
+/// 作用域内切到紧凑型 UI 比例字体（面包屑等），离开时恢复原字号与字体模式。
+struct UiCompactScope {
+  Painter& painter;
+  bool prev_ui;
+  bool prev_compact;
+  explicit UiCompactScope(Painter& p)
+      : painter(p), prev_ui(p.ui_font()), prev_compact(p.ui_compact()) {
+    painter.set_ui_font(true);
+    painter.set_ui_compact(true);
+  }
+  ~UiCompactScope() {
+    painter.set_ui_compact(prev_compact);
+    painter.set_ui_font(prev_ui);
+  }
+  UiCompactScope(const UiCompactScope&) = delete;
+  UiCompactScope& operator=(const UiCompactScope&) = delete;
 };
 
 /// 柔和多层圆角阴影：用极低透明度逐层扩散，替代生硬的纯黑直角投影。
