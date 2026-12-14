@@ -586,7 +586,7 @@ X11DisplayProfile detect_x11_display_profile(Display* dpy) {
   const bool remote = is_vnc_or_remote_display(dpy);
   prof.smooth_scroll = !remote;
   prof.wheel_rows = remote ? 6 : 3;
-  prof.glyph_mode = remote ? ui::GlyphMode::Aliased : ui::GlyphMode::Default;
+  prof.glyph_mode = remote ? ui::GlyphMode::Quantized4 : ui::GlyphMode::Default;
 
   if (const char* ov = std::getenv("QUANTA_SMOOTH_SCROLL"); ov && *ov) {
     prof.smooth_scroll = std::strcmp(ov, "0") != 0 && std::strcmp(ov, "false") != 0;
@@ -596,6 +596,7 @@ X11DisplayProfile detect_x11_display_profile(Display* dpy) {
     if (n >= 1 && n <= 24) prof.wheel_rows = n;
   }
   if (const char* ov = std::getenv("QUANTA_VNC_GLYPH_MODE"); ov && *ov) {
+    if (std::strcmp(ov, "quantized") == 0) prof.glyph_mode = ui::GlyphMode::Quantized4;
     if (std::strcmp(ov, "aliased") == 0) prof.glyph_mode = ui::GlyphMode::Aliased;
     if (std::strcmp(ov, "default") == 0) prof.glyph_mode = ui::GlyphMode::Default;
   }

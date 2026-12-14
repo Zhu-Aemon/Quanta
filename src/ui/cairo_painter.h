@@ -84,6 +84,24 @@ class CairoPainter : public Painter {
     double advance = 0;
     uint8_t font_slot = 0;  // 0=主字体, 1=nerd_scaled_, 2=sym_scaled_, 3=emoji_scaled_
   };
+  struct QuantKey {
+    cairo_scaled_font_t* sf = nullptr;
+    unsigned long index = 0;
+    bool operator==(const QuantKey& o) const { return sf == o.sf && index == o.index; }
+  };
+  struct QuantKeyHash {
+    size_t operator()(const QuantKey& k) const noexcept {
+      return (reinterpret_cast<uintptr_t>(k.sf) * 11400714819323198485ULL) ^
+             static_cast<size_t>(k.index);
+    }
+  };
+  struct QuantGlyph {
+    int left = 0;
+    int top = 0;
+    int w = 0;
+    int h = 0;
+    std::vector<uint8_t> levels;
+  };
   void draw_text(double x, double baseline, std::string_view utf8, Color c, uint8_t style);
   cairo_scaled_font_t* styled_mono_font(RunKind kind, uint8_t style);
   cairo_scaled_font_t* fallback_sym_font();
@@ -93,7 +111,10 @@ class CairoPainter : public Painter {
   double run_width(const char* s, size_t bytes, RunKind kind, bool ui_font, bool ui_compact,
                    size_t chars) const;
   void emit_run(const char* s, size_t bytes, RunKind kind, uint8_t style, bool ui_font,
-                bool ui_compact, double x, double baseline);
+                bool ui_compact, double x, double baseline, Color color);
+  const QuantGlyph& ensure_quant_glyph(cairo_scaled_font_t* sf, unsigned long index);
+  void show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_glyph_t* glyphs, int count,
+                             Color color, bool batched);
 
   cairo_t* cr_;
   int w_;
@@ -139,6 +160,9 @@ class CairoPainter : public Painter {
   bool ui_font_ = false;
   bool ui_compact_ = false;
   GlyphMode glyph_mode_ = GlyphMode::Default;
+  cairo_surface_t* quant_surf_ = nullptr;
+  cairo_t* quant_cr_ = nullptr;
+  mutable std::unordered_map<QuantKey, QuantGlyph, QuantKeyHash> quant_cache_;
   /// 码点 → (字形索引, 步进宽)。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，
   /// 预先取一次 glyph index 后用 show_glyphs 画；UI 比例字体同步缓存字符真实步进宽。
   mutable std::unordered_map<uint64_t, GlyphInfo> glyph_cache_;

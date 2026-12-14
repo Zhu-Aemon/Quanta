@@ -79,9 +79,9 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
   cairo_t* cr = cairo_create(img);
   {
     ui::GlyphMode gm = ui::GlyphMode::Default;
-    if (const char* ov = std::getenv("QUANTA_VNC_GLYPH_MODE");
-        ov && std::string_view(ov) == "aliased") {
-      gm = ui::GlyphMode::Aliased;
+    if (const char* ov = std::getenv("QUANTA_VNC_GLYPH_MODE"); ov && *ov) {
+      if (std::string_view(ov) == "quantized") gm = ui::GlyphMode::Quantized4;
+      if (std::string_view(ov) == "aliased") gm = ui::GlyphMode::Aliased;
     }
     ui::CairoPainter painter(cr, width, height, font_px, gm);
     ui::Workspace ws(theme);

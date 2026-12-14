@@ -1534,9 +1534,9 @@ void test_settings_editor_display_toggles() {
   }
   check(max_card_w > 900.0, "设置页大字号宽屏下按行高比例放宽卡片列宽");
 
-  settings.set_glyph_mode_default(ui::GlyphMode::Aliased);
+  settings.set_glyph_mode_default(ui::GlyphMode::Quantized4);
   check(settings.vnc_glyph_mode() == "auto" &&
-            settings.resolved_glyph_mode() == ui::GlyphMode::Aliased,
+            settings.resolved_glyph_mode() == ui::GlyphMode::Quantized4,
         "vnc_glyph_mode=auto 遵循平台注入默认值");
   core::Json j2 = core::Json::object();
   j2.set("vnc_glyph_mode", core::Json("default"));
@@ -1544,6 +1544,11 @@ void test_settings_editor_display_toggles() {
   check(settings.vnc_glyph_mode() == "default" &&
             settings.resolved_glyph_mode() == ui::GlyphMode::Default,
         "vnc_glyph_mode=default 可强制保留标准抗锯齿");
+  j2.set("vnc_glyph_mode", core::Json("quantized"));
+  settings.load(j2);
+  check(settings.vnc_glyph_mode() == "quantized" &&
+            settings.resolved_glyph_mode() == ui::GlyphMode::Quantized4,
+        "vnc_glyph_mode=quantized 解析为 4 级灰度量化模式");
   j2.set("vnc_glyph_mode", core::Json("aliased"));
   settings.load(j2);
   const core::Json s2 = settings.save();

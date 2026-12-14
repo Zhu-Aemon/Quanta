@@ -55,13 +55,14 @@ class Settings {
   }
   const std::string& vnc_glyph_mode() const { return vnc_glyph_mode_; }
   void set_vnc_glyph_mode(std::string mode) {
-    if (mode == "aliased" || mode == "default")
+    if (mode == "quantized" || mode == "aliased" || mode == "default")
       vnc_glyph_mode_ = std::move(mode);
     else
       vnc_glyph_mode_ = "auto";
   }
   void set_glyph_mode_default(GlyphMode mode) { default_glyph_mode_ = mode; }
   GlyphMode resolved_glyph_mode() const {
+    if (vnc_glyph_mode_ == "quantized") return GlyphMode::Quantized4;
     if (vnc_glyph_mode_ == "aliased") return GlyphMode::Aliased;
     if (vnc_glyph_mode_ == "default") return GlyphMode::Default;
     return default_glyph_mode_;

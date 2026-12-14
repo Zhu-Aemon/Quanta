@@ -75,9 +75,11 @@ std::string Settings::value_text(int index) const {
     case 11: return indent_guides_ ? "显示" : "隐藏";
     case 12: return render_ws_ ? "显示" : "隐藏";
     case 13:
-      return vnc_glyph_mode_ == "aliased"
-                 ? "无抗锯齿"
-                 : (vnc_glyph_mode_ == "default" ? "标准抗锯齿" : "自动");
+      return vnc_glyph_mode_ == "quantized"
+                 ? "灰度量化"
+                 : (vnc_glyph_mode_ == "aliased"
+                        ? "无抗锯齿"
+                        : (vnc_glyph_mode_ == "default" ? "标准抗锯齿" : "自动"));
     default: return {};
   }
 }
@@ -117,9 +119,13 @@ void Settings::cycle(int index, int dir) {
     case 11: indent_guides_ = !indent_guides_; break;
     case 12: render_ws_ = !render_ws_; break;
     case 13: {
-      static constexpr const char* kModes[3] = {"auto", "aliased", "default"};
-      int cur = vnc_glyph_mode_ == "aliased" ? 1 : (vnc_glyph_mode_ == "default" ? 2 : 0);
-      cur = (cur + (dir > 0 ? 1 : 2)) % 3;
+      static constexpr const char* kModes[4] = {"auto", "quantized", "aliased", "default"};
+      int cur = vnc_glyph_mode_ == "quantized"
+                    ? 1
+                    : (vnc_glyph_mode_ == "aliased"
+                           ? 2
+                           : (vnc_glyph_mode_ == "default" ? 3 : 0));
+      cur = (cur + (dir > 0 ? 1 : 3)) % 4;
       vnc_glyph_mode_ = kModes[cur];
       break;
     }
@@ -252,7 +258,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "保存前调用 clang-format / black 等格式化器",
       "在缩进层级处画竖直参考线",
       "用点显示空格、用箭头显示 Tab",
-      "VNC/远程桌面下关闭字形抗锯齿，消除边缘渐变色以大幅压低带宽",
+      "VNC/远程桌面下自动切换 4 级灰度抗锯齿掩膜以压低带宽（auto/quantized/aliased/default）",
   };
   static const char* kSecTitle[kItems] = {
       "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,

@@ -8050,10 +8050,14 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     };
 
     int non_bg_aa = 0;
+    int non_bg_quant = 0;
     int non_bg_aliased = 0;
     const size_t colors_aa = count_unique_colors(ui::GlyphMode::Default, non_bg_aa);
+    const size_t colors_quant = count_unique_colors(ui::GlyphMode::Quantized4, non_bg_quant);
     const size_t colors_aliased = count_unique_colors(ui::GlyphMode::Aliased, non_bg_aliased);
-    check(non_bg_aliased > 500 && colors_aa > 64 && colors_aliased <= 16,
+    check(non_bg_quant > 500 && colors_aa > 64 && colors_quant <= 32,
+          "GlyphMode::Quantized4 保留平滑抗锯齿同时把代码区色彩压至极小调色板（<= 32 色）");
+    check(non_bg_aliased > 500 && colors_aliased <= 16,
           "GlyphMode::Aliased 把代码区颜色从抗锯齿渐变色收敛到纯主题调色板（<= 16 色）");
 
     const char* prev_vnc = std::getenv("VNCDESKTOP");
@@ -8066,8 +8070,8 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     if (Display* dpy = XOpenDisplay(nullptr)) {
       const platform::X11DisplayProfile prof = platform::detect_x11_display_profile(dpy);
       check(!prof.smooth_scroll && prof.wheel_rows == 6 &&
-                prof.glyph_mode == ui::GlyphMode::Aliased,
-            "检测到 VNC 时默认启用 6 行步长、关闭平滑滚动并启用 Aliased 字形");
+                prof.glyph_mode == ui::GlyphMode::Quantized4,
+            "检测到 VNC 时默认启用 6 行步长、关闭平滑滚动并启用 Quantized4 平滑低色字形");
       auto backend = platform::create_x11_present_backend(dpy);
       check(backend && std::strcmp(backend->name(), "shm") == 0,
             "本地 VNC 下仍优先保留零拷贝 SHM 后端以避免 CPU 翻倍");
