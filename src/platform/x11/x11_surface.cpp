@@ -50,15 +50,17 @@ void clamp_ui_rect(int width, int height, const ui::Rect& r, int& bx, int& by, i
   clamp_rect_bounds(width, height, x0, y0, w0, h0, bx, by, bw, bh);
 }
 
+bool is_remote_tcp_display(Display* dpy) {
+  const char* disp = dpy ? DisplayString(dpy) : nullptr;
+  return disp && *disp && disp[0] != ':' && std::strncmp(disp, "unix:", 5) != 0;
+}
+
 bool is_vnc_or_remote_display(Display* dpy) {
   if (std::getenv("VNCDESKTOP") || std::getenv("X2GO_SESSION") || std::getenv("NXSESSIONID") ||
       std::getenv("XRDP_SESSION")) {
     return true;
   }
-  const char* disp = dpy ? DisplayString(dpy) : nullptr;
-  const bool remote_tcp =
-      disp && *disp && disp[0] != ':' && std::strncmp(disp, "unix:", 5) != 0;
-  if (remote_tcp) return true;
+  if (is_remote_tcp_display(dpy)) return true;
   bool has_vnc = false;
   bool has_dri3 = false;
   bool has_xwayland = false;
@@ -459,9 +461,9 @@ std::unique_ptr<X11PresentBackend> create_x11_present_backend(Display* dpy) {
   Visual* vis = nullptr;
   int depth = 0;
   if (!dpy || !truecolor_lsb_24_32(dpy, vis, depth)) return create_x11_pixmap_backend();
-  // VNC / 远程 X11 下即便支持 SHM，XShmPutImage 也会掩盖 CopyRect 导致整区重新编码；
-  // 因此优先选 RemoteCopyPresentBackend（XCopyArea + 最小脏带 XPutImage）。
-  if (is_vnc_or_remote_display(dpy)) return create_x11_remote_copy_backend();
+  // 本地 Xtigervnc 同样支持 MIT-SHM，必须保留零拷贝 ShmPresentBackend 才能把应用 CPU 压在 ~0.06s；
+  // 仅当无法走共享内存（如纯远程 TCP X11）时再切到 RemoteCopyPresentBackend。
+  if (is_remote_tcp_display(dpy)) return create_x11_remote_copy_backend();
   return create_x11_shm_backend();
 }
 
@@ -504,7 +506,7 @@ void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& w
   cr_ = cairo_create(surface_);
   width_ = width;
   height_ = height;
-  painter_ = std::make_unique<ui::CairoPainter>(cr_, width, height, ws.font_px());
+  painter_ = std::make_unique<ui::CairoPainter>(cr_, width, height, ws.font_px(), ws.glyph_mode());
   ws.set_metrics(painter_->advance(), painter_->advance_wide(), painter_->line_height(),
                  painter_->ascent());
   ws.resize(width, height);
@@ -579,11 +581,29 @@ void set_x11_window_icon(Display* dpy, Window win) {
   }
 }
 
-bool detect_x11_smooth_scroll(Display* dpy) {
+X11DisplayProfile detect_x11_display_profile(Display* dpy) {
+  X11DisplayProfile prof;
+  const bool remote = is_vnc_or_remote_display(dpy);
+  prof.smooth_scroll = !remote;
+  prof.wheel_rows = remote ? 6 : 3;
+  prof.glyph_mode = remote ? ui::GlyphMode::Aliased : ui::GlyphMode::Default;
+
   if (const char* ov = std::getenv("QUANTA_SMOOTH_SCROLL"); ov && *ov) {
-    return std::strcmp(ov, "0") != 0 && std::strcmp(ov, "false") != 0;
+    prof.smooth_scroll = std::strcmp(ov, "0") != 0 && std::strcmp(ov, "false") != 0;
   }
-  return !is_vnc_or_remote_display(dpy);
+  if (const char* ov = std::getenv("QUANTA_WHEEL_ROWS"); ov && *ov) {
+    const int n = std::atoi(ov);
+    if (n >= 1 && n <= 24) prof.wheel_rows = n;
+  }
+  if (const char* ov = std::getenv("QUANTA_VNC_GLYPH_MODE"); ov && *ov) {
+    if (std::strcmp(ov, "aliased") == 0) prof.glyph_mode = ui::GlyphMode::Aliased;
+    if (std::strcmp(ov, "default") == 0) prof.glyph_mode = ui::GlyphMode::Default;
+  }
+  return prof;
+}
+
+bool detect_x11_smooth_scroll(Display* dpy) {
+  return detect_x11_display_profile(dpy).smooth_scroll;
 }
 
 X11EventDisposition classify_x11_dirty_event(int ev_type, unsigned int button, bool size_changed,

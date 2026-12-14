@@ -14,6 +14,9 @@ struct Color {
   constexpr Color with_alpha(double alpha) const { return Color{r, g, b, alpha}; }
 };
 
+/// 字形栅格化策略：默认随系统抗锯齿，Aliased 关闭字形抗锯齿以大幅压缩 VNC/远程桌面调色板体积。
+enum class GlyphMode { Default, Aliased };
+
 struct Rect {
   double x = 0, y = 0, w = 0, h = 0;
   constexpr bool empty() const { return w <= 0 || h <= 0; }

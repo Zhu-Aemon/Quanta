@@ -1533,6 +1533,24 @@ void test_settings_editor_display_toggles() {
     if (r.h > 70.0 && r.w > max_card_w && r.w < 1490.0) max_card_w = r.w;
   }
   check(max_card_w > 900.0, "设置页大字号宽屏下按行高比例放宽卡片列宽");
+
+  settings.set_glyph_mode_default(ui::GlyphMode::Aliased);
+  check(settings.vnc_glyph_mode() == "auto" &&
+            settings.resolved_glyph_mode() == ui::GlyphMode::Aliased,
+        "vnc_glyph_mode=auto 遵循平台注入默认值");
+  core::Json j2 = core::Json::object();
+  j2.set("vnc_glyph_mode", core::Json("default"));
+  settings.load(j2);
+  check(settings.vnc_glyph_mode() == "default" &&
+            settings.resolved_glyph_mode() == ui::GlyphMode::Default,
+        "vnc_glyph_mode=default 可强制保留标准抗锯齿");
+  j2.set("vnc_glyph_mode", core::Json("aliased"));
+  settings.load(j2);
+  const core::Json s2 = settings.save();
+  const core::Json* vgm = s2.find("vnc_glyph_mode");
+  check(vgm && vgm->is_string() && vgm->str() == "aliased" &&
+            settings.resolved_glyph_mode() == ui::GlyphMode::Aliased,
+        "vnc_glyph_mode=aliased 正确解析并持久化");
 }
 
 void test_lsp_folding_ranges_override_indent() {

@@ -204,8 +204,20 @@ const EmbeddedFaces& embedded_faces() {
 
 }  // namespace
 
-CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
-    : cr_(cr), w_(width), h_(height), font_size_(font_size) {
+CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
+                           GlyphMode glyph_mode)
+    : cr_(cr), w_(width), h_(height), font_size_(font_size), glyph_mode_(glyph_mode) {
+  if (glyph_mode_ == GlyphMode::Aliased) {
+    // 必须在创建任意 scaled_font 与测量字号前生效，确保 1 位掩膜光栅化与等宽步进对齐。
+    cairo_font_options_t* opts = cairo_font_options_create();
+    cairo_get_font_options(cr_, opts);
+    cairo_font_options_set_antialias(opts, CAIRO_ANTIALIAS_NONE);
+    cairo_font_options_set_subpixel_order(opts, CAIRO_SUBPIXEL_ORDER_DEFAULT);
+    cairo_font_options_set_hint_style(opts, CAIRO_HINT_STYLE_FULL);
+    cairo_font_options_set_hint_metrics(opts, CAIRO_HINT_METRICS_ON);
+    cairo_set_font_options(cr_, opts);
+    cairo_font_options_destroy(opts);
+  }
 #ifdef _WIN32
   const char* latin_name = pick_family(kLatinFamilies);
   const char* ui_latin_name = pick_family(kUiLatinFamilies);

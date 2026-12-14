@@ -15,7 +15,8 @@ namespace ui {
 /// 文本只有一种等宽字体，非 ASCII 字符自动切到 CJK 等宽字形。
 class CairoPainter : public Painter {
  public:
-  CairoPainter(cairo_t* cr, int width, int height, double font_size);
+  CairoPainter(cairo_t* cr, int width, int height, double font_size,
+               GlyphMode glyph_mode = GlyphMode::Default);
   ~CairoPainter() override;
 
   CairoPainter(const CairoPainter&) = delete;
@@ -137,6 +138,7 @@ class CairoPainter : public Painter {
   bool batching_ = false;
   bool ui_font_ = false;
   bool ui_compact_ = false;
+  GlyphMode glyph_mode_ = GlyphMode::Default;
   /// 码点 → (字形索引, 步进宽)。Windows 上 cairo 的 show_text 走 GDI 逐字回退时能慢到 1ms/次，
   /// 预先取一次 glyph index 后用 show_glyphs 画；UI 比例字体同步缓存字符真实步进宽。
   mutable std::unordered_map<uint64_t, GlyphInfo> glyph_cache_;

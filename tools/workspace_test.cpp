@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 
 #include "core/file.h"
 #include "core/frame_pacer.h"
@@ -8011,6 +8012,75 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
       XDestroyWindow(dpy, win);
       XCloseDisplay(dpy);
     }
+  }
+
+  // VNC 字形模式（GlyphMode::Aliased）色彩数收敛与 DisplayProfile 回归：
+  // 1) 无抗锯齿下渲染的语法高亮代码区仅含纯主题调色板颜色（<= 16 种），消除字形边缘数百种渐变中间色；
+  // 2) VNCDESKTOP=1 下 wheel_rows == 6、smooth_scroll == false、glyph_mode == Aliased，且仍保留 SHM 零拷贝后端。
+  {
+    auto count_unique_colors = [&](ui::GlyphMode gm, int& out_non_bg) -> size_t {
+      ui::Workspace gws(ui::resolve_theme("Quanta Light"));
+      gws.set_glyph_mode_default(gm);
+      gws.open_folder(dir.string());
+      gws.open_or_focus(file.string());
+      cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+      cairo_t* cr = cairo_create(surf);
+      ui::CairoPainter cp(cr, 1280, 860, 15, gm);
+      gws.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+      gws.resize(1280, 860);
+      gws.draw(cp);
+      cairo_surface_flush(surf);
+      const unsigned char* px = cairo_image_surface_get_data(surf);
+      const int stride = cairo_image_surface_get_stride(surf);
+      std::unordered_set<uint32_t> uniq;
+      const uint32_t bg =
+          *reinterpret_cast<const uint32_t*>(px + 140 * stride + 350 * 4) & 0xFFFFFFu;
+      out_non_bg = 0;
+      for (int y = 120; y < 780; ++y) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(px + y * stride);
+        for (int x = 320; x < 1050; ++x) {
+          const uint32_t c = row[x] & 0xFFFFFFu;
+          uniq.insert(c);
+          if (c != bg) ++out_non_bg;
+        }
+      }
+      cairo_destroy(cr);
+      cairo_surface_destroy(surf);
+      return uniq.size();
+    };
+
+    int non_bg_aa = 0;
+    int non_bg_aliased = 0;
+    const size_t colors_aa = count_unique_colors(ui::GlyphMode::Default, non_bg_aa);
+    const size_t colors_aliased = count_unique_colors(ui::GlyphMode::Aliased, non_bg_aliased);
+    check(non_bg_aliased > 500 && colors_aa > 64 && colors_aliased <= 16,
+          "GlyphMode::Aliased 把代码区颜色从抗锯齿渐变色收敛到纯主题调色板（<= 16 色）");
+
+    const char* prev_vnc = std::getenv("VNCDESKTOP");
+    const std::string saved_vnc = prev_vnc ? prev_vnc : "";
+#ifdef _WIN32
+    _putenv_s("VNCDESKTOP", "1");
+#else
+    setenv("VNCDESKTOP", "1", 1);
+#endif
+    if (Display* dpy = XOpenDisplay(nullptr)) {
+      const platform::X11DisplayProfile prof = platform::detect_x11_display_profile(dpy);
+      check(!prof.smooth_scroll && prof.wheel_rows == 6 &&
+                prof.glyph_mode == ui::GlyphMode::Aliased,
+            "检测到 VNC 时默认启用 6 行步长、关闭平滑滚动并启用 Aliased 字形");
+      auto backend = platform::create_x11_present_backend(dpy);
+      check(backend && std::strcmp(backend->name(), "shm") == 0,
+            "本地 VNC 下仍优先保留零拷贝 SHM 后端以避免 CPU 翻倍");
+      XCloseDisplay(dpy);
+    }
+#ifdef _WIN32
+    _putenv_s("VNCDESKTOP", saved_vnc.c_str());
+#else
+    if (prev_vnc)
+      setenv("VNCDESKTOP", saved_vnc.c_str(), 1);
+    else
+      unsetenv("VNCDESKTOP");
+#endif
   }
 #endif
 }

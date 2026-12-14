@@ -53,6 +53,19 @@ class Settings {
   void set_smooth_scroll_default(bool on) {
     if (!smooth_scroll_set_) smooth_scroll_ = on;
   }
+  const std::string& vnc_glyph_mode() const { return vnc_glyph_mode_; }
+  void set_vnc_glyph_mode(std::string mode) {
+    if (mode == "aliased" || mode == "default")
+      vnc_glyph_mode_ = std::move(mode);
+    else
+      vnc_glyph_mode_ = "auto";
+  }
+  void set_glyph_mode_default(GlyphMode mode) { default_glyph_mode_ = mode; }
+  GlyphMode resolved_glyph_mode() const {
+    if (vnc_glyph_mode_ == "aliased") return GlyphMode::Aliased;
+    if (vnc_glyph_mode_ == "default") return GlyphMode::Default;
+    return default_glyph_mode_;
+  }
   bool trim_trailing_whitespace() const { return trim_trailing_; }
   bool insert_final_newline() const { return insert_final_newline_; }
   bool format_on_save() const { return format_on_save_; }
@@ -76,7 +89,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 13;
+  static constexpr int kItems = 14;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -106,6 +119,8 @@ class Settings {
   bool format_on_save_ = false;
   bool indent_guides_ = true;
   bool render_ws_ = true;
+  std::string vnc_glyph_mode_ = "auto";
+  GlyphMode default_glyph_mode_ = GlyphMode::Default;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

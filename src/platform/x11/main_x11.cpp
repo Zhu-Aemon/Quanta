@@ -94,6 +94,7 @@ struct App {
   bool fullscreen = false;
   bool modal_quit = false;
   bool im_dirty = false;
+  int wheel_rows = 3;
   Atom utf8_string = 0;
   Atom net_wm_name = 0;
   std::string last_title;
@@ -525,7 +526,10 @@ int main(int argc, char** argv) {
     }
     return 1;
   }
-  app.ws->set_smooth_scroll_default(platform::detect_x11_smooth_scroll(app.dpy));
+  const platform::X11DisplayProfile disp_prof = platform::detect_x11_display_profile(app.dpy);
+  app.wheel_rows = disp_prof.wheel_rows;
+  app.ws->set_smooth_scroll_default(disp_prof.smooth_scroll);
+  app.ws->set_glyph_mode_default(disp_prof.glyph_mode);
   const int screen = DefaultScreen(app.dpy);
   unsigned long bg_pixel = WhitePixel(app.dpy, screen);
   {
@@ -763,13 +767,13 @@ int main(int argc, char** argv) {
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3, shift, shift);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -app.wheel_rows, shift, shift);
             } else if (ev.xbutton.button == Button5) {
               const bool shift = (ev.xbutton.state & ShiftMask) != 0;
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(-1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3, shift, shift);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, app.wheel_rows, shift, shift);
             }
             break;
           case ButtonRelease:

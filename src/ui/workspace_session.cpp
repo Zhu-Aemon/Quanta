@@ -813,10 +813,13 @@ void Workspace::apply_settings() {
 
 void Workspace::apply_settings_now() {
   set_theme(resolve_theme(settings_.theme()));
-  if (settings_.font_px() != font_px_) {
-    font_px_ = settings_.font_px();
-    // 启动初期还没建好绘图设备，此时只记下字号，等 make_device 用 font_px() 建字体
-    if (metrics_ready_ && on_zoom) on_zoom();
+  const bool font_changed = settings_.font_px() != font_px_;
+  const bool glyph_changed = settings_.resolved_glyph_mode() != applied_glyph_mode_;
+  if (font_changed) font_px_ = settings_.font_px();
+  if (glyph_changed) applied_glyph_mode_ = settings_.resolved_glyph_mode();
+  if ((font_changed || glyph_changed) && metrics_ready_ && on_zoom) {
+    // 字号或字形栅格化模式变化都需要重建绘图设备与 scaled font 缓存。
+    on_zoom();
   }
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
