@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string_view>
+#include <vector>
 
 namespace ui {
 
@@ -18,6 +19,18 @@ struct Rect {
   constexpr bool empty() const { return w <= 0 || h <= 0; }
   constexpr double right() const { return x + w; }
   constexpr double bottom() const { return y + h; }
+};
+
+/// 局部刷新几何描述：UI 层只报告纯粹的像素平移与增量脏矩形，
+/// 平台后端据此在 MIT-SHM 整区提交与 XCopyArea + 最小脏带提交之间自由切换。
+struct FrameUpdate {
+  Rect bounds;
+  bool has_scroll = false;
+  Rect scroll_rect;
+  double scroll_dy = 0.0;
+  std::vector<Rect> dirty_rects;
+
+  bool empty() const { return bounds.empty() && dirty_rects.empty() && !has_scroll; }
 };
 
 /// 平台无关的绘制接口：只有矩形、描边、单字体文本，够画一个编辑器。

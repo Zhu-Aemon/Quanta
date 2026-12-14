@@ -1212,6 +1212,30 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     draw_status_bar(p, 0, editor_h, static_cast<double>(w_), status_h_);
   }
 
+  last_frame_update_.bounds = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
+  last_frame_update_.dirty_rects.clear();
+  if (blit_mode) {
+    last_frame_update_.has_scroll = (dy_px != 0.0);
+    last_frame_update_.scroll_rect = Rect{0, 0, scroll_x_end, editor_h};
+    last_frame_update_.scroll_dy = dy_px;
+    const double blank_top = dy_px < 0.0 ? std::max(0.0, top_ - sub * lh_) : 0.0;
+    if (blank_top > 0.0 && scroll_x_end > 0.0) {
+      last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, blank_top});
+    }
+    if (!dirty_strip.empty()) {
+      last_frame_update_.dirty_rects.push_back(dirty_strip);
+    }
+    if (scroll_x_end < static_cast<double>(w_)) {
+      last_frame_update_.dirty_rects.push_back(
+          Rect{scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h});
+    }
+  } else {
+    last_frame_update_.has_scroll = false;
+    last_frame_update_.scroll_rect = Rect{};
+    last_frame_update_.scroll_dy = 0.0;
+    last_frame_update_.dirty_rects.push_back(last_frame_update_.bounds);
+  }
+
   scroll_cache_valid_ = (status_h_ <= 0.0);
   cached_w_ = w_;
   cached_h_ = h_;

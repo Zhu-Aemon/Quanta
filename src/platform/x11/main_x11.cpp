@@ -667,14 +667,18 @@ int main(int argc, char** argv) {
       try {
         switch (ev.type) {
           case Expose:
-            if (ev.xexpose.count == 0) {
-              if (app.surf.has_backbuffer() && !dirty)
-                app.surf.blit();
-              else {
-                if (!app.surf.has_backbuffer())
-                  make_device(app, app.surf.width(), app.surf.height());
-                dirty = true;
-              }
+            if (app.surf.has_backbuffer() && !dirty) {
+              app.surf.blit(ev.xexpose.x, ev.xexpose.y, ev.xexpose.width, ev.xexpose.height);
+            } else if (ev.xexpose.count == 0) {
+              if (!app.surf.has_backbuffer())
+                make_device(app, app.surf.width(), app.surf.height());
+              dirty = true;
+            }
+            break;
+          case GraphicsExpose:
+            if (app.surf.has_backbuffer()) {
+              app.surf.blit(ev.xgraphicsexpose.x, ev.xgraphicsexpose.y,
+                            ev.xgraphicsexpose.width, ev.xgraphicsexpose.height);
             }
             break;
           case ConfigureNotify:

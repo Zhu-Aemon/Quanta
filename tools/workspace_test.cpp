@@ -7931,6 +7931,87 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     XDestroyWindow(dpy, win);
     XCloseDisplay(dpy);
   }
+
+  // 可插拔 RemoteCopyPresentBackend（VNC/CopyRect 后端）：验证滚轮单帧像素上传量 < 25% editor_pane，
+  // 且 FrameUpdate（scroll_rect + dirty_rects）在整区重绘基准下 100% 像素等价。
+  {
+    ui::Workspace vws(ui::resolve_theme("Quanta Light"));
+    vws.set_smooth_scroll_default(false);
+    vws.open_folder(dir.string());
+    vws.open_or_focus(file.string());
+
+    cairo_surface_t* s_inc = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+    cairo_t* cr_inc = cairo_create(s_inc);
+    ui::CairoPainter cp_inc(cr_inc, 1280, 860, 15);
+    vws.set_metrics(cp_inc.advance(), cp_inc.advance_wide(), cp_inc.line_height(),
+                    cp_inc.ascent());
+    vws.resize(1280, 860);
+    ui::FrameUpdate upd0;
+    vws.draw_retained(cp_inc, upd0);
+
+    vws.scroll_at(600, 300, 3, false);
+    ui::FrameUpdate upd1;
+    check(vws.draw_retained(cp_inc, upd1) && upd1.has_scroll && !upd1.dirty_rects.empty(),
+          "RemoteCopy FrameUpdate 上报精确平移区域与增量脏矩形");
+    uint64_t dirty_area = 0;
+    for (const ui::Rect& dr : upd1.dirty_rects) {
+      dirty_area += static_cast<uint64_t>(std::max(0.0, dr.w) * std::max(0.0, dr.h));
+    }
+    const uint64_t pane_area =
+        static_cast<uint64_t>(std::max(1.0, upd1.bounds.w * upd1.bounds.h));
+    check(dirty_area * 4 < pane_area,
+          "RemoteCopy 单次滚轮增量脏矩形面积低于编辑器区域 25%");
+
+    // 对照整窗重绘（allow_scroll_blit=false）验证零像素误差
+    cairo_surface_t* s_ref = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+    cairo_t* cr_ref = cairo_create(s_ref);
+    ui::CairoPainter cp_ref(cr_ref, 1280, 860, 15);
+    vws.invalidate_all();
+    ui::FrameUpdate upd_ref;
+    vws.draw_retained(cp_ref, upd_ref);
+    cairo_surface_flush(s_inc);
+    cairo_surface_flush(s_ref);
+    const unsigned char* p_inc = cairo_image_surface_get_data(s_inc);
+    const unsigned char* p_ref = cairo_image_surface_get_data(s_ref);
+    const int stride = cairo_image_surface_get_stride(s_inc);
+    int diff_px = 0;
+    for (int y = 0; y < 860; ++y) {
+      if (std::memcmp(p_inc + y * stride, p_ref + y * stride, 1280 * 4) != 0) ++diff_px;
+    }
+    check(diff_px == 0, "FrameUpdate 增量滚动输出与全量重绘像素 100% 一致");
+
+    cairo_destroy(cr_ref);
+    cairo_surface_destroy(s_ref);
+    cairo_destroy(cr_inc);
+    cairo_surface_destroy(s_inc);
+
+    if (Display* dpy = XOpenDisplay(nullptr)) {
+      const int scr = DefaultScreen(dpy);
+      Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, 1280, 860, 0,
+                                       BlackPixel(dpy, scr), WhitePixel(dpy, scr));
+      ui::Workspace xws(ui::resolve_theme("Quanta Light"));
+      xws.open_folder(dir.string());
+      xws.open_or_focus(file.string());
+      xws.set_smooth_scroll_default(false);
+
+      platform::X11SurfacePresenter pres;
+      pres.set_backend_factory([](Display*) { return platform::create_x11_remote_copy_backend(); });
+      pres.make_device(dpy, win, xws, 1280, 860);
+      check(std::strcmp(pres.backend_name(), "copy") == 0,
+            "可插拔 X11SurfacePresenter 成功挂载 RemoteCopyPresentBackend");
+      check(pres.render(xws), "RemoteCopyPresentBackend 首帧上传成功");
+      const uint64_t base_px = pres.upload_pixels();
+      xws.scroll_at(600, 300, 3, false);
+      check(pres.render(xws), "RemoteCopyPresentBackend 单次滚轮提交成功");
+      const uint64_t delta_px = pres.upload_pixels() - base_px;
+      check(delta_px > 0 && delta_px < 1280ULL * 860ULL / 4,
+            "RemoteCopyPresentBackend 通过 XCopyArea + 最小脏带大幅压低单次滚动上传像素量");
+
+      pres.teardown_device();
+      XDestroyWindow(dpy, win);
+      XCloseDisplay(dpy);
+    }
+  }
 #endif
 }
 

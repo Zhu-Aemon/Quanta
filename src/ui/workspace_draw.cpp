@@ -748,7 +748,8 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_s
 }
 
 
-bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
+bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
+  update_out = FrameUpdate{};
   const DrawnState cur = current_drawn_state();
   const bool can_term_incremental =
       !full_repaint_ && !lsp_dirty_ && !zen_ && term().visible() && !term_split_on() &&
@@ -768,7 +769,11 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom;
   if (can_term_incremental) {
     sync_term_focus();
-    return term().draw_incremental(p, *theme_, damage_out);
+    Rect dmg;
+    if (!term().draw_incremental(p, *theme_, dmg) || dmg.empty()) return false;
+    update_out.bounds = dmg;
+    update_out.dirty_rects.push_back(dmg);
+    return true;
   }
 
   // 仅单编辑器正文滚动且无其它脏区时，只重绘正文区，避免 4K 下陪跑重绘侧栏/终端/标签栏。
@@ -791,16 +796,36 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
   const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
   const Rect editor_pane{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
   if (only_editor_scrolled && !full_repaint_) {
-    if (Tab* t = active()) draw_tab_pane(p, *t, editor_pane, true);
+    if (Tab* t = active()) {
+      draw_tab_pane(p, *t, editor_pane, true);
+      const FrameUpdate& local = t->view->last_frame_update();
+      update_out.bounds = editor_pane;
+      if (local.has_scroll && !local.scroll_rect.empty()) {
+        update_out.has_scroll = true;
+        update_out.scroll_dy = local.scroll_dy;
+        update_out.scroll_rect = Rect{
+            editor_pane.x + local.scroll_rect.x, editor_pane.y + local.scroll_rect.y,
+            std::min(local.scroll_rect.w, editor_pane.w - local.scroll_rect.x),
+            std::min(local.scroll_rect.h, editor_pane.h - local.scroll_rect.y)};
+      }
+      for (const Rect& lr : local.dirty_rects) {
+        if (lr.empty()) continue;
+        const Rect shifted{editor_pane.x + lr.x, editor_pane.y + lr.y,
+                           std::min(lr.w, std::max(0.0, editor_pane.w - lr.x)),
+                           std::min(lr.h, std::max(0.0, editor_pane.h - lr.y))};
+        if (!shifted.empty()) update_out.dirty_rects.push_back(shifted);
+      }
+      if (!update_out.has_scroll && update_out.dirty_rects.empty()) {
+        update_out.dirty_rects.push_back(editor_pane);
+      }
+    }
     drawn_state_ = cur;
-    damage_out = editor_pane;
     return true;
   }
 
   // 严格不变短路：无重绘标记、无浮层/分屏终端且全部界面快照未变时，零绘制零提交。
   if (!full_repaint_ && !lsp_dirty_ && !cur.overlays_open && !drawn_state_.overlays_open &&
       !cur.term_visible && cur == drawn_state_) {
-    damage_out = Rect{};
     return false;
   }
 
@@ -811,11 +836,21 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
       if (t.view) t.view->invalidate_scroll_cache();
     }
   }
-  if (only_editor_scrolled) {
-    damage_out = editor_pane;
-  } else {
-    damage_out = Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
+  const Rect full_dmg = only_editor_scrolled
+                            ? editor_pane
+                            : Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
+  update_out.bounds = full_dmg;
+  update_out.dirty_rects.push_back(full_dmg);
+  return true;
+}
+
+bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
+  FrameUpdate upd;
+  if (!draw_retained(p, upd)) {
+    damage_out = Rect{};
+    return false;
   }
+  damage_out = upd.bounds;
   return true;
 }
 

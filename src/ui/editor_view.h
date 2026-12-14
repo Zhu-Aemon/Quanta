@@ -64,6 +64,7 @@ class EditorView {
   }
   void resize(int width, int height);
   void draw(Painter& p, bool allow_scroll_blit = false);
+  const FrameUpdate& last_frame_update() const { return last_frame_update_; }
   /// 标记当前滚动缓存失效（当外部覆盖物盖住过编辑器区域时调用）。
   void invalidate_scroll_cache() const { scroll_cache_valid_ = false; }
   /// 独立绘制状态栏到指定窗口区域（工作区把状态栏固定在窗口最底边时使用）。
@@ -500,6 +501,7 @@ class EditorView {
   mutable int minimap_first_row_ = -1;
   mutable int minimap_last_row_ = -1;
   mutable bool scroll_cache_valid_ = false;
+  mutable FrameUpdate last_frame_update_;
   mutable int cached_w_ = 0;
   mutable int cached_h_ = 0;
   mutable unsigned cached_doc_ver_ = ~0u;

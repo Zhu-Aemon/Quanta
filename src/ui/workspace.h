@@ -63,7 +63,8 @@ class Workspace {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(int width, int height);
   void draw(Painter& p);
-  /// 保留绘制：当只有活动终端输出变化时仅重绘脏行并返回脏矩形；返回 false 表示无画面变化。
+  /// 保留绘制：返回本帧结构化局部刷新（平移区 + 增量脏矩形）；返回 false 表示无画面变化。
+  bool draw_retained(Painter& p, FrameUpdate& update_out);
   bool draw_retained(Painter& p, Rect& damage_out);
   void invalidate_all() { full_repaint_ = true; }
   bool needs_full_repaint() const { return full_repaint_; }
