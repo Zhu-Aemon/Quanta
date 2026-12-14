@@ -890,8 +890,9 @@ cairo_scaled_font_t* CairoPainter::styled_mono_font(RunKind kind, uint8_t style)
 cairo_scaled_font_t* CairoPainter::fallback_sym_font() { return sym_scaled_; }
 
 const CairoPainter::QuantGlyph& CairoPainter::ensure_quant_glyph(cairo_scaled_font_t* sf,
-                                                                  unsigned long index) {
-  const QuantKey key{sf, index};
+                                                                  unsigned long index,
+                                                                  uint8_t phase) {
+  const QuantKey key{sf, index, phase};
   auto it = quant_cache_.find(key);
   if (it != quant_cache_.end()) return it->second;
 
@@ -899,10 +900,10 @@ const CairoPainter::QuantGlyph& CairoPainter::ensure_quant_glyph(cairo_scaled_fo
   cairo_glyph_t ext_g{index, 0.0, 0.0};
   cairo_text_extents_t ext{};
   cairo_scaled_font_glyph_extents(sf, &ext_g, 1, &ext);
-  // 左右留足 2px 余量，避免 FreeType LCD 5-tap 滤波器边缘被裁。
+  // 左右留足余量（含 +0.75px 子像素相位偏移与 FreeType LCD 5-tap 滤波器边缘）。
   const int x0 = static_cast<int>(std::floor(ext.x_bearing)) - 2;
   const int y0 = static_cast<int>(std::floor(ext.y_bearing)) - 1;
-  const int x1 = static_cast<int>(std::ceil(ext.x_bearing + ext.width)) + 2;
+  const int x1 = static_cast<int>(std::ceil(ext.x_bearing + ext.width)) + 3;
   const int y1 = static_cast<int>(std::ceil(ext.y_bearing + ext.height)) + 1;
   const int gw = x1 - x0;
   const int gh = y1 - y0;
@@ -932,7 +933,8 @@ const CairoPainter::QuantGlyph& CairoPainter::ensure_quant_glyph(cairo_scaled_fo
       cairo_set_source_rgb(gcr, 0, 0, 0);
     }
     cairo_set_scaled_font(gcr, sf);
-    cairo_glyph_t dg{index, static_cast<double>(-x0), static_cast<double>(-y0)};
+    cairo_glyph_t dg{index, static_cast<double>(-x0) + static_cast<double>(phase) * 0.25,
+                     static_cast<double>(-y0)};
     cairo_show_glyphs(gcr, &dg, 1);
     cairo_surface_flush(surf);
     const unsigned char* src = cairo_image_surface_get_data(surf);
@@ -947,10 +949,11 @@ const CairoPainter::QuantGlyph& CairoPainter::ensure_quant_glyph(cairo_scaled_fo
       uint8_t* dst = qg.levels.data() + static_cast<size_t>(py) * static_cast<size_t>(gw);
       for (int px = 0; px < gw; ++px) {
         const uint32_t p = row[px];
-        const unsigned cr = (255u - ((p >> 16) & 0xFFu) + 42u) / 85u;
-        const unsigned cg = (255u - ((p >> 8) & 0xFFu) + 42u) / 85u;
-        const unsigned cb = (255u - (p & 0xFFu) + 42u) / 85u;
-        dst[px] = static_cast<uint8_t>((cr << 4) | (cg << 2) | cb);
+        // 5 级子像素覆盖率（0/64/128/192/255），打包成 0..124 单字节掩膜。
+        const unsigned cr = ((255u - ((p >> 16) & 0xFFu)) * 4u + 127u) / 255u;
+        const unsigned cg = ((255u - ((p >> 8) & 0xFFu)) * 4u + 127u) / 255u;
+        const unsigned cb = ((255u - (p & 0xFFu)) * 4u + 127u) / 255u;
+        dst[px] = static_cast<uint8_t>(cr * 25u + cg * 5u + cb);
       }
     }
     if (!use_scratch) {
@@ -999,17 +1002,26 @@ void CairoPainter::show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_gl
   const uint32_t fg = static_cast<uint32_t>(std::clamp(std::lround(color.g * 255.0), 0L, 255L));
   const uint32_t fb = static_cast<uint32_t>(std::clamp(std::lround(color.b * 255.0), 0L, 255L));
   const uint32_t fa = static_cast<uint32_t>(std::clamp(std::lround(color.a * 255.0), 0L, 255L));
-  const uint32_t a_lvl[4] = {0u, (fa * 85u + 127u) / 255u, (fa * 170u + 127u) / 255u, fa};
+  const uint32_t a_lvl[5] = {0u, (fa * 64u + 127u) / 255u, (fa * 128u + 127u) / 255u,
+                             (fa * 192u + 127u) / 255u, fa};
   const uint32_t fg_solid = (0xFFu << 24) | (fr << 16) | (fg << 8) | fb;
   bool last_bg_valid = false;
   uint32_t last_bg = 0;
-  uint64_t lut_mask = 0;
-  uint32_t lut[64]{};
+  uint64_t lut_mask[2]{};
+  uint32_t lut[125]{};
 
   for (int i = 0; i < count; ++i) {
-    const QuantGlyph& qg = ensure_quant_glyph(sf, glyphs[i].index);
+    // 保留 1/4 像素水平相位，避免比例 UI 字体（尤其 13px 面包屑 Allo）被整像素取整拉扯字距。
+    const double fx = glyphs[i].x + ctm.x0;
+    int base_x = static_cast<int>(std::floor(fx));
+    int q = static_cast<int>(std::floor((fx - base_x) * 4.0 + 0.5));
+    if (q >= 4) {
+      ++base_x;
+      q = 0;
+    }
+    const QuantGlyph& qg = ensure_quant_glyph(sf, glyphs[i].index, static_cast<uint8_t>(q & 3));
     if (qg.w <= 0 || qg.h <= 0) continue;
-    const int gx = static_cast<int>(std::lround(glyphs[i].x + ctm.x0)) + qg.left;
+    const int gx = base_x + qg.left;
     const int gy = static_cast<int>(std::lround(glyphs[i].y + ctm.y0)) + qg.top;
     const int rx0 = std::max(clip_x0, gx);
     const int ry0 = std::max(clip_y0, gy);
@@ -1022,9 +1034,9 @@ void CairoPainter::show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_gl
           qg.levels.data() + static_cast<size_t>(py - gy) * static_cast<size_t>(qg.w) + (rx0 - gx);
       const int span = rx1 - rx0;
       for (int dx = 0; dx < span; ++dx) {
-        const uint8_t packed = mrow[dx];
-        if (packed == 0) continue;
-        if (packed == 0x3Fu && fa == 255u) {
+        const uint8_t code = mrow[dx];
+        if (code == 0) continue;
+        if (code == 124u && fa == 255u) {
           row[rx0 + dx] = fg_solid;
           continue;
         }
@@ -1032,22 +1044,26 @@ void CairoPainter::show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_gl
         if (!last_bg_valid || bg != last_bg) {
           last_bg = bg;
           last_bg_valid = true;
-          lut_mask = 0;
+          lut_mask[0] = 0;
+          lut_mask[1] = 0;
         }
-        if ((lut_mask & (1ULL << packed)) == 0) {
-          const uint32_t ar = a_lvl[(packed >> 4) & 3u];
-          const uint32_t ag = a_lvl[(packed >> 2) & 3u];
-          const uint32_t ab = a_lvl[packed & 3u];
+        const uint32_t word = code >> 6;
+        const uint64_t bit = 1ULL << (code & 63u);
+        if ((lut_mask[word] & bit) == 0) {
+          const uint32_t ar = a_lvl[code / 25u];
+          const uint32_t rem = code % 25u;
+          const uint32_t ag = a_lvl[rem / 5u];
+          const uint32_t ab = a_lvl[rem % 5u];
           const uint32_t br = (bg >> 16) & 0xFFu;
           const uint32_t bg_g = (bg >> 8) & 0xFFu;
           const uint32_t bb = bg & 0xFFu;
           const uint32_t rr = (br * (255u - ar) + fr * ar + 127u) / 255u;
           const uint32_t rg = (bg_g * (255u - ag) + fg * ag + 127u) / 255u;
           const uint32_t rb = (bb * (255u - ab) + fb * ab + 127u) / 255u;
-          lut[packed] = (0xFFu << 24) | (rr << 16) | (rg << 8) | rb;
-          lut_mask |= (1ULL << packed);
+          lut[code] = (0xFFu << 24) | (rr << 16) | (rg << 8) | rb;
+          lut_mask[word] |= bit;
         }
-        row[rx0 + dx] = lut[packed];
+        row[rx0 + dx] = lut[code];
       }
     }
   }
@@ -1119,8 +1135,18 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     cairo_scaled_font_t* isf = compact ? icon_small_ : icon_scaled_;
     if (cairo_get_scaled_font(cr_) != isf) cairo_set_scaled_font(cr_, isf);
     // 图标字形整体画在基线上方 0.13–0.94 em，略微下移以对齐正文视觉中心。
+    const double ibase = baseline + (compact ? small_font_size_ : font_size_) * 0.13;
+    if (glyph_mode_ == GlyphMode::Quantized4) {
+      cairo_glyph_t* raw = nullptr;
+      int count = 0;
+      cairo_scaled_font_text_to_glyphs(isf, x, ibase, s, static_cast<int>(bytes), &raw, &count,
+                                       nullptr, nullptr, nullptr);
+      if (raw && count > 0) show_glyphs_quantized(isf, raw, count, color, batching_);
+      if (raw) cairo_glyph_free(raw);
+      return;
+    }
     cairo_new_path(cr_);
-    cairo_move_to(cr_, x, baseline + (compact ? small_font_size_ : font_size_) * 0.13);
+    cairo_move_to(cr_, x, ibase);
     cairo_show_text(cr_, std::string(s, bytes).c_str());
     return;
   }

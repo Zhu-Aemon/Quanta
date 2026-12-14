@@ -87,12 +87,15 @@ class CairoPainter : public Painter {
   struct QuantKey {
     cairo_scaled_font_t* sf = nullptr;
     unsigned long index = 0;
-    bool operator==(const QuantKey& o) const { return sf == o.sf && index == o.index; }
+    uint8_t phase = 0;  // 0..3 对应 0.00 / 0.25 / 0.50 / 0.75 px 子像素水平相位
+    bool operator==(const QuantKey& o) const {
+      return sf == o.sf && index == o.index && phase == o.phase;
+    }
   };
   struct QuantKeyHash {
     size_t operator()(const QuantKey& k) const noexcept {
       return (reinterpret_cast<uintptr_t>(k.sf) * 11400714819323198485ULL) ^
-             static_cast<size_t>(k.index);
+             (static_cast<size_t>(k.index) << 2) ^ static_cast<size_t>(k.phase);
     }
   };
   struct QuantGlyph {
@@ -112,7 +115,8 @@ class CairoPainter : public Painter {
                    size_t chars) const;
   void emit_run(const char* s, size_t bytes, RunKind kind, uint8_t style, bool ui_font,
                 bool ui_compact, double x, double baseline, Color color);
-  const QuantGlyph& ensure_quant_glyph(cairo_scaled_font_t* sf, unsigned long index);
+  const QuantGlyph& ensure_quant_glyph(cairo_scaled_font_t* sf, unsigned long index,
+                                       uint8_t phase);
   void show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_glyph_t* glyphs, int count,
                              Color color, bool batched);
 
