@@ -7727,6 +7727,28 @@ void test_rebased_git_workflow(const fs::path& root) {
   check(saw_commits && saw_file_stat,
         "GitLogView 在主编辑区标签页渲染多分支历史图谱与选中提交的改动文件");
 
+  // 回归：点击 GitLogView 右侧改动文件触发 add_tab 扩容 tabs_ 后不得解引用悬垂 Tab* t。
+  {
+    PositionPainter::Entry file_entry{};
+    for (const auto& e : pp_log.entries) {
+      if (e.text == "app.cpp" && e.x > 600.0 && e.baseline > 180.0) {
+        file_entry = e;
+        break;
+      }
+    }
+    check(!file_entry.text.empty(), "GitLogView 详情区定位到 app.cpp 改动项");
+    const int before_tabs = ws.tab_count();
+    ws.mouse_down(file_entry.x + 12, file_entry.baseline - 4, false);
+    PositionPainter pp_diff;
+    ws.draw(pp_diff);
+    check(ws.tab_count() >= before_tabs + 1,
+          "GitLogView 点击改动文件触发 tabs_ 扩容不崩溃并成功打开对比标签页");
+    // 回到 Git 日志标签页准备后续渲染/Blame 测试
+    ws.mouse_down(log_btn.x + 6, log_btn.baseline - 4, false);
+    PositionPainter pp_back;
+    ws.draw(pp_back);
+  }
+
   // 3) 真实渲染 GitLogView + SCM 到 PNG 并验证 Alt+B Blame 边栏
   {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);

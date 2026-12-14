@@ -1370,9 +1370,15 @@ void Workspace::key(const KeyEvent& raw_ev) {
     return;
   }
   if (Tab* t = active(); t && t->diff) {
-    t->diff->key(ev);
-    if (!t->diff->visible()) {
-      close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
+    DiffView* d = t->diff.get();
+    d->key(ev);
+    if (!d->visible()) {
+      for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].diff.get() == d) {
+          close_tabs({static_cast<int>(i)});
+          break;
+        }
+      }
     }
     return;
   }
@@ -1948,15 +1954,25 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   if (Tab* t = active(); t && t->diff) {
-    t->diff->mouse_down(x, y);
-    if (!t->diff->visible()) {
-      close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
+    DiffView* d = t->diff.get();
+    d->mouse_down(x, y);
+    if (!d->visible()) {
+      for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].diff.get() == d) {
+          close_tabs({static_cast<int>(i)});
+          break;
+        }
+      }
     }
     return;
   }
   if (Tab* t = active(); t && t->git_log) {
-    t->git_log->mouse_down(x, y, double_click);
-    if (t->git_log->filter_focused()) set_focus(FocusArea::GitLogFilter);
+    // 回调可能通过 add_tab 扩容 tabs_ 导致原 Tab* t 悬垂，操作后必须重新取 active()。
+    GitLogView* gl = t->git_log.get();
+    gl->mouse_down(x, y, double_click);
+    if (Tab* cur = active(); cur && cur->git_log.get() == gl && gl->filter_focused()) {
+      set_focus(FocusArea::GitLogFilter);
+    }
     return;
   }
   if (Tab* t = active(); t && t->rebase) {
