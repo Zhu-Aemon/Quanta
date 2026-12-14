@@ -473,8 +473,6 @@ class EditorView {
   double draw_scroll_ = 0;
   bool scroll_animating_ = false;
   bool smooth_scroll_ = true;
-  double scroll_anim_from_ = 0;
-  double scroll_anim_to_ = 0;
   std::chrono::steady_clock::time_point scroll_anim_start_{};
   void cancel_scroll_animation();
   double scroll_x_ = 0;  // 不折行时正文向左移动的像素数。
