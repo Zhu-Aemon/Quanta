@@ -831,9 +831,21 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     const double blank_top = dy_px < 0.0 ? std::max(0.0, top_ - sub * lh_) : 0.0;
     if (blank_top > 0.0) {
       const double gw = std::min(gutter_, scroll_x_end);
-      p.fill({0, 0, scroll_x_end, blank_top}, t.window);
-      if (gw > 0) p.fill({0, 0, gw, blank_top}, t.sidebar);
-      if (gutter_ < scroll_x_end) p.fill({gutter_, 0, 1, blank_top}, t.hairline);
+      const double bt_px = std::ceil(blank_top);
+      p.fill({0, 0, scroll_x_end, bt_px}, t.window);
+      if (gw > 0) p.fill({0, 0, gw, bt_px}, t.sidebar);
+      if (gutter_ < scroll_x_end) p.fill({gutter_, 0, 1, bt_px}, t.hairline);
+      const double code_x = std::min(scroll_x_end, gutter_ + 1.0);
+      if (bt_px > blank_top && scroll_x_end > code_x && top_i < total_v) {
+        const int top_r = segs_[static_cast<size_t>(top_i)].row;
+        if (top_r == row_) {
+          p.fill({code_x, blank_top, scroll_x_end - code_x, bt_px - blank_top}, t.elevated);
+        }
+        if (top_r == debug_row_) {
+          p.fill({code_x, blank_top, scroll_x_end - code_x, bt_px - blank_top},
+                 t.syntax_type.with_alpha(0.22));
+        }
+      }
     }
     if (!dirty_strip.empty()) {
       const double gw = std::min(gutter_, dirty_strip.w);

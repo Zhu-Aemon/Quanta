@@ -10,11 +10,14 @@
 #include "core/git_model.h"
 #include "core/languages/language.h"
 #include "core/paths.h"
+#include "core/shell.h"
 
 namespace ui {
 using namespace ws_detail;
 
 namespace {
+
+std::string devnull_err() { return " 2>" + std::string(core::shell::kDevNull); }
 
 std::string git_rel_path(const std::string& root, const std::string& full) {
   std::error_code ec;
@@ -86,9 +89,9 @@ void Workspace::open_git_log() {
     const std::string qroot = shell_quote(root);
     const std::string qsha = shell_quote(c.hash);
     const std::string num =
-        git_run_("git -C " + qroot + " show --numstat --format= " + qsha + " 2>/dev/null");
+        git_run_("git -C " + qroot + " show --numstat --format= " + qsha + devnull_err());
     const std::string ns =
-        git_run_("git -C " + qroot + " show --name-status --format= " + qsha + " 2>/dev/null");
+        git_run_("git -C " + qroot + " show --name-status --format= " + qsha + devnull_err());
     auto files = core::parse_git_commit_files(num + "\n@@NAMESTATUS@@\n" + ns);
     for (Tab& tab : tabs_) {
       if (GitLogView* tab_gl = tab.git_log()) tab_gl->set_selected_files(c.hash, files);
@@ -102,13 +105,13 @@ void Workspace::open_git_log() {
     if (!c.parents.empty()) {
       const std::string& old_p = f.old_path.empty() ? f.path : f.old_path;
       before = git_run_("git -C " + qroot + " show " +
-                        shell_quote(c.parents[0] + ":./" + old_p) + " 2>/dev/null");
+                        shell_quote(c.parents[0] + ":./" + old_p) + devnull_err());
     }
     const std::string after =
         f.status == 'D'
             ? std::string{}
             : git_run_("git -C " + qroot + " show " + shell_quote(c.hash + ":./" + f.path) +
-                       " 2>/dev/null");
+                       devnull_err());
     const core::Lang lang = core::lang_of(f.path);
     const std::string name = core::from_path(to_path(f.path).filename());
     open_diff_tab("commit:" + c.hash + ":" + f.path,
@@ -170,13 +173,14 @@ void Workspace::refresh_git_log() {
   auto runner = git_run_;
   git_log_thread_ = std::thread([this, root, generation, all_branches, runner] {
     const std::string qroot = shell_quote(root);
-    std::string branch = runner("git -C " + qroot + " rev-parse --abbrev-ref HEAD 2>/dev/null");
+    std::string branch = runner("git -C " + qroot + " rev-parse --abbrev-ref HEAD" + devnull_err());
     while (!branch.empty() && (branch.back() == '\n' || branch.back() == '\r')) branch.pop_back();
     const std::string scope = all_branches ? "--all " : "";
     const std::string log_raw = runner(
         "git -C " + qroot + " log " + scope +
         "--date-order --max-count=500 --date=short "
-        "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%s%x1f%b%x1e 2>/dev/null");
+        "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%s%x1f%b%x1e" +
+        devnull_err());
     auto commits = core::parse_git_log(log_raw);
     core::compute_git_graph(commits);
     {
@@ -292,14 +296,14 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
   std::string patch_raw;
   if (staged) {
     old_text =
-        git_run_("git -C " + qroot + " show " + shell_quote("HEAD:./" + rel) + " 2>/dev/null");
-    new_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + " 2>/dev/null");
+        git_run_("git -C " + qroot + " show " + shell_quote("HEAD:./" + rel) + devnull_err());
+    new_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + devnull_err());
     patch_raw =
-        git_run_("git -C " + qroot + " diff --cached -- " + shell_quote(rel) + " 2>/dev/null");
+        git_run_("git -C " + qroot + " diff --cached -- " + shell_quote(rel) + devnull_err());
   } else {
-    old_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + " 2>/dev/null");
+    old_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + devnull_err());
     new_text = core::read_all(full);
-    patch_raw = git_run_("git -C " + qroot + " diff -- " + shell_quote(rel) + " 2>/dev/null");
+    patch_raw = git_run_("git -C " + qroot + " diff -- " + shell_quote(rel) + devnull_err());
   }
   const std::string name = core::from_path(to_path(path).filename());
   const core::Lang lang = core::lang_of(path);
@@ -333,8 +337,8 @@ void Workspace::apply_git_hunk(const std::string& rel_path, bool staged, int hun
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string qroot = shell_quote(root);
   const std::string diff_cmd =
-      staged ? "git -C " + qroot + " diff --cached -- " + shell_quote(rel_path) + " 2>/dev/null"
-             : "git -C " + qroot + " diff -- " + shell_quote(rel_path) + " 2>/dev/null";
+      staged ? "git -C " + qroot + " diff --cached -- " + shell_quote(rel_path) + devnull_err()
+             : "git -C " + qroot + " diff -- " + shell_quote(rel_path) + devnull_err();
   std::string hdr;
   const auto hunks = core::parse_unified_diff_hunks(git_run_(diff_cmd), &hdr);
   if (static_cast<size_t>(hunk_idx) >= hunks.size()) return;
@@ -480,11 +484,10 @@ void Workspace::show_branch_picker() {
   }
   const std::string qroot = shell_quote(root_dir_);
   const std::string raw = git_run_(
-      "git -C " + qroot +
-      " for-each-ref --sort=-committerdate "
-      "--format='%(HEAD)%x1f%(refname:short)%x1f%(refname)%x1f%(upstream:short)%x1f"
-      "%(upstream:track)%x1f%(committerdate:relative)%x1f%(subject)' "
-      "refs/heads refs/remotes refs/tags 2>/dev/null");
+      "git -C " + qroot + " for-each-ref --sort=-committerdate --format=" +
+      shell_quote("%(HEAD)%x1f%(refname:short)%x1f%(refname)%x1f%(upstream:short)%x1f"
+                  "%(upstream:track)%x1f%(committerdate:relative)%x1f%(subject)") +
+      " refs/heads refs/remotes refs/tags" + devnull_err());
   auto branches = core::parse_git_branches(raw);
   std::vector<Picker::Item> items;
   items.push_back({"＋ 新建分支…", "从当前 HEAD 创建并切换", [this] {
@@ -502,7 +505,7 @@ void Workspace::show_branch_picker() {
   if (branches.empty()) {
     // 兼容旧测试里只 mock `git branch --format=...` 的用例
     const std::string fallback = git_run_(
-        "git -C " + qroot + " branch --format='%(refname:short)'");
+        "git -C " + qroot + " branch --format=" + shell_quote("%(refname:short)"));
     size_t pos = 0;
     while (pos < fallback.size()) {
       size_t eol = fallback.find('\n', pos);
@@ -691,8 +694,9 @@ void Workspace::show_stash_manager() {
     return;
   }
   const std::string qroot = shell_quote(root_dir_);
-  const std::string raw =
-      git_run_("git -C " + qroot + " stash list --format='%gd%x1f%cr%x1f%gs' 2>/dev/null");
+  const std::string raw = git_run_(
+      "git -C " + qroot + " stash list --format=" + shell_quote("%gd%x1f%cr%x1f%gs") +
+      devnull_err());
   const auto stashes = core::parse_git_stashes(raw);
   std::vector<Picker::Item> items;
   items.push_back({"＋ 储藏当前改动 (git stash push)…", "输入说明文字（可选）", [this, qroot] {
@@ -753,11 +757,12 @@ void Workspace::open_interactive_rebase(const std::string& onto_ref) {
   if (!git_run_ || onto_ref.empty()) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string qroot = shell_quote(root);
-  std::string branch = git_run_("git -C " + qroot + " rev-parse --abbrev-ref HEAD 2>/dev/null");
+  std::string branch =
+      git_run_("git -C " + qroot + " rev-parse --abbrev-ref HEAD" + devnull_err());
   while (!branch.empty() && (branch.back() == '\n' || branch.back() == '\r')) branch.pop_back();
   const std::string raw = git_run_(
       "git -C " + qroot + " log --reverse --format=%H%x1f%h%x1f%an%x1f%s%x1e " +
-      shell_quote(onto_ref + "..HEAD") + " 2>/dev/null");
+      shell_quote(onto_ref + "..HEAD") + devnull_err());
   std::vector<RebaseView::Entry> entries;
   size_t pos = 0;
   while (pos < raw.size()) {
@@ -864,7 +869,7 @@ void Workspace::refresh_active_blame() {
   const std::string root = root_for(full);
   const std::string rel = git_rel_path(root, full);
   const std::string out = git_run_("git -C " + shell_quote(root) + " blame --line-porcelain -- " +
-                                   shell_quote(rel) + " 2>/dev/null");
+                                   shell_quote(rel) + devnull_err());
   t->view->set_blame_lines(core::parse_git_blame_porcelain(out));
 }
 

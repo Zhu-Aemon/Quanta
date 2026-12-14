@@ -120,7 +120,9 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
   cairo_font_extents_t fe{};
   cairo_font_extents(cr_, &fe);
   asc_ = fe.ascent;
-  lh_ = fe.height;
+  // Windows GDI / macOS Quartz 会返回带小数像素的 fe.height；向上取整让每行落在确定像素边界，
+  // 消除滚动帧与整帧重绘的亚像素舍入差与线框虚影（Linux FreeType 本身即整数，无影响）。
+  lh_ = std::ceil(fe.height);
 
   cairo_text_extents_t te{};
   cairo_text_extents(cr_, "M", &te);
@@ -152,7 +154,7 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
     cairo_font_extents_t sfe{};
     cairo_scaled_font_extents(ui_latin_small_, &sfe);
     small_asc_ = sfe.ascent;
-    small_lh_ = sfe.height;
+    small_lh_ = std::ceil(sfe.height);
   }
 
   ui_cjk_ = acquire_face(resolve(FontRole::CjkUi), font_size);

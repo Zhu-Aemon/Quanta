@@ -1544,7 +1544,12 @@ void test_launch_json_python_attach(const fs::path& root) {
   }
   platform::ProcessHost debuggee;
   debuggee.start(core::shell::quote(python) + " " + core::shell::quote(core::from_path(source)));
-  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  std::string out;
+  for (int i = 0; i < 100; ++i) {
+    out += debuggee.poll();
+    if (out.find("listening") != std::string::npos) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
   core::DapClient dap;
   ui::Workspace workspace(ui::Theme{});
   workspace.resize(1280, 860);
@@ -7638,7 +7643,10 @@ void test_terminal_ipython_repl_integration(const fs::path& root) {
   ui::Workspace ws(ui::resolve_theme("Solarized Light"));
   ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
   ws.resize(1280, 860);
-  ws.tool_checker = [](const std::string& bin) { return bin == "ipython3" || bin == "python3"; };
+  ws.tool_checker = [](const std::string& bin) {
+    return bin == core::shell::kIpython || bin == core::shell::kPython ||
+           bin == "ipython3" || bin == "python3";
+  };
   ws.open_path(py.string());
 
   const int base_terms = ws.term_tab_count();
@@ -7652,7 +7660,7 @@ void test_terminal_ipython_repl_integration(const fs::path& root) {
   ws.term_wants_start(ipy_idx, dir);
   ws.term_set_running(ipy_idx, true);
   ws.term_take_input(ipy_idx, startup_in);
-  check(startup_in.find("ipython3") != std::string::npos &&
+  check(startup_in.find(core::shell::kIpython) != std::string::npos &&
             startup_in.find("PYTHONIOENCODING=") != std::string::npos,
         "IPython 终端标签启动时注入 UTF-8 环境与 ipython3 命令");
 
