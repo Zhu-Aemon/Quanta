@@ -341,12 +341,12 @@ class Workspace {
     settings_.set_smooth_scroll_default(on);
     apply_settings_now();
   }
-  /// 平台默认字形模式（检测到 VNC/远程桌面时默认切换 Aliased 压低带宽，settings.json 可覆盖）。
-  void set_glyph_mode_default(GlyphMode mode) {
+  /// 平台默认字形光栅化模式（远程/低带宽显示由平台探测注入，settings.json 可覆盖）。
+  void set_glyph_mode_default(GlyphRasterMode mode) {
     settings_.set_glyph_mode_default(mode);
     apply_settings_now();
   }
-  GlyphMode glyph_mode() const { return settings_.resolved_glyph_mode(); }
+  GlyphRasterMode glyph_mode() const { return settings_.resolved_glyph_mode(); }
   double active_scroll_pos() const;
   int active_scroll_row() const;
   void term_set_running(int idx, bool v) {
@@ -835,7 +835,7 @@ class Workspace {
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
-  GlyphMode applied_glyph_mode_ = GlyphMode::Default;
+  GlyphRasterMode applied_glyph_mode_ = GlyphRasterMode::Default;
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
   Problems problems_view_;

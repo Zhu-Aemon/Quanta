@@ -60,6 +60,7 @@ class MacSurfacePresenter {
   int px_height_ = 0;
   double scale_ = 1.0;
   int painter_font_px_ = 0;
+  ui::GlyphRasterMode painter_glyph_mode_ = ui::GlyphRasterMode::Default;
 };
 
 }  // namespace platform

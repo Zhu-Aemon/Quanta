@@ -90,13 +90,24 @@ std::unique_ptr<X11PresentBackend> create_x11_remote_copy_backend();
 std::unique_ptr<X11PresentBackend> create_x11_pixmap_backend();
 std::unique_ptr<X11PresentBackend> create_x11_present_backend(Display* dpy);
 
+struct X11DisplayCaps {
+  bool remote_tcp = false;
+  bool vnc_extension = false;
+  bool dri3 = false;
+  bool xwayland = false;
+  bool env_remote_desktop = false;  // VNCDESKTOP / X2GO / NX / XRDP
+  bool ssh_connection = false;
+};
+
 struct X11DisplayProfile {
   bool smooth_scroll = true;
   int wheel_rows = 3;
-  ui::GlyphMode glyph_mode = ui::GlyphMode::Default;
+  ui::GlyphRasterMode glyph_mode = ui::GlyphRasterMode::Default;
 };
 
 void set_x11_window_icon(Display* dpy, Window win);
+X11DisplayCaps probe_x11_display_caps(Display* dpy);
+X11DisplayProfile resolve_x11_display_profile(const X11DisplayCaps& caps);
 X11DisplayProfile detect_x11_display_profile(Display* dpy);
 bool detect_x11_smooth_scroll(Display* dpy);
 

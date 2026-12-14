@@ -88,6 +88,7 @@ set(QUANTA_UI_WIDGET_SOURCES
 )
 
 set(QUANTA_WORKSPACE_SOURCES
+  src/ui/glyph_sink.cpp
   src/ui/cairo_painter.cpp
   src/ui/workspace.cpp
   src/ui/workspace_draw.cpp

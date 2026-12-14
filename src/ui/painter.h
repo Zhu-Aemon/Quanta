@@ -14,11 +14,11 @@ struct Color {
   constexpr Color with_alpha(double alpha) const { return Color{r, g, b, alpha}; }
 };
 
-/// 字形栅格化策略：
-/// - Default：随系统抗锯齿（本地高刷桌面）
-/// - Quantized4：4 级灰度抗锯齿掩膜（VNC 默认，保持平滑字形的同时将调色板压至 <=16 色）
-/// - Aliased：1 位纯二值无抗锯齿（极端低带宽手工选项）
-enum class GlyphMode { Default, Quantized4, Aliased };
+/// 字形光栅化策略：
+/// - Default：沿用宿主机系统默认抗锯齿
+/// - SubpixelQuantized：将 RGB 子像素覆盖率量化为有限档位，兼顾 1x 屏幕锐度与低色盘压缩
+/// - Aliased：1 位硬边无抗锯齿（极端低带宽手工选项）
+enum class GlyphRasterMode { Default, SubpixelQuantized, Aliased };
 
 struct Rect {
   double x = 0, y = 0, w = 0, h = 0;

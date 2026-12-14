@@ -205,27 +205,18 @@ const EmbeddedFaces& embedded_faces() {
 }  // namespace
 
 CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
-                           GlyphMode glyph_mode)
-    : cr_(cr), w_(width), h_(height), font_size_(font_size), glyph_mode_(glyph_mode) {
-  if (glyph_mode_ != GlyphMode::Default) {
-    // 必须在创建任意 scaled_font 与测量字号前生效：
-    // - Aliased：1 位硬边字形；
-    // - Quantized4：保留原生 RGB 亚像素抗锯齿与 SLIGHT hinting 保证 1x 屏幕锐度与笔画均匀，
-    //   再将各子像素覆盖率量化为 4 级（0/85/170/255），兼顾原生观感与 Tight 256 色调色板压缩。
-    cairo_font_options_t* opts = cairo_font_options_create();
-    cairo_get_font_options(cr_, opts);
-    cairo_font_options_set_antialias(
-        opts, glyph_mode_ == GlyphMode::Aliased ? CAIRO_ANTIALIAS_NONE : CAIRO_ANTIALIAS_SUBPIXEL);
-    cairo_font_options_set_subpixel_order(opts, glyph_mode_ == GlyphMode::Aliased
-                                                    ? CAIRO_SUBPIXEL_ORDER_DEFAULT
-                                                    : CAIRO_SUBPIXEL_ORDER_RGB);
-    cairo_font_options_set_hint_style(opts, glyph_mode_ == GlyphMode::Aliased
-                                                ? CAIRO_HINT_STYLE_FULL
-                                                : CAIRO_HINT_STYLE_SLIGHT);
-    cairo_font_options_set_hint_metrics(opts, CAIRO_HINT_METRICS_ON);
-    cairo_set_font_options(cr_, opts);
-    cairo_font_options_destroy(opts);
-  }
+                           GlyphRasterMode glyph_mode)
+    : CairoPainter(cr, width, height, font_size, create_glyph_sink(glyph_mode)) {}
+
+CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
+                           std::unique_ptr<GlyphSink> glyph_sink)
+    : cr_(cr),
+      w_(width),
+      h_(height),
+      font_size_(font_size),
+      glyph_sink_(glyph_sink ? std::move(glyph_sink) : create_native_glyph_sink()) {
+  // 必须在创建任意 scaled_font 与测量字号前让可插拔字形后端配置好字体选项。
+  glyph_sink_->configure_font_options(cr_);
 #ifdef _WIN32
   const char* latin_name = pick_family(kLatinFamilies);
   const char* ui_latin_name = pick_family(kUiLatinFamilies);
@@ -398,8 +389,6 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
 }
 
 CairoPainter::~CairoPainter() {
-  if (quant_cr_) cairo_destroy(quant_cr_);
-  if (quant_surf_) cairo_surface_destroy(quant_surf_);
   for (int i = 1; i < 4; ++i) {
     if (latin_styled_[i]) cairo_scaled_font_destroy(latin_styled_[i]);
   }
@@ -889,187 +878,6 @@ cairo_scaled_font_t* CairoPainter::styled_mono_font(RunKind kind, uint8_t style)
 
 cairo_scaled_font_t* CairoPainter::fallback_sym_font() { return sym_scaled_; }
 
-const CairoPainter::QuantGlyph& CairoPainter::ensure_quant_glyph(cairo_scaled_font_t* sf,
-                                                                  unsigned long index,
-                                                                  uint8_t phase) {
-  const QuantKey key{sf, index, phase};
-  auto it = quant_cache_.find(key);
-  if (it != quant_cache_.end()) return it->second;
-
-  QuantGlyph qg;
-  cairo_glyph_t ext_g{index, 0.0, 0.0};
-  cairo_text_extents_t ext{};
-  cairo_scaled_font_glyph_extents(sf, &ext_g, 1, &ext);
-  // 左右留足余量（含 +0.75px 子像素相位偏移与 FreeType LCD 5-tap 滤波器边缘）。
-  const int x0 = static_cast<int>(std::floor(ext.x_bearing)) - 2;
-  const int y0 = static_cast<int>(std::floor(ext.y_bearing)) - 1;
-  const int x1 = static_cast<int>(std::ceil(ext.x_bearing + ext.width)) + 3;
-  const int y1 = static_cast<int>(std::ceil(ext.y_bearing + ext.height)) + 1;
-  const int gw = x1 - x0;
-  const int gh = y1 - y0;
-  if (gw > 0 && gh > 0) {
-    constexpr int kScratch = 64;
-    const bool use_scratch = (gw <= kScratch && gh <= kScratch);
-    cairo_surface_t* surf = nullptr;
-    cairo_t* gcr = nullptr;
-    if (use_scratch) {
-      if (!quant_surf_) {
-        quant_surf_ = cairo_image_surface_create(CAIRO_FORMAT_RGB24, kScratch, kScratch);
-        quant_cr_ = cairo_create(quant_surf_);
-        cairo_set_source_rgb(quant_cr_, 0, 0, 0);
-      }
-      surf = quant_surf_;
-      gcr = quant_cr_;
-      cairo_surface_flush(surf);
-      const int stride = cairo_image_surface_get_stride(surf);
-      std::memset(cairo_image_surface_get_data(surf), 0xFF,
-                  static_cast<size_t>(stride) * static_cast<size_t>(gh));
-      cairo_surface_mark_dirty(surf);
-    } else {
-      surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, gw, gh);
-      gcr = cairo_create(surf);
-      cairo_set_source_rgb(gcr, 1, 1, 1);
-      cairo_paint(gcr);
-      cairo_set_source_rgb(gcr, 0, 0, 0);
-    }
-    cairo_set_scaled_font(gcr, sf);
-    cairo_glyph_t dg{index, static_cast<double>(-x0) + static_cast<double>(phase) * 0.25,
-                     static_cast<double>(-y0)};
-    cairo_show_glyphs(gcr, &dg, 1);
-    cairo_surface_flush(surf);
-    const unsigned char* src = cairo_image_surface_get_data(surf);
-    const int stride = cairo_image_surface_get_stride(surf);
-    qg.left = x0;
-    qg.top = y0;
-    qg.w = gw;
-    qg.h = gh;
-    qg.levels.resize(static_cast<size_t>(gw) * static_cast<size_t>(gh));
-    for (int py = 0; py < gh; ++py) {
-      const uint32_t* row = reinterpret_cast<const uint32_t*>(src + py * stride);
-      uint8_t* dst = qg.levels.data() + static_cast<size_t>(py) * static_cast<size_t>(gw);
-      for (int px = 0; px < gw; ++px) {
-        const uint32_t p = row[px];
-        // 5 级子像素覆盖率（0/64/128/192/255），打包成 0..124 单字节掩膜。
-        const unsigned cr = ((255u - ((p >> 16) & 0xFFu)) * 4u + 127u) / 255u;
-        const unsigned cg = ((255u - ((p >> 8) & 0xFFu)) * 4u + 127u) / 255u;
-        const unsigned cb = ((255u - (p & 0xFFu)) * 4u + 127u) / 255u;
-        dst[px] = static_cast<uint8_t>(cr * 25u + cg * 5u + cb);
-      }
-    }
-    if (!use_scratch) {
-      cairo_destroy(gcr);
-      cairo_surface_destroy(surf);
-    }
-  }
-  return quant_cache_.emplace(key, std::move(qg)).first->second;
-}
-
-void CairoPainter::show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_glyph_t* glyphs,
-                                         int count, Color color, bool batched) {
-  if (count <= 0) return;
-  if (glyph_mode_ != GlyphMode::Quantized4) {
-    cairo_show_glyphs(cr_, glyphs, count);
-    return;
-  }
-  cairo_surface_t* dst_surf = cairo_get_target(cr_);
-  double sx = 1.0, sy = 1.0;
-  cairo_surface_get_device_scale(dst_surf, &sx, &sy);
-  cairo_matrix_t ctm{};
-  cairo_get_matrix(cr_, &ctm);
-  const cairo_format_t fmt = cairo_image_surface_get_format(dst_surf);
-  if (cairo_surface_get_type(dst_surf) != CAIRO_SURFACE_TYPE_IMAGE ||
-      (fmt != CAIRO_FORMAT_RGB24 && fmt != CAIRO_FORMAT_ARGB32) || std::abs(sx - 1.0) > 1e-3 ||
-      std::abs(sy - 1.0) > 1e-3 || std::abs(ctm.xx - 1.0) > 1e-3 ||
-      std::abs(ctm.yy - 1.0) > 1e-3 || std::abs(ctm.xy) > 1e-3 || std::abs(ctm.yx) > 1e-3) {
-    cairo_show_glyphs(cr_, glyphs, count);
-    return;
-  }
-
-  const int dst_w = cairo_image_surface_get_width(dst_surf);
-  const int dst_h = cairo_image_surface_get_height(dst_surf);
-  const int dst_stride = cairo_image_surface_get_stride(dst_surf);
-  double cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
-  cairo_clip_extents(cr_, &cx0, &cy0, &cx1, &cy1);
-  const int clip_x0 = std::max(0, static_cast<int>(std::floor(cx0 + ctm.x0 + 1e-4)));
-  const int clip_y0 = std::max(0, static_cast<int>(std::floor(cy0 + ctm.y0 + 1e-4)));
-  const int clip_x1 = std::min(dst_w, static_cast<int>(std::ceil(cx1 + ctm.x0 - 1e-4)));
-  const int clip_y1 = std::min(dst_h, static_cast<int>(std::ceil(cy1 + ctm.y0 - 1e-4)));
-  if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
-
-  if (!batched) cairo_surface_flush(dst_surf);
-  unsigned char* dst_data = cairo_image_surface_get_data(dst_surf);
-  const uint32_t fr = static_cast<uint32_t>(std::clamp(std::lround(color.r * 255.0), 0L, 255L));
-  const uint32_t fg = static_cast<uint32_t>(std::clamp(std::lround(color.g * 255.0), 0L, 255L));
-  const uint32_t fb = static_cast<uint32_t>(std::clamp(std::lround(color.b * 255.0), 0L, 255L));
-  const uint32_t fa = static_cast<uint32_t>(std::clamp(std::lround(color.a * 255.0), 0L, 255L));
-  const uint32_t a_lvl[5] = {0u, (fa * 64u + 127u) / 255u, (fa * 128u + 127u) / 255u,
-                             (fa * 192u + 127u) / 255u, fa};
-  const uint32_t fg_solid = (0xFFu << 24) | (fr << 16) | (fg << 8) | fb;
-  bool last_bg_valid = false;
-  uint32_t last_bg = 0;
-  uint64_t lut_mask[2]{};
-  uint32_t lut[125]{};
-
-  for (int i = 0; i < count; ++i) {
-    // 保留 1/4 像素水平相位，避免比例 UI 字体（尤其 13px 面包屑 Allo）被整像素取整拉扯字距。
-    const double fx = glyphs[i].x + ctm.x0;
-    int base_x = static_cast<int>(std::floor(fx));
-    int q = static_cast<int>(std::floor((fx - base_x) * 4.0 + 0.5));
-    if (q >= 4) {
-      ++base_x;
-      q = 0;
-    }
-    const QuantGlyph& qg = ensure_quant_glyph(sf, glyphs[i].index, static_cast<uint8_t>(q & 3));
-    if (qg.w <= 0 || qg.h <= 0) continue;
-    const int gx = base_x + qg.left;
-    const int gy = static_cast<int>(std::lround(glyphs[i].y + ctm.y0)) + qg.top;
-    const int rx0 = std::max(clip_x0, gx);
-    const int ry0 = std::max(clip_y0, gy);
-    const int rx1 = std::min(clip_x1, gx + qg.w);
-    const int ry1 = std::min(clip_y1, gy + qg.h);
-    if (rx0 >= rx1 || ry0 >= ry1) continue;
-    for (int py = ry0; py < ry1; ++py) {
-      uint32_t* row = reinterpret_cast<uint32_t*>(dst_data + py * dst_stride);
-      const uint8_t* mrow =
-          qg.levels.data() + static_cast<size_t>(py - gy) * static_cast<size_t>(qg.w) + (rx0 - gx);
-      const int span = rx1 - rx0;
-      for (int dx = 0; dx < span; ++dx) {
-        const uint8_t code = mrow[dx];
-        if (code == 0) continue;
-        if (code == 124u && fa == 255u) {
-          row[rx0 + dx] = fg_solid;
-          continue;
-        }
-        const uint32_t bg = row[rx0 + dx] & 0xFFFFFFu;
-        if (!last_bg_valid || bg != last_bg) {
-          last_bg = bg;
-          last_bg_valid = true;
-          lut_mask[0] = 0;
-          lut_mask[1] = 0;
-        }
-        const uint32_t word = code >> 6;
-        const uint64_t bit = 1ULL << (code & 63u);
-        if ((lut_mask[word] & bit) == 0) {
-          const uint32_t ar = a_lvl[code / 25u];
-          const uint32_t rem = code % 25u;
-          const uint32_t ag = a_lvl[rem / 5u];
-          const uint32_t ab = a_lvl[rem % 5u];
-          const uint32_t br = (bg >> 16) & 0xFFu;
-          const uint32_t bg_g = (bg >> 8) & 0xFFu;
-          const uint32_t bb = bg & 0xFFu;
-          const uint32_t rr = (br * (255u - ar) + fr * ar + 127u) / 255u;
-          const uint32_t rg = (bg_g * (255u - ag) + fg * ag + 127u) / 255u;
-          const uint32_t rb = (bb * (255u - ab) + fb * ab + 127u) / 255u;
-          lut[code] = (0xFFu << 24) | (rr << 16) | (rg << 8) | rb;
-          lut_mask[word] |= bit;
-        }
-        row[rx0 + dx] = lut[code];
-      }
-    }
-  }
-  if (!batched) cairo_surface_mark_dirty(dst_surf);
-}
-
 void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t style, bool ui_font,
                             bool ui_compact, double x, double baseline, Color color) {
   const bool compact = ui_font && ui_compact;
@@ -1112,12 +920,24 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
             } else {
               g.x = gx;
               g.y = base_y;
-              cairo_show_glyphs(cr_, &g, 1);
+              glyph_sink_->draw_glyphs(cr_, nerd_scaled_, &g, 1, color, batching_);
             }
           }
           i += len;
           pen += adv_;
         }
+        return;
+      }
+      if (glyph_sink_->prefers_glyph_array()) {
+        cairo_glyph_t* raw = nullptr;
+        int count = 0;
+        cairo_scaled_font_text_to_glyphs(nerd_scaled_, std::round(x), std::round(baseline), s,
+                                         static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
+                                         nullptr);
+        if (raw && count > 0) {
+          glyph_sink_->draw_glyphs(cr_, nerd_scaled_, raw, count, color, batching_);
+        }
+        if (raw) cairo_glyph_free(raw);
         return;
       }
       cairo_new_path(cr_);
@@ -1136,12 +956,12 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     if (cairo_get_scaled_font(cr_) != isf) cairo_set_scaled_font(cr_, isf);
     // 图标字形整体画在基线上方 0.13–0.94 em，略微下移以对齐正文视觉中心。
     const double ibase = baseline + (compact ? small_font_size_ : font_size_) * 0.13;
-    if (glyph_mode_ == GlyphMode::Quantized4) {
+    if (glyph_sink_->prefers_glyph_array()) {
       cairo_glyph_t* raw = nullptr;
       int count = 0;
       cairo_scaled_font_text_to_glyphs(isf, x, ibase, s, static_cast<int>(bytes), &raw, &count,
                                        nullptr, nullptr, nullptr);
-      if (raw && count > 0) show_glyphs_quantized(isf, raw, count, color, batching_);
+      if (raw && count > 0) glyph_sink_->draw_glyphs(cr_, isf, raw, count, color, batching_);
       if (raw) cairo_glyph_free(raw);
       return;
     }
@@ -1164,13 +984,13 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     const bool pure_ascii =
         std::all_of(s, s + bytes, [](unsigned char ch) { return ch < 0x80; });
     if (pure_ascii) {
-      if (glyph_mode_ == GlyphMode::Quantized4) {
+      if (glyph_sink_->prefers_glyph_array()) {
         cairo_glyph_t* raw = nullptr;
         int count = 0;
         cairo_scaled_font_text_to_glyphs(scaled, x, std::round(baseline), s,
                                          static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
                                          nullptr);
-        if (raw && count > 0) show_glyphs_quantized(scaled, raw, count, color, batching_);
+        if (raw && count > 0) glyph_sink_->draw_glyphs(cr_, scaled, raw, count, color, batching_);
         if (raw) cairo_glyph_free(raw);
         return;
       }
@@ -1272,18 +1092,20 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       glyph_scratch_.push_back(glyph);
     } else {
       if (!glyph_scratch_.empty()) {
-        show_glyphs_quantized(scaled, glyph_scratch_.data(),
-                              static_cast<int>(glyph_scratch_.size()), color, batching_);
+        glyph_sink_->draw_glyphs(cr_, scaled, glyph_scratch_.data(),
+                                 static_cast<int>(glyph_scratch_.size()), color, batching_);
         glyph_scratch_.clear();
       }
       cairo_scaled_font_t* fb = info.font_slot == 1 ? nerd_scaled_
                                 : info.font_slot == 2 ? fallback_sym_font()
                                                       : emoji_scaled_;
       if (info.font_slot == 3) {
+        if (batching_) glyph_sink_->suspend_batch(cr_);
         cairo_set_scaled_font(cr_, fb);
         cairo_show_glyphs(cr_, &glyph, 1);
+        if (batching_) glyph_sink_->resume_batch(cr_);
       } else {
-        show_glyphs_quantized(fb, &glyph, 1, color, batching_);
+        glyph_sink_->draw_glyphs(cr_, fb, &glyph, 1, color, batching_);
       }
       cairo_set_scaled_font(cr_, scaled);
     }
@@ -1294,10 +1116,12 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
   }
   if (!glyph_scratch_.empty()) {
     if (kind == RunKind::Emoji) {
+      if (batching_) glyph_sink_->suspend_batch(cr_);
       cairo_show_glyphs(cr_, glyph_scratch_.data(), static_cast<int>(glyph_scratch_.size()));
+      if (batching_) glyph_sink_->resume_batch(cr_);
     } else {
-      show_glyphs_quantized(scaled, glyph_scratch_.data(),
-                            static_cast<int>(glyph_scratch_.size()), color, batching_);
+      glyph_sink_->draw_glyphs(cr_, scaled, glyph_scratch_.data(),
+                               static_cast<int>(glyph_scratch_.size()), color, batching_);
     }
   }
 }
@@ -1392,21 +1216,13 @@ void CairoPainter::end_text_batch() {
     if (a.kind != b.kind) return static_cast<int>(a.kind) < static_cast<int>(b.kind);
     return a.style < b.style;
   });
-  cairo_surface_t* dst_surf = cairo_get_target(cr_);
-  if (glyph_mode_ == GlyphMode::Quantized4) cairo_surface_flush(dst_surf);
+  glyph_sink_->begin_batch(cr_);
   for (const TextCmd& cmd : text_batch_) {
     cairo_set_source_rgba(cr_, cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-    if (glyph_mode_ == GlyphMode::Quantized4 && cmd.kind == RunKind::Emoji) {
-      cairo_surface_mark_dirty(dst_surf);
-      emit_run(batch_pool_.data() + cmd.offset, cmd.len, cmd.kind, cmd.style, cmd.ui_font,
-               cmd.ui_compact, cmd.x, cmd.baseline, cmd.color);
-      cairo_surface_flush(dst_surf);
-      continue;
-    }
     emit_run(batch_pool_.data() + cmd.offset, cmd.len, cmd.kind, cmd.style, cmd.ui_font,
              cmd.ui_compact, cmd.x, cmd.baseline, cmd.color);
   }
-  if (glyph_mode_ == GlyphMode::Quantized4) cairo_surface_mark_dirty(dst_surf);
+  glyph_sink_->end_batch(cr_);
   text_batch_.clear();
   batch_pool_.clear();
 }

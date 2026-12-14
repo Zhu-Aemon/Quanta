@@ -212,7 +212,8 @@ void make_device(App& app, int width, int height) {
   app.cr = cairo_create(app.surface);
   app.width = width;
   app.height = height;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px());
+  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px(),
+                                                   app.ws->glyph_mode());
   app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
                       app.painter->ascent());
   app.ws->resize(width, height);

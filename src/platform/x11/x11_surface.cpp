@@ -55,29 +55,9 @@ bool is_remote_tcp_display(Display* dpy) {
   return disp && *disp && disp[0] != ':' && std::strncmp(disp, "unix:", 5) != 0;
 }
 
-bool is_vnc_or_remote_display(Display* dpy) {
-  if (std::getenv("VNCDESKTOP") || std::getenv("X2GO_SESSION") || std::getenv("NXSESSIONID") ||
-      std::getenv("XRDP_SESSION")) {
-    return true;
-  }
-  if (is_remote_tcp_display(dpy)) return true;
-  bool has_vnc = false;
-  bool has_dri3 = false;
-  bool has_xwayland = false;
-  if (dpy) {
-    int n_ext = 0;
-    if (char** exts = XListExtensions(dpy, &n_ext)) {
-      for (int i = 0; i < n_ext; ++i) {
-        if (std::strcmp(exts[i], "VNC-EXTENSION") == 0) has_vnc = true;
-        if (std::strcmp(exts[i], "DRI3") == 0) has_dri3 = true;
-        if (std::strcmp(exts[i], "XWAYLAND") == 0) has_xwayland = true;
-      }
-      XFreeExtensionList(exts);
-    }
-  }
-  if (has_vnc) return true;
-  if (std::getenv("SSH_CONNECTION") && !has_dri3 && !has_xwayland) return true;
-  return false;
+bool is_remote_caps(const X11DisplayCaps& c) {
+  return c.env_remote_desktop || c.remote_tcp || c.vnc_extension ||
+         (c.ssh_connection && !c.dri3 && !c.xwayland);
 }
 
 /// 本地 X11 / XWayland 零拷贝共享内存呈现后端：4K 下绕过 socket 拷贝，流水线异步 XShmPutImage。
@@ -581,12 +561,39 @@ void set_x11_window_icon(Display* dpy, Window win) {
   }
 }
 
-X11DisplayProfile detect_x11_display_profile(Display* dpy) {
+X11DisplayCaps probe_x11_display_caps(Display* dpy) {
+  X11DisplayCaps caps;
+  caps.env_remote_desktop =
+      std::getenv("VNCDESKTOP") || std::getenv("X2GO_SESSION") ||
+      std::getenv("NXSESSIONID") || std::getenv("XRDP_SESSION");
+  caps.ssh_connection = std::getenv("SSH_CONNECTION") != nullptr;
+  caps.remote_tcp = is_remote_tcp_display(dpy);
+  if (dpy) {
+    int n_ext = 0;
+    if (char** exts = XListExtensions(dpy, &n_ext)) {
+      for (int i = 0; i < n_ext; ++i) {
+        if (std::strcmp(exts[i], "VNC-EXTENSION") == 0) caps.vnc_extension = true;
+        if (std::strcmp(exts[i], "DRI3") == 0) caps.dri3 = true;
+        if (std::strcmp(exts[i], "XWAYLAND") == 0) caps.xwayland = true;
+      }
+      XFreeExtensionList(exts);
+    }
+  }
+  return caps;
+}
+
+X11DisplayProfile resolve_x11_display_profile(const X11DisplayCaps& caps) {
   X11DisplayProfile prof;
-  const bool remote = is_vnc_or_remote_display(dpy);
+  const bool remote = is_remote_caps(caps);
   prof.smooth_scroll = !remote;
   prof.wheel_rows = remote ? 6 : 3;
-  prof.glyph_mode = remote ? ui::GlyphMode::Quantized4 : ui::GlyphMode::Default;
+  prof.glyph_mode =
+      remote ? ui::GlyphRasterMode::SubpixelQuantized : ui::GlyphRasterMode::Default;
+  return prof;
+}
+
+X11DisplayProfile detect_x11_display_profile(Display* dpy) {
+  X11DisplayProfile prof = resolve_x11_display_profile(probe_x11_display_caps(dpy));
 
   if (const char* ov = std::getenv("QUANTA_SMOOTH_SCROLL"); ov && *ov) {
     prof.smooth_scroll = std::strcmp(ov, "0") != 0 && std::strcmp(ov, "false") != 0;
@@ -595,10 +602,16 @@ X11DisplayProfile detect_x11_display_profile(Display* dpy) {
     const int n = std::atoi(ov);
     if (n >= 1 && n <= 24) prof.wheel_rows = n;
   }
-  if (const char* ov = std::getenv("QUANTA_VNC_GLYPH_MODE"); ov && *ov) {
-    if (std::strcmp(ov, "quantized") == 0) prof.glyph_mode = ui::GlyphMode::Quantized4;
-    if (std::strcmp(ov, "aliased") == 0) prof.glyph_mode = ui::GlyphMode::Aliased;
-    if (std::strcmp(ov, "default") == 0) prof.glyph_mode = ui::GlyphMode::Default;
+  const char* gm_ov = std::getenv("QUANTA_GLYPH_MODE");
+  if (!gm_ov || !*gm_ov) gm_ov = std::getenv("QUANTA_VNC_GLYPH_MODE");
+  if (gm_ov && *gm_ov) {
+    if (std::strcmp(gm_ov, "subpixel_quantized") == 0 || std::strcmp(gm_ov, "quantized") == 0) {
+      prof.glyph_mode = ui::GlyphRasterMode::SubpixelQuantized;
+    } else if (std::strcmp(gm_ov, "aliased") == 0) {
+      prof.glyph_mode = ui::GlyphRasterMode::Aliased;
+    } else if (std::strcmp(gm_ov, "default") == 0) {
+      prof.glyph_mode = ui::GlyphRasterMode::Default;
+    }
   }
   return prof;
 }

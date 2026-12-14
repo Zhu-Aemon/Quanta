@@ -53,18 +53,19 @@ class Settings {
   void set_smooth_scroll_default(bool on) {
     if (!smooth_scroll_set_) smooth_scroll_ = on;
   }
-  const std::string& vnc_glyph_mode() const { return vnc_glyph_mode_; }
-  void set_vnc_glyph_mode(std::string mode) {
-    if (mode == "quantized" || mode == "aliased" || mode == "default")
-      vnc_glyph_mode_ = std::move(mode);
+  const std::string& glyph_mode() const { return glyph_mode_; }
+  void set_glyph_mode(std::string mode) {
+    if (mode == "quantized") mode = "subpixel_quantized";
+    if (mode == "subpixel_quantized" || mode == "aliased" || mode == "default")
+      glyph_mode_ = std::move(mode);
     else
-      vnc_glyph_mode_ = "auto";
+      glyph_mode_ = "auto";
   }
-  void set_glyph_mode_default(GlyphMode mode) { default_glyph_mode_ = mode; }
-  GlyphMode resolved_glyph_mode() const {
-    if (vnc_glyph_mode_ == "quantized") return GlyphMode::Quantized4;
-    if (vnc_glyph_mode_ == "aliased") return GlyphMode::Aliased;
-    if (vnc_glyph_mode_ == "default") return GlyphMode::Default;
+  void set_glyph_mode_default(GlyphRasterMode mode) { default_glyph_mode_ = mode; }
+  GlyphRasterMode resolved_glyph_mode() const {
+    if (glyph_mode_ == "subpixel_quantized") return GlyphRasterMode::SubpixelQuantized;
+    if (glyph_mode_ == "aliased") return GlyphRasterMode::Aliased;
+    if (glyph_mode_ == "default") return GlyphRasterMode::Default;
     return default_glyph_mode_;
   }
   bool trim_trailing_whitespace() const { return trim_trailing_; }
@@ -120,8 +121,8 @@ class Settings {
   bool format_on_save_ = false;
   bool indent_guides_ = true;
   bool render_ws_ = true;
-  std::string vnc_glyph_mode_ = "auto";
-  GlyphMode default_glyph_mode_ = GlyphMode::Default;
+  std::string glyph_mode_ = "auto";
+  GlyphRasterMode default_glyph_mode_ = GlyphRasterMode::Default;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

@@ -97,8 +97,8 @@ bool MacSurfacePresenter::init_slot(int idx) {
       io_stride_[idx]);
   cairo_surface_set_device_scale(io_cairo_[idx], scale_, scale_);
   io_cr_[idx] = cairo_create(io_cairo_[idx]);
-  io_painters_[idx] =
-      std::make_unique<ui::CairoPainter>(io_cr_[idx], width_, height_, painter_font_px_);
+  io_painters_[idx] = std::make_unique<ui::CairoPainter>(io_cr_[idx], width_, height_,
+                                                         painter_font_px_, painter_glyph_mode_);
   surf_dirty_[idx] =
       ui::Rect{0, 0, static_cast<double>(width_), static_cast<double>(height_)};
   return true;
@@ -113,8 +113,9 @@ bool MacSurfacePresenter::ensure_device(NSView* view, ui::Workspace* ws, int wid
   const int pw = std::max(1, static_cast<int>(std::lround(width * scale)));
   const int ph = std::max(1, static_cast<int>(std::lround(height * scale)));
   const int want_px = ws ? ws->font_px() : kDefaultFontPx;
+  const ui::GlyphRasterMode want_gm = ws ? ws->glyph_mode() : ui::GlyphRasterMode::Default;
   if (io_surfs_[0] && io_surfs_[1] && width_ == width && height_ == height && px_width_ == pw &&
-      px_height_ == ph && painter_font_px_ == want_px) {
+      px_height_ == ph && painter_font_px_ == want_px && painter_glyph_mode_ == want_gm) {
     return true;
   }
   // 缩放字体或改窗口大小时保留旧 layer.contents 直至新帧提交，不在中间刷出空白帧。
@@ -126,6 +127,7 @@ bool MacSurfacePresenter::ensure_device(NSView* view, ui::Workspace* ws, int wid
   px_height_ = ph;
   scale_ = scale;
   painter_font_px_ = want_px;
+  painter_glyph_mode_ = want_gm;
   if (!init_slot(0) || !init_slot(1)) {
     teardown_surfaces();
     return false;

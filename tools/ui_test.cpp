@@ -1534,28 +1534,34 @@ void test_settings_editor_display_toggles() {
   }
   check(max_card_w > 900.0, "设置页大字号宽屏下按行高比例放宽卡片列宽");
 
-  settings.set_glyph_mode_default(ui::GlyphMode::Quantized4);
-  check(settings.vnc_glyph_mode() == "auto" &&
-            settings.resolved_glyph_mode() == ui::GlyphMode::Quantized4,
-        "vnc_glyph_mode=auto 遵循平台注入默认值");
+  settings.set_glyph_mode_default(ui::GlyphRasterMode::SubpixelQuantized);
+  check(settings.glyph_mode() == "auto" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
+        "glyph_mode=auto 遵循平台注入默认值");
   core::Json j2 = core::Json::object();
-  j2.set("vnc_glyph_mode", core::Json("default"));
+  j2.set("glyph_mode", core::Json("default"));
   settings.load(j2);
-  check(settings.vnc_glyph_mode() == "default" &&
-            settings.resolved_glyph_mode() == ui::GlyphMode::Default,
-        "vnc_glyph_mode=default 可强制保留标准抗锯齿");
-  j2.set("vnc_glyph_mode", core::Json("quantized"));
+  check(settings.glyph_mode() == "default" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::Default,
+        "glyph_mode=default 可强制保留标准抗锯齿");
+  j2.set("glyph_mode", core::Json("subpixel_quantized"));
   settings.load(j2);
-  check(settings.vnc_glyph_mode() == "quantized" &&
-            settings.resolved_glyph_mode() == ui::GlyphMode::Quantized4,
-        "vnc_glyph_mode=quantized 解析为 4 级灰度量化模式");
-  j2.set("vnc_glyph_mode", core::Json("aliased"));
+  check(settings.glyph_mode() == "subpixel_quantized" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
+        "glyph_mode=subpixel_quantized 正确解析");
+  core::Json legacy = core::Json::object();
+  legacy.set("vnc_glyph_mode", core::Json("quantized"));
+  settings.load(legacy);
+  check(settings.glyph_mode() == "subpixel_quantized" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
+        "旧配置 vnc_glyph_mode=quantized 向后兼容迁移到 subpixel_quantized");
+  j2.set("glyph_mode", core::Json("aliased"));
   settings.load(j2);
   const core::Json s2 = settings.save();
-  const core::Json* vgm = s2.find("vnc_glyph_mode");
-  check(vgm && vgm->is_string() && vgm->str() == "aliased" &&
-            settings.resolved_glyph_mode() == ui::GlyphMode::Aliased,
-        "vnc_glyph_mode=aliased 正确解析并持久化");
+  const core::Json* gm = s2.find("glyph_mode");
+  check(gm && gm->is_string() && gm->str() == "aliased" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::Aliased,
+        "glyph_mode=aliased 正确解析并持久化");
 }
 
 void test_lsp_folding_ranges_override_indent() {

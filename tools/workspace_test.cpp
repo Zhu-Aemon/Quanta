@@ -8014,11 +8014,12 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     }
   }
 
-  // VNC 字形模式（GlyphMode::Aliased）色彩数收敛与 DisplayProfile 回归：
-  // 1) 无抗锯齿下渲染的语法高亮代码区仅含纯主题调色板颜色（<= 16 种），消除字形边缘数百种渐变中间色；
-  // 2) VNCDESKTOP=1 下 wheel_rows == 6、smooth_scroll == false、glyph_mode == Aliased，且仍保留 SHM 零拷贝后端。
+  // 可插拔 GlyphSink 与 X11DisplayCaps 解耦策略回归：
+  // 1) 参数化 QuantizedSubpixelGlyphSink（含 4 级 / 5 级）可独立注入 CairoPainter 且显著压低色彩数；
+  // 2) AliasedGlyphSink 将代码区色彩收敛至纯主题调色板（<= 16 色）；
+  // 3) resolve_x11_display_profile(X11DisplayCaps) 独立于环境变量正确决策。
   {
-    auto count_unique_colors = [&](ui::GlyphMode gm, int& out_non_bg) -> size_t {
+    auto count_unique_colors = [&](ui::GlyphRasterMode gm, int& out_non_bg) -> size_t {
       ui::Workspace gws(ui::resolve_theme("Quanta Light"));
       gws.set_glyph_mode_default(gm);
       gws.open_folder(dir.string());
@@ -8052,13 +8053,52 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     int non_bg_aa = 0;
     int non_bg_quant = 0;
     int non_bg_aliased = 0;
-    const size_t colors_aa = count_unique_colors(ui::GlyphMode::Default, non_bg_aa);
-    const size_t colors_quant = count_unique_colors(ui::GlyphMode::Quantized4, non_bg_quant);
-    const size_t colors_aliased = count_unique_colors(ui::GlyphMode::Aliased, non_bg_aliased);
+    const size_t colors_aa = count_unique_colors(ui::GlyphRasterMode::Default, non_bg_aa);
+    const size_t colors_quant =
+        count_unique_colors(ui::GlyphRasterMode::SubpixelQuantized, non_bg_quant);
+    const size_t colors_aliased = count_unique_colors(ui::GlyphRasterMode::Aliased, non_bg_aliased);
     check(non_bg_quant > 500 && colors_aa > 64 && colors_quant <= 192,
-          "GlyphMode::Quantized4 保留亚像素锐度同时把代码区色彩压入 Tight 256 色调色板（<= 192 色）");
+          "SubpixelQuantized 保留亚像素锐度同时把代码区色彩压入 Tight 256 色调色板（<= 192 色）");
     check(non_bg_aliased > 500 && colors_aliased <= 16,
-          "GlyphMode::Aliased 把代码区颜色从抗锯齿渐变色收敛到纯主题调色板（<= 16 色）");
+          "Aliased 把代码区颜色从抗锯齿渐变色收敛到纯主题调色板（<= 16 色）");
+
+    // 直接注入自定义参数化的 GlyphSink（4 级 × 4 相位）验证可插拔接口
+    {
+      cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 600, 120);
+      cairo_t* cr = cairo_create(surf);
+      auto custom_sink = ui::create_quantized_subpixel_glyph_sink(
+          ui::QuantizedSubpixelConfig{4, 4, CAIRO_SUBPIXEL_ORDER_RGB, CAIRO_HINT_STYLE_SLIGHT});
+      check(custom_sink && std::strcmp(custom_sink->name(), "subpixel_quantized") == 0,
+            "create_quantized_subpixel_glyph_sink 返回可插拔参数化实现");
+      ui::CairoPainter cp(cr, 600, 120, 15, std::move(custom_sink));
+      cp.fill(ui::Rect{0, 0, 600, 120}, ui::Color::hex(0xFFFFFF));
+      cp.text(12, 40, "int main() { return 0; }", ui::Color::hex(0x222222));
+      cairo_surface_flush(surf);
+      const unsigned char* px = cairo_image_surface_get_data(surf);
+      const int stride = cairo_image_surface_get_stride(surf);
+      std::unordered_set<uint32_t> u;
+      for (int y = 0; y < 120; ++y) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(px + y * stride);
+        for (int x = 0; x < 600; ++x) u.insert(row[x] & 0xFFFFFFu);
+      }
+      check(u.size() > 2 && u.size() <= 64, "注入 4 级参数化 GlyphSink 渲染结果颜色严格收敛");
+      cairo_destroy(cr);
+      cairo_surface_destroy(surf);
+    }
+
+    platform::X11DisplayCaps local_caps{};
+    local_caps.dri3 = true;
+    const platform::X11DisplayProfile local_prof = platform::resolve_x11_display_profile(local_caps);
+    check(local_prof.smooth_scroll && local_prof.wheel_rows == 3 &&
+              local_prof.glyph_mode == ui::GlyphRasterMode::Default,
+          "X11DisplayCaps 本地显示策略启用平滑滚动、3 行步长与 Default 字形");
+
+    platform::X11DisplayCaps vnc_caps{};
+    vnc_caps.vnc_extension = true;
+    const platform::X11DisplayProfile vnc_prof = platform::resolve_x11_display_profile(vnc_caps);
+    check(!vnc_prof.smooth_scroll && vnc_prof.wheel_rows == 6 &&
+              vnc_prof.glyph_mode == ui::GlyphRasterMode::SubpixelQuantized,
+          "X11DisplayCaps VNC 能力位开启 6 行步长、关闭平滑滚动并选用 SubpixelQuantized");
 
     const char* prev_vnc = std::getenv("VNCDESKTOP");
     const std::string saved_vnc = prev_vnc ? prev_vnc : "";
@@ -8070,8 +8110,8 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     if (Display* dpy = XOpenDisplay(nullptr)) {
       const platform::X11DisplayProfile prof = platform::detect_x11_display_profile(dpy);
       check(!prof.smooth_scroll && prof.wheel_rows == 6 &&
-                prof.glyph_mode == ui::GlyphMode::Quantized4,
-            "检测到 VNC 时默认启用 6 行步长、关闭平滑滚动并启用 Quantized4 平滑低色字形");
+                prof.glyph_mode == ui::GlyphRasterMode::SubpixelQuantized,
+            "检测到 VNC 时默认启用 6 行步长、关闭平滑滚动并启用 SubpixelQuantized");
       auto backend = platform::create_x11_present_backend(dpy);
       check(backend && std::strcmp(backend->name(), "shm") == 0,
             "本地 VNC 下仍优先保留零拷贝 SHM 后端以避免 CPU 翻倍");

@@ -75,11 +75,11 @@ std::string Settings::value_text(int index) const {
     case 11: return indent_guides_ ? "显示" : "隐藏";
     case 12: return render_ws_ ? "显示" : "隐藏";
     case 13:
-      return vnc_glyph_mode_ == "quantized"
-                 ? "灰度量化"
-                 : (vnc_glyph_mode_ == "aliased"
+      return glyph_mode_ == "subpixel_quantized"
+                 ? "亚像素量化"
+                 : (glyph_mode_ == "aliased"
                         ? "无抗锯齿"
-                        : (vnc_glyph_mode_ == "default" ? "标准抗锯齿" : "自动"));
+                        : (glyph_mode_ == "default" ? "标准抗锯齿" : "自动"));
     default: return {};
   }
 }
@@ -119,14 +119,15 @@ void Settings::cycle(int index, int dir) {
     case 11: indent_guides_ = !indent_guides_; break;
     case 12: render_ws_ = !render_ws_; break;
     case 13: {
-      static constexpr const char* kModes[4] = {"auto", "quantized", "aliased", "default"};
-      int cur = vnc_glyph_mode_ == "quantized"
+      static constexpr const char* kModes[4] = {"auto", "subpixel_quantized", "aliased",
+                                                "default"};
+      int cur = glyph_mode_ == "subpixel_quantized"
                     ? 1
-                    : (vnc_glyph_mode_ == "aliased"
+                    : (glyph_mode_ == "aliased"
                            ? 2
-                           : (vnc_glyph_mode_ == "default" ? 3 : 0));
+                           : (glyph_mode_ == "default" ? 3 : 0));
       cur = (cur + (dir > 0 ? 1 : 3)) % 4;
-      vnc_glyph_mode_ = kModes[cur];
+      glyph_mode_ = kModes[cur];
       break;
     }
     default: return;
@@ -243,7 +244,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   static const char* kNames[kItems] = {
       "主题",             "行号",         "缩进宽度",       "字号",       "自动换行",
       "自动保存",         "使用 Tab 缩进", "平滑滚动",       "保存时删除行尾空格",
-      "保存时补最终换行", "保存时格式化",  "缩进参考线",     "显示空白字符", "VNC 字形模式"};
+      "保存时补最终换行", "保存时格式化",  "缩进参考线",     "显示空白字符", "字形光栅化"};
   static const char* kDescs[kItems] = {
       "切换编辑器、侧边栏与高亮主题配色",
       "在编辑器左侧显示行号槽与代码折叠箭头",
@@ -258,7 +259,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "保存前调用 clang-format / black 等格式化器",
       "在缩进层级处画竖直参考线",
       "用点显示空格、用箭头显示 Tab",
-      "VNC/远程桌面下自动切换 4 级灰度抗锯齿掩膜以压低带宽（auto/quantized/aliased/default）",
+      "配置字形抗锯齿与覆盖率量化策略（远程桌面默认开启亚像素量化）",
   };
   static const char* kSecTitle[kItems] = {
       "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
@@ -485,8 +486,10 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("render_whitespace")) {
     if (v->is_bool()) render_ws_ = v->boolean();
   }
-  if (const core::Json* v = j.find("vnc_glyph_mode")) {
-    if (v->is_string()) set_vnc_glyph_mode(v->str());
+  if (const core::Json* v = j.find("glyph_mode")) {
+    if (v->is_string()) set_glyph_mode(v->str());
+  } else if (const core::Json* legacy = j.find("vnc_glyph_mode")) {
+    if (legacy->is_string()) set_glyph_mode(legacy->str());
   }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
@@ -514,7 +517,7 @@ core::Json Settings::save() const {
   j.set("format_on_save", core::Json(format_on_save_));
   j.set("indent_guides", core::Json(indent_guides_));
   j.set("render_whitespace", core::Json(render_ws_));
-  j.set("vnc_glyph_mode", core::Json(vnc_glyph_mode_));
+  j.set("glyph_mode", core::Json(glyph_mode_));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));
