@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -24,6 +25,7 @@
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
+#include "ui/focus_target.h"
 #include "ui/git_log_view.h"
 #include "ui/image_tab_content.h"
 #include "ui/keymap.h"
@@ -861,6 +863,11 @@ class Workspace {
   std::function<std::string(const std::string&)> git_run_;
   std::function<std::vector<core::PortInfo>()> port_lister_;
   FocusArea focus_area_ = FocusArea::Editor;
+  FocusTarget* active_focus_ = nullptr;
+  std::array<std::unique_ptr<FocusTarget>, 9> focus_targets_;
+  FocusTarget* focus_target_for(FocusArea target);
+  void clear_panel_hover();
+  bool dispatch_panel_scroll(bool in_side, double rows, bool horizontal, bool shift);
   std::vector<char> term_pending_;  // 每个标签各自的待启动标记
   std::vector<char> term_kill_;     // 每个标签各自的终止请求
   std::vector<int> term_ids_;       // 标签 id，与 terms_ 一一对应

@@ -562,82 +562,13 @@ void Workspace::key(const KeyEvent& raw_ev) {
   // 面板后面的筛选焦点不能把浮层输入吃掉。
   const bool overlay_input = prompt_.active() || ctx_.active() || picker_.active() ||
                              find_.active() || dialog_.active() || menu_.open();
-  // 侧栏搜索：编辑键先归输入框，不能让 Ctrl+C/V 或方向键落进正文。
-  if (!overlay_input && search_view_.visible() && search_view_.focus()) {
-    if (ev.key == Key::Escape) {
-      // 可见性由 side_tab_ 推导；只改 widget 的 visible_ 会被 layout_views 立刻覆盖回去。
-      side_tab_ = SideTab::Explorer;
-      set_focus(FocusArea::Editor);
-      layout_views();
-      return;
-    }
-    if (ev.key == Key::Enter) {
-      const int selected = search_view_.selected_hit();
-      if (selected >= 0)
-        open_search_hit(selected);
-      else
-        run_sidebar_search();
-      return;
-    }
-    if (search_view_.key(ev)) {
-      if (search_view_.take_options_changed()) run_sidebar_search();
-      return;
-    }
+  // 侧栏搜索/问题筛选/SCM 提交框统一经 active_focus_ 路由，拦截编辑键防止泄漏到正文。
+  if (!overlay_input && active_focus_ && active_focus_->focus_visible() &&
+      (focus_area_ == FocusArea::SearchView || focus_area_ == FocusArea::ProblemsFilter ||
+       focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::ProblemsList)) {
+    if (active_focus_->handle_key(ev)) return;
   }
   last_edit_ = std::chrono::steady_clock::now();
-  // 问题面板的筛选框：编辑键不外泄到正文，Esc 收回焦点。
-  if (!overlay_input && problems_view_.visible() && problems_view_.filter_focus()) {
-    if (ev.key == Key::Escape) {
-      set_focus(FocusArea::Editor);
-      return;
-    }
-    if (problems_view_.filter_key(ev)) return;
-  }
-  if (!overlay_input && scm_.visible() && scm_.commit_focused()) {
-    const char sc = ev.code >= 'A' && ev.code <= 'Z' ? static_cast<char>(ev.code - 'A' + 'a')
-                                                     : ev.code;
-    if ((ev.ctrl || ev.super) && !ev.alt) {
-      if (sc == 'a') {
-        scm_.select_all_commit();
-        return;
-      }
-      if (sc == 'c') {
-        std::string txt;
-        if (scm_.copy_commit_text(txt) && clipboard_) clipboard_->set(txt);
-        return;
-      }
-      if (sc == 'x') {
-        std::string txt;
-        if (scm_.cut_commit_text(txt) && clipboard_) clipboard_->set(txt);
-        return;
-      }
-      if (sc == 'v') {
-        if (clipboard_) {
-          std::string raw = clipboard_->get();
-          std::string clean;
-          clean.reserve(raw.size());
-          for (size_t i = 0; i < raw.size(); ++i) {
-            if (raw[i] == '\r') {
-              if (i + 1 < raw.size() && raw[i + 1] == '\n') continue;
-              clean.push_back('\n');
-            } else {
-              clean.push_back(raw[i]);
-            }
-          }
-          scm_.text(clean);
-        }
-        return;
-      }
-    }
-    if (scm_.key(ev)) return;
-  }
-  if (!overlay_input && problems_view_.visible() && problems_view_.list_focus()) {
-    int row = -1;
-    if (problems_view_.list_key(ev, row)) {
-      if (row >= 0) open_problem(row);
-      return;
-    }
-  }
   if (prompt_.active()) {
     prompt_.key(ev);
     return;
@@ -1409,36 +1340,10 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (ctx_.active() || menu_.open()) return;
-  // 侧栏搜索框拿到焦点后，输入的字符归它
-  if (search_view_.visible() && search_view_.focus()) {
-    search_view_.text(std::string(s));
-    return;
-  }
-  if (scm_.visible() && scm_.commit_focused()) {
-    scm_.text(std::string(s));
-    return;
-  }
+  // 当前焦点组件优先接管文本输入（SearchView / ScmCommit / ProblemsFilter / Terminal / Sidebar / Repl / GitLogFilter）。
+  if (active_focus_ && active_focus_->focus_visible() && active_focus_->handle_text(s)) return;
   if (Tab* t = active(); t && t->content && t->content->text(s)) return;
-  // 问题面板的筛选框拿到焦点后，输入的字符归它
-  if (problems_view_.visible() && problems_view_.filter_focus()) {
-    problems_view_.filter_text(s);
-    return;
-  }
-  if (term_focused() && term().visible()) {
-    if (input_term().search_open()) input_term().search_text(s);
-    else input_term().text(s);
-    return;
-  }
-  if (sidebar_focused()) {
-    sidebar_.jump_to_letter(s);
-    return;
-  }
   if (Tab* t = active(); t && t->is_virtual()) return;
-  if (repl_on_ && repl_focused() && panel_.visible()) {
-    repl_input_ += std::string(s);
-    lsp_dirty_ = true;
-    return;
-  }
   if (Tab* t = active()) {
     const unsigned char first = s.empty() ? 0 : static_cast<unsigned char>(s[0]);
     if (s.size() == 1 && first >= 0x20 && first < 0x7f) {
@@ -1590,17 +1495,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (!zen_ && !native_menu_ && y < menu_h()) {
     menu_.mouse_down(x, y);
-    if (menu_.open()) {
-      sidebar_.mouse_move(-1, -1);
-      if (search_view_.visible()) search_view_.mouse_move(-1, -1);
-      scm_.mouse_move(-1, -1);
-      debug_panel_.mouse_move(-1, -1);
-      outline_.mouse_move(-1, -1);
-      problems_view_.mouse_move(-1, -1);
-      hot_tab_ = -1;
-      hot_bottom_hit_ = -1;
-      hot_term_row_ = -1;
-    }
+    if (menu_.open()) clear_panel_hover();
     return;
   }
   if (menu_.open()) {
@@ -2190,16 +2085,7 @@ void Workspace::mouse_move(double x, double y) {
   if (menu_.open() || ctx_.active() || prompt_.active() || picker_.active() ||
       dialog_.active()) {
     // 顶部下拉菜单或模态浮层打开时，背景控件不能继续响应悬停，否则隔着菜单底下会亮出一行。
-    sidebar_.mouse_move(-1, -1);
-    if (search_view_.visible()) search_view_.mouse_move(-1, -1);
-    scm_.mouse_move(-1, -1);
-    debug_panel_.mouse_move(-1, -1);
-    outline_.mouse_move(-1, -1);
-    problems_view_.mouse_move(-1, -1);
-    hot_tab_ = -1;
-    hot_breadcrumb_ = -1;
-    hot_bottom_hit_ = -1;
-    hot_term_row_ = -1;
+    clear_panel_hover();
     hot_activity_ = -1;
     if (dialog_.active()) dialog_.mouse_move(x, y);
     move_redraw_ = true;
@@ -2208,13 +2094,7 @@ void Workspace::mouse_move(double x, double y) {
   if (any_settings_visible()) {
     const bool settings_hot_changed = settings_.mouse_move(x, y);
     if (inside(settings_.area(), x, y)) {
-      sidebar_.mouse_move(-1, -1);
-      if (search_view_.visible()) search_view_.mouse_move(-1, -1);
-      scm_.mouse_move(-1, -1);
-      debug_panel_.mouse_move(-1, -1);
-      outline_.mouse_move(-1, -1);
-      problems_view_.mouse_move(-1, -1);
-      hot_tab_ = -1;
+      clear_panel_hover();
       move_redraw_ = settings_hot_changed || prev_hover || prev_hot_tab != -1 ||
                      prev_hot_act != hot_activity_ || cur != prev_cur;
       return;
@@ -2369,20 +2249,11 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
   if (prompt_.active()) return overlay_caret(prompt_);
   if (dialog_.active()) return overlay_caret(dialog_);
   if (ctx_.active() || menu_.open()) return false;
-  if (search_view_.visible() && search_view_.focus()) return overlay_caret(search_view_);
-  if (scm_.visible() && scm_.commit_focused()) return overlay_caret(scm_);
-  if (const Tab* gt = active(); gt && gt->content && gt->content->has_text_focus())
+  if (active_focus_ && active_focus_->focus_visible() && active_focus_->ime_caret_rect(x, y, h)) {
+    return true;
+  }
+  if (const Tab* gt = active(); gt && gt->content && gt->content->has_text_focus()) {
     return overlay_caret(*gt->content);
-  if (problems_view_.visible() && problems_view_.filter_focus())
-    return overlay_caret(problems_view_);
-  if (term_focused() && term().visible() && !zen_) {
-    const Rect cr = input_term().cursor_rect();
-    if (!cr.empty()) {
-      x = static_cast<int>(std::lround(cr.x));
-      y = static_cast<int>(std::lround(cr.bottom()));
-      h = static_cast<int>(std::lround(cr.h));
-      return true;
-    }
   }
   const Tab* t = active();
   if (!t || t->is_virtual() || zen_) return false;
@@ -2649,50 +2520,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
   const bool in_side =
       !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
-  if (in_side && search_view_.visible()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    search_view_.scroll(rows);
-    return;
-  }
-  if (in_side && debug_panel_.visible()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    debug_panel_.scroll(rows);
-    return;
-  }
-  if (in_side && outline_.visible()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    outline_.scroll(rows);
-    return;
-  }
-  if (problems_view_.visible() && last_y_ >= work_bottom() - problems_view_.height() &&
-      last_y_ < work_bottom()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    problems_view_.scroll(rows);
-    return;
-  }
-  if (ports_view_.visible() && last_y_ >= work_bottom() - ports_view_.height() &&
-      last_y_ < work_bottom()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    ports_view_.scroll(rows);
-    return;
-  }
-  if (in_side && scm_.visible()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    scm_.scroll(rows);
-    return;
-  }
-  if (in_side && sidebar_.visible()) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    sidebar_.scroll(rows);
-    return;
-  }
+  if (dispatch_panel_scroll(in_side, rows, horizontal, shift)) return;
   if (Tab* t = pane_tab_at(last_x_, last_y_)) {
     if (t->content && t->content->kind() != TabKind::Editor) {
       t->content->place(tab_pane_rect(*t));
@@ -2754,9 +2582,279 @@ void Workspace::open_breadcrumb_dir(const std::string& dir) {
 }
 
 
+void Workspace::clear_panel_hover() {
+  sidebar_.mouse_move(-1, -1);
+  if (search_view_.visible()) search_view_.mouse_move(-1, -1);
+  scm_.mouse_move(-1, -1);
+  debug_panel_.mouse_move(-1, -1);
+  outline_.mouse_move(-1, -1);
+  problems_view_.mouse_move(-1, -1);
+  hot_tab_ = -1;
+  hot_breadcrumb_ = -1;
+  hot_bottom_hit_ = -1;
+  hot_term_row_ = -1;
+}
+
+bool Workspace::dispatch_panel_scroll(bool in_side, double rows, bool horizontal, bool shift) {
+  auto handle_vert = [&](auto& panel, bool hit) -> bool {
+    if (!hit) return false;
+    if (horizontal && !shift) return true;
+    full_repaint_ = true;
+    panel.scroll(rows);
+    return true;
+  };
+  if (handle_vert(search_view_, in_side && search_view_.visible())) return true;
+  if (handle_vert(debug_panel_, in_side && debug_panel_.visible())) return true;
+  if (handle_vert(outline_, in_side && outline_.visible())) return true;
+  if (handle_vert(scm_, in_side && scm_.visible())) return true;
+  if (handle_vert(sidebar_, in_side && sidebar_.visible())) return true;
+  if (handle_vert(problems_view_, problems_view_.visible() &&
+                                      last_y_ >= work_bottom() - problems_view_.height() &&
+                                      last_y_ < work_bottom())) {
+    return true;
+  }
+  if (handle_vert(ports_view_, ports_view_.visible() &&
+                                   last_y_ >= work_bottom() - ports_view_.height() &&
+                                   last_y_ < work_bottom())) {
+    return true;
+  }
+  return false;
+}
+
+FocusTarget* Workspace::focus_target_for(FocusArea target) {
+  const size_t idx = static_cast<size_t>(target);
+  if (idx == 0 || idx >= focus_targets_.size()) return nullptr;
+  if (focus_targets_[idx]) return focus_targets_[idx].get();
+
+  class FnFocusTarget final : public FocusTarget {
+   public:
+    FnFocusTarget(std::function<bool()> vis, std::function<void()> lost,
+                  std::function<bool(const KeyEvent&)> key,
+                  std::function<bool(std::string_view)> text,
+                  std::function<bool(int&, int&, int&)> caret)
+        : vis_(std::move(vis)),
+          lost_(std::move(lost)),
+          key_(std::move(key)),
+          text_(std::move(text)),
+          caret_(std::move(caret)) {}
+    bool focus_visible() const override { return vis_ ? vis_() : false; }
+    void on_focus_lost() override {
+      if (lost_) lost_();
+    }
+    bool handle_key(const KeyEvent& ev) override { return key_ ? key_(ev) : false; }
+    bool handle_text(std::string_view s) override { return text_ ? text_(s) : false; }
+    bool ime_caret_rect(int& x, int& y, int& h) const override {
+      return caret_ ? caret_(x, y, h) : false;
+    }
+
+   private:
+    std::function<bool()> vis_;
+    std::function<void()> lost_;
+    std::function<bool(const KeyEvent&)> key_;
+    std::function<bool(std::string_view)> text_;
+    std::function<bool(int&, int&, int&)> caret_;
+  };
+
+  auto caret_from = [](const auto& control, int& x, int& y, int& h) -> bool {
+    double px = 0, py = 0, ph = 0;
+    if (!control.caret_view_rect(px, py, ph)) return false;
+    x = static_cast<int>(std::lround(px));
+    y = static_cast<int>(std::lround(py + ph));
+    h = static_cast<int>(std::lround(ph));
+    return true;
+  };
+
+  switch (target) {
+    case FocusArea::Sidebar:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return sidebar_.visible() && !zen_; },
+          [this] { sidebar_.set_focused(false); },
+          nullptr,
+          [this](std::string_view s) {
+            sidebar_.jump_to_letter(s);
+            return true;
+          },
+          nullptr);
+      break;
+    case FocusArea::SearchView:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return search_view_.visible() && search_view_.focus(); },
+          [this] { search_view_.set_focus(false); },
+          [this](const KeyEvent& ev) {
+            if (ev.key == Key::Escape) {
+              side_tab_ = SideTab::Explorer;
+              set_focus(FocusArea::Editor);
+              layout_views();
+              return true;
+            }
+            if (ev.key == Key::Enter) {
+              const int selected = search_view_.selected_hit();
+              if (selected >= 0)
+                open_search_hit(selected);
+              else
+                run_sidebar_search();
+              return true;
+            }
+            if (search_view_.key(ev)) {
+              if (search_view_.take_options_changed()) run_sidebar_search();
+              return true;
+            }
+            return false;
+          },
+          [this](std::string_view s) {
+            search_view_.text(std::string(s));
+            return true;
+          },
+          [this, caret_from](int& x, int& y, int& h) {
+            return caret_from(search_view_, x, y, h);
+          });
+      break;
+    case FocusArea::ScmCommit:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return scm_.visible() && scm_.commit_focused(); },
+          [this] { scm_.clear_focus(); },
+          [this](const KeyEvent& ev) {
+            const char sc =
+                ev.code >= 'A' && ev.code <= 'Z' ? static_cast<char>(ev.code - 'A' + 'a') : ev.code;
+            if ((ev.ctrl || ev.super) && !ev.alt) {
+              if (sc == 'a') {
+                scm_.select_all_commit();
+                return true;
+              }
+              if (sc == 'c') {
+                std::string txt;
+                if (scm_.copy_commit_text(txt) && clipboard_) clipboard_->set(txt);
+                return true;
+              }
+              if (sc == 'x') {
+                std::string txt;
+                if (scm_.cut_commit_text(txt) && clipboard_) clipboard_->set(txt);
+                return true;
+              }
+              if (sc == 'v') {
+                if (clipboard_) {
+                  std::string raw = clipboard_->get();
+                  std::string clean;
+                  clean.reserve(raw.size());
+                  for (size_t i = 0; i < raw.size(); ++i) {
+                    if (raw[i] == '\r') {
+                      if (i + 1 < raw.size() && raw[i + 1] == '\n') continue;
+                      clean.push_back('\n');
+                    } else {
+                      clean.push_back(raw[i]);
+                    }
+                  }
+                  scm_.text(clean);
+                }
+                return true;
+              }
+            }
+            return scm_.key(ev);
+          },
+          [this](std::string_view s) {
+            scm_.text(std::string(s));
+            return true;
+          },
+          [this, caret_from](int& x, int& y, int& h) { return caret_from(scm_, x, y, h); });
+      break;
+    case FocusArea::Terminal:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return term().visible() && !zen_; },
+          nullptr,
+          nullptr,
+          [this](std::string_view s) {
+            if (input_term().search_open())
+              input_term().search_text(s);
+            else
+              input_term().text(s);
+            return true;
+          },
+          [this](int& x, int& y, int& h) {
+            const Rect cr = input_term().cursor_rect();
+            if (cr.empty()) return false;
+            x = static_cast<int>(std::lround(cr.x));
+            y = static_cast<int>(std::lround(cr.bottom()));
+            h = static_cast<int>(std::lround(cr.h));
+            return true;
+          });
+      break;
+    case FocusArea::Repl:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return repl_on_ && panel_.visible(); },
+          nullptr,
+          nullptr,
+          [this](std::string_view s) {
+            if (const Tab* t = active(); t && t->is_virtual()) return false;
+            repl_input_ += std::string(s);
+            lsp_dirty_ = true;
+            return true;
+          },
+          nullptr);
+      break;
+    case FocusArea::ProblemsFilter:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return problems_view_.visible() && problems_view_.filter_focus(); },
+          [this] { problems_view_.clear_focus(); },
+          [this](const KeyEvent& ev) {
+            if (ev.key == Key::Escape) {
+              set_focus(FocusArea::Editor);
+              return true;
+            }
+            return problems_view_.filter_key(ev);
+          },
+          [this](std::string_view s) {
+            problems_view_.filter_text(s);
+            return true;
+          },
+          [this, caret_from](int& x, int& y, int& h) {
+            return caret_from(problems_view_, x, y, h);
+          });
+      break;
+    case FocusArea::ProblemsList:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return problems_view_.visible() && problems_view_.list_focus(); },
+          [this] { problems_view_.clear_focus(); },
+          [this](const KeyEvent& ev) {
+            int row = -1;
+            if (problems_view_.list_key(ev, row)) {
+              if (row >= 0) open_problem(row);
+              return true;
+            }
+            return false;
+          },
+          nullptr,
+          nullptr);
+      break;
+    case FocusArea::GitLogFilter:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] {
+            const Tab* gt = active();
+            return gt && gt->content && gt->content->has_text_focus();
+          },
+          [this] {
+            for (Tab& tb : tabs_) {
+              if (tb.content) tb.content->clear_focus();
+            }
+          },
+          nullptr,
+          nullptr,
+          [this, caret_from](int& x, int& y, int& h) {
+            const Tab* gt = active();
+            return gt && gt->content && caret_from(*gt->content, x, y, h);
+          });
+      break;
+    case FocusArea::Editor:
+      break;
+  }
+  return focus_targets_[idx].get();
+}
+
 void Workspace::set_focus(FocusArea target) {
+  if (active_focus_ && target != focus_area_) active_focus_->on_focus_lost();
   focus_area_ = target;
+  active_focus_ = focus_target_for(target);
   sidebar_.set_focused(target == FocusArea::Sidebar);
+  // 若有绕过 set_focus 直接聚焦的遗留状态，切换时兜底同步一次清理。
   if (target != FocusArea::ScmCommit) scm_.clear_focus();
   if (target != FocusArea::SearchView) search_view_.set_focus(false);
   if (target != FocusArea::ProblemsFilter && target != FocusArea::ProblemsList) {

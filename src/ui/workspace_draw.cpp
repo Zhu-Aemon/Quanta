@@ -281,14 +281,14 @@ void Workspace::layout_views() {
   sidebar_.resize(side_rect);
   settings_.place(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                        static_cast<double>(editor_h)});
-  search_view_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  search_view_.resize(side_rect);
-  scm_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  scm_.resize(side_rect);
-  debug_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  outline_.set_metrics(adv_, adv_wide_, lh_, asc_);
-  debug_panel_.resize(side_rect);
-  outline_.resize(side_rect);
+  auto layout_side = [&](auto& panel) {
+    panel.set_metrics(adv_, adv_wide_, lh_, asc_);
+    panel.resize(side_rect);
+  };
+  layout_side(search_view_);
+  layout_side(scm_);
+  layout_side(debug_panel_);
+  layout_side(outline_);
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
