@@ -43,6 +43,60 @@ std::string ellipsize_end(const Painter& p, const std::string& s, double max_w) 
   return "...";
 }
 
+std::vector<std::string> wrap_text_lines(const Painter& p, std::string_view s, double max_w,
+                                         size_t max_lines) {
+  std::vector<std::string> out;
+  if (s.empty() || max_w <= 16.0 || max_lines == 0) return out;
+  size_t pos = 0;
+  while (pos < s.size() && out.size() < max_lines) {
+    size_t eol = s.find('\n', pos);
+    if (eol == std::string_view::npos) eol = s.size();
+    std::string_view line = s.substr(pos, eol - pos);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    pos = eol + 1;
+    if (line.empty()) continue;
+
+    size_t i = 0;
+    while (i < line.size() && out.size() < max_lines) {
+      if (p.text_width(line.substr(i)) <= max_w) {
+        out.emplace_back(line.substr(i));
+        break;
+      }
+      size_t split = i;
+      size_t j = i;
+      while (j < line.size()) {
+        const size_t step = core::utf8_len(static_cast<unsigned char>(line[j]));
+        const size_t next = std::min(line.size(), j + step);
+        if (p.text_width(line.substr(i, next - i)) > max_w) break;
+        split = next;
+        j = next;
+      }
+      if (split == i) split = std::min(line.size(), i + core::utf8_len(static_cast<unsigned char>(line[i])));
+      // 若断点恰好落在连续 ASCII 词中间，尽量退回空格边界再折行，避免把长单词劈断。
+      auto is_ascii_word = [](unsigned char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+               (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+      };
+      if (split < line.size() && is_ascii_word(static_cast<unsigned char>(line[split - 1])) &&
+          is_ascii_word(static_cast<unsigned char>(line[split]))) {
+        size_t back = split;
+        while (back > i && line[back - 1] != ' ' && line[back - 1] != '\t') --back;
+        if (back > i + (split - i) / 3) split = back;
+      }
+      std::string seg(line.substr(i, split - i));
+      while (!seg.empty() && seg.back() == ' ') seg.pop_back();
+      out.push_back(std::move(seg));
+      i = split;
+      while (i < line.size() && line[i] == ' ') ++i;
+      if (out.size() == max_lines && i < line.size()) {
+        out.back() = ellipsize_end(p, out.back() + " " + std::string(line.substr(i)), max_w);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 void GitLogView::set_metrics(double advance, double advance_wide, double line_height,
@@ -411,22 +465,18 @@ void GitLogView::draw(Painter& p, const Theme& t) {
     p.fill(Rect{detail_area_.x + 1, dy, detail_area_.w - 1, 1}, t.hairline);
     dy += 10.0;
 
-    // 标题与正文
-    p.text(dx, dy + asc_, ellipsize_end(p, sel->subject, dw), t.text_primary);
-    dy += lh_ + 6.0;
+    // 标题与正文：自动折行完整展示 commit message，避免右侧栏窄时被单行截断成 ...
+    const auto subj_lines = wrap_text_lines(p, sel->subject, dw, 6);
+    for (const std::string& sl : subj_lines) {
+      p.text(dx, dy + asc_, sl, t.text_primary);
+      dy += lh_ + 2.0;
+    }
+    dy += 4.0;
     if (!sel->body.empty()) {
-      size_t bp = 0;
-      int lines = 0;
-      while (bp < sel->body.size() && lines < 4) {
-        size_t eol = sel->body.find('\n', bp);
-        if (eol == std::string::npos) eol = sel->body.size();
-        const std::string line = sel->body.substr(bp, eol - bp);
-        bp = eol + 1;
-        if (!line.empty()) {
-          p.text(dx, dy + asc_, ellipsize_end(p, line, dw), t.text_secondary);
-          dy += lh_ + 2.0;
-          ++lines;
-        }
+      const auto body_lines = wrap_text_lines(p, sel->body, dw, 8);
+      for (const std::string& bl : body_lines) {
+        p.text(dx, dy + asc_, bl, t.text_secondary);
+        dy += lh_ + 2.0;
       }
       dy += 4.0;
     }

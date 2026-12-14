@@ -3461,6 +3461,32 @@ void test_git_log_and_scm_views() {
   log.key(enter);
   check(diff_file == "src/main.cpp", "GitLogView 回车直接打开当前提交改动文件的 Diff");
 
+  // 验证长 commit message 在右侧详情区自动折行完整显示而非单行截断成 ...
+  auto long_commits = core::parse_git_log(
+      "h9\x1f" "h9\x1f\x1f" "HEAD -> main\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-14\x1f" "1m\x1f"
+      "修复 GitLogView 与 DiffView 点击/按键触发 add_tab 重分配 tabs_ 后解引用悬垂 Tab* 导致闪退的缺陷\x1f"
+      "补充长正文自动折行检查\x1e");
+  core::compute_git_graph(long_commits);
+  log.set_commits(std::move(long_commits), false, "main");
+  RecordingPainter cp_wrap;
+  log.draw(cp_wrap, light);
+  std::string joined_detail;
+  int subj_rows = 0;
+  for (size_t i = 0; i < cp_wrap.texts.size(); ++i) {
+    if (cp_wrap.text_xs[i] > 500.0) {
+      joined_detail += cp_wrap.texts[i];
+      if (cp_wrap.texts[i].find("修复") != std::string::npos ||
+          cp_wrap.texts[i].find("导致闪退") != std::string::npos ||
+          cp_wrap.texts[i].find("add_tab") != std::string::npos) {
+        ++subj_rows;
+      }
+    }
+  }
+  check(subj_rows >= 2 && joined_detail.find("导致闪退的缺陷") != std::string::npos &&
+            joined_detail.find("补充长正文自动折行检查") != std::string::npos,
+        "GitLogView 右侧详情区长 commit message 自动折行完整显示不截断");
+
   // 2) Scm：冲突/暂存/更改分组 + 内联提交框输入与 Ctrl+Enter 提交
   ui::Scm scm;
   scm.set_metrics(8, 16, 20, 15);
