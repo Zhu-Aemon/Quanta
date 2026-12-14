@@ -210,15 +210,13 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
   if (glyph_mode_ != GlyphMode::Default) {
     // 必须在创建任意 scaled_font 与测量字号前生效：
     // - Aliased：1 位硬边字形；
-    // - Quantized4：先按纯灰度（无 RGB 彩边）抗锯齿栅格化，再量化为 4 级覆盖率掩膜。
+    // - Quantized4：纯灰度 + FULL hinting 锁定竖横像素字干，再经锐化 4 级 LUT 消除发虚。
     cairo_font_options_t* opts = cairo_font_options_create();
     cairo_get_font_options(cr_, opts);
     cairo_font_options_set_antialias(
         opts, glyph_mode_ == GlyphMode::Aliased ? CAIRO_ANTIALIAS_NONE : CAIRO_ANTIALIAS_GRAY);
     cairo_font_options_set_subpixel_order(opts, CAIRO_SUBPIXEL_ORDER_DEFAULT);
-    cairo_font_options_set_hint_style(opts, glyph_mode_ == GlyphMode::Aliased
-                                                ? CAIRO_HINT_STYLE_FULL
-                                                : CAIRO_HINT_STYLE_SLIGHT);
+    cairo_font_options_set_hint_style(opts, CAIRO_HINT_STYLE_FULL);
     cairo_font_options_set_hint_metrics(opts, CAIRO_HINT_METRICS_ON);
     cairo_set_font_options(cr_, opts);
     cairo_font_options_destroy(opts);
@@ -942,7 +940,9 @@ const CairoPainter::QuantGlyph& CairoPainter::ensure_quant_glyph(cairo_scaled_fo
       const unsigned char* row = src + py * stride;
       uint8_t* dst = qg.levels.data() + static_cast<size_t>(py) * static_cast<size_t>(gw);
       for (int px = 0; px < gw; ++px) {
-        dst[px] = static_cast<uint8_t>((static_cast<unsigned>(row[px]) + 42u) / 85u);
+        const unsigned a = row[px];
+        // 锐化覆盖率曲线：压实 1px 竖/横字干（>=56% 直接拉满），只保留外缘 2 档柔边，避免发虚。
+        dst[px] = a >= 144u ? 3u : (a >= 76u ? 2u : (a >= 30u ? 1u : 0u));
       }
     }
     if (!use_scratch) {
@@ -991,7 +991,7 @@ void CairoPainter::show_glyphs_quantized(cairo_scaled_font_t* sf, const cairo_gl
   const uint32_t fg = static_cast<uint32_t>(std::clamp(std::lround(color.g * 255.0), 0L, 255L));
   const uint32_t fb = static_cast<uint32_t>(std::clamp(std::lround(color.b * 255.0), 0L, 255L));
   const uint32_t fa = static_cast<uint32_t>(std::clamp(std::lround(color.a * 255.0), 0L, 255L));
-  const uint32_t a_lvl[4] = {0u, (fa * 85u + 127u) / 255u, (fa * 170u + 127u) / 255u, fa};
+  const uint32_t a_lvl[4] = {0u, (fa * 56u + 127u) / 255u, (fa * 158u + 127u) / 255u, fa};
   const uint32_t fg_solid = (0xFFu << 24) | (fr << 16) | (fg << 8) | fb;
   bool last_bg_valid = false;
   uint32_t last_bg = 0;
