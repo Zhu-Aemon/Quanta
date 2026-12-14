@@ -339,7 +339,10 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     dirty = true;
     non_term_dirty = true;
   }
-  ws.poll_scm();
+  if (ws.poll_scm()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
   if (ws.needs_highlight()) {
     dirty = true;
     non_term_dirty = true;

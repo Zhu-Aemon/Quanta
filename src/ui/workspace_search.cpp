@@ -21,15 +21,27 @@ namespace {
 /// 取 git 输出里最后一行非空内容，用来做提示语。
 std::string git_last_line(const std::string& out) {
   std::string last;
+  std::string err;
+  std::string non_hint;
   size_t pos = 0;
   while (pos <= out.size()) {
     const size_t nl = out.find('\n', pos);
-    const std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-    if (!line.empty() && line.find_first_not_of(" \r\t") != std::string::npos) last = line;
+    std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    while (!line.empty() && line.back() == '\r') line.pop_back();
+    if (!line.empty() && line.find_first_not_of(" \t") != std::string::npos) {
+      last = line;
+      if (line.rfind("fatal:", 0) == 0 || line.rfind("error:", 0) == 0) {
+        if (err.empty()) err = line;
+      } else if (line.rfind("hint:", 0) != 0) {
+        non_hint = line;
+      }
+    }
     if (nl == std::string::npos) break;
     pos = nl + 1;
   }
-  return last;
+  if (!err.empty()) return err;
+  if (!non_hint.empty()) return non_hint;
+  return last.empty() ? "完成" : last;
 }
 }  // namespace
 
@@ -362,43 +374,69 @@ void Workspace::open_search_hit(int index) {
 }
 
 
-void Workspace::git_pull() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
+void Workspace::start_git_remote_op(int busy_id, const std::string& label,
+                                      const std::string& cmd, bool refresh_log) {
+  if (!git_run_ || root_dir_.empty()) {
     notify("这里没有 git 仓库");
     return;
   }
-  const std::string out = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
-  notify("拉取：" + git_last_line(out));
-  refresh_git_marks();
-  if (scm_.visible()) scm_refresh();
+  if (git_op_running_) {
+    notify("Git 远程操作正在进行中…");
+    return;
+  }
+  if (git_op_thread_.joinable()) git_op_thread_.join();
+  git_op_running_ = true;
+  git_op_ready_ = false;
+  scm_.set_git_busy(busy_id);
+  notify("正在" + label + "…");
+  auto runner = git_run_;
+#ifdef _WIN32
+  const std::string full_cmd = cmd;
+#else
+  const std::string full_cmd = "GIT_TERMINAL_PROMPT=0 " + cmd;
+#endif
+  git_op_thread_ = std::thread([this, label, full_cmd, refresh_log, runner] {
+    std::string out = runner(full_cmd);
+    {
+      std::lock_guard<std::mutex> lk(git_op_mu_);
+      git_op_label_ = label;
+      git_op_out_ = std::move(out);
+      git_op_refresh_log_ = refresh_log;
+    }
+    git_op_ready_ = true;
+  });
+}
+
+
+void Workspace::git_pull() {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  start_git_remote_op(1, "拉取", "git -C " + shell_quote(root_dir_) + " pull --ff-only 2>&1",
+                      true);
 }
 
 
 void Workspace::git_push() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
+  if (!git_run_ || root_dir_.empty()) {
     notify("这里没有 git 仓库");
     return;
   }
-  const std::string out = git_run_("git -C " + shell_quote(root) + " push 2>&1");
-  notify("推送：" + git_last_line(out));
-  refresh_git_marks();
-  if (scm_.visible()) scm_refresh();
+  start_git_remote_op(2, "推送", "git -C " + shell_quote(root_dir_) + " push 2>&1", true);
 }
 
 
 void Workspace::git_sync() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
+  if (!git_run_ || root_dir_.empty()) {
     notify("这里没有 git 仓库");
     return;
   }
-  const std::string pulled = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
-  const std::string pushed = git_run_("git -C " + shell_quote(root) + " push 2>&1");
-  notify("同步：" + git_last_line(pushed.empty() ? pulled : pushed));
-  refresh_git_marks();
-  if (scm_.visible()) scm_refresh();
+  const std::string qroot = shell_quote(root_dir_);
+  start_git_remote_op(1, "同步",
+                      "git -C " + qroot + " pull --ff-only 2>&1 && git -C " + qroot +
+                          " push 2>&1",
+                      true);
 }
 
 
@@ -1383,8 +1421,31 @@ void Workspace::scm_refresh() {
 }
 
 
-void Workspace::poll_scm() {
-  if (!scm_ready_) return;
+bool Workspace::poll_scm() {
+  bool updated = false;
+  if (git_op_ready_) {
+    std::string label;
+    std::string out;
+    bool refresh_log = false;
+    {
+      std::lock_guard<std::mutex> lk(git_op_mu_);
+      label.swap(git_op_label_);
+      out.swap(git_op_out_);
+      refresh_log = git_op_refresh_log_;
+    }
+    git_op_ready_ = false;
+    git_op_running_ = false;
+    scm_.set_git_busy(0);
+    notify(label + "：" + git_last_line(out));
+    refresh_git_marks();
+    if (scm_.visible()) scm_refresh();
+    if (refresh_log &&
+        std::any_of(tabs_.begin(), tabs_.end(), [](const Tab& t) { return t.is_git_log(); })) {
+      refresh_git_log();
+    }
+    updated = true;
+  }
+  if (!scm_ready_) return updated;
   std::string out;
   uint64_t generation = 0;
   {
@@ -1436,8 +1497,10 @@ void Workspace::poll_scm() {
     }
     sidebar_.set_marks(std::move(marks));
     lsp_dirty_ = true;
+    updated = true;
   }
   if (scm_pending_) scm_refresh();
+  return updated;
 }
 
 

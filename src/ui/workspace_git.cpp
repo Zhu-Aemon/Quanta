@@ -215,16 +215,12 @@ void Workspace::poll_git_log() {
 }
 
 void Workspace::git_fetch() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
+  if (!git_run_ || root_dir_.empty()) {
     notify("这里没有 git 仓库");
     return;
   }
-  const std::string out = git_run_("git -C " + shell_quote(root) + " fetch --prune 2>&1");
-  notify("Fetch: " + git_last_msg(out));
-  scm_refresh();
-  if (std::any_of(tabs_.begin(), tabs_.end(), [](const Tab& t) { return t.is_git_log(); }))
-    refresh_git_log();
+  start_git_remote_op(0, "抓取 (fetch)",
+                      "git -C " + shell_quote(root_dir_) + " fetch --prune 2>&1", true);
 }
 
 void Workspace::git_commit_ext(const std::string& msg, bool amend, bool push) {

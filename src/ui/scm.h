@@ -67,6 +67,7 @@ class Scm {
     amend_ = false;
   }
   void set_log_active(bool on) { log_active_ = on; }
+  void set_git_busy(int id) { git_busy_id_ = id; }
 
   size_t change_count() const { return status_.files.size(); }
   const core::GitStatus& status() const { return status_; }
@@ -76,6 +77,7 @@ class Scm {
     commit_focus_ = false;
     select_all_ = false;
   }
+  std::string hover_tip(Rect& anchor_out) const;
   bool caret_view_rect(double& x, double& y, double& h) const;
   bool copy_commit_text(std::string& out) const;
   bool cut_commit_text(std::string& out);
@@ -164,6 +166,7 @@ class Scm {
   int hot_row_ = -1;
   int hot_row_btn_ = 0;  // 1=stage/unstage, 2=discard, 3=open_file
   int hot_header_btn_ = 0;
+  int git_busy_id_ = 0;
   bool hot_branch_ = false;
   bool hot_commit_box_ = false;
   bool hot_empty_log_ = false;

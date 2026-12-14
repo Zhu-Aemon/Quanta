@@ -7812,6 +7812,39 @@ void test_rebased_git_workflow(const fs::path& root) {
   ws.key(alt_b);
   PositionPainter pp_blame;
   ws.draw(pp_blame);
+
+  // 4) SCM 标题栏 ↓ 按钮悬停提示与异步拉取错误 toast 验证
+  {
+    const auto pull_btn = find_text("↓");
+    check(!pull_btn.text.empty(), "SCM 标题栏展示 ↓ 拉取按钮");
+    ws.mouse_move(pull_btn.x + 2, pull_btn.baseline - 4);
+    const auto tip_entry = find_text("拉取 (git pull)");
+    check(!tip_entry.text.empty(), "悬停 SCM ↓ 按钮立即显示「拉取 (git pull)」提示");
+
+    ws.set_git_runner([](const std::string& cmd) -> std::string {
+      if (cmd.find("pull --ff-only") != std::string::npos) {
+        return "fatal: could not read Username for 'http://example': Device not configured\n"
+               "hint: configure credential helper\n";
+      }
+      return "## main\n";
+    });
+    ws.mouse_down(pull_btn.x + 2, pull_btn.baseline - 4, false);
+    bool saw_err_toast = false;
+    for (int i = 0; i < 1000; ++i) {
+      ws.poll_scm();
+      PositionPainter pp_toast;
+      ws.draw(pp_toast);
+      for (const auto& e : pp_toast.entries) {
+        if (e.text.find("fatal: could not read Username") != std::string::npos) {
+          saw_err_toast = true;
+          break;
+        }
+      }
+      if (saw_err_toast) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(saw_err_toast, "点击 SCM ↓ 按钮异步执行 pull 且 toast 优先展示 fatal 真实错误而非 hint");
+  }
   const bool saw_blame = std::any_of(pp_blame.entries.begin(), pp_blame.entries.end(), [](const auto& e) {
     return e.text.find("TestUser") != std::string::npos;
   });

@@ -281,6 +281,7 @@ Workspace::~Workspace() {
   search_cv_.notify_one();
   if (search_thread_.joinable()) search_thread_.join();
   if (scm_thread_.joinable()) scm_thread_.join();
+  if (git_op_thread_.joinable()) git_op_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
   if (git_log_thread_.joinable()) git_log_thread_.join();
 }

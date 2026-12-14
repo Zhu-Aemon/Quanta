@@ -279,8 +279,8 @@ class Workspace {
   void toggle_debug_panel();
   void scm_refresh();
   size_t scm_change_count() const { return scm_.change_count(); }
-  /// 把后台读到的 git 状态搬进面板（UI 线程）。
-  void poll_scm();
+  /// 把后台读到的 git 状态搬进面板（UI 线程）；有更新时返回 true 触发重绘。
+  bool poll_scm();
   /// 接收当前文件的后台 git diff；结果只应用到仍打开该文件的标签。
   bool poll_git_marks();
   /// 接收当前查询的后台结果；过期或已关闭的目标直接丢弃。
@@ -589,6 +589,8 @@ class Workspace {
   void git_push();
   void git_sync();
   void git_fetch();
+  void start_git_remote_op(int busy_id, const std::string& label, const std::string& cmd,
+                           bool refresh_log);
   void git_commit_ext(const std::string& msg, bool amend, bool push);
   void open_git_log();
   void refresh_git_log();
@@ -1081,6 +1083,7 @@ class Workspace {
     bool hot_status_git = false;
     int hot_activity = -1;
     int hot_bottom = -1;
+    std::string hot_scm_tip;
     bool overlays_open = false;
     bool operator==(const DrawnState&) const = default;
   } drawn_state_;
@@ -1135,6 +1138,14 @@ class Workspace {
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
   bool scm_in_merge_ = false;
   bool scm_in_rebase_ = false;
+
+  std::thread git_op_thread_;
+  std::atomic<bool> git_op_running_{false};
+  std::atomic<bool> git_op_ready_{false};
+  std::mutex git_op_mu_;
+  std::string git_op_label_;
+  std::string git_op_out_;
+  bool git_op_refresh_log_ = false;
 
   std::mutex git_log_mu_;
   uint64_t git_log_generation_ = 0;

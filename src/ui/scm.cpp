@@ -123,6 +123,25 @@ int Scm::header_hit(double x, double y) const {
   return 0;
 }
 
+std::string Scm::hover_tip(Rect& anchor_out) const {
+  if (!visible_) return "";
+  if (hot_header_btn_ != 0) {
+    for (const HeaderBtn& b : header_btns_) {
+      if (b.id != hot_header_btn_) continue;
+      anchor_out = b.box;
+      if (b.id == 1) return "拉取 (git pull)";
+      if (b.id == 2) return "推送 (git push)";
+      if (b.id == 4) return "打开 Git 日志";
+      if (b.id == 6) return "刷新 Git 状态";
+    }
+  }
+  if (hot_commit_act_ == 2 && !commit_push_rc_.empty()) {
+    anchor_out = commit_push_rc_;
+    return "提交并推送 (git push)";
+  }
+  return "";
+}
+
 void Scm::mouse_move(double x, double y) {
   if (!visible_) return;
   hot_row_ = -1;
@@ -461,12 +480,14 @@ void Scm::draw(Painter& p, const Theme& t) {
     header_btns_.push_back(HeaderBtn{rc, sp.id, sp.label});
     const bool hot = hot_header_btn_ == sp.id;
     const bool active_log = sp.id == 4 && log_active_;
-    if (active_log) {
+    const bool busy = sp.id == git_busy_id_ && git_busy_id_ != 0;
+    if (active_log || busy) {
       p.fill_rounded(rc, 5.0, t.accent.with_alpha(hot ? 0.22 : 0.14));
     } else if (hot) {
       p.fill_rounded(rc, 5.0, ui_hover(t));
     }
-    const Color fg = active_log ? t.accent : (hot ? t.text_primary : t.text_secondary);
+    const Color fg = (active_log || busy) ? t.accent
+                                          : (hot ? t.text_primary : t.text_secondary);
     p.text(rc.x + (rc.w - p.text_width(sp.label)) / 2.0, hb, sp.label, fg);
     rx -= 3.0;
   }

@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "core/languages/language.h"
+#include "core/text.h"
 #include "ui/file_icons.h"
 #include "ui/offset_painter.h"
 
@@ -510,6 +511,26 @@ void Workspace::draw(Painter& p) {
   if (chrome && !native_menu_)
     menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
   if (chrome) draw_activity_tip(p);
+  if (scm_.visible() && !dialog_.active()) {
+    Rect tip_anchor;
+    const std::string tip = scm_.hover_tip(tip_anchor);
+    if (!tip.empty() && !tip_anchor.empty()) {
+      UiFontScope ui_font(p);
+      const double tlh = p.line_height();
+      const double tasc = p.ascent();
+      const double tw = p.text_width(tip) + 18.0;
+      const double th = tlh + 10.0;
+      const double tx =
+          std::clamp(tip_anchor.x + (tip_anchor.w - tw) / 2.0, 4.0, std::max(4.0, w_ - tw - 4.0));
+      const double ty =
+          std::clamp(tip_anchor.bottom() + 4.0, 4.0, std::max(4.0, h_ - th - 4.0));
+      const Rect tbox{tx, ty, tw, th};
+      draw_soft_shadow(p, tbox, 6.0);
+      p.fill_rounded(tbox, 6.0, theme_->elevated);
+      p.frame_rounded(tbox, 6.0, theme_->border, 1.0);
+      p.text(tx + 9.0, ty + (th - tlh) / 2.0 + tasc, tip, theme_->text_primary);
+    }
+  }
   draw_toasts(p);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
@@ -612,11 +633,15 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
   s.hot_activity = hot_activity_;
   s.hot_bottom = hot_bottom_hit_;
+  {
+    Rect dummy;
+    s.hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy) : std::string();
+  }
   s.overlays_open =
       menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
       dialog_.active() || md_.visible() || comp_.active ||
       !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
-      git_diff_ready_ || git_log_ready_;
+      git_op_ready_ || git_diff_ready_ || git_log_ready_ || !s.hot_scm_tip.empty();
   return s;
 }
 
@@ -1074,7 +1099,12 @@ bool Workspace::toast_tick() {
   const size_t before = toasts_.size();
   toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(),
                                [&](const Toast& t) {
-                                 return now - t.at > std::chrono::seconds(4);
+                                 const bool is_err = t.text.find("fatal:") != std::string::npos ||
+                                                     t.text.find("error:") != std::string::npos ||
+                                                     t.text.find("失败") != std::string::npos;
+                                 const auto ttl = is_err ? std::chrono::seconds(7)
+                                                         : std::chrono::seconds(4);
+                                 return now - t.at > ttl;
                                }),
                 toasts_.end());
   return toasts_.size() != before;
@@ -1087,16 +1117,54 @@ void Workspace::draw_toasts(Painter& p) {
   const Theme& t = *theme_;
   const double lh = p.line_height();
   const double asc = p.ascent();
-  const double tw = 330;
+  const double max_tw = std::min(540.0, std::max(260.0, static_cast<double>(w_) - 28.0));
   double y = static_cast<double>(h_) - 34;
   for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
-    const double th = lh + 20;
-    const Rect box{static_cast<double>(w_) - tw - 14, y - th, tw, th};
-    p.fill(Rect{box.x + 3, box.y + 4, box.w, box.h}, Color::hex(0x000000, 0.30));
-    p.fill(box, t.elevated);
-    p.frame(box, t.accent, 1);
-    p.text(box.x + 14, box.y + (box.h - lh) / 2 + asc, it->text, t.text_primary);
-    y -= th + 8;
+    const double pad_x = 14.0;
+    const double max_text_w = std::max(120.0, max_tw - pad_x * 2.0);
+    std::vector<std::string> lines;
+    const std::string& msg = it->text;
+    if (p.text_width(msg) <= max_text_w) {
+      lines.push_back(msg);
+    } else {
+      size_t cut = msg.size();
+      while (cut > 0 && p.text_width(std::string_view(msg).substr(0, cut)) > max_text_w) {
+        cut = core::utf8_prev(msg, cut);
+      }
+      if (cut == 0) cut = core::utf8_next(msg, 0);
+      lines.push_back(msg.substr(0, cut));
+      std::string rest = msg.substr(cut);
+      if (p.text_width(rest) > max_text_w) {
+        const double ell = p.text_width("...");
+        size_t e = rest.size();
+        while (e > 0 && p.text_width(std::string_view(rest).substr(0, e)) + ell > max_text_w) {
+          e = core::utf8_prev(rest, e);
+        }
+        rest = rest.substr(0, e) + "...";
+      }
+      lines.push_back(std::move(rest));
+    }
+    double content_w = 0.0;
+    for (const std::string& l : lines) content_w = std::max(content_w, p.text_width(l));
+    const double tw = std::clamp(content_w + pad_x * 2.0, 260.0, max_tw);
+    const double th = static_cast<double>(lines.size()) * lh + 18.0;
+    const Rect box{static_cast<double>(w_) - tw - 14.0, y - th, tw, th};
+    const bool is_err = msg.find("fatal:") != std::string::npos ||
+                        msg.find("error:") != std::string::npos ||
+                        msg.find("失败") != std::string::npos;
+    draw_soft_shadow(p, box, 8.0);
+    p.fill_rounded(box, 8.0, t.elevated);
+    p.frame_rounded(box, 8.0, is_err ? t.syntax_error : t.accent, 1.0);
+    p.save();
+    p.clip(Rect{box.x + pad_x, box.y + 4.0, std::max(0.0, box.w - pad_x * 2.0),
+                std::max(0.0, box.h - 8.0)});
+    double ty = box.y + 9.0 + asc;
+    for (const std::string& l : lines) {
+      p.text(box.x + pad_x, ty, l, t.text_primary);
+      ty += lh;
+    }
+    p.restore();
+    y -= th + 8.0;
   }
 }
 
