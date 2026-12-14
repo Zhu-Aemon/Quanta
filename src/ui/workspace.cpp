@@ -408,10 +408,7 @@ void Workspace::right_click(double x, double y) {
   if (!sidebar_open_ || (x >= editor_x_ && x < content_right_)) {
     if (Tab* t = pane_tab_at(x, y); t && y >= editor_top_ && y < work_bottom() - bottom_h_) {
       focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
-      if (t->git_log) {
-        t->git_log->right_click(x, y);
-        return;
-      }
+      if (t->content && t->content->right_click(x, y)) return;
       if (t->is_virtual()) return;
       t->view->click(x - editor_x_, local_y(y), false);
       lsp_dirty_ = true;
@@ -1358,7 +1355,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
       clear_hover();
       return;
     }
-    if (Tab* t = active(); t && t->diff) {
+    if (Tab* t = active(); t && t->is_diff()) {
       close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
       return;
     }
@@ -1369,21 +1366,20 @@ void Workspace::key(const KeyEvent& raw_ev) {
     menu_.key(ev);
     return;
   }
-  if (Tab* t = active(); t && t->diff) {
-    DiffView* d = t->diff.get();
-    d->key(ev);
-    if (!d->visible()) {
-      for (size_t i = 0; i < tabs_.size(); ++i) {
-        if (tabs_[i].diff.get() == d) {
-          close_tabs({static_cast<int>(i)});
-          break;
+  if (Tab* t = active(); t && t->content) {
+    TabContent* tc = t->content.get();
+    if (tc->kind() != TabKind::Editor && tc->key(ev)) {
+      if (tc->wants_close()) {
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+          if (tabs_[i].content.get() == tc) {
+            close_tabs({static_cast<int>(i)});
+            break;
+          }
         }
       }
+      return;
     }
-    return;
   }
-  if (Tab* t = active(); t && t->git_log && t->git_log->key(ev)) return;
-  if (Tab* t = active(); t && t->rebase && t->rebase->key(ev)) return;
   if (completion_key(ev)) return;
   editor_key(ev);
 }
@@ -1422,10 +1418,7 @@ void Workspace::text(std::string_view s) {
     scm_.text(std::string(s));
     return;
   }
-  if (Tab* t = active(); t && t->git_log && t->git_log->filter_focused()) {
-    t->git_log->text(std::string(s));
-    return;
-  }
+  if (Tab* t = active(); t && t->content && t->content->text(s)) return;
   // 问题面板的筛选框拿到焦点后，输入的字符归它
   if (problems_view_.visible() && problems_view_.filter_focus()) {
     problems_view_.filter_text(s);
@@ -1699,10 +1692,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
   }
   if (Tab* t = active(); t && win_status_h() > 0 && y >= work_bottom() && y < h_) {
-    if (!t->image.empty()) {
+    if (t->content && t->content->click_status_info()) {
       if (x >= editor_x_ && x <= editor_x_ + 260.0) {
-        const Rect pane = tab_pane_rect(*t);
-        toggle_image_fit_zoom(*t, pane.x + pane.w * 0.5, pane.y + pane.h * 0.5);
+        t->content->place(tab_pane_rect(*t));
+        full_repaint_ = true;
       }
       return;
     }
@@ -1947,60 +1940,33 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   set_focus(FocusArea::Editor);
   // 分屏时先决定这次交互落在哪一侧
   focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
-  if (Tab* t = active(); t && t->is_settings) {
-    settings_.open();
-    settings_.mouse_down(x, y, w_, h_);
-    apply_settings();
-    return;
-  }
-  if (Tab* t = active(); t && t->diff) {
-    DiffView* d = t->diff.get();
-    d->mouse_down(x, y);
-    if (!d->visible()) {
-      for (size_t i = 0; i < tabs_.size(); ++i) {
-        if (tabs_[i].diff.get() == d) {
-          close_tabs({static_cast<int>(i)});
-          break;
+  if (Tab* t = active(); t && t->content && t->content->kind() != TabKind::Editor) {
+    // 回调可能触发 add_tab 扩容 tabs_ 导致原 Tab* t 悬垂，操作后必须按堆指针重查。
+    TabContent* tc = t->content.get();
+    tc->place(tab_pane_rect(*t));
+    if (tc->mouse_down(x, y, double_click, ctrl, shift)) {
+      if (tc->wants_close()) {
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+          if (tabs_[i].content.get() == tc) {
+            close_tabs({static_cast<int>(i)});
+            break;
+          }
+        }
+        return;
+      }
+      if (tc->kind() == TabKind::GitLog) {
+        if (Tab* cur = active(); cur && cur->content.get() == tc && tc->has_text_focus()) {
+          set_focus(FocusArea::GitLogFilter);
         }
       }
+      dragging_ = false;
+      return;
     }
-    return;
-  }
-  if (Tab* t = active(); t && t->git_log) {
-    // 回调可能通过 add_tab 扩容 tabs_ 导致原 Tab* t 悬垂，操作后必须重新取 active()。
-    GitLogView* gl = t->git_log.get();
-    gl->mouse_down(x, y, double_click);
-    if (Tab* cur = active(); cur && cur->git_log.get() == gl && gl->filter_focused()) {
-      set_focus(FocusArea::GitLogFilter);
-    }
-    return;
-  }
-  if (Tab* t = active(); t && t->rebase) {
-    t->rebase->mouse_down(x, y);
-    return;
   }
   // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
   dragging_ = !ctrl;
   block_drag_ = alt;
   if (Tab* t = active()) {
-    if (!t->image.empty()) {
-      const double click_now = now_ms();
-      if (double_click || (click_now - last_click_ms_ < 500 &&
-                           std::fabs(x - last_click_x_) < 6 &&
-                           std::fabs(y - last_click_y_) < 6)) {
-        toggle_image_fit_zoom(*t, x, y);
-        last_click_ms_ = 0;
-        return;
-      }
-      last_click_ms_ = click_now;
-      last_click_x_ = x;
-      last_click_y_ = y;
-      img_drag_ = true;
-      img_drag_x_ = x;
-      img_drag_y_ = y;
-      dragging_ = false;
-      return;
-    }
     // 缩略图和滚动条：按下就滚过去，按住拖动跟着走
     const double scroll_y = local_y(y);
     if (t->view->on_minimap(local_x(x), scroll_y)) {
@@ -2028,7 +1994,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         if (const auto* bl = t->view->blame_at_line(line)) {
           const std::string hash = bl->hash;
           open_git_log();
-          if (Tab* gt = active(); gt && gt->git_log) gt->git_log->select_hash(hash);
+          if (Tab* gt = active(); gt && gt->git_log()) gt->git_log()->select_hash(hash);
         }
         return;
       }
@@ -2084,16 +2050,21 @@ void Workspace::mouse_move(double x, double y) {
   // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < work_bottom() - bottom_h_) {
-    if (Tab* t = pane_tab_at(x, y); t && !t->is_virtual() && t->image.empty()) {
+    if (Tab* t = pane_tab_at(x, y); t && t->content) {
       const double lx = x - (split_on() && !split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_x_ + 1
                                  : editor_x_);
       const double ly = y - (split_on() && split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_y_ + 1
                                  : editor_top_);
-      if (lx >= t->view->gutter_width() && ly >= 0 && ly < t->view->body_height() &&
-          !t->view->on_scrollbar(lx, ly) && !t->view->on_minimap(lx, ly))
-        cur = 3;
+      if (!t->is_virtual() && !t->is_image()) {
+        if (ly >= 0 && ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
+            !t->view->on_minimap(lx, ly)) {
+          cur = t->content->hover_cursor(lx, ly);
+        }
+      } else {
+        cur = t->content->hover_cursor(lx, ly);
+      }
     }
   }
   if (prompt_.active() && prompt_.hit(x, y)) cur = 3;
@@ -2149,21 +2120,9 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  if (img_drag_) {
-    if (Tab* t = active(); t && !t->image.empty()) {
-      const Rect pane = tab_pane_rect(*t);
-      const double pad = 16.0;
-      const double fit_scale = std::min(
-          1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
-                        std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
-      const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
-      const double max_px = std::max(0.0, (t->image_w * scale - pane.w) * 0.5);
-      const double max_py = std::max(0.0, (t->image_h * scale - pane.h) * 0.5);
-      t->image_pan_x = std::clamp(t->image_pan_x + (x - img_drag_x_), -max_px, max_px);
-      t->image_pan_y = std::clamp(t->image_pan_y + (y - img_drag_y_), -max_py, max_py);
-    }
-    img_drag_x_ = x;
-    img_drag_y_ = y;
+  if (Tab* t = active(); t && t->image() && t->image()->dragging()) {
+    t->image()->place(tab_pane_rect(*t));
+    t->image()->mouse_move(x, y);
     move_redraw_ = true;
     return;
   }
@@ -2268,29 +2227,14 @@ void Workspace::mouse_move(double x, double y) {
   sidebar_.mouse_move(x, y);
   if (search_view_.visible()) search_view_.mouse_move(x, y);
   bool any_diff_visible = false;
-  if (Tab* t = active(); t && t->diff) {
-    t->diff->mouse_move(x, y);
-    any_diff_visible = true;
-  }
-  if (Tab* t = active(); t && t->git_log) {
-    t->git_log->mouse_move(x, y);
-    any_diff_visible = true;
-  }
-  if (Tab* t = active(); t && t->rebase) {
-    t->rebase->mouse_move(x, y);
+  if (Tab* t = active(); t && t->content && t->content->kind() != TabKind::Editor) {
+    t->content->mouse_move(x, y);
     any_diff_visible = true;
   }
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    if (tabs_[static_cast<size_t>(split_tab_)].diff) {
-      tabs_[static_cast<size_t>(split_tab_)].diff->mouse_move(x, y);
-      any_diff_visible = true;
-    }
-    if (tabs_[static_cast<size_t>(split_tab_)].git_log) {
-      tabs_[static_cast<size_t>(split_tab_)].git_log->mouse_move(x, y);
-      any_diff_visible = true;
-    }
-    if (tabs_[static_cast<size_t>(split_tab_)].rebase) {
-      tabs_[static_cast<size_t>(split_tab_)].rebase->mouse_move(x, y);
+    Tab& st = tabs_[static_cast<size_t>(split_tab_)];
+    if (st.content && st.content->kind() != TabKind::Editor) {
+      st.content->mouse_move(x, y);
       any_diff_visible = true;
     }
   }
@@ -2427,8 +2371,8 @@ bool Workspace::ime_caret_rect(int& x, int& y, int& h) const {
   if (ctx_.active() || menu_.open()) return false;
   if (search_view_.visible() && search_view_.focus()) return overlay_caret(search_view_);
   if (scm_.visible() && scm_.commit_focused()) return overlay_caret(scm_);
-  if (const Tab* gt = active(); gt && gt->git_log && gt->git_log->filter_focused())
-    return overlay_caret(*gt->git_log);
+  if (const Tab* gt = active(); gt && gt->content && gt->content->has_text_focus())
+    return overlay_caret(*gt->content);
   if (problems_view_.visible() && problems_view_.filter_focus())
     return overlay_caret(problems_view_);
   if (term_focused() && term().visible() && !zen_) {
@@ -2464,7 +2408,9 @@ void Workspace::cancel_drags() {
   split_drag_ = false;
   panel_drag_ = false;
   ed_scroll_drag_ = false;
-  img_drag_ = false;
+  for (Tab& tb : tabs_) {
+    if (tb.content) tb.content->mouse_up();
+  }
   dragging_ = false;
   block_drag_ = false;
   term_select_ = -1;
@@ -2500,7 +2446,9 @@ void Workspace::mouse_up(double x, double y) {
     return;
   }
   sidebar_.mouse_up();
-  img_drag_ = false;
+  for (Tab& tb : tabs_) {
+    if (tb.content) tb.content->mouse_up();
+  }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_up();
     term_select_ = -1;
@@ -2607,37 +2555,14 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (in_editor_body && last_x_ >= editor_x_ && last_x_ < content_right_ &&
       last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
     if (Tab* t = pane_tab_at(last_x_, last_y_)) {
-      if (!t->image.empty()) {
-        full_repaint_ = true;
-        const Rect pane = tab_pane_rect(*t);
-        const double pad = 16.0;
-        const double fit_scale = std::min(
-            1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
-                          std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
-        const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
-        const double max_px = std::max(0.0, (t->image_w * scale - pane.w) * 0.5);
-        const double max_py = std::max(0.0, (t->image_h * scale - pane.h) * 0.5);
-        if (horizontal || shift) {
-          t->image_pan_x = std::clamp(t->image_pan_x - rows * lh_ * 1.5, -max_px, max_px);
-        } else {
-          t->image_pan_y = std::clamp(t->image_pan_y - rows * lh_ * 1.5, -max_py, max_py);
+      if (t->content && t->content->kind() != TabKind::Editor) {
+        t->content->place(tab_pane_rect(*t));
+        const bool img_horiz = t->is_image() ? (horizontal || shift) : horizontal;
+        if (t->content->scroll(rows, img_horiz, false, static_cast<int>(last_x_),
+                               static_cast<int>(last_y_))) {
+          full_repaint_ = true;
+          return;
         }
-        return;
-      }
-      if (t->diff) {
-        full_repaint_ = true;
-        t->diff->scroll(rows, horizontal);
-        return;
-      }
-      if (t->git_log) {
-        full_repaint_ = true;
-        if (!horizontal) t->git_log->scroll(rows);
-        return;
-      }
-      if (t->rebase) {
-        full_repaint_ = true;
-        if (!horizontal) t->rebase->scroll(rows);
-        return;
       }
       if (horizontal) {
         if (!t->is_virtual()) {
@@ -2769,26 +2694,13 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     return;
   }
   if (Tab* t = pane_tab_at(last_x_, last_y_)) {
-    if (t->is_settings) {
-      if (!horizontal) {
+    if (t->content && t->content->kind() != TabKind::Editor) {
+      t->content->place(tab_pane_rect(*t));
+      const bool img_horiz = t->is_image() ? (horizontal || shift) : horizontal;
+      if (t->content->scroll(rows, img_horiz, false, static_cast<int>(last_x_),
+                             static_cast<int>(last_y_))) {
         full_repaint_ = true;
-        settings_.scroll(rows);
       }
-      return;
-    }
-    if (t->diff) {
-      full_repaint_ = true;
-      t->diff->scroll(rows, horizontal);
-      return;
-    }
-    if (t->git_log) {
-      full_repaint_ = true;
-      if (!horizontal) t->git_log->scroll(rows);
-      return;
-    }
-    if (t->rebase) {
-      full_repaint_ = true;
-      if (!horizontal) t->rebase->scroll(rows);
       return;
     }
     if (split_on() || term_split_on()) full_repaint_ = true;
@@ -2852,7 +2764,7 @@ void Workspace::set_focus(FocusArea target) {
   }
   if (target != FocusArea::GitLogFilter) {
     for (Tab& tb : tabs_) {
-      if (tb.git_log) tb.git_log->clear_focus();
+      if (tb.content) tb.content->clear_focus();
     }
   }
   sync_term_focus();

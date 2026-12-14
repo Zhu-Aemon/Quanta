@@ -25,8 +25,10 @@
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/git_log_view.h"
+#include "ui/image_tab_content.h"
 #include "ui/keymap.h"
 #include "ui/search_view.h"
+#include "ui/tab_content.h"
 #include "ui/keys.h"
 #include "ui/md_preview.h"
 #include "ui/menu_bar.h"
@@ -395,41 +397,28 @@ class Workspace {
   struct Tab {
     std::unique_ptr<core::Document> doc;
     std::unique_ptr<EditorView> view;
+    /// 统一多态标签页后端（Editor / Image / Settings / Diff / GitLog / Rebase）。
+    std::unique_ptr<TabContent> content;
     Rect box;
-    /// 图片预览：非空时在编辑区位置画位图（预乘 ARGB32，cairo 字节序）
-    std::vector<unsigned char> image;
-    int image_w = 0;
-    int image_h = 0;
-    /// 图片缩放和平移：image_zoom <= 0 表示自适应视口居中，> 0 为显式缩放倍率。
-    double image_zoom = 0.0;
-    double image_pan_x = 0.0;
-    double image_pan_y = 0.0;
-    /// 缓存当前可见裁剪块的预缩放位图，避免 4K 或高倍率缩放时每帧分配/重采样大图。
-    mutable std::vector<unsigned char> scaled_image;
-    mutable int scaled_w = 0;
-    mutable int scaled_h = 0;
-    mutable int cache_sx = -1;
-    mutable int cache_sy = -1;
-    mutable int cache_sw = 0;
-    mutable int cache_sh = 0;
-    mutable double cache_zoom = -1.0;
     /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
     bool preview = false;
-    /// 设置标签页：和普通文件标签同级展示在顶部标签栏，点击/Ctrl+, 打开或聚焦。
-    bool is_settings = false;
-    /// 差异对比标签页：与普通文件/设置标签同级，支持分屏、缩放与独立滚动。
-    std::unique_ptr<DiffView> diff;
-    std::string diff_key;
-    std::unique_ptr<GitLogView> git_log;
-    std::unique_ptr<RebaseView> rebase;
-    bool is_diff() const { return diff != nullptr; }
-    bool is_git_log() const { return git_log != nullptr; }
-    bool is_rebase() const { return rebase != nullptr; }
-    bool is_virtual() const {
-      return is_settings || diff != nullptr || git_log != nullptr || rebase != nullptr;
-    }
+
+    bool is_virtual() const { return content && content->is_virtual(); }
+    bool is_settings() const { return content && content->kind() == TabKind::Settings; }
+    bool is_diff() const { return content && content->kind() == TabKind::Diff; }
+    bool is_git_log() const { return content && content->kind() == TabKind::GitLog; }
+    bool is_rebase() const { return content && content->kind() == TabKind::Rebase; }
+    bool is_image() const { return content && content->kind() == TabKind::Image; }
+    DiffView* diff() { return content ? content->as_diff() : nullptr; }
+    const DiffView* diff() const { return content ? content->as_diff() : nullptr; }
+    GitLogView* git_log() { return content ? content->as_git_log() : nullptr; }
+    const GitLogView* git_log() const { return content ? content->as_git_log() : nullptr; }
+    RebaseView* rebase() { return content ? content->as_rebase() : nullptr; }
+    const RebaseView* rebase() const { return content ? content->as_rebase() : nullptr; }
+    ImageTabContent* image() { return content ? content->as_image() : nullptr; }
+    const ImageTabContent* image() const { return content ? content->as_image() : nullptr; }
   };
 
   Tab* active();
@@ -494,15 +483,12 @@ class Workspace {
                      bool reuse_key = true);
   Tab* pane_tab_at(double x, double y, int* index_out = nullptr);
   Rect tab_pane_rect(const Tab& t) const;
-  void zoom_image_tab(Tab& t, double anchor_x, double anchor_y, int delta);
-  void toggle_image_fit_zoom(Tab& t, double anchor_x, double anchor_y);
   bool try_open_link_at_cursor();
   void draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_scroll_blit = false);
   /// preview=true 表示可被下一个预览文件顶掉的临时标签。
   void add_tab(core::Document doc, bool preview = false);
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
   void load_image_preview(Tab& t, const std::string& path);
-  void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
   void close_active();
   /// 点击标签时同步「键盘焦点在哪一侧」：分屏下否则会出现选中 A 却改 B。
   void focus_tab(int index);
@@ -1198,7 +1184,7 @@ class Workspace {
   int hot_breadcrumb_ = -1;
   double tab_scroll_ = 0;
   Rect tab_viewport_;
-  const core::Document* tab_active_doc_ = nullptr;
+  const TabContent* tab_active_content_ = nullptr;
   size_t tab_layout_count_ = 0;
   double tab_layout_avail_ = -1;
   Rect plus_;
@@ -1206,9 +1192,6 @@ class Workspace {
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
   bool dragging_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
-  bool img_drag_ = false;
-  double img_drag_x_ = 0;
-  double img_drag_y_ = 0;
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
   std::string keymap_chord_;  // 用户自定义两键绑定的第一键规范串

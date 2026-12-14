@@ -318,9 +318,9 @@ void Workspace::layout_views() {
       pane = Rect{split_x_ + 1, editor_top_, std::max(80.0, content_right_ - (split_x_ + 1)),
                   static_cast<double>(editor_h)};
     tabs_[i].view->resize(static_cast<int>(pane.w), static_cast<int>(pane.h));
-    if (tabs_[i].diff) {
-      tabs_[i].diff->set_metrics(adv_, adv_wide_, lh_, asc_);
-      tabs_[i].diff->place(pane);
+    if (tabs_[i].content) {
+      tabs_[i].content->set_metrics(adv_, adv_wide_, lh_, asc_);
+      tabs_[i].content->place(pane);
     }
   }
 }
@@ -340,87 +340,6 @@ Rect Workspace::panel_box() const {
 Rect Workspace::panel_body() const {
   const Rect box = panel_box();
   return Rect{box.x, box.y + bottom_tab_h(), box.w, std::max(0.0, box.h - bottom_tab_h())};
-}
-
-
-namespace {
-void rescale_argb32_viewport(const unsigned char* src, int sw, int sh, double fx0, double fy0,
-                             double scale, double vx0, double vy0, std::vector<unsigned char>& dst,
-                             int dw, int dh) {
-  dst.resize(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
-  const double inv_scale = 1.0 / scale;
-  for (int y = 0; y < dh; ++y) {
-    const double sy = ((vy0 + y + 0.5) - fy0) * inv_scale - 0.5;
-    const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, sh - 1);
-    const int y1 = std::min(sh - 1, y0 + 1);
-    const int fy = static_cast<int>(std::clamp(sy - y0, 0.0, 1.0) * 256.0 + 0.5);
-    const int iy = 256 - fy;
-    const unsigned char* r0 = src + static_cast<size_t>(y0) * sw * 4;
-    const unsigned char* r1 = src + static_cast<size_t>(y1) * sw * 4;
-    unsigned char* out = dst.data() + static_cast<size_t>(y) * dw * 4;
-    for (int x = 0; x < dw; ++x) {
-      const double sx = ((vx0 + x + 0.5) - fx0) * inv_scale - 0.5;
-      const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, sw - 1);
-      const int x1 = std::min(sw - 1, x0 + 1);
-      const int fx = static_cast<int>(std::clamp(sx - x0, 0.0, 1.0) * 256.0 + 0.5);
-      const int ix = 256 - fx;
-      const int w00 = ix * iy;
-      const int w10 = fx * iy;
-      const int w01 = ix * fy;
-      const int w11 = fx * fy;
-      const unsigned char* p00 = r0 + x0 * 4;
-      const unsigned char* p10 = r0 + x1 * 4;
-      const unsigned char* p01 = r1 + x0 * 4;
-      const unsigned char* p11 = r1 + x1 * 4;
-      for (int c = 0; c < 4; ++c) {
-        out[x * 4 + c] = static_cast<unsigned char>(
-            (p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11 + 32768) >> 16);
-      }
-    }
-  }
-}
-}  // namespace
-
-void Workspace::draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h) {
-  if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0 || w <= 0 || h <= 0) return;
-  const double pad = 16.0;
-  const double avail_w = std::max(1.0, w - pad * 2.0);
-  const double avail_h = std::max(1.0, h - pad * 2.0);
-  const double fit_scale = std::min(1.0, std::min(avail_w / t.image_w, avail_h / t.image_h));
-  const double scale = t.image_zoom > 0.0 ? t.image_zoom : fit_scale;
-  const double full_w = t.image_w * scale;
-  const double full_h = t.image_h * scale;
-  const double max_px = std::max(0.0, (full_w - w) * 0.5);
-  const double max_py = std::max(0.0, (full_h - h) * 0.5);
-  const double px = std::clamp(t.image_pan_x, -max_px, max_px);
-  const double py = std::clamp(t.image_pan_y, -max_py, max_py);
-  const double fx0 = std::round(x + (w - full_w) * 0.5 + px);
-  const double fy0 = std::round(y + (h - full_h) * 0.5 + py);
-
-  const double vx0 = std::max(x, fx0);
-  const double vy0 = std::max(y, fy0);
-  const double vx1 = std::min(x + w, fx0 + full_w);
-  const double vy1 = std::min(y + h, fy0 + full_h);
-  const int dw = static_cast<int>(std::lround(vx1 - vx0));
-  const int dh = static_cast<int>(std::lround(vy1 - vy0));
-  if (dw <= 0 || dh <= 0) return;
-
-  const int off_x = static_cast<int>(std::lround(vx0 - fx0));
-  const int off_y = static_cast<int>(std::lround(vy0 - fy0));
-  if (t.scaled_w != dw || t.scaled_h != dh || t.cache_sx != off_x || t.cache_sy != off_y ||
-      std::abs(t.cache_zoom - scale) > 1e-6 || t.scaled_image.empty()) {
-    rescale_argb32_viewport(t.image.data(), t.image_w, t.image_h, fx0, fy0, scale, vx0, vy0,
-                            t.scaled_image, dw, dh);
-    t.scaled_w = dw;
-    t.scaled_h = dh;
-    t.cache_sx = off_x;
-    t.cache_sy = off_y;
-    t.cache_zoom = scale;
-  }
-  p.frame({fx0 - 1, fy0 - 1, std::round(full_w) + 2, std::round(full_h) + 2}, theme_->hairline,
-          1.0);
-  p.image(Rect{vx0, vy0, static_cast<double>(dw), static_cast<double>(dh)},
-          t.scaled_image.data(), t.scaled_w, t.scaled_h);
 }
 
 
@@ -518,7 +437,7 @@ void Workspace::draw(Painter& p) {
   sidebar_.draw(p, *theme_, active_path);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   search_view_.draw(p, *theme_);
-  scm_.set_log_active(act && act->git_log != nullptr);
+  scm_.set_log_active(act && act->is_git_log());
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
@@ -683,12 +602,9 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     s.is_virtual = t->is_virtual();
     s.doc_ver = t->doc->version();
     s.cursor = t->view->cursor_offset();
-    s.scroll = t->diff     ? t->diff->scroll_pos()
-               : t->git_log ? t->git_log->scroll_pos()
-               : t->rebase  ? t->rebase->scroll_pos()
-                            : t->view->visual_scroll_pos();
+    s.scroll = t->content ? t->content->scroll_pos() : t->view->visual_scroll_pos();
     s.hscroll = t->view->horizontal_scroll();
-    s.wrap = t->diff ? t->diff->word_wrap() : t->view->word_wrap();
+    s.wrap = t->content ? t->content->word_wrap() : t->view->word_wrap();
     s.animating = t->view->animating();
   }
   s.hot_tab = hot_tab_;
@@ -706,43 +622,10 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
 
 
 void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_scroll_blit) {
-  if (t.is_settings) {
-    settings_.place(pane);
-    settings_.draw(p, *theme_, w_, static_cast<int>(work_bottom()));
-    return;
+  if (t.content) {
+    t.content->set_metrics(adv_, adv_wide_, lh_, asc_);
+    t.content->draw(p, *theme_, pane, allow_scroll_blit);
   }
-  if (t.diff) {
-    t.diff->place(pane);
-    t.diff->draw(p, *theme_);
-    return;
-  }
-  if (t.git_log) {
-    t.git_log->set_metrics(adv_, adv_wide_, lh_, asc_);
-    t.git_log->place(pane);
-    t.git_log->draw(p, *theme_);
-    return;
-  }
-  if (t.rebase) {
-    t.rebase->set_metrics(adv_, adv_wide_, lh_, asc_);
-    t.rebase->place(pane);
-    t.rebase->draw(p, *theme_);
-    return;
-  }
-  if (!t.image.empty()) {
-    p.save();
-    p.clip(pane);
-    p.fill(pane, theme_->window);
-    draw_tab_image(p, t, pane.x, pane.y, pane.w, pane.h);
-    p.restore();
-    return;
-  }
-  p.save();
-  p.clip(pane);
-  {
-    OffsetPainter op(p, pane.x, pane.y);
-    t.view->draw(op, allow_scroll_blit);
-  }
-  p.restore();
 }
 
 
@@ -856,20 +739,8 @@ bool Workspace::draw_retained(Painter& p, Rect& damage_out) {
 std::vector<Workspace::BreadcrumbItem> Workspace::breadcrumb_items(Tab* t) const {
   std::vector<BreadcrumbItem> items;
   if (!t) return items;
-  if (t->is_settings) {
-    items.push_back({"设置", "", -1, false, false});
-    return items;
-  }
-  if (t->diff) {
-    items.push_back({t->diff->title(), "", -1, false, false});
-    return items;
-  }
-  if (t->git_log) {
-    items.push_back({"Git 提交图谱", "", -1, false, false});
-    return items;
-  }
-  if (t->rebase) {
-    items.push_back({t->rebase->title(), "", -1, false, false});
+  if (t->is_virtual() && t->content) {
+    items.push_back({t->content->breadcrumb_title(), "", -1, false, false});
     return items;
   }
   const std::string full = absolute_path(t->doc->path());
@@ -1254,11 +1125,7 @@ void Workspace::draw_tabs(Painter& p) {
   std::vector<double> widths(tabs_.size());
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    std::string nm = tabs_[i].is_settings ? "设置"
-                     : (tabs_[i].diff     ? tabs_[i].diff->title()
-                     : (tabs_[i].git_log  ? "Git 日志"
-                     : (tabs_[i].rebase   ? tabs_[i].rebase->title()
-                                          : tabs_[i].doc->name())));
+    std::string nm = tabs_[i].content ? tabs_[i].content->title() : "未命名";
     if (nm.empty()) nm = "未命名";
     widths[i] = std::clamp(p.text_width(nm) + kTabPad + icon_gap + 34, kTabMin, kTabMax);
     total += widths[i];
@@ -1276,8 +1143,8 @@ void Workspace::draw_tabs(Painter& p) {
   }
   // 标签太多就横向滚动；活动标签变化时才自动跟随，滚轮浏览不会暗中切换文件。
   tab_scroll_ = std::clamp(tab_scroll_, 0.0, std::max(0.0, total - avail));
-  const core::Document* active_doc = active() ? active()->doc.get() : nullptr;
-  if (active_doc != tab_active_doc_ || tabs_.size() != tab_layout_count_ ||
+  const TabContent* active_content = active() ? active()->content.get() : nullptr;
+  if (active_content != tab_active_content_ || tabs_.size() != tab_layout_count_ ||
       avail != tab_layout_avail_) {
     if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
       double left = 0;
@@ -1290,7 +1157,7 @@ void Workspace::draw_tabs(Painter& p) {
     }
     tab_scroll_ = std::clamp(tab_scroll_, 0.0, std::max(0.0, total - avail));
   }
-  tab_active_doc_ = active_doc;
+  tab_active_content_ = active_content;
   tab_layout_count_ = tabs_.size();
   tab_layout_avail_ = avail;
   double x = editor_x_ - tab_scroll_;
@@ -1298,11 +1165,7 @@ void Workspace::draw_tabs(Painter& p) {
   p.clip(tab_viewport_);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
-    std::string name = t.is_settings ? "设置"
-                     : (t.diff     ? t.diff->title()
-                     : (t.git_log  ? "Git 日志"
-                     : (t.rebase   ? t.rebase->title()
-                                   : t.doc->name())));
+    std::string name = t.content ? t.content->title() : "未命名";
     if (name.empty()) name = "未命名";
     const double w = widths[i];
     t.box = Rect{x, menu_h(), w, tab_h()};
@@ -1320,10 +1183,10 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill(t.box, ui_hover(*theme_));
     }
     if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
-    const IconStyle icon = t.is_settings ? IconStyle{"\uf3e5", 0}
-                         : ((t.diff || t.git_log || t.rebase) ? IconStyle{"\uf69d", 0}
-                                                              : icon_for(name));
-    const Color icon_col = t.is_virtual() ? theme_->accent : Color::hex(icon.color);
+    const IconStyle icon =
+        t.content ? t.content->tab_icon(*theme_, t.doc->path()) : icon_for(name);
+    const Color icon_col =
+        t.content ? t.content->tab_icon_color(*theme_, icon) : Color::hex(icon.color);
     p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, icon_col);
     p.save();
     p.clip(Rect{x + kTabPad + icon_gap, menu_h(),
@@ -1340,7 +1203,7 @@ void Workspace::draw_tabs(Painter& p) {
       p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_primary);
-    } else if (!t.is_virtual() && t.doc->dirty()) {
+    } else if (t.content && t.content->is_dirty()) {
       const double off = std::max(0.0, (close_box.w - p.text_width("●")) / 2.0);
       p.text(close_box.x + off, base_y, "●", theme_->accent);
     } else {
@@ -1415,7 +1278,7 @@ void Workspace::tab_mouse_down(double x, double y) {
     } else {
       focus_tab(static_cast<int>(i));
       tab_drag_ = static_cast<int>(i);
-      if (tabs_[i].is_settings)
+      if (tabs_[i].is_settings())
         settings_.open();
       else if (!any_settings_visible())
         settings_.close();
@@ -1493,18 +1356,14 @@ void Workspace::draw_status_bar(Painter& p) {
     ed_left = std::max(editor_x_, status_git_rect_.right() + 6.0);
   }
 
-  if (Tab* t = active(); t && !t->image.empty()) {
-    UiFontScope ui_font(p);
-    const Rect pane = tab_pane_rect(*t);
-    const double pad = 16.0;
-    const double fit_scale =
-        std::min(1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t->image_w),
-                               std::max(1.0, pane.h - pad * 2.0) / std::max(1, t->image_h)));
-    const double scale = t->image_zoom > 0.0 ? t->image_zoom : fit_scale;
-    const std::string info = std::to_string(t->image_w) + " × " + std::to_string(t->image_h) +
-                             "    " + std::to_string(static_cast<int>(scale * 100 + 0.5)) + "%";
-    p.text(ed_left + 10.0, status_y + (st_h - lh_) / 2.0 + asc_, info, theme_->text_secondary);
-    return;
+  if (Tab* t = active(); t && t->content) {
+    const std::string extra = t->content->status_info();
+    if (!extra.empty()) {
+      UiFontScope ui_font(p);
+      t->content->place(tab_pane_rect(*t));
+      p.text(ed_left + 10.0, status_y + (st_h - lh_) / 2.0 + asc_, extra, theme_->text_secondary);
+      return;
+    }
   }
   if (Tab* t = active(); t && t->view && !t->is_virtual()) {
     t->view->draw_status_bar(p, ed_left, status_y,

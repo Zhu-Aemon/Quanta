@@ -91,6 +91,8 @@ set(QUANTA_WORKSPACE_SOURCES
   src/ui/font_provider.cpp
   src/ui/glyph_sink.cpp
   src/ui/cairo_painter.cpp
+  src/ui/image_tab_content.cpp
+  src/ui/tab_content.cpp
   src/ui/workspace.cpp
   src/ui/workspace_draw.cpp
   src/ui/workspace_session.cpp

@@ -62,8 +62,9 @@ void Workspace::open_git_log() {
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
   t.view->set_status_visible(false);
-  t.git_log = std::make_unique<GitLogView>();
-  t.git_log->set_metrics(adv_, adv_wide_, lh_, asc_);
+  t.content = make_git_log_tab_content();
+  GitLogView* gl = t.git_log();
+  gl->set_metrics(adv_, adv_wide_, lh_, asc_);
   GitLogView::Actions act;
   act.on_refresh = [this] { refresh_git_log(); };
   act.on_fetch = [this] { git_fetch(); };
@@ -90,7 +91,7 @@ void Workspace::open_git_log() {
         git_run_("git -C " + qroot + " show --name-status --format= " + qsha + " 2>/dev/null");
     auto files = core::parse_git_commit_files(num + "\n@@NAMESTATUS@@\n" + ns);
     for (Tab& tab : tabs_) {
-      if (tab.git_log) tab.git_log->set_selected_files(c.hash, files);
+      if (GitLogView* tab_gl = tab.git_log()) tab_gl->set_selected_files(c.hash, files);
     }
   };
   act.on_open_file_diff = [this](const core::GitCommit& c, const core::GitCommitFile& f) {
@@ -146,8 +147,8 @@ void Workspace::open_git_log() {
       open_interactive_rebase(c.hash);
     }
   };
-  t.git_log->set_actions(std::move(act));
-  t.git_log->set_loading(true);
+  gl->set_actions(std::move(act));
+  gl->set_loading(true);
   tabs_.push_back(std::move(t));
   active_ = static_cast<int>(tabs_.size()) - 1;
   refresh_git_log();
@@ -206,7 +207,7 @@ void Workspace::poll_git_log() {
   git_log_running_ = false;
   if (gen == git_log_generation_) {
     for (Tab& t : tabs_) {
-      if (t.git_log) t.git_log->set_commits(commits, all_b, branch);
+      if (GitLogView* gl = t.git_log()) gl->set_commits(commits, all_b, branch);
     }
     full_repaint_ = true;
   }
@@ -254,7 +255,8 @@ void Workspace::git_commit_ext(const std::string& msg, bool amend, bool push) {
   scm_.clear_commit_input();
   std::vector<int> stale_diffs;
   for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) {
-    const std::string& k = tabs_[static_cast<size_t>(i)].diff_key;
+    const auto& tc = tabs_[static_cast<size_t>(i)].content;
+    const std::string k = tc ? tc->key() : std::string();
     if (k.rfind("working:", 0) == 0 || k.rfind("staged:", 0) == 0) stale_diffs.push_back(i);
   }
   if (!stale_diffs.empty()) close_tabs(std::move(stale_diffs));
@@ -310,7 +312,7 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
       name + (staged ? "  (HEAD ↔ 暂存区)" : "  (暂存区 ↔ 工作区)");
   open_diff_tab(key, title, old_text, new_text, lang, lang);
   Tab* t = active();
-  if (!t || !t->diff) return;
+  if (!t || !t->diff()) return;
 
   std::string hdr;
   auto hunks = core::parse_unified_diff_hunks(patch_raw, &hdr);
@@ -326,7 +328,7 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
     open_working_diff(rel, !staged, false, false);
   };
   hact.on_open_file = [this, full] { open_or_focus(full); };
-  t->diff->set_hunk_actions(std::move(hact));
+  t->diff()->set_hunk_actions(std::move(hact));
 }
 
 void Workspace::apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx,
@@ -793,10 +795,11 @@ void Workspace::open_interactive_rebase(const std::string& onto_ref) {
   t.view = std::make_unique<EditorView>(*t.doc, *theme_);
   t.view->set_metrics(adv_, adv_wide_, lh_, asc_);
   t.view->set_status_visible(false);
-  t.rebase = std::make_unique<RebaseView>();
-  t.rebase->set_metrics(adv_, adv_wide_, lh_, asc_);
-  t.rebase->open(onto_ref, branch, std::move(entries));
-  t.rebase->set_callbacks(RebaseView::Callbacks{
+  t.content = make_rebase_tab_content();
+  RebaseView* rb = t.rebase();
+  rb->set_metrics(adv_, adv_wide_, lh_, asc_);
+  rb->open(onto_ref, branch, std::move(entries));
+  rb->set_callbacks(RebaseView::Callbacks{
       [this, qroot](const std::string& onto, const std::vector<RebaseView::Entry>& todo,
                     bool auto_stash) {
         std::string script;

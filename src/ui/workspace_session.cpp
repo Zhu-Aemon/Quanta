@@ -677,8 +677,7 @@ void Workspace::toggle_word_wrap() {
   const bool next = !settings_.wrap();
   settings_.set_wrap(next);
   for (Tab& tab : tabs_) {
-    tab.view->set_word_wrap(next);
-    if (tab.diff) tab.diff->set_word_wrap(next);
+    if (tab.content && tab.content->supports_word_wrap()) tab.content->set_word_wrap(next);
   }
   if (!root_dir_.empty()) save_settings();
 }
@@ -722,73 +721,19 @@ Rect Workspace::tab_pane_rect(const Tab& t) const {
                    : Rect{editor_x_, editor_top_, left_w, eh};
 }
 
-void Workspace::toggle_image_fit_zoom(Tab& t, double anchor_x, double anchor_y) {
-  if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0) return;
-  full_repaint_ = true;
-  const Rect pane = tab_pane_rect(t);
-  const double pad = 16.0;
-  const double fit_scale = std::min(
-      1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t.image_w),
-                    std::max(1.0, pane.h - pad * 2.0) / std::max(1, t.image_h)));
-  const bool is_fit = t.image_zoom <= 0.0 || std::abs(t.image_zoom - fit_scale) < 0.02;
-  if (is_fit) {
-    const double target = fit_scale < 0.98 ? 1.0 : 2.0;
-    const double dx = anchor_x - (pane.x + pane.w * 0.5);
-    const double dy = anchor_y - (pane.y + pane.h * 0.5);
-    const double ratio = target / std::max(0.01, fit_scale);
-    t.image_zoom = target;
-    const double max_px = std::max(0.0, (t.image_w * target - pane.w) * 0.5);
-    const double max_py = std::max(0.0, (t.image_h * target - pane.h) * 0.5);
-    t.image_pan_x = std::clamp(dx - dx * ratio, -max_px, max_px);
-    t.image_pan_y = std::clamp(dy - dy * ratio, -max_py, max_py);
-  } else {
-    t.image_zoom = 0.0;
-    t.image_pan_x = 0.0;
-    t.image_pan_y = 0.0;
-  }
-}
-
-void Workspace::zoom_image_tab(Tab& t, double anchor_x, double anchor_y, int delta) {
-  if (t.image.empty() || t.image_w <= 0 || t.image_h <= 0) return;
-  full_repaint_ = true;
-  if (delta == 0) {
-    t.image_zoom = 0.0;
-    t.image_pan_x = 0.0;
-    t.image_pan_y = 0.0;
-    return;
-  }
-  const Rect pane = tab_pane_rect(t);
-  const double pad = 16.0;
-  const double fit_scale = std::min(
-      1.0, std::min(std::max(1.0, pane.w - pad * 2.0) / std::max(1, t.image_w),
-                    std::max(1.0, pane.h - pad * 2.0) / std::max(1, t.image_h)));
-  const double old_scale = t.image_zoom > 0.0 ? t.image_zoom : fit_scale;
-  const double factor = delta > 0 ? 1.15 : (1.0 / 1.15);
-  const double new_scale = std::clamp(old_scale * factor, 0.05, 8.0);
-  if (inside(pane, anchor_x, anchor_y) && old_scale > 0.0) {
-    const double dx = anchor_x - (pane.x + pane.w * 0.5);
-    const double dy = anchor_y - (pane.y + pane.h * 0.5);
-    const double ratio = new_scale / old_scale;
-    t.image_pan_x = dx - (dx - t.image_pan_x) * ratio;
-    t.image_pan_y = dy - (dy - t.image_pan_y) * ratio;
-  }
-  const double max_px = std::max(0.0, (t.image_w * new_scale - pane.w) * 0.5);
-  const double max_py = std::max(0.0, (t.image_h * new_scale - pane.h) * 0.5);
-  t.image_pan_x = std::clamp(t.image_pan_x, -max_px, max_px);
-  t.image_pan_y = std::clamp(t.image_pan_y, -max_py, max_py);
-  t.image_zoom = new_scale;
-}
-
 void Workspace::zoom(int delta) {
   if (Tab* hovered = pane_tab_at(last_x_, last_y_);
-      hovered && !hovered->image.empty() && last_x_ >= editor_x_ && last_x_ < content_right_ &&
+      hovered && hovered->image() && last_x_ >= editor_x_ && last_x_ < content_right_ &&
       last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
-    zoom_image_tab(*hovered, last_x_, last_y_, delta);
+    hovered->image()->place(tab_pane_rect(*hovered));
+    hovered->image()->zoom_at(last_x_, last_y_, delta);
+    full_repaint_ = true;
     return;
   }
-  if (Tab* cur = active(); cur && !cur->image.empty()) {
-    const Rect pane = tab_pane_rect(*cur);
-    zoom_image_tab(*cur, pane.x + pane.w * 0.5, pane.y + pane.h * 0.5, delta);
+  if (Tab* cur = active(); cur && cur->image()) {
+    cur->image()->place(tab_pane_rect(*cur));
+    cur->image()->zoom_center(delta);
+    full_repaint_ = true;
     return;
   }
   constexpr int kMin = 9;
@@ -829,7 +774,7 @@ void Workspace::apply_settings_now() {
     t.view->set_smooth_scroll(settings_.smooth_scroll());
     t.view->set_minimap(minimap_on_);
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
-    if (t.diff) t.diff->set_word_wrap(settings_.wrap());
+    if (t.content && t.content->supports_word_wrap()) t.content->set_word_wrap(settings_.wrap());
   }
   lsp_dirty_ = true;
 }
@@ -1247,7 +1192,7 @@ const Workspace::Tab* Workspace::active() const {
 
 int Workspace::find_settings_tab() const {
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (tabs_[i].is_settings) return static_cast<int>(i);
+    if (tabs_[i].is_settings()) return static_cast<int>(i);
   }
   return -1;
 }
@@ -1255,14 +1200,14 @@ int Workspace::find_settings_tab() const {
 
 bool Workspace::settings_tab_active() const {
   const Tab* t = active();
-  return t && t->is_settings;
+  return t && t->is_settings();
 }
 
 
 bool Workspace::any_settings_visible() const {
-  if (active() && active()->is_settings) return true;
+  if (active() && active()->is_settings()) return true;
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    return tabs_[static_cast<size_t>(split_tab_)].is_settings;
+    return tabs_[static_cast<size_t>(split_tab_)].is_settings();
   }
   return false;
 }
@@ -1279,7 +1224,8 @@ void Workspace::open_settings_tab() {
     }
   } else {
     add_tab(core::Document{}, false);
-    tabs_.back().is_settings = true;
+    tabs_.back().content = make_settings_tab_content(
+        settings_, [this] { apply_settings(); }, [this] { return work_bottom(); });
     if (split_on() && focus_right_) {
       split_tab_ = static_cast<int>(tabs_.size()) - 1;
     }
@@ -1301,7 +1247,7 @@ void Workspace::close_settings_tab() {
 int Workspace::find_diff_tab(const std::string& key) const {
   if (key.empty()) return -1;
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (tabs_[i].diff && tabs_[i].diff_key == key) return static_cast<int>(i);
+    if (tabs_[i].is_diff() && tabs_[i].content->key() == key) return static_cast<int>(i);
   }
   return -1;
 }
@@ -1321,16 +1267,15 @@ void Workspace::open_diff_tab(std::string key, std::string title, const std::str
   } else {
     add_tab(core::Document{}, false);
     idx = static_cast<int>(tabs_.size()) - 1;
-    tabs_[static_cast<size_t>(idx)].diff = std::make_unique<DiffView>();
-    tabs_[static_cast<size_t>(idx)].diff_key = std::move(key);
+    tabs_[static_cast<size_t>(idx)].content = make_diff_tab_content(std::move(key));
     if (split_on() && focus_right_) {
       split_tab_ = idx;
     }
   }
-  Tab& t = tabs_[static_cast<size_t>(idx)];
-  t.diff->set_metrics(adv_, adv_wide_, lh_, asc_);
-  t.diff->set_word_wrap(settings_.wrap());
-  t.diff->open(std::move(title), old_text, new_text, lang_a, lang_b);
+  DiffView* dv = tabs_[static_cast<size_t>(idx)].diff();
+  dv->set_metrics(adv_, adv_wide_, lh_, asc_);
+  dv->set_word_wrap(settings_.wrap());
+  dv->open(std::move(title), old_text, new_text, lang_a, lang_b);
   set_focus(FocusArea::Editor);
   layout_views();
 }
@@ -1424,6 +1369,7 @@ void Workspace::add_tab(core::Document doc, bool preview) {
   t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, static_cast<int>(work_bottom() - editor_top_)));
+  t.content = make_editor_tab_content(*t.doc, *t.view);
   t.preview = preview;
   // 预览标签只占一个位置：已经有预览标签时直接把它换成新文件
   if (preview) {
@@ -1448,9 +1394,7 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
     const bool ok = ext == ".webp" ? decode_webp(path, pixels, iw, ih)
                                    : decode_jpeg(path, pixels, iw, ih);
     if (ok && iw > 0 && ih > 0) {
-      t.image = std::move(pixels);
-      t.image_w = iw;
-      t.image_h = ih;
+      t.content = make_image_tab_content(*t.doc, std::move(pixels), iw, ih);
     }
     return;
   }
@@ -1464,10 +1408,9 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
   const int stride = cairo_image_surface_get_stride(surface);
   const unsigned char* data = cairo_image_surface_get_data(surface);
   if (iw > 0 && ih > 0 && data) {
-    t.image.resize(static_cast<size_t>(stride) * static_cast<size_t>(ih));
-    std::memcpy(t.image.data(), data, t.image.size());
-    t.image_w = iw;
-    t.image_h = ih;
+    std::vector<unsigned char> pixels(static_cast<size_t>(stride) * static_cast<size_t>(ih));
+    std::memcpy(pixels.data(), data, pixels.size());
+    t.content = make_image_tab_content(*t.doc, std::move(pixels), iw, ih);
   }
   cairo_surface_destroy(surface);
 }
@@ -1591,7 +1534,7 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
   for (size_t k = idxs.size(); k-- > 0;) {
     const int i = idxs[k];
     if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
-    if (tabs_[static_cast<size_t>(i)].is_settings) closed_settings = true;
+    if (tabs_[static_cast<size_t>(i)].is_settings()) closed_settings = true;
     if (tabs_[static_cast<size_t>(i)].doc->dirty()) discarded_unsaved = true;
     if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
       if (absolute_path(p) == lsp_synced_path_) close_lsp_document();
@@ -1643,7 +1586,7 @@ void Workspace::save_then_close(std::vector<int> idxs) {
 void Workspace::next_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ + 1) % static_cast<int>(tabs_.size());
-  if (active() && active()->is_settings)
+  if (active() && active()->is_settings())
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
@@ -1653,7 +1596,7 @@ void Workspace::next_tab() {
 void Workspace::prev_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ - 1 + static_cast<int>(tabs_.size())) % static_cast<int>(tabs_.size());
-  if (active() && active()->is_settings)
+  if (active() && active()->is_settings())
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
@@ -2082,11 +2025,11 @@ void Workspace::open_to_side(int idx) {
 
 std::string Workspace::title() const {
   if (const Tab* t = active()) {
-    if (t->is_settings) return "quanta — 设置";
-    if (t->diff) return "quanta — " + t->diff->title();
-    std::string s = "quanta — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
-    if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
-    if (t->doc->dirty()) s += " ●";
+    std::string s = "quanta — " + (t->content ? t->content->title() : "未命名");
+    if (!t->is_virtual() && tabs_.size() > 1) {
+      s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
+    }
+    if (t->content && t->content->is_dirty()) s += " ●";
     return s;
   }
   if (!root_dir_.empty()) {
