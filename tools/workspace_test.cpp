@@ -8055,8 +8055,8 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     const size_t colors_aa = count_unique_colors(ui::GlyphMode::Default, non_bg_aa);
     const size_t colors_quant = count_unique_colors(ui::GlyphMode::Quantized4, non_bg_quant);
     const size_t colors_aliased = count_unique_colors(ui::GlyphMode::Aliased, non_bg_aliased);
-    check(non_bg_quant > 500 && colors_aa > 64 && colors_quant <= 32,
-          "GlyphMode::Quantized4 保留平滑抗锯齿同时把代码区色彩压至极小调色板（<= 32 色）");
+    check(non_bg_quant > 500 && colors_aa > 64 && colors_quant <= 192,
+          "GlyphMode::Quantized4 保留亚像素锐度同时把代码区色彩压入 Tight 256 色调色板（<= 192 色）");
     check(non_bg_aliased > 500 && colors_aliased <= 16,
           "GlyphMode::Aliased 把代码区颜色从抗锯齿渐变色收敛到纯主题调色板（<= 16 色）");
 
