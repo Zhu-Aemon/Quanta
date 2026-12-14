@@ -7,6 +7,7 @@
 #include <cairo.h>
 
 #include <memory>
+#include <vector>
 
 #include "ui/cairo_painter.h"
 #include "ui/painter.h"
@@ -51,7 +52,7 @@ class MacSurfacePresenter {
   cairo_surface_t* io_cairo_[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
   cairo_t* io_cr_[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
   std::unique_ptr<ui::CairoPainter> io_painters_[kMaxSurfs];
-  ui::Rect surf_dirty_[kMaxSurfs]{};
+  std::vector<ui::Rect> surf_dirty_[kMaxSurfs];
   int front_idx_ = 0;
   bool has_presented_ = false;
   int width_ = 0;

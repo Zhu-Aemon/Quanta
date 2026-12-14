@@ -221,14 +221,21 @@ void make_device(App& app, int width, int height) {
 
 void render(App& app) {
   if (!app.painter || !app.mem_dc) return;
-  ui::Rect dmg;
-  if (!app.ws->draw_retained(*app.painter, dmg) || dmg.empty()) return;
+  ui::FrameUpdate upd;
+  if (!app.ws->draw_retained(*app.painter, upd) || upd.empty()) return;
   cairo_surface_flush(app.surface);
-  const int dx = std::clamp(static_cast<int>(std::floor(dmg.x)), 0, app.width);
-  const int dy = std::clamp(static_cast<int>(std::floor(dmg.y)), 0, app.height);
-  const int dw = std::clamp(static_cast<int>(std::ceil(dmg.right())) - dx, 0, app.width - dx);
-  const int dh = std::clamp(static_cast<int>(std::ceil(dmg.bottom())) - dy, 0, app.height - dy);
-  if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
+  auto blit_rect = [&](const ui::Rect& r) {
+    const int dx = std::clamp(static_cast<int>(std::floor(r.x)), 0, app.width);
+    const int dy = std::clamp(static_cast<int>(std::floor(r.y)), 0, app.height);
+    const int dw = std::clamp(static_cast<int>(std::ceil(r.right())) - dx, 0, app.width - dx);
+    const int dh = std::clamp(static_cast<int>(std::ceil(r.bottom())) - dy, 0, app.height - dy);
+    if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
+  };
+  if (!upd.has_scroll && !upd.dirty_rects.empty()) {
+    for (const ui::Rect& dr : upd.dirty_rects) blit_rect(dr);
+  } else {
+    blit_rect(upd.bounds);
+  }
   app.pacer.mark_presented(std::chrono::steady_clock::now());
 }
 
