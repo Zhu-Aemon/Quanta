@@ -952,6 +952,40 @@ void test_cmake_language() {
         "内置补全词表覆盖命令与常用变量");
 }
 
+void test_plain_highlight() {
+  check(core::lang_of("notes.txt") == core::Lang::Plain, ".txt 识别为 Plain Text");
+  const std::string text = "v268 费率 1.25% = 0.0125 : 14:50 → × ≤ 入场：EMA(10)\n";
+  std::vector<core::Span> spans;
+  core::highlight(text, core::Lang::Plain, spans);
+  const auto has_span = [&](const std::string& raw, core::Tok tok) {
+    const size_t pos = text.find(raw);
+    if (pos == std::string::npos) return false;
+    for (const core::Span& s : spans)
+      if (s.begin == pos && s.end == pos + raw.size() && s.tok == tok) return true;
+    return false;
+  };
+  check(has_span("1.25", core::Tok::Number) && has_span("0.0125", core::Tok::Number) &&
+            has_span("14", core::Tok::Number) && has_span("50", core::Tok::Number),
+        "Plain Text 的小数和时间数字能着色");
+  check(has_span("=", core::Tok::Type) && has_span(":", core::Tok::Type) &&
+            has_span("→", core::Tok::Type) && has_span("×", core::Tok::Type) &&
+            has_span("≤", core::Tok::Type) && has_span("：", core::Tok::Type),
+        "Plain Text 常见符号能着色");
+  const size_t vpos = text.find("268");
+  bool in_span = false;
+  for (const core::Span& s : spans)
+    if (s.begin <= vpos && vpos < s.end) in_span = true;
+  check(!in_span, "Plain Text 标识符 v268 里的数字不单独着色");
+  std::vector<core::Span> incremental;
+  int line_count = 0;
+  core::highlight_from(text, core::Lang::Plain, 0, core::HighlightState{}, incremental,
+                       [&](size_t, const core::HighlightState&) {
+                         ++line_count;
+                         return true;
+                       });
+  check(line_count == 1 && incremental == spans, "Plain Text 增量扫描与全量扫描一致");
+}
+
 void test_project_build_plan(const fs::path& dir) {
   check(core::plan_project_build("", true).error.find("工作区") != std::string::npos,
         "没有工作区时构建方案明确报错");
@@ -1832,6 +1866,7 @@ int main() {
   test_search_files(temp.path);
   test_search_excludes(temp.path);
   test_cmake_language();
+  test_plain_highlight();
   test_project_build_plan(temp.path);
   test_header_switch(temp.path);
   test_line_diff();

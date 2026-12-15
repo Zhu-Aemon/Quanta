@@ -1,6 +1,7 @@
 #include "core/highlight.h"
 
 #include "core/languages/language.h"
+#include "core/text.h"
 
 #include <algorithm>
 #include <array>
@@ -636,6 +637,106 @@ class MarkdownLexer {
   LexerContext& c_;
 };
 
+bool plain_ascii_symbol(unsigned char c) {
+  switch (c) {
+    case '=': case ':': case ';': case ',': case '.': case '?': case '!':
+    case '+': case '-': case '*': case '/': case '%': case '<': case '>':
+    case '&': case '|': case '^': case '~': case '@': case '#': case '$':
+    case '"': case '\'': case '\\': case '`':
+    case '(': case ')': case '[': case ']': case '{': case '}':
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool plain_unicode_symbol(char32_t cp) {
+  switch (cp) {
+    // 中英文常用标点
+    case 0x2018: case 0x2019: case 0x201C: case 0x201D:  // ‘ ’ “ ”
+    case 0x2013: case 0x2014: case 0x2026: case 0x00B7:  // – — … ·
+    case 0x3001: case 0x3002: case 0x300A: case 0x300B:  // 、 。 《 》
+    case 0x300C: case 0x300D: case 0x300E: case 0x300F:  // 「 」 『 』
+    case 0x3010: case 0x3011: case 0x3014: case 0x3015:  // 【 】 〔 〕
+    case 0xFF01: case 0xFF08: case 0xFF09: case 0xFF0C:  // ！ （ ） ，
+    case 0xFF1A: case 0xFF1B: case 0xFF1F: case 0xFF3B:  // ： ； ？ ［
+    case 0xFF3D: case 0xFF5B: case 0xFF5D: case 0xFF5C:  // ］ ｛ ｝ ｜
+    case 0xFF05: case 0xFF0E: case 0xFF0F:               // ％ ． ／
+    // 箭头与运算符
+    case 0x00D7: case 0x00F7: case 0x00B1:               // × ÷ ±
+    case 0x2190: case 0x2191: case 0x2192: case 0x2193: case 0x2194:  // ← ↑ → ↓ ↔
+    case 0x21D0: case 0x21D1: case 0x21D2: case 0x21D3:  // ⇐ ⇑ ⇒ ⇓
+    case 0x2264: case 0x2265: case 0x2260: case 0x2248:  // ≤ ≥ ≠ ≈
+    case 0x221E: case 0x221A: case 0x2211: case 0x2208:  // ∞ √ ∑ ∈
+    case 0xFFE5: case 0x00A5:                            // ￥ ¥
+      return true;
+    default:
+      return false;
+  }
+}
+
+/// Plain Text 的轻量着色：数字 + 常见标点/运算符，正文保持原色。
+class PlainLexer {
+ public:
+  explicit PlainLexer(LexerContext& ctx) : c_(ctx) {}
+
+  void run() {
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      const size_t i = c_.i_;
+      const unsigned char ch = static_cast<unsigned char>(c_.t_[i]);
+      if (ch == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        if (!c_.report_line()) return;
+        continue;
+      }
+      if (plain_number_start(i)) {
+        plain_number();
+        continue;
+      }
+      if (ch < 0x80) {
+        if (plain_ascii_symbol(ch)) c_.emit(i, i + 1, Tok::Type);
+        ++c_.i_;
+        c_.line_head_ = false;
+        continue;
+      }
+      const size_t next = next_codepoint(c_.t_, i);
+      if (plain_unicode_symbol(codepoint_at(c_.t_, i))) c_.emit(i, next, Tok::Type);
+      c_.i_ = next;
+      c_.line_head_ = false;
+    }
+  }
+
+ private:
+  bool plain_number_start(size_t i) const {
+    if (!is_number_start(c_.t_, i)) return false;
+    if (i == 0) return true;
+    const unsigned char prev = static_cast<unsigned char>(c_.t_[i - 1]);
+    if (ascii_alnum(prev) || prev == '_') return false;
+    if (prev == '.' && i >= 2) {
+      const unsigned char before = static_cast<unsigned char>(c_.t_[i - 2]);
+      if (ascii_alnum(before) || before == '_') return false;
+    }
+    return true;
+  }
+
+  void plain_number() {
+    const size_t from = c_.i_;
+    while (c_.i_ < c_.t_.size() && ascii_digit(static_cast<unsigned char>(c_.t_[c_.i_])))
+      ++c_.i_;
+    if (c_.i_ + 1 < c_.t_.size() && c_.t_[c_.i_] == '.' &&
+        ascii_digit(static_cast<unsigned char>(c_.t_[c_.i_ + 1]))) {
+      ++c_.i_;
+      while (c_.i_ < c_.t_.size() && ascii_digit(static_cast<unsigned char>(c_.t_[c_.i_])))
+        ++c_.i_;
+    }
+    c_.emit(from, c_.i_, Tok::Number);
+    c_.line_head_ = false;
+  }
+
+  LexerContext& c_;
+};
+
 using LexerRunner = void (*)(LexerContext&);
 
 template <CodeSyntax Syn>
@@ -646,7 +747,7 @@ void run_code(LexerContext& ctx) {
 void run_markup(LexerContext& ctx) { MarkupLexer(ctx).run(); }
 void run_style(LexerContext& ctx) { StyleLexer(ctx).run(); }
 void run_markdown(LexerContext& ctx) { MarkdownLexer(ctx).run(); }
-void run_plain(LexerContext&) {}
+void run_plain(LexerContext& ctx) { PlainLexer(ctx).run(); }
 
 /// 语言 → 词法策略注册表：新增语言族只需补一条 LexerRunner 与表项。
 LexerRunner lexer_for(Lang lang) {
@@ -684,7 +785,6 @@ void highlight(const std::string& text, Lang lang, std::vector<Span>& out) {
   out.clear();
   // 常见源码每 10–20 字节一个着色片段；预留可减少扩容浪费，密度更高时仍自然增长。
   out.reserve(text.size() / 12);
-  if (lang == Lang::Plain) return;
   LexerContext ctx(text, lang, out, 0, nullptr, {});
   lexer_for(lang)(ctx);
 }
@@ -692,7 +792,6 @@ void highlight(const std::string& text, Lang lang, std::vector<Span>& out) {
 void highlight_from(const std::string& text, Lang lang, size_t from, HighlightState state,
                     std::vector<Span>& out,
                     const std::function<bool(size_t, const HighlightState&)>& on_line) {
-  if (lang == Lang::Plain) return;
   LexerContext ctx(text, lang, out, from, &state, on_line);
   lexer_for(lang)(ctx);
 }

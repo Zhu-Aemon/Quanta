@@ -39,7 +39,7 @@ inline std::vector<std::vector<SyntaxSpan>> highlight_document_lines(
     const std::vector<std::string>& lines, core::Lang lang,
     size_t byte_limit = 2 * 1024 * 1024) {
   std::vector<std::vector<SyntaxSpan>> per_line(lines.size());
-  if (lang == core::Lang::Plain || lines.empty()) return per_line;
+  if (lines.empty()) return per_line;
   size_t total_bytes = lines.size();
   for (const std::string& l : lines) total_bytes += l.size();
   if (total_bytes > byte_limit) return per_line;
