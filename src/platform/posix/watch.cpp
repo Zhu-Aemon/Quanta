@@ -1,5 +1,6 @@
 #include "platform/watch.h"
 
+#ifdef __linux__
 #include <sys/inotify.h>
 #include <sys/select.h>
 #include <unistd.h>
@@ -158,3 +159,15 @@ void DirectoryWatcher::stop() {
 bool DirectoryWatcher::running() const { return impl_ && impl_->running.load(); }
 
 }  // namespace platform
+#else
+namespace platform {
+
+struct DirectoryWatcher::Impl {};
+DirectoryWatcher::DirectoryWatcher() : impl_(std::make_unique<Impl>()) {}
+DirectoryWatcher::~DirectoryWatcher() = default;
+bool DirectoryWatcher::start(const std::string&, Callback) { return false; }
+void DirectoryWatcher::stop() {}
+bool DirectoryWatcher::running() const { return false; }
+
+}  // namespace platform
+#endif

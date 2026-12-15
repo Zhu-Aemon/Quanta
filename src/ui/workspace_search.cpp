@@ -21,15 +21,27 @@ namespace {
 /// 取 git 输出里最后一行非空内容，用来做提示语。
 std::string git_last_line(const std::string& out) {
   std::string last;
+  std::string err;
+  std::string non_hint;
   size_t pos = 0;
   while (pos <= out.size()) {
     const size_t nl = out.find('\n', pos);
-    const std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-    if (!line.empty() && line.find_first_not_of(" \r\t") != std::string::npos) last = line;
+    std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    while (!line.empty() && line.back() == '\r') line.pop_back();
+    if (!line.empty() && line.find_first_not_of(" \t") != std::string::npos) {
+      last = line;
+      if (line.rfind("fatal:", 0) == 0 || line.rfind("error:", 0) == 0) {
+        if (err.empty()) err = line;
+      } else if (line.rfind("hint:", 0) != 0) {
+        non_hint = line;
+      }
+    }
     if (nl == std::string::npos) break;
     pos = nl + 1;
   }
-  return last;
+  if (!err.empty()) return err;
+  if (!non_hint.empty()) return non_hint;
+  return last.empty() ? "完成" : last;
 }
 }  // namespace
 
@@ -191,6 +203,7 @@ void Workspace::project_search() {
   side_tab_ = SideTab::Search;
   layout_views();
   search_view_.set_focus(true);
+  set_focus(FocusArea::SearchView);
 }
 
 
@@ -355,83 +368,75 @@ void Workspace::open_search_hit(int index) {
   if (index < 0 || index >= static_cast<int>(search_view_.hit_count())) return;
   // 打开文件会改变侧栏状态，先复制结果并把文本焦点交给编辑器。
   const SearchView::Hit selected = search_view_.hit(static_cast<size_t>(index));
-  search_view_.set_focus(false);
+  set_focus(FocusArea::Editor);
   open_or_focus(selected.path);
   if (Tab* t = active()) t->view->goto_position(selected.line - 1, selected.col);
 }
 
 
-void Workspace::git_pull() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
-    notify("这里没有 git 仓库");
-    return;
-  }
-  const std::string out = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
-  notify("拉取：" + git_last_line(out));
-  refresh_git_marks();
-  if (scm_.visible()) scm_refresh();
-}
-
-
-void Workspace::git_push() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
-    notify("这里没有 git 仓库");
-    return;
-  }
-  const std::string out = git_run_("git -C " + shell_quote(root) + " push 2>&1");
-  notify("推送：" + git_last_line(out));
-  refresh_git_marks();
-  if (scm_.visible()) scm_refresh();
-}
-
-
-void Workspace::git_sync() {
-  const std::string root = root_dir_;
-  if (!git_run_ || root.empty()) {
-    notify("这里没有 git 仓库");
-    return;
-  }
-  const std::string pulled = git_run_("git -C " + shell_quote(root) + " pull --ff-only 2>&1");
-  const std::string pushed = git_run_("git -C " + shell_quote(root) + " push 2>&1");
-  notify("同步：" + git_last_line(pushed.empty() ? pulled : pushed));
-  refresh_git_marks();
-  if (scm_.visible()) scm_refresh();
-}
-
-
-void Workspace::show_branch_picker() {
+void Workspace::start_git_remote_op(int busy_id, const std::string& label,
+                                      const std::string& cmd, bool refresh_log) {
   if (!git_run_ || root_dir_.empty()) {
     notify("这里没有 git 仓库");
     return;
   }
-  const std::string out = git_run_(
-      "git -C " + shell_quote(root_dir_) + " branch --format='%(refname:short)'");
-  std::vector<Picker::Item> items;
-  size_t pos = 0;
-  while (pos < out.size()) {
-    size_t eol = out.find('\n', pos);
-    if (eol == std::string::npos) eol = out.size();
-    std::string name = out.substr(pos, eol - pos);
-    pos = eol + 1;
-    if (name.empty() || name == "*") continue;
-    if (name.rfind("* ", 0) == 0) name.erase(0, 2);
-    if (name.empty()) continue;
-    items.push_back({name, "", [this, name] { checkout_branch(name); }});
+  if (git_op_running_) {
+    notify("Git 远程操作正在进行中…");
+    return;
   }
-  items.push_back({"＋ 新建分支…", "checkout -b", [this] {
-    prompt_.open("新分支名", "", [this](const std::string& name) {
-      if (name.empty() || !git_run_) return;
-      (void)git_run_("git -C " + shell_quote(root_dir_) + " checkout -b " + shell_quote(name) +
-                     " 2>&1");
-      notify("已创建并切换到分支 " + name);
-      if (scm_.visible()) scm_refresh();
-      sidebar_.reload();
-      lsp_dirty_ = true;
-    });
-  }});
-  picker_.open("切换分支", std::move(items));
+  if (git_op_thread_.joinable()) git_op_thread_.join();
+  git_op_running_ = true;
+  git_op_ready_ = false;
+  scm_.set_git_busy(busy_id);
+  notify("正在" + label + "…");
+  auto runner = git_run_;
+#ifdef _WIN32
+  const std::string full_cmd = cmd;
+#else
+  const std::string full_cmd = "GIT_TERMINAL_PROMPT=0 " + cmd;
+#endif
+  git_op_thread_ = std::thread([this, label, full_cmd, refresh_log, runner] {
+    std::string out = runner(full_cmd);
+    {
+      std::lock_guard<std::mutex> lk(git_op_mu_);
+      git_op_label_ = label;
+      git_op_out_ = std::move(out);
+      git_op_refresh_log_ = refresh_log;
+    }
+    git_op_ready_ = true;
+  });
+}
+
+
+void Workspace::git_pull() {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  start_git_remote_op(1, "拉取", "git -C " + shell_quote(root_dir_) + " pull --ff-only 2>&1",
+                      true);
+}
+
+
+void Workspace::git_push() {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  start_git_remote_op(2, "推送", "git -C " + shell_quote(root_dir_) + " push 2>&1", true);
+}
+
+
+void Workspace::git_sync() {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string qroot = shell_quote(root_dir_);
+  start_git_remote_op(1, "同步",
+                      "git -C " + qroot + " pull --ff-only 2>&1 && git -C " + qroot +
+                          " push 2>&1",
+                      true);
 }
 
 
@@ -481,12 +486,8 @@ void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
   size_t replacements = 0;
   size_t failed = 0;
   const auto set_history = [this](core::Document& doc, const std::string& path) {
-    if (root_dir_.empty()) return;
-    std::error_code ec;
-    std::string key = std::filesystem::relative(path, root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(path).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+    const std::string hdir = file_history_dir(path);
+    if (!hdir.empty()) doc.set_history_dir(hdir);
   };
   for (const auto& [path, file_hits] : by_path) {
     Tab* open = nullptr;
@@ -546,12 +547,8 @@ void Workspace::undo_global_replace() {
   size_t restored = 0;
   std::vector<ReplaceBackup> remaining;
   const auto set_history = [this](core::Document& doc, const std::string& path) {
-    if (root_dir_.empty()) return;
-    std::error_code ec;
-    std::string key = std::filesystem::relative(path, root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(path).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+    const std::string hdir = file_history_dir(path);
+    if (!hdir.empty()) doc.set_history_dir(hdir);
   };
   const auto splice_all = [](core::Document& doc, const std::string& text,
                              EditorView* view = nullptr) {
@@ -1232,11 +1229,7 @@ void Workspace::show_file_history() {
   // 本地快照排在前面：这些是没提交过的保存记录，回到旧版本最快
   if (!root_dir_.empty() && !t->doc->path().empty()) {
     std::error_code ec;
-    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    const std::filesystem::path dir =
-        std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
+    const std::filesystem::path dir = io_path(file_history_dir(t->doc->path()));
     std::vector<std::filesystem::path> snaps;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
@@ -1347,10 +1340,7 @@ void Workspace::refresh_timeline() {
     const std::string full = absolute_path(t->doc->path());
     const std::string root = root_for(full);
     std::error_code ec;
-    std::string key = std::filesystem::relative(t->doc->path(), root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(t->doc->path()).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    const std::filesystem::path dir = std::filesystem::path(root_dir_) / ".quanta" / "history" / key;
+    const std::filesystem::path dir = io_path(file_history_dir(t->doc->path()));
     std::vector<std::filesystem::path> snaps;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (entry.is_regular_file(ec)) snaps.push_back(entry.path());
@@ -1431,8 +1421,31 @@ void Workspace::scm_refresh() {
 }
 
 
-void Workspace::poll_scm() {
-  if (!scm_ready_) return;
+bool Workspace::poll_scm() {
+  bool updated = false;
+  if (git_op_ready_) {
+    std::string label;
+    std::string out;
+    bool refresh_log = false;
+    {
+      std::lock_guard<std::mutex> lk(git_op_mu_);
+      label.swap(git_op_label_);
+      out.swap(git_op_out_);
+      refresh_log = git_op_refresh_log_;
+    }
+    git_op_ready_ = false;
+    git_op_running_ = false;
+    scm_.set_git_busy(0);
+    notify(label + "：" + git_last_line(out));
+    refresh_git_marks();
+    if (scm_.visible()) scm_refresh();
+    if (refresh_log &&
+        std::any_of(tabs_.begin(), tabs_.end(), [](const Tab& t) { return t.is_git_log(); })) {
+      refresh_git_log();
+    }
+    updated = true;
+  }
+  if (!scm_ready_) return updated;
   std::string out;
   uint64_t generation = 0;
   {
@@ -1445,6 +1458,12 @@ void Workspace::poll_scm() {
   if (generation == scm_generation_) {
     std::vector<std::string> roots = workspace_roots();
     if (roots.empty()) roots.push_back(".");
+    const std::string& main_root = roots[0];
+    std::error_code ec;
+    const std::filesystem::path gdir = io_path(main_root) / ".git";
+    scm_in_merge_ = std::filesystem::exists(gdir / "MERGE_HEAD", ec);
+    scm_in_rebase_ = std::filesystem::exists(gdir / "rebase-merge", ec) ||
+                     std::filesystem::exists(gdir / "rebase-apply", ec);
     std::map<std::string, char> marks;
     static const std::string kSep = "\n@@ROOT\n";
     size_t pos = 0;
@@ -1454,7 +1473,7 @@ void Workspace::poll_scm() {
       const std::string porcelain =
           out.substr(pos, cut == std::string::npos ? std::string::npos : cut - pos);
       // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
-      if (idx == 0) scm_.set_status(porcelain);
+      if (idx == 0) scm_.set_status(porcelain, scm_in_merge_, scm_in_rebase_);
       const std::string& root = roots[std::min(idx, roots.size() - 1)];
       for (size_t p0 = 0; p0 < porcelain.size();) {
         const size_t eol = porcelain.find('\n', p0);
@@ -1478,8 +1497,10 @@ void Workspace::poll_scm() {
     }
     sidebar_.set_marks(std::move(marks));
     lsp_dirty_ = true;
+    updated = true;
   }
   if (scm_pending_) scm_refresh();
+  return updated;
 }
 
 

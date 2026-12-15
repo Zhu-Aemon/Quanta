@@ -26,6 +26,18 @@ class OffsetPainter : public Painter {
   void frame_rounded(Rect r, double radius, Color c, double line_width) override {
     inner_.frame_rounded(shift(r), radius, c, line_width);
   }
+  void line(double x1, double y1, double x2, double y2, double width, Color c) override {
+    inner_.line(x1 + dx_, y1 + dy_, x2 + dx_, y2 + dy_, width, c);
+  }
+  void curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+             double x2, double y2, double width, Color c) override {
+    inner_.curve(x1 + dx_, y1 + dy_, cx1 + dx_, cy1 + dy_, cx2 + dx_, cy2 + dy_, x2 + dx_,
+                 y2 + dy_, width, c);
+  }
+  void fill_powerline(Rect r, char32_t cp, Color c) override {
+    inner_.fill_powerline(shift(r), cp, c);
+  }
+  bool scroll_copy(Rect r, double dy) override { return inner_.scroll_copy(shift(r), dy); }
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override {
     inner_.image(shift(dst), argb32, src_w, src_h);
   }
@@ -55,6 +67,10 @@ class OffsetPainter : public Painter {
   double ascent() const override { return inner_.ascent(); }
   void set_ui_font(bool ui) override { inner_.set_ui_font(ui); }
   bool ui_font() const override { return inner_.ui_font(); }
+  void set_ui_compact(bool compact) override { inner_.set_ui_compact(compact); }
+  bool ui_compact() const override { return inner_.ui_compact(); }
+  double compact_line_height() const override { return inner_.compact_line_height(); }
+  double compact_ascent() const override { return inner_.compact_ascent(); }
 
  private:
   Rect shift(Rect r) const { return Rect{r.x + dx_, r.y + dy_, r.w, r.h}; }

@@ -3,9 +3,8 @@
 #include "core/languages/language.h"
 
 #include <algorithm>
-#include <cctype>
+#include <array>
 #include <string_view>
-#include <unordered_set>
 
 namespace core {
 namespace {
@@ -23,19 +22,26 @@ bool ident_start(unsigned char c) { return ascii_alpha(c) || c == '_' || c >= 0x
 bool ident_char(unsigned char c) { return ascii_alnum(c) || c == '_' || c >= 0x80; }
 
 bool is_number_start(const std::string& t, size_t i) {
-  unsigned char c = static_cast<unsigned char>(t[i]);
+  const unsigned char c = static_cast<unsigned char>(t[i]);
   if (ascii_digit(c)) return true;
   return c == '.' && i + 1 < t.size() && ascii_digit(static_cast<unsigned char>(t[i + 1]));
 }
 
-/// 一次从上到下扫完整个缓冲，产出行内片段（绝对偏移、按 begin/end 递增）。
-class Scanner {
+/// 词法扫描器公共上下文：封装缓冲指针、行首状态、行首增量回调与公共词元扫描原语。
+class LexerContext {
  public:
-  Scanner(const std::string& text, Lang lang, std::vector<Span>& out, size_t from = 0,
-          const HighlightState* state = nullptr,
-          std::function<bool(size_t, const HighlightState&)> on_line = {})
-      : t_(text), lang_(lang), out_(out), i_(from), block_from_(from), triple_from_(from),
-        template_from_(from), fence_from_(from), markup_from_(from),
+  LexerContext(const std::string& text, Lang lang, std::vector<Span>& out, size_t from,
+               const HighlightState* state,
+               std::function<bool(size_t, const HighlightState&)> on_line)
+      : t_(text),
+        lang_(lang),
+        out_(out),
+        i_(from),
+        block_from_(from),
+        triple_from_(from),
+        template_from_(from),
+        fence_from_(from),
+        markup_from_(from),
         on_line_(std::move(on_line)) {
     if (!state) return;
     block_comment_ = state->block_comment;
@@ -48,27 +54,7 @@ class Scanner {
     line_head_ = state->line_head;
   }
 
-  void run() {
-    switch (lang_) {
-      case Lang::Html:
-        scan_markup();
-        return;
-      case Lang::Css:
-        scan_style();
-        return;
-      case Lang::Markdown:
-        scan_markdown();
-        return;
-      default:
-        scan_code();
-        return;
-    }
-  }
-
- private:
-  char peek(size_t ahead) const {
-    return i_ + ahead < t_.size() ? t_[i_ + ahead] : '\0';
-  }
+  char peek(size_t ahead) const { return i_ + ahead < t_.size() ? t_[i_ + ahead] : '\0'; }
 
   HighlightState state() const {
     HighlightState s;
@@ -98,158 +84,8 @@ class Scanner {
     if (end > begin) out_.push_back(Span{begin, end, tok});
   }
 
-  bool is_cpp() const { return lang_ == Lang::Cpp; }
-  bool is_py() const { return lang_ == Lang::Python; }
-  bool is_js() const { return lang_ == Lang::Js; }
-  bool slash_comment() const { return is_cpp() || is_js(); }
-
-  // ---- 代码型语言（C++/Python/JS/JSON/Shell）----
-
-  void scan_code() {
-    while (i_ < t_.size() && !stopped_) {
-      const char c = t_[i_];
-      if (block_comment_) {
-        scan_block_comment();
-      } else if (triple_ != 0) {
-        scan_triple();
-      } else if (template_) {
-        scan_template();
-      } else if (preproc_) {
-        preprocessor();
-      } else if (c == '\n') {
-        ++i_;
-        line_head_ = true;
-        if (!report_line()) return;
-      } else if (c == ' ' || c == '\t' || c == '\r') {
-        ++i_;
-      } else if (c == '/' && peek(1) == '/' && slash_comment()) {
-        line_comment();
-      } else if (c == '/' && peek(1) == '*' && slash_comment()) {
-        block_from_ = i_;
-        i_ += 2;
-        block_comment_ = true;
-      } else if (c == '#' && (is_py() || lang_ == Lang::Shell || lang_ == Lang::CMake)) {
-        line_comment();
-      } else if (c == '#' && is_cpp() && line_head_) {
-        preprocessor();
-      } else if (c == '`' && is_js()) {
-        template_string();
-      } else if (c == '"' || c == '\'') {
-        string_literal(c);
-      } else if (c == '$' && lang_ == Lang::Shell) {
-        shell_variable();
-      } else if (is_number_start(t_, i_)) {
-        number();
-      } else if (ident_start(static_cast<unsigned char>(c))) {
-        identifier();
-      } else {
-        ++i_;
-        line_head_ = false;
-      }
-    }
-  }
-
-  void line_comment() {
-    size_t from = i_;
-    while (i_ < t_.size() && t_[i_] != '\n') ++i_;
-    emit(from, i_, Tok::Comment);
-    line_head_ = false;
-  }
-
-  void scan_block_comment() {
-    const size_t from = block_from_;
-    while (i_ < t_.size() && !stopped_) {
-      if (t_[i_] == '*' && peek(1) == '/') {
-        i_ += 2;
-        block_comment_ = false;
-        break;
-      }
-      if (t_[i_] == '\n') {
-        ++i_;
-        record_line();
-        continue;
-      }
-      ++i_;
-    }
-    emit(from, i_, Tok::Comment);
-  }
-
-  void scan_triple() {
-    const size_t from = triple_from_;
-    const char q = triple_;
-    while (i_ < t_.size() && !stopped_) {
-      if (t_[i_] == q && peek(1) == q && peek(2) == q) {
-        i_ += 3;
-        triple_ = 0;
-        break;
-      }
-      if (t_[i_] == '\\') {
-        i_ += 2;
-        continue;
-      }
-      if (t_[i_] == '\n') {
-        ++i_;
-        line_head_ = true;
-        record_line();
-        continue;
-      }
-      ++i_;
-    }
-    emit(from, std::min(i_, t_.size()), Tok::String);
-  }
-
-  void scan_template() {
-    const size_t from = template_from_;
-    while (i_ < t_.size() && !stopped_) {
-      const char c = t_[i_];
-      if (c == '\\') {
-        i_ += 2;
-        continue;
-      }
-      if (c == '`') {
-        ++i_;
-        template_ = false;
-        break;
-      }
-      if (c == '\n') {
-        ++i_;
-        line_head_ = true;
-        record_line();
-        continue;
-      }
-      ++i_;
-    }
-    emit(from, std::min(i_, t_.size()), Tok::String);
-    line_head_ = false;
-  }
-
-  void preprocessor() {
-    size_t from = i_;
-    while (i_ < t_.size() && !stopped_) {
-      if (t_[i_] == '\\' && peek(1) == '\n') {
-        i_ += 2;
-        preproc_ = true;
-        line_head_ = true;
-        record_line();
-        continue;
-      }
-      if (t_[i_] == '\n') break;
-      ++i_;
-    }
-    preproc_ = false;
-    emit(from, i_, Tok::Preproc);
-    line_head_ = false;
-  }
-
   void string_literal(char quote) {
-    if (is_py() && peek(1) == quote && peek(2) == quote) {
-      triple_from_ = i_;
-      i_ += 3;
-      triple_ = quote;
-      scan_triple();
-      return;
-    }
-    size_t from = i_++;
+    const size_t from = i_++;
     while (i_ < t_.size()) {
       const char c = t_[i_];
       if (c == '\\') {
@@ -264,29 +100,10 @@ class Scanner {
     line_head_ = false;
   }
 
-  /// JS 模板串：可跨行、里面还能塞 ${}
-  void template_string() {
-    template_from_ = i_;
-    ++i_;  // 跳过反引号
-    template_ = true;
-    scan_template();
-  }
-
-  void shell_variable() {
-    const size_t from = i_++;
-    if (i_ < t_.size() && t_[i_] == '{') {
-      while (i_ < t_.size() && t_[i_] != '}') ++i_;
-      if (i_ < t_.size()) ++i_;
-    } else {
-      while (i_ < t_.size() && ident_char(static_cast<unsigned char>(t_[i_]))) ++i_;
-    }
-    if (i_ > from + 1) emit(from, i_, Tok::Type);
-  }
-
   void number() {
     const size_t from = i_;
     while (i_ < t_.size()) {
-      unsigned char c = static_cast<unsigned char>(t_[i_]);
+      const unsigned char c = static_cast<unsigned char>(t_[i_]);
       if (ascii_alnum(c) || c == '.' || c == '_' || c == '\'') {
         // 只吞构成数字的后缀：1.5f、0xFFu、1e-9 里的指数符号单独处理
         if (c == 'e' || c == 'E') {
@@ -301,298 +118,6 @@ class Scanner {
     }
     emit(from, i_, Tok::Number);
     line_head_ = false;
-  }
-
-  void identifier() {
-    const size_t from = i_;
-    while (i_ < t_.size() && ident_char(static_cast<unsigned char>(t_[i_]))) ++i_;
-    const std::string_view word(t_.data() + from, i_ - from);
-    line_head_ = false;
-
-    Tok tok = Tok::Plain;
-    if (const LanguageDef* def = language_by_id(lang_)) {
-      if (def->keywords && def->keywords->count(word)) {
-        tok = Tok::Keyword;
-      } else if (def->types && def->types->count(word)) {
-        tok = Tok::Type;
-      }
-    }
-    if (tok == Tok::Plain) {
-      size_t j = i_;
-      while (j < t_.size() && (t_[j] == ' ' || t_[j] == '\t')) ++j;
-      if (j < t_.size() && t_[j] == '(') tok = Tok::Function;
-    }
-    if (tok != Tok::Plain) emit(from, i_, tok);
-  }
-
-  // ---- 标记语言（HTML/XML/SVG）----
-
-  void scan_markup() {
-    while (i_ < t_.size() && !stopped_) {
-      if (markup_comment_) {
-        scan_markup_comment();
-        continue;
-      }
-      const char c = t_[i_];
-      if (c == '<' && peek(1) == '!' && peek(2) == '-' && peek(3) == '-') {
-        markup_from_ = i_;
-        i_ += 4;
-        markup_comment_ = true;
-        scan_markup_comment();
-      } else if (c == '<' && (ascii_alpha(static_cast<unsigned char>(peek(1))) ||
-                              peek(1) == '/' || peek(1) == '?' || peek(1) == '!')) {
-        scan_tag();
-      } else if (c == '&') {
-        const size_t from = i_++;
-        while (i_ < t_.size() && t_[i_] != ';' && i_ - from < 10) ++i_;
-        if (i_ < t_.size() && t_[i_] == ';') ++i_;
-        emit(from, i_, Tok::Number);
-      } else if (c == '\n') {
-        ++i_;
-        record_line();
-      } else {
-        ++i_;
-      }
-    }
-  }
-
-  void scan_markup_comment() {
-    const size_t from = markup_from_;
-    while (i_ < t_.size() && !stopped_) {
-      if (t_[i_] == '-' && peek(1) == '-' && peek(2) == '>') {
-        i_ += 3;
-        markup_comment_ = false;
-        break;
-      }
-      if (t_[i_] == '\n') {
-        ++i_;
-        record_line();
-        continue;
-      }
-      ++i_;
-    }
-    emit(from, i_, Tok::Comment);
-  }
-
-  void scan_tag() {
-    ++i_;  // '<'
-    if (i_ < t_.size() && (t_[i_] == '/' || t_[i_] == '?' || t_[i_] == '!')) ++i_;
-    const size_t nfrom = i_;
-    while (i_ < t_.size() &&
-           (ident_char(static_cast<unsigned char>(t_[i_])) || t_[i_] == '-' || t_[i_] == ':'))
-      ++i_;
-    emit(nfrom, i_, Tok::Keyword);
-    while (i_ < t_.size()) {
-      const char c = t_[i_];
-      if (c == '>') {
-        ++i_;
-        break;
-      }
-      if (c == '/' && peek(1) == '>') {
-        i_ += 2;
-        break;
-      }
-      if (c == '"' || c == '\'') {
-        string_literal(c);
-        continue;
-      }
-      if (ident_start(static_cast<unsigned char>(c)) || c == ':' || c == '@' || c == '-') {
-        const size_t afrom = i_;
-        while (i_ < t_.size() && (ident_char(static_cast<unsigned char>(t_[i_])) || t_[i_] == ':' ||
-                                  t_[i_] == '-' || t_[i_] == '@'))
-          ++i_;
-        emit(afrom, i_, Tok::Type);
-        continue;
-      }
-      ++i_;
-    }
-  }
-
-  // ---- 样式表（CSS/SCSS/LESS）----
-
-  void scan_style() {
-    while (i_ < t_.size() && !stopped_) {
-      const char c = t_[i_];
-      if (c == '\n') {
-        ++i_;
-        line_head_ = true;
-        if (!report_line()) return;
-        continue;
-      }
-      if (c == '/' && peek(1) == '*') {
-        const size_t from = i_;
-        i_ += 2;
-        while (i_ < t_.size() && !(t_[i_] == '*' && peek(1) == '/')) {
-          if (t_[i_] == '\n') {
-            ++i_;
-            record_line();
-            continue;
-          }
-          ++i_;
-        }
-        if (i_ < t_.size()) i_ += 2;
-        emit(from, i_, Tok::Comment);
-        continue;
-      }
-      if (c == '"' || c == '\'') {
-        string_literal(c);
-        continue;
-      }
-      if (c == '{') {
-        ++i_;
-        css_block_ = true;
-        continue;
-      }
-      if (c == '}') {
-        ++i_;
-        css_block_ = false;
-        continue;
-      }
-      if (c == '@') {
-        const size_t from = i_++;
-        while (i_ < t_.size() &&
-               (ident_char(static_cast<unsigned char>(t_[i_])) || t_[i_] == '-'))
-          ++i_;
-        emit(from, i_, Tok::Preproc);
-        continue;
-      }
-      if (c == '$') {
-        const size_t from = i_++;
-        while (i_ < t_.size() &&
-               (ident_char(static_cast<unsigned char>(t_[i_])) || t_[i_] == '-'))
-          ++i_;
-        emit(from, i_, Tok::Type);
-        continue;
-      }
-      if (c == '#' && peek(1) != '\0' && ascii_xdigit(static_cast<unsigned char>(peek(1)))) {
-        // #fff / #00ff88 当颜色，选择器的 #id 留给下面的分支
-        size_t j = i_ + 1;
-        while (j < t_.size() && ascii_xdigit(static_cast<unsigned char>(t_[j]))) ++j;
-        const size_t digits = j - i_ - 1;
-        if (digits == 3 || digits == 4 || digits == 6 || digits == 8) {
-          emit(i_, j, Tok::Number);
-          i_ = j;
-          continue;
-        }
-      }
-      if (is_number_start(t_, i_)) {
-        number();
-        continue;
-      }
-      if (ident_start(static_cast<unsigned char>(c)) ||
-          (c == '-' && ident_start(static_cast<unsigned char>(peek(1))))) {
-        const size_t from = i_;
-        if (c == '-') ++i_;
-        while (i_ < t_.size() &&
-               (ident_char(static_cast<unsigned char>(t_[i_])) || t_[i_] == '-'))
-          ++i_;
-        size_t j = i_;
-        while (j < t_.size() && (t_[j] == ' ' || t_[j] == '\t')) ++j;
-        const bool attr = css_block_ && j < t_.size() && t_[j] == ':';
-        emit(from, i_, attr ? Tok::Type : (css_block_ ? Tok::Plain : Tok::Function));
-        continue;
-      }
-      if (c == '.' && !css_block_) {
-        const size_t from = i_++;
-        while (i_ < t_.size() &&
-               (ident_char(static_cast<unsigned char>(t_[i_])) || t_[i_] == '-'))
-          ++i_;
-        emit(from, i_, Tok::Function);
-        continue;
-      }
-      ++i_;
-    }
-  }
-
-  // ---- Markdown ----
-
-  void scan_markdown() {
-    while (i_ < t_.size() && !stopped_) {
-      if (fence_) {
-        scan_fence();
-        continue;
-      }
-      if (line_head_) {
-        size_t j = i_;
-        while (j < t_.size() && (t_[j] == ' ' || t_[j] == '\t')) ++j;
-        if (j < t_.size() && t_[j] == '#') {
-          size_t k = j;
-          while (k < t_.size() && t_[k] == '#') ++k;
-          if (k - j <= 6) {
-            i_ = k;
-            while (i_ < t_.size() && t_[i_] != '\n') ++i_;
-            emit(j, i_, Tok::Keyword);
-            continue;
-          }
-        }
-        line_head_ = false;
-      }
-      const char c = t_[i_];
-      if (c == '\n') {
-        ++i_;
-        line_head_ = true;
-        if (!report_line()) return;
-        continue;
-      }
-      if (c == '`') {
-        const size_t from = i_;
-        if (peek(1) == '`' && peek(2) == '`') {
-          fence_from_ = from;
-          i_ += 3;
-          while (i_ < t_.size() && t_[i_] != '\n') ++i_;  // 语言名
-          if (i_ < t_.size()) ++i_;
-          fence_ = true;
-          scan_fence();
-          continue;
-        }
-        ++i_;
-        while (i_ < t_.size() && t_[i_] != '`' && t_[i_] != '\n') ++i_;
-        if (i_ < t_.size() && t_[i_] == '`') ++i_;
-        emit(from, i_, Tok::String);
-        continue;
-      }
-      if (c == '*' && peek(1) == '*') {
-        const size_t from = i_;
-        i_ += 2;
-        while (i_ < t_.size() && !(t_[i_] == '*' && peek(1) == '*')) ++i_;
-        if (i_ < t_.size()) i_ += 2;
-        emit(from, std::min(i_, t_.size()), Tok::Type);
-        continue;
-      }
-      if (c == '[') {
-        const size_t from = i_++;
-        while (i_ < t_.size() && t_[i_] != ']' && t_[i_] != '\n') ++i_;
-        if (i_ < t_.size() && t_[i_] == ']') ++i_;
-        emit(from, i_, Tok::Function);
-        continue;
-      }
-      if (c == '>' && line_head_) {
-        const size_t from = i_++;
-        while (i_ < t_.size() && t_[i_] != '\n') ++i_;
-        emit(from, i_, Tok::Comment);
-        continue;
-      }
-      ++i_;
-    }
-  }
-
-  void scan_fence() {
-    const size_t from = fence_from_;
-    while (i_ < t_.size() && !stopped_) {
-      if (t_[i_] == '`' && peek(1) == '`' && peek(2) == '`') {
-        i_ += 3;
-        fence_ = false;
-        break;
-      }
-      if (t_[i_] == '\n') {
-        ++i_;
-        line_head_ = true;
-        record_line();
-        continue;
-      }
-      ++i_;
-    }
-    emit(from, std::min(i_, t_.size()), Tok::String);
   }
 
   const std::string& t_;
@@ -616,6 +141,543 @@ class Scanner {
   char triple_ = 0;
 };
 
+struct CodeSyntax {
+  bool slash_comments = false;
+  bool hash_comments = false;
+  bool cpp_preproc = false;
+  bool py_triple_quotes = false;
+  bool js_template_strings = false;
+  bool shell_vars = false;
+};
+
+/// 通用代码族扫描器（C++/Python/JS/JSON/Shell/CMake 共用一套状态机，由 CodeSyntax 参数驱动）。
+class CodeLexer {
+ public:
+  CodeLexer(LexerContext& ctx, CodeSyntax syn) : c_(ctx), syn_(syn) {}
+
+  void run() {
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      const char ch = c_.t_[c_.i_];
+      if (c_.block_comment_) {
+        scan_block_comment();
+      } else if (c_.triple_ != 0) {
+        scan_triple();
+      } else if (c_.template_) {
+        scan_template();
+      } else if (c_.preproc_) {
+        preprocessor();
+      } else if (ch == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        if (!c_.report_line()) return;
+      } else if (ch == ' ' || ch == '\t' || ch == '\r') {
+        ++c_.i_;
+      } else if (ch == '/' && c_.peek(1) == '/' && syn_.slash_comments) {
+        line_comment();
+      } else if (ch == '/' && c_.peek(1) == '*' && syn_.slash_comments) {
+        c_.block_from_ = c_.i_;
+        c_.i_ += 2;
+        c_.block_comment_ = true;
+      } else if (ch == '#' && syn_.hash_comments) {
+        line_comment();
+      } else if (ch == '#' && syn_.cpp_preproc && c_.line_head_) {
+        preprocessor();
+      } else if (ch == '`' && syn_.js_template_strings) {
+        template_string();
+      } else if (ch == '"' || ch == '\'') {
+        if (syn_.py_triple_quotes && c_.peek(1) == ch && c_.peek(2) == ch) {
+          c_.triple_from_ = c_.i_;
+          c_.i_ += 3;
+          c_.triple_ = ch;
+          scan_triple();
+        } else {
+          c_.string_literal(ch);
+        }
+      } else if (ch == '$' && syn_.shell_vars) {
+        shell_variable();
+      } else if (is_number_start(c_.t_, c_.i_)) {
+        c_.number();
+      } else if (ident_start(static_cast<unsigned char>(ch))) {
+        identifier();
+      } else {
+        ++c_.i_;
+        c_.line_head_ = false;
+      }
+    }
+  }
+
+ private:
+  void line_comment() {
+    const size_t from = c_.i_;
+    while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != '\n') ++c_.i_;
+    c_.emit(from, c_.i_, Tok::Comment);
+    c_.line_head_ = false;
+  }
+
+  void scan_block_comment() {
+    const size_t from = c_.block_from_;
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.t_[c_.i_] == '*' && c_.peek(1) == '/') {
+        c_.i_ += 2;
+        c_.block_comment_ = false;
+        break;
+      }
+      if (c_.t_[c_.i_] == '\n') {
+        ++c_.i_;
+        c_.record_line();
+        continue;
+      }
+      ++c_.i_;
+    }
+    c_.emit(from, c_.i_, Tok::Comment);
+  }
+
+  void scan_triple() {
+    const size_t from = c_.triple_from_;
+    const char q = c_.triple_;
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.t_[c_.i_] == q && c_.peek(1) == q && c_.peek(2) == q) {
+        c_.i_ += 3;
+        c_.triple_ = 0;
+        break;
+      }
+      if (c_.t_[c_.i_] == '\\') {
+        c_.i_ += 2;
+        continue;
+      }
+      if (c_.t_[c_.i_] == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        c_.record_line();
+        continue;
+      }
+      ++c_.i_;
+    }
+    c_.emit(from, std::min(c_.i_, c_.t_.size()), Tok::String);
+  }
+
+  void scan_template() {
+    const size_t from = c_.template_from_;
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      const char ch = c_.t_[c_.i_];
+      if (ch == '\\') {
+        c_.i_ += 2;
+        continue;
+      }
+      if (ch == '`') {
+        ++c_.i_;
+        c_.template_ = false;
+        break;
+      }
+      if (ch == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        c_.record_line();
+        continue;
+      }
+      ++c_.i_;
+    }
+    c_.emit(from, std::min(c_.i_, c_.t_.size()), Tok::String);
+    c_.line_head_ = false;
+  }
+
+  void preprocessor() {
+    const size_t from = c_.i_;
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.t_[c_.i_] == '\\' && c_.peek(1) == '\n') {
+        c_.i_ += 2;
+        c_.preproc_ = true;
+        c_.line_head_ = true;
+        c_.record_line();
+        continue;
+      }
+      if (c_.t_[c_.i_] == '\n') break;
+      ++c_.i_;
+    }
+    c_.preproc_ = false;
+    c_.emit(from, c_.i_, Tok::Preproc);
+    c_.line_head_ = false;
+  }
+
+  void template_string() {
+    c_.template_from_ = c_.i_;
+    ++c_.i_;
+    c_.template_ = true;
+    scan_template();
+  }
+
+  void shell_variable() {
+    const size_t from = c_.i_++;
+    if (c_.i_ < c_.t_.size() && c_.t_[c_.i_] == '{') {
+      while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != '}') ++c_.i_;
+      if (c_.i_ < c_.t_.size()) ++c_.i_;
+    } else {
+      while (c_.i_ < c_.t_.size() && ident_char(static_cast<unsigned char>(c_.t_[c_.i_]))) ++c_.i_;
+    }
+    if (c_.i_ > from + 1) c_.emit(from, c_.i_, Tok::Type);
+  }
+
+  void identifier() {
+    const size_t from = c_.i_;
+    while (c_.i_ < c_.t_.size() && ident_char(static_cast<unsigned char>(c_.t_[c_.i_]))) ++c_.i_;
+    const std::string_view word(c_.t_.data() + from, c_.i_ - from);
+    c_.line_head_ = false;
+
+    Tok tok = Tok::Plain;
+    if (const LanguageDef* def = language_by_id(c_.lang_)) {
+      if (def->keywords && def->keywords->count(word)) {
+        tok = Tok::Keyword;
+      } else if (def->types && def->types->count(word)) {
+        tok = Tok::Type;
+      }
+    }
+    if (tok == Tok::Plain) {
+      size_t j = c_.i_;
+      while (j < c_.t_.size() && (c_.t_[j] == ' ' || c_.t_[j] == '\t')) ++j;
+      if (j < c_.t_.size() && c_.t_[j] == '(') tok = Tok::Function;
+    }
+    if (tok != Tok::Plain) c_.emit(from, c_.i_, tok);
+  }
+
+  LexerContext& c_;
+  CodeSyntax syn_;
+};
+
+/// 标记语言扫描器（HTML / XML / SVG）。
+class MarkupLexer {
+ public:
+  explicit MarkupLexer(LexerContext& ctx) : c_(ctx) {}
+
+  void run() {
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.markup_comment_) {
+        scan_markup_comment();
+        continue;
+      }
+      const char ch = c_.t_[c_.i_];
+      if (ch == '<' && c_.peek(1) == '!' && c_.peek(2) == '-' && c_.peek(3) == '-') {
+        c_.markup_from_ = c_.i_;
+        c_.i_ += 4;
+        c_.markup_comment_ = true;
+        scan_markup_comment();
+      } else if (ch == '<' && (ascii_alpha(static_cast<unsigned char>(c_.peek(1))) ||
+                               c_.peek(1) == '/' || c_.peek(1) == '?' || c_.peek(1) == '!')) {
+        scan_tag();
+      } else if (ch == '&') {
+        const size_t from = c_.i_++;
+        while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != ';' && c_.i_ - from < 10) ++c_.i_;
+        if (c_.i_ < c_.t_.size() && c_.t_[c_.i_] == ';') ++c_.i_;
+        c_.emit(from, c_.i_, Tok::Number);
+      } else if (ch == '\n') {
+        ++c_.i_;
+        c_.record_line();
+      } else {
+        ++c_.i_;
+      }
+    }
+  }
+
+ private:
+  void scan_markup_comment() {
+    const size_t from = c_.markup_from_;
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.t_[c_.i_] == '-' && c_.peek(1) == '-' && c_.peek(2) == '>') {
+        c_.i_ += 3;
+        c_.markup_comment_ = false;
+        break;
+      }
+      if (c_.t_[c_.i_] == '\n') {
+        ++c_.i_;
+        c_.record_line();
+        continue;
+      }
+      ++c_.i_;
+    }
+    c_.emit(from, c_.i_, Tok::Comment);
+  }
+
+  void scan_tag() {
+    ++c_.i_;  // '<'
+    if (c_.i_ < c_.t_.size() && (c_.t_[c_.i_] == '/' || c_.t_[c_.i_] == '?' || c_.t_[c_.i_] == '!'))
+      ++c_.i_;
+    const size_t nfrom = c_.i_;
+    while (c_.i_ < c_.t_.size() &&
+           (ident_char(static_cast<unsigned char>(c_.t_[c_.i_])) || c_.t_[c_.i_] == '-' ||
+            c_.t_[c_.i_] == ':'))
+      ++c_.i_;
+    c_.emit(nfrom, c_.i_, Tok::Keyword);
+    while (c_.i_ < c_.t_.size()) {
+      const char ch = c_.t_[c_.i_];
+      if (ch == '>') {
+        ++c_.i_;
+        break;
+      }
+      if (ch == '/' && c_.peek(1) == '>') {
+        c_.i_ += 2;
+        break;
+      }
+      if (ch == '"' || ch == '\'') {
+        c_.string_literal(ch);
+        continue;
+      }
+      if (ident_start(static_cast<unsigned char>(ch)) || ch == ':' || ch == '@' || ch == '-') {
+        const size_t afrom = c_.i_;
+        while (c_.i_ < c_.t_.size() &&
+               (ident_char(static_cast<unsigned char>(c_.t_[c_.i_])) || c_.t_[c_.i_] == ':' ||
+                c_.t_[c_.i_] == '-' || c_.t_[c_.i_] == '@'))
+          ++c_.i_;
+        c_.emit(afrom, c_.i_, Tok::Type);
+        continue;
+      }
+      ++c_.i_;
+    }
+  }
+
+  LexerContext& c_;
+};
+
+/// 样式表扫描器（CSS / SCSS / LESS）。
+class StyleLexer {
+ public:
+  explicit StyleLexer(LexerContext& ctx) : c_(ctx) {}
+
+  void run() {
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      const char ch = c_.t_[c_.i_];
+      if (ch == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        if (!c_.report_line()) return;
+        continue;
+      }
+      if (ch == '/' && c_.peek(1) == '*') {
+        const size_t from = c_.i_;
+        c_.i_ += 2;
+        while (c_.i_ < c_.t_.size() && !(c_.t_[c_.i_] == '*' && c_.peek(1) == '/')) {
+          if (c_.t_[c_.i_] == '\n') {
+            ++c_.i_;
+            c_.record_line();
+            continue;
+          }
+          ++c_.i_;
+        }
+        if (c_.i_ < c_.t_.size()) c_.i_ += 2;
+        c_.emit(from, c_.i_, Tok::Comment);
+        continue;
+      }
+      if (ch == '"' || ch == '\'') {
+        c_.string_literal(ch);
+        continue;
+      }
+      if (ch == '{') {
+        ++c_.i_;
+        c_.css_block_ = true;
+        continue;
+      }
+      if (ch == '}') {
+        ++c_.i_;
+        c_.css_block_ = false;
+        continue;
+      }
+      if (ch == '@') {
+        const size_t from = c_.i_++;
+        while (c_.i_ < c_.t_.size() &&
+               (ident_char(static_cast<unsigned char>(c_.t_[c_.i_])) || c_.t_[c_.i_] == '-'))
+          ++c_.i_;
+        c_.emit(from, c_.i_, Tok::Preproc);
+        continue;
+      }
+      if (ch == '$') {
+        const size_t from = c_.i_++;
+        while (c_.i_ < c_.t_.size() &&
+               (ident_char(static_cast<unsigned char>(c_.t_[c_.i_])) || c_.t_[c_.i_] == '-'))
+          ++c_.i_;
+        c_.emit(from, c_.i_, Tok::Type);
+        continue;
+      }
+      if (ch == '#' && c_.peek(1) != '\0' && ascii_xdigit(static_cast<unsigned char>(c_.peek(1)))) {
+        size_t j = c_.i_ + 1;
+        while (j < c_.t_.size() && ascii_xdigit(static_cast<unsigned char>(c_.t_[j]))) ++j;
+        const size_t digits = j - c_.i_ - 1;
+        if (digits == 3 || digits == 4 || digits == 6 || digits == 8) {
+          c_.emit(c_.i_, j, Tok::Number);
+          c_.i_ = j;
+          continue;
+        }
+      }
+      if (is_number_start(c_.t_, c_.i_)) {
+        c_.number();
+        continue;
+      }
+      if (ident_start(static_cast<unsigned char>(ch)) ||
+          (ch == '-' && ident_start(static_cast<unsigned char>(c_.peek(1))))) {
+        const size_t from = c_.i_;
+        if (ch == '-') ++c_.i_;
+        while (c_.i_ < c_.t_.size() &&
+               (ident_char(static_cast<unsigned char>(c_.t_[c_.i_])) || c_.t_[c_.i_] == '-'))
+          ++c_.i_;
+        size_t j = c_.i_;
+        while (j < c_.t_.size() && (c_.t_[j] == ' ' || c_.t_[j] == '\t')) ++j;
+        const bool attr = c_.css_block_ && j < c_.t_.size() && c_.t_[j] == ':';
+        c_.emit(from, c_.i_, attr ? Tok::Type : (c_.css_block_ ? Tok::Plain : Tok::Function));
+        continue;
+      }
+      if (ch == '.' && !c_.css_block_) {
+        const size_t from = c_.i_++;
+        while (c_.i_ < c_.t_.size() &&
+               (ident_char(static_cast<unsigned char>(c_.t_[c_.i_])) || c_.t_[c_.i_] == '-'))
+          ++c_.i_;
+        c_.emit(from, c_.i_, Tok::Function);
+        continue;
+      }
+      ++c_.i_;
+    }
+  }
+
+ private:
+  LexerContext& c_;
+};
+
+/// Markdown 文档扫描器。
+class MarkdownLexer {
+ public:
+  explicit MarkdownLexer(LexerContext& ctx) : c_(ctx) {}
+
+  void run() {
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.fence_) {
+        scan_fence();
+        continue;
+      }
+      if (c_.line_head_) {
+        size_t j = c_.i_;
+        while (j < c_.t_.size() && (c_.t_[j] == ' ' || c_.t_[j] == '\t')) ++j;
+        if (j < c_.t_.size() && c_.t_[j] == '#') {
+          size_t k = j;
+          while (k < c_.t_.size() && c_.t_[k] == '#') ++k;
+          if (k - j <= 6) {
+            c_.i_ = k;
+            while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != '\n') ++c_.i_;
+            c_.emit(j, c_.i_, Tok::Keyword);
+            continue;
+          }
+        }
+        c_.line_head_ = false;
+      }
+      const char ch = c_.t_[c_.i_];
+      if (ch == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        if (!c_.report_line()) return;
+        continue;
+      }
+      if (ch == '`') {
+        const size_t from = c_.i_;
+        if (c_.peek(1) == '`' && c_.peek(2) == '`') {
+          c_.fence_from_ = from;
+          c_.i_ += 3;
+          while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != '\n') ++c_.i_;
+          if (c_.i_ < c_.t_.size()) ++c_.i_;
+          c_.fence_ = true;
+          scan_fence();
+          continue;
+        }
+        ++c_.i_;
+        while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != '`' && c_.t_[c_.i_] != '\n') ++c_.i_;
+        if (c_.i_ < c_.t_.size() && c_.t_[c_.i_] == '`') ++c_.i_;
+        c_.emit(from, c_.i_, Tok::String);
+        continue;
+      }
+      if (ch == '*' && c_.peek(1) == '*') {
+        const size_t from = c_.i_;
+        c_.i_ += 2;
+        while (c_.i_ < c_.t_.size() && !(c_.t_[c_.i_] == '*' && c_.peek(1) == '*')) ++c_.i_;
+        if (c_.i_ < c_.t_.size()) c_.i_ += 2;
+        c_.emit(from, std::min(c_.i_, c_.t_.size()), Tok::Type);
+        continue;
+      }
+      if (ch == '[') {
+        const size_t from = c_.i_++;
+        while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != ']' && c_.t_[c_.i_] != '\n') ++c_.i_;
+        if (c_.i_ < c_.t_.size() && c_.t_[c_.i_] == ']') ++c_.i_;
+        c_.emit(from, c_.i_, Tok::Function);
+        continue;
+      }
+      if (ch == '>' && c_.line_head_) {
+        const size_t from = c_.i_++;
+        while (c_.i_ < c_.t_.size() && c_.t_[c_.i_] != '\n') ++c_.i_;
+        c_.emit(from, c_.i_, Tok::Comment);
+        continue;
+      }
+      ++c_.i_;
+    }
+  }
+
+ private:
+  void scan_fence() {
+    const size_t from = c_.fence_from_;
+    while (c_.i_ < c_.t_.size() && !c_.stopped_) {
+      if (c_.t_[c_.i_] == '`' && c_.peek(1) == '`' && c_.peek(2) == '`') {
+        c_.i_ += 3;
+        c_.fence_ = false;
+        break;
+      }
+      if (c_.t_[c_.i_] == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        c_.record_line();
+        continue;
+      }
+      ++c_.i_;
+    }
+    c_.emit(from, std::min(c_.i_, c_.t_.size()), Tok::String);
+  }
+
+  LexerContext& c_;
+};
+
+using LexerRunner = void (*)(LexerContext&);
+
+template <CodeSyntax Syn>
+void run_code(LexerContext& ctx) {
+  CodeLexer(ctx, Syn).run();
+}
+
+void run_markup(LexerContext& ctx) { MarkupLexer(ctx).run(); }
+void run_style(LexerContext& ctx) { StyleLexer(ctx).run(); }
+void run_markdown(LexerContext& ctx) { MarkdownLexer(ctx).run(); }
+void run_plain(LexerContext&) {}
+
+/// 语言 → 词法策略注册表：新增语言族只需补一条 LexerRunner 与表项。
+LexerRunner lexer_for(Lang lang) {
+  struct Entry {
+    Lang lang;
+    LexerRunner run;
+  };
+  static constexpr CodeSyntax kCppSyn{true, false, true, false, false, false};
+  static constexpr CodeSyntax kPySyn{false, true, false, true, false, false};
+  static constexpr CodeSyntax kJsSyn{true, false, false, false, true, false};
+  static constexpr CodeSyntax kJsonSyn{false, false, false, false, false, false};
+  static constexpr CodeSyntax kShellSyn{false, true, false, false, false, true};
+  static constexpr CodeSyntax kCMakeSyn{false, true, false, false, false, false};
+  static constexpr std::array<Entry, 10> kRegistry{{
+      {Lang::Cpp, &run_code<kCppSyn>},
+      {Lang::Python, &run_code<kPySyn>},
+      {Lang::Js, &run_code<kJsSyn>},
+      {Lang::Json, &run_code<kJsonSyn>},
+      {Lang::Html, &run_markup},
+      {Lang::Css, &run_style},
+      {Lang::Markdown, &run_markdown},
+      {Lang::Shell, &run_code<kShellSyn>},
+      {Lang::Plain, &run_plain},
+      {Lang::CMake, &run_code<kCMakeSyn>},
+  }};
+  for (const Entry& e : kRegistry) {
+    if (e.lang == lang) return e.run;
+  }
+  return &run_plain;
+}
+
 }  // namespace
 
 void highlight(const std::string& text, Lang lang, std::vector<Span>& out) {
@@ -623,15 +685,16 @@ void highlight(const std::string& text, Lang lang, std::vector<Span>& out) {
   // 常见源码每 10–20 字节一个着色片段；预留可减少扩容浪费，密度更高时仍自然增长。
   out.reserve(text.size() / 12);
   if (lang == Lang::Plain) return;
-  Scanner(text, lang, out).run();
+  LexerContext ctx(text, lang, out, 0, nullptr, {});
+  lexer_for(lang)(ctx);
 }
 
 void highlight_from(const std::string& text, Lang lang, size_t from, HighlightState state,
                     std::vector<Span>& out,
                     const std::function<bool(size_t, const HighlightState&)>& on_line) {
   if (lang == Lang::Plain) return;
-  Scanner scanner(text, lang, out, from, &state, on_line);
-  scanner.run();
+  LexerContext ctx(text, lang, out, from, &state, on_line);
+  lexer_for(lang)(ctx);
 }
 
 }  // namespace core

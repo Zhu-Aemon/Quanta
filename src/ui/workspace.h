@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,16 +19,22 @@
 #include <vector>
 
 #include "core/document.h"
+#include "core/git_model.h"
 #include "core/lsp_client.h"
 #include "ui/clipboard.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
+#include "ui/focus_target.h"
+#include "ui/git_log_view.h"
+#include "ui/image_tab_content.h"
 #include "ui/keymap.h"
 #include "ui/search_view.h"
+#include "ui/tab_content.h"
 #include "ui/keys.h"
 #include "ui/md_preview.h"
 #include "ui/menu_bar.h"
+#include "ui/rebase_view.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "core/dap_client.h"
@@ -60,7 +67,8 @@ class Workspace {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(int width, int height);
   void draw(Painter& p);
-  /// 保留绘制：当只有活动终端输出变化时仅重绘脏行并返回脏矩形；返回 false 表示无画面变化。
+  /// 保留绘制：返回本帧结构化局部刷新（平移区 + 增量脏矩形）；返回 false 表示无画面变化。
+  bool draw_retained(Painter& p, FrameUpdate& update_out);
   bool draw_retained(Painter& p, Rect& damage_out);
   void invalidate_all() { full_repaint_ = true; }
   bool needs_full_repaint() const { return full_repaint_; }
@@ -118,6 +126,10 @@ class Workspace {
   void open_dropped_path(const std::string& path, bool allow_folder);
   /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
   void restore_session();
+  /// 当前工作区私有状态文件与恢复快照目录（位于用户配置目录下，不污染项目目录）。
+  std::string state_file_path() const { return workspace_state_file(); }
+  std::string recovery_dir_path() const { return workspace_recovery_dir(); }
+  std::string run_bin_dir_for(const std::string& dir) const { return single_file_bin_dir(dir); }
   /// 上次打开的工作区目录（全局记忆，存在 ~/.config/quanta/state.json）
   const std::string& last_workspace() const { return last_workspace_; }
 
@@ -267,8 +279,8 @@ class Workspace {
   void toggle_debug_panel();
   void scm_refresh();
   size_t scm_change_count() const { return scm_.change_count(); }
-  /// 把后台读到的 git 状态搬进面板（UI 线程）。
-  void poll_scm();
+  /// 把后台读到的 git 状态搬进面板（UI 线程）；有更新时返回 true 触发重绘。
+  bool poll_scm();
   /// 接收当前文件的后台 git diff；结果只应用到仍打开该文件的标签。
   bool poll_git_marks();
   /// 接收当前查询的后台结果；过期或已关闭的目标直接丢弃。
@@ -316,7 +328,22 @@ class Workspace {
     return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->rows()
                                                              : 30;
   }
-  bool term_focused() const { return term_focus_; }
+  enum class FocusArea {
+    Editor,
+    Sidebar,
+    SearchView,
+    ScmCommit,
+    Terminal,
+    Repl,
+    ProblemsFilter,
+    ProblemsList,
+    GitLogFilter,
+  };
+  void set_focus(FocusArea target);
+  FocusArea focus_area() const { return focus_area_; }
+  bool term_focused() const { return focus_area_ == FocusArea::Terminal; }
+  bool sidebar_focused() const { return focus_area_ == FocusArea::Sidebar; }
+  bool repl_focused() const { return focus_area_ == FocusArea::Repl; }
   /// 启用系统原生菜单栏（macOS）：隐藏自绘菜单条、保留命令清单，界面区域向上贴紧标题栏。
   void set_native_menu(bool on);
   bool native_menu() const { return native_menu_; }
@@ -333,6 +360,12 @@ class Workspace {
     settings_.set_smooth_scroll_default(on);
     apply_settings_now();
   }
+  /// 平台默认字形光栅化模式（远程/低带宽显示由平台探测注入，settings.json 可覆盖）。
+  void set_glyph_mode_default(GlyphRasterMode mode) {
+    settings_.set_glyph_mode_default(mode);
+    apply_settings_now();
+  }
+  GlyphRasterMode glyph_mode() const { return settings_.resolved_glyph_mode(); }
   double active_scroll_pos() const;
   int active_scroll_row() const;
   void term_set_running(int idx, bool v) {
@@ -366,22 +399,28 @@ class Workspace {
   struct Tab {
     std::unique_ptr<core::Document> doc;
     std::unique_ptr<EditorView> view;
+    /// 统一多态标签页后端（Editor / Image / Settings / Diff / GitLog / Rebase）。
+    std::unique_ptr<TabContent> content;
     Rect box;
-    /// 图片预览：非空时在编辑区位置画位图（预乘 ARGB32，cairo 字节序）
-    std::vector<unsigned char> image;
-    int image_w = 0;
-    int image_h = 0;
     /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
     bool preview = false;
-    /// 设置标签页：和普通文件标签同级展示在顶部标签栏，点击/Ctrl+, 打开或聚焦。
-    bool is_settings = false;
-    /// 差异对比标签页：与普通文件/设置标签同级，支持分屏、缩放与独立滚动。
-    std::unique_ptr<DiffView> diff;
-    std::string diff_key;
-    bool is_diff() const { return diff != nullptr; }
-    bool is_virtual() const { return is_settings || diff != nullptr; }
+
+    bool is_virtual() const { return content && content->is_virtual(); }
+    bool is_settings() const { return content && content->kind() == TabKind::Settings; }
+    bool is_diff() const { return content && content->kind() == TabKind::Diff; }
+    bool is_git_log() const { return content && content->kind() == TabKind::GitLog; }
+    bool is_rebase() const { return content && content->kind() == TabKind::Rebase; }
+    bool is_image() const { return content && content->kind() == TabKind::Image; }
+    DiffView* diff() { return content ? content->as_diff() : nullptr; }
+    const DiffView* diff() const { return content ? content->as_diff() : nullptr; }
+    GitLogView* git_log() { return content ? content->as_git_log() : nullptr; }
+    const GitLogView* git_log() const { return content ? content->as_git_log() : nullptr; }
+    RebaseView* rebase() { return content ? content->as_rebase() : nullptr; }
+    const RebaseView* rebase() const { return content ? content->as_rebase() : nullptr; }
+    ImageTabContent* image() { return content ? content->as_image() : nullptr; }
+    const ImageTabContent* image() const { return content ? content->as_image() : nullptr; }
   };
 
   Tab* active();
@@ -416,10 +455,24 @@ class Workspace {
   double local_x(double x) const {
     return x - (split_on() && focus_right_ && !split_h_ ? split_x_ + 1 : editor_x_);
   }
-  /// 面包屑每段的文字与目标行（-1 表示文件本身）。
-  std::vector<std::pair<std::string, int>> breadcrumb_items(Tab* t) const;
+  struct BreadcrumbItem {
+    std::string label;
+    std::string path;
+    int row = -1;
+    bool is_file = false;
+    bool is_symbol = false;
+  };
+  struct BreadcrumbHit {
+    Rect box;
+    std::string path;
+    int row = -1;
+    bool is_file = false;
+  };
+  /// 面包屑每段（仓库相对目录层级 + 文件名 + 符号路径）。
+  std::vector<BreadcrumbItem> breadcrumb_items(Tab* t) const;
   void draw_breadcrumbs(Painter& p, Tab* t);
-  std::vector<std::pair<Rect, int>> breadcrumb_hits_;
+  void open_breadcrumb_dir(const std::string& dir);
+  std::vector<BreadcrumbHit> breadcrumb_hits_;
   const Tab* active() const;
   int find_settings_tab() const;
   bool settings_tab_active() const;
@@ -431,12 +484,13 @@ class Workspace {
                      const std::string& new_text, core::Lang lang_a, core::Lang lang_b,
                      bool reuse_key = true);
   Tab* pane_tab_at(double x, double y, int* index_out = nullptr);
-  void draw_tab_pane(Painter& p, Tab& t, const Rect& pane);
+  Rect tab_pane_rect(const Tab& t) const;
+  bool try_open_link_at_cursor();
+  void draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_scroll_blit = false);
   /// preview=true 表示可被下一个预览文件顶掉的临时标签。
   void add_tab(core::Document doc, bool preview = false);
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
   void load_image_preview(Tab& t, const std::string& path);
-  void draw_tab_image(Painter& p, const Tab& t, double x, double y, double w, double h);
   void close_active();
   /// 点击标签时同步「键盘焦点在哪一侧」：分屏下否则会出现选中 A 却改 B。
   void focus_tab(int index);
@@ -510,7 +564,12 @@ class Workspace {
   void show_open_folder();
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
-  /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回 settings.json。
+  std::string normalized_root_key(const std::string& dir) const;
+  std::string workspace_state_file() const;
+  std::string workspace_recovery_dir() const;
+  std::string file_history_dir(const std::string& file_path) const;
+  std::string single_file_bin_dir(const std::string& file_dir) const;
+  /// 把当前所有根（第一个 + 追加的）推给侧边栏，并写回本地工作区状态。
   void sync_sidebar_roots();
   void show_file_history();
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
@@ -529,6 +588,26 @@ class Workspace {
   void git_pull();
   void git_push();
   void git_sync();
+  void git_fetch();
+  void start_git_remote_op(int busy_id, const std::string& label, const std::string& cmd,
+                           bool refresh_log);
+  void git_commit_ext(const std::string& msg, bool amend, bool push);
+  void open_git_log();
+  void refresh_git_log();
+  void poll_git_log();
+  void open_working_diff(const std::string& path, bool staged, bool untracked, bool conflicted);
+  void apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx, bool discard);
+  void scm_stage_all(bool stage_all);
+  void scm_discard(const std::string& path, bool untracked);
+  void scm_discard_all();
+  void scm_conflict_resolve(const std::string& path, int mode);
+  void scm_conflict_op(bool cont);
+  void git_branch_menu(const core::GitBranch& b);
+  void git_commit_menu(double x, double y, const core::GitCommit& c);
+  void show_stash_manager();
+  void open_interactive_rebase(const std::string& onto_ref);
+  void toggle_git_blame();
+  void refresh_active_blame();
   void checkout_branch(const std::string& name);
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
@@ -589,6 +668,7 @@ class Workspace {
   void repl_key(const KeyEvent& ev);
   void repl_submit();
   void send_to_repl();
+  int ensure_repl_terminal(bool focus_terminal);
   void draw_repl_input(Painter& p);
   void sync_side_visibility();
   void layout_views();
@@ -602,7 +682,7 @@ class Workspace {
   double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
   double breadcrumb_h() const {
     if (!split_on() && settings_tab_active()) return 0.0;
-    return lh_ <= 21 ? 22.0 : std::round(lh_ + 10.0);
+    return lh_ <= 21 ? 24.0 : std::round(lh_ + 10.0);
   }
   double bottom_tab_h() const { return lh_ <= 21 ? kBottomTabH : std::round(lh_ + 14.0); }
   struct BottomTabHit {
@@ -760,6 +840,7 @@ class Workspace {
   std::vector<core::DapVar> vars_;
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
+  GlyphRasterMode applied_glyph_mode_ = GlyphRasterMode::Default;
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
   Problems problems_view_;
@@ -783,7 +864,12 @@ class Workspace {
   void on_lsp_folding_ranges(int id, std::vector<core::LspFoldingRange> ranges);
   std::function<std::string(const std::string&)> git_run_;
   std::function<std::vector<core::PortInfo>()> port_lister_;
-  bool term_focus_ = false;
+  FocusArea focus_area_ = FocusArea::Editor;
+  FocusTarget* active_focus_ = nullptr;
+  std::array<std::unique_ptr<FocusTarget>, 9> focus_targets_;
+  FocusTarget* focus_target_for(FocusArea target);
+  void clear_panel_hover();
+  bool dispatch_panel_scroll(bool in_side, double rows, bool horizontal, bool shift);
   std::vector<char> term_pending_;  // 每个标签各自的待启动标记
   std::vector<char> term_kill_;     // 每个标签各自的终止请求
   std::vector<int> term_ids_;       // 标签 id，与 terms_ 一一对应
@@ -819,9 +905,8 @@ class Workspace {
   std::string debug_build_dir_;
 
   ProcessHost* repl_ = nullptr;
+  int repl_term_id_ = -1;
   bool repl_on_ = false;
-  /// REPL 是否持有键盘焦点：只有显式打开/点击输入行时才抢键，否则编辑器正常输入。
-  bool repl_focus_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
   int repl_hist_ = -1;
@@ -994,9 +1079,13 @@ class Workspace {
     bool wrap = false;
     bool animating = false;
     int hot_tab = -1;
+    int hot_breadcrumb = -1;
+    bool hot_status_git = false;
     int hot_activity = -1;
     int hot_bottom = -1;
+    std::string hot_scm_tip;
     bool overlays_open = false;
+    bool operator==(const DrawnState&) const = default;
   } drawn_state_;
   DrawnState current_drawn_state() const;
   bool metrics_ready_ = false;
@@ -1047,6 +1136,29 @@ class Workspace {
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
+  bool scm_in_merge_ = false;
+  bool scm_in_rebase_ = false;
+
+  std::thread git_op_thread_;
+  std::atomic<bool> git_op_running_{false};
+  std::atomic<bool> git_op_ready_{false};
+  std::mutex git_op_mu_;
+  std::string git_op_label_;
+  std::string git_op_out_;
+  bool git_op_refresh_log_ = false;
+
+  std::mutex git_log_mu_;
+  uint64_t git_log_generation_ = 0;
+  uint64_t git_log_result_gen_ = 0;
+  std::vector<core::GitCommit> git_log_commits_;
+  std::string git_log_branch_;
+  bool git_log_all_branches_ = true;
+  bool git_log_result_all_ = true;
+  std::atomic<bool> git_log_ready_{false};
+  bool git_log_running_ = false;
+  bool git_log_pending_ = false;
+  std::thread git_log_thread_;
+  Rect status_git_rect_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;
   std::atomic<bool> git_diff_running_{false};
@@ -1087,9 +1199,10 @@ class Workspace {
   std::vector<Tab> tabs_;
   int active_ = -1;
   int hot_tab_ = -1;
+  int hot_breadcrumb_ = -1;
   double tab_scroll_ = 0;
   Rect tab_viewport_;
-  const core::Document* tab_active_doc_ = nullptr;
+  const TabContent* tab_active_content_ = nullptr;
   size_t tab_layout_count_ = 0;
   double tab_layout_avail_ = -1;
   Rect plus_;
@@ -1100,7 +1213,6 @@ class Workspace {
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
   std::string keymap_chord_;  // 用户自定义两键绑定的第一键规范串
-  bool sidebar_focus_ = false;
   double sb_click_ms_ = 0;  // 侧栏双击判定：单击只选中，400ms 内同位置再点才打开
   double sb_click_x_ = 0;
   double sb_click_y_ = 0;

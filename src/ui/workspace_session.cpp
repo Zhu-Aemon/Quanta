@@ -137,6 +137,68 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
     }
     open_path(key);
   });
+  Scm::Actions scm_act_cb;
+  scm_act_cb.on_open_log = [this] { open_git_log(); };
+  scm_act_cb.on_pull = [this] { git_pull(); };
+  scm_act_cb.on_push = [this] { git_push(); };
+  scm_act_cb.on_fetch = [this] { git_fetch(); };
+  scm_act_cb.on_stash = [this] { show_stash_manager(); };
+  scm_act_cb.on_refresh = [this] { scm_refresh(); };
+  scm_act_cb.on_branches = [this] { show_branch_picker(); };
+  scm_act_cb.on_commit = [this](const std::string& msg, bool amend, bool push) {
+    git_commit_ext(msg, amend, push);
+  };
+  scm_act_cb.on_open_diff = [this](const std::string& path, bool staged, bool untracked,
+                                   bool conflicted) {
+    open_working_diff(path, staged, untracked, conflicted);
+  };
+  scm_act_cb.on_open_file = [this](const std::string& path) {
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    open_or_focus(core::join_path(root, path));
+  };
+  scm_act_cb.on_toggle_stage = [this](const std::string& path, bool unstage) {
+    scm_act(path, unstage);
+  };
+  scm_act_cb.on_stage_all = [this](bool stage_all) { scm_stage_all(stage_all); };
+  scm_act_cb.on_discard = [this](const std::string& path, bool untracked) {
+    scm_discard(path, untracked);
+  };
+  scm_act_cb.on_discard_all = [this] { scm_discard_all(); };
+  scm_act_cb.on_conflict_op = [this](bool cont) { scm_conflict_op(cont); };
+  scm_act_cb.on_context_menu = [this](double mx, double my, const ScmEntry& entry, bool staged) {
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    const std::string full = core::join_path(root, entry.path);
+    std::vector<ContextMenu::Item> items;
+    if (entry.conflicted()) {
+      items.push_back({"接受当前更改 (Ours)",
+                       [this, p = entry.path] { scm_conflict_resolve(p, 0); }});
+      items.push_back({"接受传入更改 (Theirs)",
+                       [this, p = entry.path] { scm_conflict_resolve(p, 1); }});
+      items.push_back({"标记为已解决 (git add)",
+                       [this, p = entry.path] { scm_conflict_resolve(p, 2); }});
+      items.push_back({"", nullptr, true});
+    } else if (!entry.untracked()) {
+      items.push_back({"查看对比 (Diff)", [this, p = entry.path, staged] {
+                         open_working_diff(p, staged, false, false);
+                       }});
+    }
+    items.push_back({"打开原文件", [this, full] { open_or_focus(full); }});
+    if (!entry.conflicted()) {
+      items.push_back({staged ? "取消暂存 (Unstage)" : "暂存更改 (Stage)",
+                       [this, p = entry.path, staged] { scm_act(p, staged); }});
+    }
+    if (!staged && !entry.conflicted()) {
+      items.push_back({"放弃更改 (Rollback)…",
+                       [this, p = entry.path, u = entry.untracked()] { scm_discard(p, u); }});
+    }
+    items.push_back({"", nullptr, true});
+    items.push_back({"复制相对路径", [this, p = entry.path] {
+                       if (clipboard_) clipboard_->set(p);
+                       notify("已复制路径：" + p);
+                     }});
+    ctx_.open(mx, my, std::move(items));
+  };
+  scm_.set_actions(std::move(scm_act_cb));
   // 自定义键位读不到就当没配置，内置快捷键照常
   {
     std::ifstream in(io_path(keybindings_path()));
@@ -186,6 +248,13 @@ void Workspace::init_commands() {
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
+      {"git.log", [this] { open_git_log(); }},
+      {"git.branches", [this] { show_branch_picker(); }},
+      {"git.stash", [this] { show_stash_manager(); }},
+      {"git.pull", [this] { git_pull(); }},
+      {"git.push", [this] { git_push(); }},
+      {"git.fetch", [this] { git_fetch(); }},
+      {"git.blame", [this] { toggle_git_blame(); }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
   };
 }
@@ -212,7 +281,9 @@ Workspace::~Workspace() {
   search_cv_.notify_one();
   if (search_thread_.joinable()) search_thread_.join();
   if (scm_thread_.joinable()) scm_thread_.join();
+  if (git_op_thread_.joinable()) git_op_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
+  if (git_log_thread_.joinable()) git_log_thread_.join();
 }
 
 
@@ -418,8 +489,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"聚焦资源管理器", "Ctrl+Shift+E", [this] {
                            sidebar_open_ = true;
                            side_tab_ = SideTab::Explorer;
-                           sidebar_focus_ = true;
-                           sidebar_.set_focused(true);
+                           set_focus(FocusArea::Sidebar);
                            sidebar_.focus_row();
                            layout_views();
                          }});
@@ -508,12 +578,17 @@ void Workspace::build_menus() {
                           }});
 
   Menu menu_scm{"源代码管理", {}};
-  menu_scm.entries.push_back({"拉取", "", [this] { git_pull(); }});
-  menu_scm.entries.push_back({"推送", "", [this] { git_push(); }});
+  menu_scm.entries.push_back({"打开提交图谱 (Git Log)", "", [this] { open_git_log(); }});
+  menu_scm.entries.push_back({"分支与标签管理…", "", [this] { show_branch_picker(); }});
+  menu_scm.entries.push_back({"储藏管理 (Stash)…", "", [this] { show_stash_manager(); }});
+  menu_scm.entries.push_back({"切换 Git Blame 边栏", "Alt+B", [this] { toggle_git_blame(); }});
+  menu_scm.entries.push_back({"", "", {}, true});
+  menu_scm.entries.push_back({"获取 (Fetch)", "", [this] { git_fetch(); }});
+  menu_scm.entries.push_back({"拉取 (Pull)", "", [this] { git_pull(); }});
+  menu_scm.entries.push_back({"推送 (Push)", "", [this] { git_push(); }});
   menu_scm.entries.push_back({"同步", "", [this] { git_sync(); }});
   menu_scm.entries.push_back({"", "", {}, true});
-  menu_scm.entries.push_back({"切换分支…", "", [this] { show_branch_picker(); }});
-  menu_scm.entries.push_back({"刷新", "", [this] { scm_refresh(); }});
+  menu_scm.entries.push_back({"刷新状态", "", [this] { scm_refresh(); }});
 
   Menu help{"帮助", {}};
   help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});
@@ -603,8 +678,7 @@ void Workspace::toggle_word_wrap() {
   const bool next = !settings_.wrap();
   settings_.set_wrap(next);
   for (Tab& tab : tabs_) {
-    tab.view->set_word_wrap(next);
-    if (tab.diff) tab.diff->set_word_wrap(next);
+    if (tab.content && tab.content->supports_word_wrap()) tab.content->set_word_wrap(next);
   }
   if (!root_dir_.empty()) save_settings();
 }
@@ -630,7 +704,39 @@ void Workspace::set_theme(const Theme& theme) {
 }
 
 
+Rect Workspace::tab_pane_rect(const Tab& t) const {
+  const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
+  if (!split_on()) return Rect{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
+  const bool is_second =
+      split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size()) &&
+      &t == &tabs_[static_cast<size_t>(split_tab_)];
+  if (split_h_) {
+    const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
+    const double bot_h = std::max(0.0, eh - top_h - 2);
+    return is_second ? Rect{editor_x_, split_y_ + 1, content_w(), bot_h}
+                     : Rect{editor_x_, editor_top_, content_w(), top_h};
+  }
+  const double left_w = std::max(0.0, split_x_ - editor_x_ - 1);
+  const double right_w = std::max(0.0, content_right_ - (split_x_ + 1));
+  return is_second ? Rect{split_x_ + 1, editor_top_, right_w, eh}
+                   : Rect{editor_x_, editor_top_, left_w, eh};
+}
+
 void Workspace::zoom(int delta) {
+  if (Tab* hovered = pane_tab_at(last_x_, last_y_);
+      hovered && hovered->image() && last_x_ >= editor_x_ && last_x_ < content_right_ &&
+      last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
+    hovered->image()->place(tab_pane_rect(*hovered));
+    hovered->image()->zoom_at(last_x_, last_y_, delta);
+    full_repaint_ = true;
+    return;
+  }
+  if (Tab* cur = active(); cur && cur->image()) {
+    cur->image()->place(tab_pane_rect(*cur));
+    cur->image()->zoom_center(delta);
+    full_repaint_ = true;
+    return;
+  }
   constexpr int kMin = 9;
   constexpr int kMax = 32;
   const int px = delta == 0 ? 15 : std::clamp(font_px_ + delta, kMin, kMax);
@@ -652,10 +758,13 @@ void Workspace::apply_settings() {
 
 void Workspace::apply_settings_now() {
   set_theme(resolve_theme(settings_.theme()));
-  if (settings_.font_px() != font_px_) {
-    font_px_ = settings_.font_px();
-    // 启动初期还没建好绘图设备，此时只记下字号，等 make_device 用 font_px() 建字体
-    if (metrics_ready_ && on_zoom) on_zoom();
+  const bool font_changed = settings_.font_px() != font_px_;
+  const bool glyph_changed = settings_.resolved_glyph_mode() != applied_glyph_mode_;
+  if (font_changed) font_px_ = settings_.font_px();
+  if (glyph_changed) applied_glyph_mode_ = settings_.resolved_glyph_mode();
+  if ((font_changed || glyph_changed) && metrics_ready_ && on_zoom) {
+    // 字号或字形栅格化模式变化都需要重建绘图设备与 scaled font 缓存。
+    on_zoom();
   }
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
@@ -666,7 +775,7 @@ void Workspace::apply_settings_now() {
     t.view->set_smooth_scroll(settings_.smooth_scroll());
     t.view->set_minimap(minimap_on_);
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
-    if (t.diff) t.diff->set_word_wrap(settings_.wrap());
+    if (t.content && t.content->supports_word_wrap()) t.content->set_word_wrap(settings_.wrap());
   }
   lsp_dirty_ = true;
 }
@@ -752,14 +861,75 @@ void Workspace::show_recent_workspaces() {
 }
 
 
+std::string Workspace::normalized_root_key(const std::string& dir) const {
+  std::string norm = absolute_path(dir);
+  std::replace(norm.begin(), norm.end(), '\\', '/');
+  while (norm.size() > 1 && norm.back() == '/') {
+    if (norm.size() == 3 && norm[1] == ':') break;  // Windows 盘符根 C:/ 保留末尾 /
+    norm.pop_back();
+  }
+  return norm;
+}
+
+
+std::string Workspace::workspace_state_file() const {
+  if (root_dir_.empty()) return {};
+  return core::workspace_data_dir(normalized_root_key(root_dir_)) + "/state.json";
+}
+
+
+std::string Workspace::workspace_recovery_dir() const {
+  if (root_dir_.empty()) return {};
+  return core::workspace_data_dir(normalized_root_key(root_dir_)) + "/recovery";
+}
+
+
+std::string Workspace::file_history_dir(const std::string& file_path) const {
+  if (root_dir_.empty() || file_path.empty()) return {};
+  std::error_code ec;
+  std::string key = std::filesystem::relative(to_path(file_path), to_path(root_dir_), ec).string();
+  if (ec || key.empty()) key = core::from_path(to_path(file_path).filename());
+  std::replace(key.begin(), key.end(), '\\', '/');
+  std::replace(key.begin(), key.end(), '/', '_');
+  return core::workspace_cache_dir("history", normalized_root_key(root_dir_)) + "/" + key;
+}
+
+
+std::string Workspace::single_file_bin_dir(const std::string& file_dir) const {
+  const std::string norm = normalized_root_key(file_dir.empty() ? "." : file_dir);
+  std::string dir = core::workspace_cache_dir("run", norm);
+  if (has_non_ascii(norm) && has_non_ascii(dir)) {
+    // Windows 中文用户名下 LOCALAPPDATA 含非 ASCII 字符时，改用纯 ASCII 临时目录，不污染源码目录。
+    std::error_code ec;
+    const std::string tmp = core::from_path(std::filesystem::temp_directory_path(ec));
+    if (!ec && !tmp.empty() && !has_non_ascii(tmp)) {
+      return core::join_path(tmp, "quanta-run/" + core::workspace_hash(norm));
+    }
+  }
+  return dir;
+}
+
+
 void Workspace::load_settings() {
-  const std::string path = root_dir_ + "/.quanta/settings.json";
-  std::ifstream in(io_path(path));
-  if (!in) return;
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  std::string err;
-  const core::Json j = core::Json::parse(text, &err);
-  if (!err.empty() || !j.is_object()) return;
+  const std::string state_path = workspace_state_file();
+  const std::string project_cfg_path = root_dir_ + "/.quanta/settings.json";
+  auto read_json = [](const std::string& p, core::Json& out) -> bool {
+    std::ifstream in(io_path(p));
+    if (!in) return false;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string err;
+    out = core::Json::parse(text, &err);
+    return err.empty() && out.is_object();
+  };
+  core::Json j = core::Json::object();
+  bool has_state = !state_path.empty() && read_json(state_path, j);
+  core::Json proj_cfg = core::Json::object();
+  const bool has_proj = read_json(project_cfg_path, proj_cfg);
+  if (!has_state) {
+    if (!has_proj) return;
+    // 兼容旧版：首次迁移时读取一次项目内的 .quanta/settings.json，之后只写回用户状态目录。
+    j = proj_cfg;
+  }
   if (const core::Json* recent = j.find("recent"); recent && recent->is_array()) {
     if (const core::Json::Array* items = recent->array_items()) {
       for (const core::Json& item : *items)
@@ -772,6 +942,7 @@ void Workspace::load_settings() {
         if (item.is_string()) session_files_.push_back(item.str());
     }
   }
+  const std::string rec_dir = workspace_recovery_dir();
   if (const core::Json* recovery = j.find("recovery"); recovery && recovery->is_array()) {
     if (const core::Json::Array* items = recovery->array_items()) {
       for (const core::Json& item : *items) {
@@ -786,8 +957,13 @@ void Workspace::load_settings() {
           // 只接受快照目录里的普通文件名，settings 被手改也不能读目录外内容。
           if (!name.empty() && name.find('/') == std::string::npos &&
               name.find('\\') == std::string::npos) {
-            content = core::read_all(core::from_path(
-                std::filesystem::path(root_dir_) / ".quanta" / "recovery" / name));
+            if (!rec_dir.empty()) {
+              content = core::read_all(core::from_path(to_path(rec_dir) / name));
+            }
+            if (content.empty()) {
+              content = core::read_all(core::from_path(
+                  to_path(root_dir_) / ".quanta" / "recovery" / name));
+            }
           }
         }
         if (path && path->is_string() && !content.empty())
@@ -825,6 +1001,10 @@ void Workspace::load_settings() {
     if (!extra_roots_.empty()) sync_sidebar_roots();
   }
   settings_.load(j);
+  if (has_state && has_proj) {
+    // 若用户手动在项目内建了 .quanta/settings.json（可进 Git 的团队规范），以只读方式叠加覆盖。
+    settings_.load(proj_cfg);
+  }
   settings_.take_changed();
   apply_settings_now();
   sidebar_.set_expanded(settings_.expanded());
@@ -834,10 +1014,13 @@ void Workspace::load_settings() {
 
 void Workspace::save_settings() {
   if (root_dir_.empty()) return;
-  const std::filesystem::path dir = io_path(root_dir_) / ".quanta";
+  const std::string state_path = workspace_state_file();
+  if (state_path.empty()) return;
+  const std::filesystem::path state_file = io_path(state_path);
+  const std::filesystem::path dir = state_file.parent_path();
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
-  std::ofstream out(dir / "settings.json", std::ios::trunc);
+  std::ofstream out(state_file, std::ios::trunc);
   if (!out) return;
   core::Json saved = settings_.save();
   core::Json recent = core::Json::array();
@@ -848,7 +1031,7 @@ void Workspace::save_settings() {
   saved.set("roots", std::move(roots));
   core::Json recovery = core::Json::array();
   std::set<std::string> keep_recovery;
-  const std::filesystem::path recovery_dir = dir / "recovery";
+  const std::filesystem::path recovery_dir = io_path(workspace_recovery_dir());
   if (!suppress_recovery_) {
     std::filesystem::create_directories(recovery_dir, ec);
     for (const Tab& t : tabs_) {
@@ -1010,7 +1193,7 @@ const Workspace::Tab* Workspace::active() const {
 
 int Workspace::find_settings_tab() const {
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (tabs_[i].is_settings) return static_cast<int>(i);
+    if (tabs_[i].is_settings()) return static_cast<int>(i);
   }
   return -1;
 }
@@ -1018,14 +1201,14 @@ int Workspace::find_settings_tab() const {
 
 bool Workspace::settings_tab_active() const {
   const Tab* t = active();
-  return t && t->is_settings;
+  return t && t->is_settings();
 }
 
 
 bool Workspace::any_settings_visible() const {
-  if (active() && active()->is_settings) return true;
+  if (active() && active()->is_settings()) return true;
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    return tabs_[static_cast<size_t>(split_tab_)].is_settings;
+    return tabs_[static_cast<size_t>(split_tab_)].is_settings();
   }
   return false;
 }
@@ -1042,18 +1225,14 @@ void Workspace::open_settings_tab() {
     }
   } else {
     add_tab(core::Document{}, false);
-    tabs_.back().is_settings = true;
+    tabs_.back().content = make_settings_tab_content(
+        settings_, [this] { apply_settings(); }, [this] { return work_bottom(); });
     if (split_on() && focus_right_) {
       split_tab_ = static_cast<int>(tabs_.size()) - 1;
     }
   }
   settings_.open();
-  term_focus_ = false;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
-  sync_term_focus();
+  set_focus(FocusArea::Editor);
   layout_views();
 }
 
@@ -1069,7 +1248,7 @@ void Workspace::close_settings_tab() {
 int Workspace::find_diff_tab(const std::string& key) const {
   if (key.empty()) return -1;
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (tabs_[i].diff && tabs_[i].diff_key == key) return static_cast<int>(i);
+    if (tabs_[i].is_diff() && tabs_[i].content->key() == key) return static_cast<int>(i);
   }
   return -1;
 }
@@ -1089,22 +1268,16 @@ void Workspace::open_diff_tab(std::string key, std::string title, const std::str
   } else {
     add_tab(core::Document{}, false);
     idx = static_cast<int>(tabs_.size()) - 1;
-    tabs_[static_cast<size_t>(idx)].diff = std::make_unique<DiffView>();
-    tabs_[static_cast<size_t>(idx)].diff_key = std::move(key);
+    tabs_[static_cast<size_t>(idx)].content = make_diff_tab_content(std::move(key));
     if (split_on() && focus_right_) {
       split_tab_ = idx;
     }
   }
-  Tab& t = tabs_[static_cast<size_t>(idx)];
-  t.diff->set_metrics(adv_, adv_wide_, lh_, asc_);
-  t.diff->set_word_wrap(settings_.wrap());
-  t.diff->open(std::move(title), old_text, new_text, lang_a, lang_b);
-  term_focus_ = false;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
-  sync_term_focus();
+  DiffView* dv = tabs_[static_cast<size_t>(idx)].diff();
+  dv->set_metrics(adv_, adv_wide_, lh_, asc_);
+  dv->set_word_wrap(settings_.wrap());
+  dv->open(std::move(title), old_text, new_text, lang_a, lang_b);
+  set_focus(FocusArea::Editor);
   layout_views();
 }
 
@@ -1181,11 +1354,8 @@ void Workspace::toggle_split_down() {
 
 void Workspace::add_tab(core::Document doc, bool preview) {
   if (!doc.path().empty() && !root_dir_.empty()) {
-    std::error_code ec;
-    std::string key = std::filesystem::relative(doc.path(), root_dir_, ec).string();
-    if (ec || key.empty()) key = std::filesystem::path(doc.path()).filename().string();
-    std::replace(key.begin(), key.end(), '/', '_');
-    doc.set_history_dir(root_dir_ + "/.quanta/history/" + key);
+    const std::string hdir = file_history_dir(doc.path());
+    if (!hdir.empty()) doc.set_history_dir(hdir);
   }
   Tab t;
   t.doc = std::make_unique<core::Document>(std::move(doc));
@@ -1200,6 +1370,7 @@ void Workspace::add_tab(core::Document doc, bool preview) {
   t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
   t.view->resize(std::max(80, w_ - static_cast<int>(editor_x_)),
                  std::max(40, static_cast<int>(work_bottom() - editor_top_)));
+  t.content = make_editor_tab_content(*t.doc, *t.view);
   t.preview = preview;
   // 预览标签只占一个位置：已经有预览标签时直接把它换成新文件
   if (preview) {
@@ -1224,9 +1395,7 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
     const bool ok = ext == ".webp" ? decode_webp(path, pixels, iw, ih)
                                    : decode_jpeg(path, pixels, iw, ih);
     if (ok && iw > 0 && ih > 0) {
-      t.image = std::move(pixels);
-      t.image_w = iw;
-      t.image_h = ih;
+      t.content = make_image_tab_content(*t.doc, std::move(pixels), iw, ih);
     }
     return;
   }
@@ -1240,10 +1409,9 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
   const int stride = cairo_image_surface_get_stride(surface);
   const unsigned char* data = cairo_image_surface_get_data(surface);
   if (iw > 0 && ih > 0 && data) {
-    t.image.resize(static_cast<size_t>(stride) * static_cast<size_t>(ih));
-    std::memcpy(t.image.data(), data, t.image.size());
-    t.image_w = iw;
-    t.image_h = ih;
+    std::vector<unsigned char> pixels(static_cast<size_t>(stride) * static_cast<size_t>(ih));
+    std::memcpy(pixels.data(), data, pixels.size());
+    t.content = make_image_tab_content(*t.doc, std::move(pixels), iw, ih);
   }
   cairo_surface_destroy(surface);
 }
@@ -1367,7 +1535,7 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
   for (size_t k = idxs.size(); k-- > 0;) {
     const int i = idxs[k];
     if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
-    if (tabs_[static_cast<size_t>(i)].is_settings) closed_settings = true;
+    if (tabs_[static_cast<size_t>(i)].is_settings()) closed_settings = true;
     if (tabs_[static_cast<size_t>(i)].doc->dirty()) discarded_unsaved = true;
     if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
       if (absolute_path(p) == lsp_synced_path_) close_lsp_document();
@@ -1419,7 +1587,7 @@ void Workspace::save_then_close(std::vector<int> idxs) {
 void Workspace::next_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ + 1) % static_cast<int>(tabs_.size());
-  if (active() && active()->is_settings)
+  if (active() && active()->is_settings())
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
@@ -1429,7 +1597,7 @@ void Workspace::next_tab() {
 void Workspace::prev_tab() {
   if (tabs_.size() < 2) return;
   active_ = (active_ - 1 + static_cast<int>(tabs_.size())) % static_cast<int>(tabs_.size());
-  if (active() && active()->is_settings)
+  if (active() && active()->is_settings())
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
@@ -1664,7 +1832,7 @@ void Workspace::apply_open_folder(const std::string& path) {
   active_ = -1;
   split_tab_ = -1;
   focus_right_ = false;
-  sidebar_focus_ = false;
+  set_focus(FocusArea::Editor);
   ed_scroll_drag_ = false;
   md_.hide();
   panel_.clear();
@@ -1858,11 +2026,11 @@ void Workspace::open_to_side(int idx) {
 
 std::string Workspace::title() const {
   if (const Tab* t = active()) {
-    if (t->is_settings) return "quanta — 设置";
-    if (t->diff) return "quanta — " + t->diff->title();
-    std::string s = "quanta — " + (t->doc->name().empty() ? "未命名" : t->doc->name());
-    if (tabs_.size() > 1) s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
-    if (t->doc->dirty()) s += " ●";
+    std::string s = "quanta — " + (t->content ? t->content->title() : "未命名");
+    if (!t->is_virtual() && tabs_.size() > 1) {
+      s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
+    }
+    if (t->content && t->content->is_dirty()) s += " ●";
     return s;
   }
   if (!root_dir_.empty()) {

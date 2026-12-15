@@ -16,11 +16,14 @@
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
+#include "ui/git_log_view.h"
 #include "ui/menu_bar.h"
 #include "ui/outline.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "ui/problems.h"
+#include "ui/rebase_view.h"
+#include "ui/scm.h"
 #include "ui/search_view.h"
 #include "ui/settings.h"
 #include "ui/sidebar.h"
@@ -50,13 +53,20 @@ class RecordingPainter : public ui::Painter {
   void save() override {}
   void restore() override {}
   void clip(ui::Rect r) override { clips.push_back(r); }
-  void fill(ui::Rect r, ui::Color) override { fills.push_back(r); }
+  void fill(ui::Rect r, ui::Color c) override {
+    fills.push_back(r);
+    fill_colors.push_back(c);
+  }
+  void fill_powerline(ui::Rect r, char32_t cp, ui::Color c) override {
+    powerlines.push_back({r, cp, c});
+  }
   void frame(ui::Rect r, ui::Color, double) override { frames.push_back(r); }
   void image(ui::Rect, const unsigned char*, int, int) override {}
-  void text(double x, double, std::string_view text, ui::Color color) override {
+  void text(double x, double y, std::string_view text, ui::Color color) override {
     texts.emplace_back(text);
     text_colors.push_back(color);
     text_xs.push_back(x);
+    text_ys.push_back(y);
   }
   double text_width(std::string_view text) const override {
     return static_cast<double>(text.size()) * 8;
@@ -67,12 +77,20 @@ class RecordingPainter : public ui::Painter {
   double line_height() const override { return 20; }
   double ascent() const override { return 14; }
 
+  struct PowerlineCall {
+    ui::Rect r;
+    char32_t cp;
+    ui::Color c;
+  };
   std::vector<ui::Rect> fills;
+  std::vector<ui::Color> fill_colors;
+  std::vector<PowerlineCall> powerlines;
   std::vector<ui::Rect> frames;
   std::vector<ui::Rect> clips;
   std::vector<std::string> texts;
   std::vector<ui::Color> text_colors;
   std::vector<double> text_xs;
+  std::vector<double> text_ys;
 };
 
 class MemoryClipboard : public ui::Clipboard {
@@ -1477,6 +1495,75 @@ void test_settings_editor_display_toggles() {
   check(guides && guides->is_bool() && !guides->boolean() && spaces && spaces->is_bool() &&
             !spaces->boolean(),
         "设置保存缩进参考线/空白字符开关");
+
+  // 窄面板下长说明自动换行而不撞上右侧开关；后 5 项开关各自反映自身布尔状态（不误读 smooth_scroll_）。
+  settings.open();
+  RecordingPainter narrow;
+  ui::Theme theme = ui::resolve_theme("Quanta Light");
+  settings.draw(narrow, theme, 480, 900);
+  int wrapped_desc_chunks = 0;
+  for (size_t i = 0; i + 2 < narrow.texts.size(); ++i) {
+    if (narrow.texts[i] == "平滑滚动" &&
+        narrow.texts[i + 1].find("滚轮滚动时平滑") != std::string::npos &&
+        narrow.texts[i + 2] != "开" && narrow.texts[i + 2] != "关") {
+      wrapped_desc_chunks = 2;
+      break;
+    }
+  }
+  check(wrapped_desc_chunks >= 2, "设置页窄宽度下超长说明自动换行避免碰撞右侧开关");
+
+  int accent_tracks = 0;
+  for (size_t i = 0; i < narrow.fills.size(); ++i) {
+    const ui::Rect& r = narrow.fills[i];
+    const ui::Color& c = narrow.fill_colors[i];
+    if (std::abs(r.w - 38.0) < 0.5 && std::abs(r.h - 20.0) < 0.5 &&
+        std::abs(c.r - theme.accent.r) < 0.02 && std::abs(c.g - theme.accent.g) < 0.02) {
+      ++accent_tracks;
+    }
+  }
+  // 默认仅 行号(1) 与 平滑滚动(7) 为开启状态（indent_guides/render_whitespace 刚被设为 false）。
+  check(accent_tracks == 2, "设置页后五项开关各自独立反映自身状态");
+
+  class TallPainter : public RecordingPainter {
+   public:
+    double line_height() const override { return 32; }
+    double ascent() const override { return 25; }
+  } tall;
+  settings.draw(tall, theme, 1500, 1200);
+  double max_card_w = 0;
+  for (const ui::Rect& r : tall.fills) {
+    if (r.h > 70.0 && r.w > max_card_w && r.w < 1490.0) max_card_w = r.w;
+  }
+  check(max_card_w > 900.0, "设置页大字号宽屏下按行高比例放宽卡片列宽");
+
+  settings.set_glyph_mode_default(ui::GlyphRasterMode::SubpixelQuantized);
+  check(settings.glyph_mode() == "auto" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
+        "glyph_mode=auto 遵循平台注入默认值");
+  core::Json j2 = core::Json::object();
+  j2.set("glyph_mode", core::Json("default"));
+  settings.load(j2);
+  check(settings.glyph_mode() == "default" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::Default,
+        "glyph_mode=default 可强制保留标准抗锯齿");
+  j2.set("glyph_mode", core::Json("subpixel_quantized"));
+  settings.load(j2);
+  check(settings.glyph_mode() == "subpixel_quantized" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
+        "glyph_mode=subpixel_quantized 正确解析");
+  core::Json legacy = core::Json::object();
+  legacy.set("vnc_glyph_mode", core::Json("quantized"));
+  settings.load(legacy);
+  check(settings.glyph_mode() == "subpixel_quantized" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
+        "旧配置 vnc_glyph_mode=quantized 向后兼容迁移到 subpixel_quantized");
+  j2.set("glyph_mode", core::Json("aliased"));
+  settings.load(j2);
+  const core::Json s2 = settings.save();
+  const core::Json* gm = s2.find("glyph_mode");
+  check(gm && gm->is_string() && gm->str() == "aliased" &&
+            settings.resolved_glyph_mode() == ui::GlyphRasterMode::Aliased,
+        "glyph_mode=aliased 正确解析并持久化");
 }
 
 void test_lsp_folding_ranges_override_indent() {
@@ -3216,6 +3303,314 @@ void test_scroll_model_and_panel_smooth_scroll() {
         "侧栏亚行滚动后点击坐标与视觉位置保持一致");
 }
 
+void test_terminal_powerline_and_shade_colors() {
+  ui::Terminal term;
+  term.set_visible(true);
+  term.resize({0, 0, 640, 200});
+  term.set_metrics(9, 18, 20, 16);
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  // Starship 典型提示符片段：░▒▓ + 󰣇(U+F08C7) + (U+E0B4) + ❯(U+276F)
+  term.feed(
+      "\x1b[38;2;203;166;247m\xe2\x96\x91\xe2\x96\x92\xe2\x96\x93"
+      "\x1b[48;2;203;166;247;38;2;17;17;27m \xf3\xb0\xa3\x87 "
+      "\x1b[48;2;137;180;250;38;2;203;166;247m\xee\x82\xb4"
+      "\x1b[48;2;49;50;68;38;2;69;71;90m\xee\x82\xb4\x1b[0m\r\n"
+      "\x1b[1;32m\xe2\x9d\xaf\x1b[0m ");
+  RecordingPainter p;
+  term.draw(p, light);
+
+  auto near_rgb = [](ui::Color c, int r, int g, int b) {
+    return std::abs(c.r * 255.0 - r) < 2.0 && std::abs(c.g * 255.0 - g) < 2.0 &&
+           std::abs(c.b * 255.0 - b) < 2.0;
+  };
+  bool saw_shade_25 = false;
+  bool saw_shade_75 = false;
+  for (const ui::Color& c : p.fill_colors) {
+    if (near_rgb(c, 203, 166, 247)) {
+      if (std::abs(c.a - 0.25) < 0.02) saw_shade_25 = true;
+      if (std::abs(c.a - 0.75) < 0.02) saw_shade_75 = true;
+    }
+  }
+  check(saw_shade_25 && saw_shade_75,
+        "浅色主题下 ░▒▓ 保留原始 RGB 过渡色与 0.25/0.75 透明度");
+  check(p.powerlines.size() == 2 && p.powerlines[0].cp == 0xE0B4 &&
+            near_rgb(p.powerlines[0].c, 203, 166, 247) &&
+            near_rgb(p.powerlines[1].c, 69, 71, 90),
+        "Powerline 胶囊头走满格矢量绘制且保持相邻背景原色不被 contrast 篡改");
+
+  bool saw_arch = false;
+  bool saw_prompt_arrow = false;
+  for (const std::string& t : p.texts) {
+    if (t.find("\xf3\xb0\xa3\x87") != std::string::npos) saw_arch = true;
+    if (t.find("\xe2\x9d\xaf") != std::string::npos) saw_prompt_arrow = true;
+  }
+  check(saw_arch && saw_prompt_arrow, "终端文本批处理保留 U+F08C7 与 U+276F");
+}
+
+void test_picker_and_find_high_dpi() {
+  struct PosPainter : RecordingPainter {
+    double lh = 31.0;
+    double asc = 25.0;
+    double adv = 14.0;
+    struct DrawText {
+      double x;
+      double baseline;
+      std::string text;
+    };
+    std::vector<DrawText> entries;
+    double line_height() const override { return lh; }
+    double ascent() const override { return asc; }
+    double advance() const override { return adv; }
+    double text_width(std::string_view s) const override {
+      return static_cast<double>(s.size()) * 14.0;
+    }
+    void text(double x, double baseline, std::string_view s, ui::Color) override {
+      entries.push_back({x, baseline, std::string(s)});
+    }
+  } p;
+
+  ui::Picker picker;
+  picker.set_metrics(p.adv, 28.0, p.lh, p.asc);
+  picker.place({0, 0, 1400, 900});
+  std::vector<ui::Picker::Item> items;
+  for (int i = 0; i < 20; ++i)
+    items.push_back({"命令项 " + std::to_string(i), "Ctrl+" + std::to_string(i), [] {}});
+  picker.open("命令", std::move(items));
+  picker.draw(p, ui::resolve_theme("Solarized Light"));
+
+  double row0_base = -1.0;
+  double row1_base = -1.0;
+  double input_base = -1.0;
+  for (const auto& t : p.entries) {
+    if (t.text == "命令") input_base = t.baseline;
+    if (t.text == "命令项 0") row0_base = t.baseline;
+    if (t.text == "命令项 1") row1_base = t.baseline;
+  }
+  check(input_base > 0 && row0_base > input_base + p.lh * 0.8 &&
+            (row1_base - row0_base) >= p.lh + 6.0,
+        "大字号下命令面板行距按 line_height 自适应放宽且输入栏与首行不重叠");
+
+  ui::FindBar find;
+  find.set_metrics(p.adv, 28.0, p.lh, p.asc);
+  find.open(true, "alpha");
+  find.set_status(1, 5, false);
+  find.place({0, 0, 1400, 900});
+  p.entries.clear();
+  find.draw(p, ui::resolve_theme("Solarized Light"));
+  double r1_y = -1.0;
+  double r2_y = -1.0;
+  for (const auto& t : p.entries) {
+    if (t.text == "alpha") r1_y = t.baseline;
+    if (t.text == "全部替换") r2_y = t.baseline;
+  }
+  check(r1_y > 0 && (r2_y - r1_y) >= p.lh + 6.0,
+        "大字号下查找替换框两行按 line_height 自适应放宽不拥挤");
+}
+
+void test_picker_scroll_not_hijacked_by_mouse_move() {
+  ui::Picker picker;
+  std::vector<int> calls(40, 0);
+  std::vector<ui::Picker::Item> items;
+  for (int i = 0; i < 40; ++i)
+    items.push_back({"Cmd " + std::to_string(i), "", [&, i] { ++calls[static_cast<size_t>(i)]; }});
+  picker.place({0, 0, 1000, 700});
+  picker.open("命令", std::move(items));
+  for (int i = 0; i < 6; ++i) picker.scroll(1);
+  // 滚轮滚动后，即使鼠标落在面板内其它行或抖动，也不能抢回键盘/滚轮焦点 selected_。
+  picker.mouse_move(300, 95);
+  picker.mouse_move(320, 115);
+  picker.key(key(ui::Key::Enter));
+  check(calls[18] == 1 && calls[0] == 0 && calls[1] == 0,
+        "命令面板滚轮滚动后 mouse_move 悬停不会把焦点拉回鼠标所在行");
+}
+
+void test_git_log_and_scm_views() {
+  // 1) GitLogView：DAG 泳道、ref 胶囊、过滤输入、键盘上下选中、点击改动文件打开对比
+  ui::GitLogView log;
+  log.set_metrics(8, 16, 20, 15);
+  log.place({0, 0, 1100, 640});
+  std::string selected_sha;
+  std::string diff_file;
+  ui::GitLogView::Actions log_act;
+  log_act.on_select_commit = [&](const core::GitCommit& c) { selected_sha = c.hash; };
+  log_act.on_open_file_diff = [&](const core::GitCommit&, const core::GitCommitFile& f) {
+    diff_file = f.path;
+  };
+  log.set_actions(std::move(log_act));
+  auto commits = core::parse_git_log(
+      "h2\x1f" "h2\x1f" "h1\x1f" "HEAD -> main, origin/main\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-14\x1f" "1h\x1f" "feat: add git log\x1f\x1e"
+      "h1\x1f" "h1\x1f\x1f" "tag: v0.1\x1f" "Bob\x1f" "b@b\x1f"
+      "2026-12-13\x1f" "1d\x1f" "init repo\x1f\x1e");
+  core::compute_git_graph(commits);
+  log.set_commits(std::move(commits), true, "main");
+  check(selected_sha == "h2", "GitLogView 初始选中最新提交");
+  log.set_selected_files("h2", {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2}});
+
+  RecordingPainter cp;
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  log.draw(cp, light);
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  log.key(down);
+  check(selected_sha == "h1", "GitLogView 方向键切换选中提交");
+  ui::KeyEvent up;
+  up.key = ui::Key::Up;
+  log.key(up);
+  log.set_selected_files("h2", {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2}});
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  log.key(enter);
+  check(diff_file == "src/main.cpp", "GitLogView 回车直接打开当前提交改动文件的 Diff");
+
+  // 验证长 commit message 在右侧详情区自动折行完整显示而非单行截断成 ...
+  auto long_commits = core::parse_git_log(
+      "h9\x1f" "h9\x1f\x1f" "HEAD -> main\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-14\x1f" "1m\x1f"
+      "修复 GitLogView 与 DiffView 点击/按键触发 add_tab 重分配 tabs_ 后解引用悬垂 Tab* 导致闪退的缺陷\x1f"
+      "补充长正文自动折行检查\x1e");
+  core::compute_git_graph(long_commits);
+  log.set_commits(std::move(long_commits), false, "main");
+  RecordingPainter cp_wrap;
+  log.draw(cp_wrap, light);
+  std::string joined_detail;
+  int subj_rows = 0;
+  for (size_t i = 0; i < cp_wrap.texts.size(); ++i) {
+    if (cp_wrap.text_xs[i] > 500.0) {
+      joined_detail += cp_wrap.texts[i];
+      if (cp_wrap.texts[i].find("修复") != std::string::npos ||
+          cp_wrap.texts[i].find("导致闪退") != std::string::npos ||
+          cp_wrap.texts[i].find("add_tab") != std::string::npos) {
+        ++subj_rows;
+      }
+    }
+  }
+  check(subj_rows >= 2 && joined_detail.find("导致闪退的缺陷") != std::string::npos &&
+            joined_detail.find("补充长正文自动折行检查") != std::string::npos,
+        "GitLogView 右侧详情区长 commit message 自动折行完整显示不截断");
+
+  // 2) Scm：冲突/暂存/更改分组 + 内联提交框输入与 Ctrl+Enter 提交
+  ui::Scm scm;
+  scm.set_metrics(8, 16, 20, 15);
+  scm.resize({0, 0, 260, 500});
+  scm.set_visible(true);
+  scm.set_status("## main...origin/main [ahead 1]\nM  staged.cpp\n M work.cpp\n?? new.txt\n");
+  std::string committed;
+  bool committed_amend = false;
+  ui::Scm::Actions scm_act;
+  scm_act.on_commit = [&](const std::string& msg, bool amend, bool) {
+    committed = msg;
+    committed_amend = amend;
+  };
+  scm.set_actions(std::move(scm_act));
+  scm.draw(cp, light);
+  scm.mouse_down(40, 60);  // 聚焦提交输入框
+  double cx = 0, cy = 0, ch = 0;
+  check(scm.commit_focused() && scm.caret_view_rect(cx, cy, ch),
+        "Scm 内联提交框支持点击聚焦与 IME 坐标");
+  scm.text("line1");
+  ui::KeyEvent enter_nl;
+  enter_nl.key = ui::Key::Enter;
+  scm.key(enter_nl);
+  scm.text("line2");
+  scm.select_all_commit();
+  scm.text("feat: test");
+  ui::KeyEvent c_enter;
+  c_enter.ctrl = true;
+  c_enter.key = ui::Key::Enter;
+  scm.key(c_enter);
+  check(committed == "feat: test" && !committed_amend, "Scm Ctrl+Enter 触发内联提交");
+  scm.clear_focus();
+  check(!scm.commit_focused(), "Scm clear_focus 正确释放输入框焦点");
+}
+
+void test_editor_sticky_scroll_and_gutter() {
+  core::Document doc;
+  std::string src =
+      "void test_fn() {\n"            // 1
+      "  int a = 1;\n"                // 2
+      "  bool ready = false;\n"       // 3
+      "  for (int i = 0; i < 9; ++i) {\n"  // 4
+      "    ready = poll();\n"         // 5
+      "    if (!ready) wait();\n"     // 6
+      "  }\n"                         // 7
+      "  done();\n";                  // 8
+  for (int i = 9; i <= 40; ++i) src += "  int k" + std::to_string(i) + " = 0;\n";
+  src += "}\n";
+  doc.insert(0, src);
+
+  ui::EditorView view(doc, ui::Theme{});
+  view.set_metrics(8.0, 16.0, 20.0, 14.0);
+  view.resize(800, 400);
+  view.set_smooth_scroll(false);
+
+  auto find_text_at_row_slot = [](const RecordingPainter& rp, int slot,
+                                  std::string_view needle) -> bool {
+    const double target_y = static_cast<double>(slot) * 20.0 + 14.0;
+    for (size_t i = 0; i < rp.texts.size(); ++i) {
+      if (std::abs(rp.text_ys[i] - target_y) < 0.5 &&
+          rp.texts[i].find(needle) != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto count_sticky_gutter_at_slot = [&](const RecordingPainter& rp, int slot,
+                                         std::string_view line_num) -> bool {
+    const double target_y = static_cast<double>(slot) * 20.0 + 14.0;
+    for (size_t i = 0; i < rp.texts.size(); ++i) {
+      if (std::abs(rp.text_ys[i] - target_y) < 0.5 && rp.text_xs[i] < 60.0 &&
+          rp.texts[i] == line_num) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 1) scroll = 2.0 (第 3 行 bool ready 在顶部, 第 4 行 for 在槽位 1 下方):
+  //    槽位 0 冻结第 1 行 void test_fn() 且左侧行号也冻结为 "1"，for 不提前重复冻结
+  {
+    RecordingPainter rp;
+    view.scroll_precise(2.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 0, "void") && count_sticky_gutter_at_slot(rp, 0, "1"),
+          "Sticky Scroll 槽位 0 连同左侧行号 1 一起冻结");
+    check(!find_text_at_row_slot(rp, 1, "for"),
+          "for 尚未滑入槽位 0 时不提前重复冻结在槽位 1");
+  }
+
+  // 2) scroll = 3.0 (第 4 行 for 刚滑入槽位 0 覆盖区):
+  //    for 必须立刻接管槽位 1 并把行号冻结为 "4"，绝不消失一帧后再出现
+  {
+    RecordingPainter rp;
+    view.scroll_precise(1.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 0, "void") && count_sticky_gutter_at_slot(rp, 0, "1"),
+          "scroll=3 时槽位 0 保持 void test_fn() 及其行号 1");
+    check(find_text_at_row_slot(rp, 1, "for") && count_sticky_gutter_at_slot(rp, 1, "4"),
+          "scroll=3 for 滑入顶部覆盖区时立即在槽位 1 冻结并显示行号 4");
+  }
+
+  // 3) scroll = 4.0 (第 5 行 ready=poll() 在顶部, 第 7 行 } 在槽位 2 下面):
+  //    for 保持冻结在槽位 1
+  {
+    RecordingPainter rp;
+    view.scroll_precise(1.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 1, "for") && count_sticky_gutter_at_slot(rp, 1, "4"),
+          "scroll=4 循环体内继续保持 for 冻结在槽位 1");
+  }
+
+  // 4) scroll = 5.0 (第 7 行 } 到达槽位 1): for 干净解除冻结，不遮挡 }
+  {
+    RecordingPainter rp;
+    view.scroll_precise(1.0);
+    view.draw(rp, false);
+    check(find_text_at_row_slot(rp, 0, "void") && !find_text_at_row_slot(rp, 1, "for"),
+          "scroll=5 右花括号到达槽位 1 时 for 干净解除冻结");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -3292,6 +3687,11 @@ int main() {
   test_editor_precise_fractional_scroll();
   test_editor_minimap_long_file_scroll();
   test_scroll_model_and_panel_smooth_scroll();
+  test_terminal_powerline_and_shade_colors();
+  test_picker_and_find_high_dpi();
+  test_picker_scroll_not_hijacked_by_mouse_move();
+  test_git_log_and_scm_views();
+  test_editor_sticky_scroll_and_gutter();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

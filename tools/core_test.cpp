@@ -15,6 +15,7 @@
 #include "core/document.h"
 #include "core/file.h"
 #include "core/frame_pacer.h"
+#include "core/git_model.h"
 #include "core/fs_tree.h"
 #include "core/highlight.h"
 #include "core/languages/builtin.h"
@@ -1706,6 +1707,103 @@ void test_frame_pacer() {
   check(d.draw_now && d.next_wake_ms == 16, "FramePacer 动画期按 16ms 节拍推进");
   d = pacer.evaluate(false, false, false, false, t0 + std::chrono::milliseconds(240));
   check(!d.draw_now && d.next_wake_ms == -1, "FramePacer 空闲后不再主动定时器唤醒");
+
+  const auto t_anim = t0 + std::chrono::milliseconds(220);
+  pacer.mark_presented(t_anim);
+  check(pacer.anim_wake_us(t_anim + std::chrono::microseconds(4000), 6250) == 2250,
+        "FramePacer 微秒级节拍精确计算 160Hz (6250us) 剩余唤醒时间");
+  check(pacer.anim_wake_us(t_anim + std::chrono::microseconds(6250), 6250) == 0,
+        "FramePacer 微秒级节拍到点返回 0");
+}
+
+void test_icon_codepoint_ranges() {
+  check(core::icon_codepoint(0xE0B4) && core::icon_codepoint(0xF418),
+        "BMP PUA 图标码点识别正确");
+  check(core::icon_codepoint(0xF08C7) && core::icon_codepoint(0x10FFFD),
+        "Nerd Fonts v3 Plane 15/16 扩展 PUA 识别为图标");
+  check(!core::icon_codepoint(0x276F) && !core::icon_codepoint(0x1F600),
+        "箭头符号与 Emoji 不误判为私有区图标");
+}
+
+void test_git_model() {
+  // 1) git status --porcelain=v1 -b（含 ahead/behind、暂存+未暂存混合、冲突、重命名与未跟踪）
+  const auto st = core::parse_git_status(
+      "## main...origin/main [ahead 2, behind 1]\n"
+      "M  src/a.cpp\n"
+      " M src/b.cpp\n"
+      "MM src/both.cpp\n"
+      "UU src/conflict.cpp\n"
+      "R  old/x.cpp -> new/x.cpp\n"
+      "?? untracked.txt\n");
+  check(st.branch == "main" && st.upstream == "origin/main" && st.ahead == 2 && st.behind == 1,
+        "git status 解析分支与 ahead/behind 计数");
+  check(st.staged_count == 3 && st.unstaged_count == 2 && st.conflicted_count == 1 &&
+            st.untracked_count == 1,
+        "git status 正确统计暂存、未暂存、冲突和未跟踪文件");
+  check(st.files[4].old_path == "old/x.cpp" && st.files[4].path == "new/x.cpp",
+        "git status 解析重命名路径");
+
+  // 2) git log 解析 + DAG 分叉合并泳道布局
+  const std::string log_raw =
+      "c4\x1f" "c4\x1f" "c2 c3\x1f" "HEAD -> main, origin/main\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-14\x1f" "2 hours ago\x1f" "merge feat\x1f\x1e"
+      "c3\x1f" "c3\x1f" "c1\x1f" "feat\x1f" "Bob\x1f" "b@b\x1f"
+      "2026-12-14\x1f" "3 hours ago\x1f" "feat work\x1f" "body line\x1e"
+      "c2\x1f" "c2\x1f" "c1\x1f\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-14\x1f" "4 hours ago\x1f" "main work\x1f\x1e"
+      "c1\x1f" "c1\x1f\x1f" "tag: v1.0\x1f" "Alice\x1f" "a@b\x1f"
+      "2026-12-13\x1f" "1 day ago\x1f" "init\x1f\x1e";
+  auto commits = core::parse_git_log(log_raw);
+  core::compute_git_graph(commits);
+  check(commits.size() == 4 && commits[0].is_head && commits[0].is_merge &&
+            commits[0].refs.size() == 2,
+        "git log 解析 HEAD、分支 ref、合并标记与提交正文");
+  check(commits[0].lane == 0 && commits[0].out_edges.size() == 2 &&
+            commits[1].lane == 1 && commits[2].lane == 0 && commits[3].lane == 0,
+        "DAG 泳道布局正确分叉并在共同祖先 c1 处合拢");
+
+  // 3) commit changed files (--numstat + --name-status)
+  const auto cfiles = core::parse_git_commit_files(
+      "12\t3\tsrc/main.cpp\n"
+      "5\t0\tnew/a.cpp\n"
+      "@@NAMESTATUS@@\n"
+      "M\tsrc/main.cpp\n"
+      "R100\told/a.cpp\tnew/a.cpp\n");
+  check(cfiles.size() == 2 && cfiles[0].added == 12 && cfiles[0].removed == 3 &&
+            cfiles[1].status == 'R' && cfiles[1].old_path == "old/a.cpp" &&
+            cfiles[1].path == "new/a.cpp",
+        "git show 文件改动统计与重命名解析正确");
+
+  // 4) branches, stashes, blame, hunk patch
+  const auto branches = core::parse_git_branches(
+      "*\x1f" "main\x1f" "refs/heads/main\x1f" "origin/main\x1f" "[ahead 1]\x1f" "1h\x1f" "msg\n"
+      " \x1f" "origin/main\x1f" "refs/remotes/origin/main\x1f\x1f\x1f" "1h\x1f" "msg\n"
+      " \x1f" "origin/HEAD\x1f" "refs/remotes/origin/HEAD\x1f\x1f\x1f" "1h\x1f" "msg\n");
+  check(branches.size() == 2 && branches[0].current && !branches[0].remote && branches[1].remote,
+        "分支解析过滤 origin/HEAD 并区分本地与远程");
+
+  const auto stashes = core::parse_git_stashes(
+      "stash@{0}\x1f" "5 minutes ago\x1f" "WIP on main: abc work in progress\n");
+  check(stashes.size() == 1 && stashes[0].branch == "main" &&
+            stashes[0].message == "abc work in progress",
+        "stash list 解析分支与消息");
+
+  std::string hdr;
+  const auto hunks = core::parse_unified_diff_hunks(
+      "diff --git a/a.cpp b/a.cpp\n"
+      "index 111..222 100644\n"
+      "--- a/a.cpp\n"
+      "+++ b/a.cpp\n"
+      "@@ -1,2 +1,3 @@\n"
+      " int a;\n"
+      "+int b;\n"
+      " return 0;\n",
+      &hdr);
+  check(hunks.size() == 1 && hunks[0].new_start == 1 && hunks[0].new_count == 3,
+        "unified diff hunk 解析正确");
+  const std::string patch = core::build_single_hunk_patch(hdr, hunks[0]);
+  check(patch.find("+++ b/a.cpp\n@@ -1,2 +1,3 @@\n int a;\n+int b;\n") != std::string::npos,
+        "单 Hunk 补丁生成格式完整");
 }
 
 }  // namespace
@@ -1760,6 +1858,8 @@ int main() {
   test_lsp_navigation_requests();
   test_vt_terminal();
   test_frame_pacer();
+  test_icon_codepoint_ranges();
+  test_git_model();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

@@ -14,14 +14,22 @@
 #include "platform/encoding.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
+#include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/ports.h"
 #include "platform/tcp.h"
 #include "ui/cairo_painter.h"
+#include "ui/font_provider.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
 
 namespace platform {
+
+namespace {
+void ensure_font_provider() {
+  if (!ui::font_provider()) ui::set_font_provider(make_platform_font_provider());
+}
+}  // namespace
 
 CliArgs parse_cli_args(const std::vector<std::string>& raw_args, const char* version) {
   CliArgs out;
@@ -75,10 +83,19 @@ CliArgs parse_cli_args(int argc, char** argv, const char* version) {
 
 int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& files,
                         const std::string& out, int width, int height, int font_px) {
+  ensure_font_provider();
   cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   cairo_t* cr = cairo_create(img);
   {
-    ui::CairoPainter painter(cr, width, height, font_px);
+    ui::GlyphRasterMode gm = ui::GlyphRasterMode::Default;
+    const char* ov = std::getenv("QUANTA_GLYPH_MODE");
+    if (!ov || !*ov) ov = std::getenv("QUANTA_VNC_GLYPH_MODE");
+    if (ov && *ov) {
+      if (std::string_view(ov) == "subpixel_quantized" || std::string_view(ov) == "quantized")
+        gm = ui::GlyphRasterMode::SubpixelQuantized;
+      if (std::string_view(ov) == "aliased") gm = ui::GlyphRasterMode::Aliased;
+    }
+    ui::CairoPainter painter(cr, width, height, font_px, gm);
     ui::Workspace ws(theme);
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
                    painter.ascent());
@@ -112,6 +129,7 @@ bool HostServices::has_activity(const ui::Workspace& ws) const {
 
 void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,
                          const std::string& cpp_dap_command, bool warn_non_ascii_dap) {
+  ensure_font_provider();
   core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
     return to_utf8 ? iconv_to_utf8(enc, data) : iconv_from_utf8(enc, data);
   });
@@ -165,7 +183,6 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   });
 
   ws.set_process_host(&svc.proc);
-  ws.set_repl_host(&svc.repl);
   svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
   svc.lsp_py.attach(&svc.lsp_py_transport);
   svc.dap.attach(std::make_unique<Subprocess>());
@@ -322,11 +339,15 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     dirty = true;
     non_term_dirty = true;
   }
-  ws.poll_scm();
-  if (ws.needs_highlight() || ws.animating()) {
+  if (ws.poll_scm()) {
     dirty = true;
     non_term_dirty = true;
   }
+  if (ws.needs_highlight()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.animating()) dirty = true;
   if (non_term_dirty) ws.invalidate_all();
   return dirty;
 }

@@ -1,8 +1,11 @@
 #pragma once
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "core/git_model.h"
 #include "core/highlight.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
@@ -16,11 +19,23 @@ namespace ui {
 /// 只做行级对齐（公共前缀/后缀 + 中间段逐行配对），够看清改动。
 class DiffView {
  public:
+  struct HunkActions {
+    bool staged = false;
+    std::string rel_path;
+    std::vector<core::GitDiffHunk> hunks;
+    std::string file_header;
+    std::function<void(int hunk_idx)> on_toggle_hunk;
+    std::function<void(int hunk_idx)> on_discard_hunk;
+    std::function<void()> on_toggle_file;
+    std::function<void()> on_open_file;
+  };
+
   /// 打开比较；title 用于标题栏展示。两边内容都按 LF 切行。
   void open(std::string title, const std::string& old_text, const std::string& new_text,
             core::Lang lang = core::Lang::Plain);
   void open(std::string title, const std::string& old_text, const std::string& new_text,
             core::Lang lang_a, core::Lang lang_b);
+  void set_hunk_actions(std::optional<HunkActions> actions);
   void close() { visible_ = false; }
   bool visible() const { return visible_; }
 
@@ -43,6 +58,8 @@ class DiffView {
     Kind kind = Kind::Same;
     int a = -1;  // 左侧行号（0 基），-1 表示空行
     int b = -1;
+    int hunk_idx = -1;
+    bool hunk_head = false;
     std::string text_a;
     std::string text_b;
     std::vector<SyntaxSpan> spans_a;
@@ -83,6 +100,15 @@ class DiffView {
   int max_line_ = 1;
   Rect close_box_;
   bool hot_close_ = false;
+
+  std::optional<HunkActions> hunk_actions_;
+  struct HunkBtnHit {
+    Rect box;
+    int hunk_idx = -1;
+    int action = 0;  // 1=toggle_hunk, 2=discard_hunk, 3=toggle_file, 4=open_file
+  };
+  std::vector<HunkBtnHit> hunk_hits_;
+  int hot_hunk_btn_ = -1;
 
   Rect area_;
   double adv_ = 8;

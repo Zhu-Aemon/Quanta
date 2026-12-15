@@ -16,6 +16,20 @@ inline size_t utf8_len(unsigned char lead) {
   return 1;
 }
 
+inline size_t utf8_next(std::string_view s, size_t pos) {
+  if (pos >= s.size()) return s.size();
+  const size_t n = std::max<size_t>(1, utf8_len(static_cast<unsigned char>(s[pos])));
+  return std::min(s.size(), pos + n);
+}
+
+inline size_t utf8_prev(std::string_view s, size_t pos) {
+  pos = std::min(pos, s.size());
+  if (pos == 0) return 0;
+  --pos;
+  while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) --pos;
+  return pos;
+}
+
 /// 东亚全角/宽字符占两列；PUA（Nerd Font 图标）、箭头、符号都是一列。
 /// 曾按「非 ASCII」一刀切算宽，图标被当成汉字走了 CJK 字体，全渲染成豆腐块。
 inline bool wide_codepoint(char32_t cp) {
@@ -42,8 +56,11 @@ inline char32_t codepoint_at(std::string_view s, size_t pos) {
 
 inline bool utf8_wide(std::string_view s, size_t pos) { return wide_codepoint(codepoint_at(s, pos)); }
 
-/// 私有区码点由图标字体提供（界面图标都是这一段的单色图形，不是文字）。
-inline bool icon_codepoint(char32_t cp) { return cp >= 0xE000 && cp <= 0xF8FF; }
+/// 私有区码点由图标字体提供（涵盖 BMP PUA 与 Nerd Fonts v3 Plane 15/16 扩展图标）。
+inline bool icon_codepoint(char32_t cp) {
+  return (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD) ||
+         (cp >= 0x100000 && cp <= 0x10FFFD);
+}
 
 inline size_t prev_codepoint(const std::string& t, size_t i) {
   if (i == 0) return 0;

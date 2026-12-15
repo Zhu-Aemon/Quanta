@@ -36,7 +36,6 @@
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
 #include "ui/cairo_painter.h"
-#include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -212,45 +211,31 @@ void make_device(App& app, int width, int height) {
   app.cr = cairo_create(app.surface);
   app.width = width;
   app.height = height;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px());
+  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px(),
+                                                   app.ws->glyph_mode());
   app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
                       app.painter->ascent());
   app.ws->resize(width, height);
   app.pacer.reset();
 }
 
-void register_win_embedded_fonts() {
-  static bool done = false;
-  if (done) return;
-  done = true;
-  auto add_mem = [](ui::assets::Blob b, const char* label) {
-    if (!b.data || b.size == 0) return;
-    DWORD count = 0;
-    if (!::AddFontMemResourceEx(const_cast<void*>(static_cast<const void*>(b.data)),
-                                static_cast<DWORD>(b.size), nullptr, &count)) {
-      std::fprintf(stderr, "内嵌字体加载失败：%s\n", label);
-    }
-  };
-  add_mem(ui::assets::font_quanta_icons(), "QuantaIcons");
-  add_mem(ui::assets::font_allo(), "Allo");
-  add_mem(ui::assets::font_jb_regular(), "JetBrains Mono Regular");
-  add_mem(ui::assets::font_jb_bold(), "JetBrains Mono Bold");
-  add_mem(ui::assets::font_jb_italic(), "JetBrains Mono Italic");
-  add_mem(ui::assets::font_jb_bold_italic(), "JetBrains Mono BoldItalic");
-  add_mem(ui::assets::font_adwaita_mono(), "Adwaita Mono");
-  add_mem(ui::assets::font_nerd_symbols(), "Symbols Nerd Font");
-}
-
 void render(App& app) {
   if (!app.painter || !app.mem_dc) return;
-  ui::Rect dmg;
-  if (!app.ws->draw_retained(*app.painter, dmg) || dmg.empty()) return;
+  ui::FrameUpdate upd;
+  if (!app.ws->draw_retained(*app.painter, upd) || upd.empty()) return;
   cairo_surface_flush(app.surface);
-  const int dx = std::clamp(static_cast<int>(std::floor(dmg.x)), 0, app.width);
-  const int dy = std::clamp(static_cast<int>(std::floor(dmg.y)), 0, app.height);
-  const int dw = std::clamp(static_cast<int>(std::ceil(dmg.right())) - dx, 0, app.width - dx);
-  const int dh = std::clamp(static_cast<int>(std::ceil(dmg.bottom())) - dy, 0, app.height - dy);
-  if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
+  auto blit_rect = [&](const ui::Rect& r) {
+    const int dx = std::clamp(static_cast<int>(std::floor(r.x)), 0, app.width);
+    const int dy = std::clamp(static_cast<int>(std::floor(r.y)), 0, app.height);
+    const int dw = std::clamp(static_cast<int>(std::ceil(r.right())) - dx, 0, app.width - dx);
+    const int dh = std::clamp(static_cast<int>(std::ceil(r.bottom())) - dy, 0, app.height - dy);
+    if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
+  };
+  if (!upd.has_scroll && !upd.dirty_rects.empty()) {
+    for (const ui::Rect& dr : upd.dirty_rects) blit_rect(dr);
+  } else {
+    blit_rect(upd.bounds);
+  }
   app.pacer.mark_presented(std::chrono::steady_clock::now());
 }
 
@@ -579,7 +564,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.clipboard = platform::ClipboardWin32();
   app.ws->set_clipboard(&app.clipboard);
 
-  register_win_embedded_fonts();
   set_title(app, app.ws->title());
   RECT rc{};
   ::GetClientRect(app.hwnd, &rc);

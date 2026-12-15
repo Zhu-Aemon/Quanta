@@ -7,6 +7,7 @@
 #include <cairo.h>
 
 #include <memory>
+#include <vector>
 
 #include "ui/cairo_painter.h"
 #include "ui/painter.h"
@@ -51,7 +52,7 @@ class MacSurfacePresenter {
   cairo_surface_t* io_cairo_[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
   cairo_t* io_cr_[kMaxSurfs]{nullptr, nullptr, nullptr, nullptr};
   std::unique_ptr<ui::CairoPainter> io_painters_[kMaxSurfs];
-  ui::Rect surf_dirty_[kMaxSurfs]{};
+  std::vector<ui::Rect> surf_dirty_[kMaxSurfs];
   int front_idx_ = 0;
   bool has_presented_ = false;
   int width_ = 0;
@@ -60,6 +61,7 @@ class MacSurfacePresenter {
   int px_height_ = 0;
   double scale_ = 1.0;
   int painter_font_px_ = 0;
+  ui::GlyphRasterMode painter_glyph_mode_ = ui::GlyphRasterMode::Default;
 };
 
 }  // namespace platform

@@ -48,7 +48,8 @@ class FindBar {
   void set_status(int index, int total, bool truncated = false);
 
   void place(Rect area);  // 贴在 area 的右上角
-  void set_metrics(double advance, double advance_wide);
+  void set_metrics(double advance, double advance_wide, double line_height = 20.0,
+                   double ascent = 14.0);
   void draw(Painter& p, const Theme& t);
   bool caret_view_rect(double& x, double& y, double& h) const;
 
@@ -80,6 +81,8 @@ class FindBar {
   void move_cursor(size_t pos, bool selecting);
   double measure(std::string_view text) const;
   size_t offset_at(size_t field, double x) const;
+  double row_h() const;
+  double bar_w() const;
   void layout();
 
   bool active_ = false;
@@ -104,6 +107,8 @@ class FindBar {
   double input_scroll_[2] = {0, 0};
   double adv_ = 8;
   double adv_wide_ = 16;
+  double lh_ = 20;
+  double asc_ = 14;
   std::vector<std::string> history_;
   int hist_ = -1;  // -1 表示不在翻历史
 

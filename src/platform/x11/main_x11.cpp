@@ -6,7 +6,9 @@
 #include <X11/keysym.h>
 #include <glib.h>
 
+#include <dirent.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <string>
@@ -91,6 +94,7 @@ struct App {
   bool fullscreen = false;
   bool modal_quit = false;
   bool im_dirty = false;
+  int wheel_rows = 3;
   Atom utf8_string = 0;
   Atom net_wm_name = 0;
   std::string last_title;
@@ -314,6 +318,51 @@ void locate_assets() {
   }
 }
 
+/// 打开 X display：当本地桌面终端（如 zellij/tern daemon）丢掉 DISPLAY 环境变量时，
+/// 在非 SSH 会话下自动探测 /tmp/.X11-unix 中当前用户拥有的本机 X11/XWayland socket。
+Display* open_x_display() {
+  if (Display* dpy = XOpenDisplay(nullptr)) return dpy;
+  const char* disp = std::getenv("DISPLAY");
+  if ((disp && *disp) || std::getenv("SSH_CONNECTION") || std::getenv("SSH_TTY") ||
+      std::getenv("SSH_CLIENT")) {
+    return nullptr;
+  }
+  DIR* dir = opendir("/tmp/.X11-unix");
+  if (!dir) return nullptr;
+  std::vector<int> nums;
+  const uid_t me = geteuid();
+  while (const dirent* ent = readdir(dir)) {
+    const char* name = ent->d_name;
+    if (name[0] != 'X' || name[1] == '\0') continue;
+    bool all_digits = true;
+    int num = 0;
+    for (const char* q = name + 1; *q; ++q) {
+      if (*q < '0' || *q > '9') {
+        all_digits = false;
+        break;
+      }
+      num = num * 10 + (*q - '0');
+    }
+    if (!all_digits) continue;
+    struct stat st{};
+    const std::string path = std::string("/tmp/.X11-unix/") + name;
+    if (stat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode) && st.st_uid == me) {
+      nums.push_back(num);
+    }
+  }
+  closedir(dir);
+  std::sort(nums.begin(), nums.end());
+  for (int num : nums) {
+    const std::string cand = ":" + std::to_string(num);
+    if (Display* dpy = XOpenDisplay(cand.c_str())) {
+      setenv("DISPLAY", cand.c_str(), 1);
+      std::fprintf(stderr, "未设置 DISPLAY，已自动连接本机 %s\n", cand.c_str());
+      return dpy;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -467,12 +516,20 @@ int main(int argc, char** argv) {
   }
   platform::open_initial_workspace(*app.ws, cli.files);
 
-  app.dpy = XOpenDisplay(nullptr);
+  app.dpy = open_x_display();
   if (!app.dpy) {
-    std::fprintf(stderr, "打不开 X display（DISPLAY 未设置？）\n");
+    const char* disp = std::getenv("DISPLAY");
+    if (disp && *disp) {
+      std::fprintf(stderr, "打不开 X display（DISPLAY=%s）\n", disp);
+    } else {
+      std::fprintf(stderr, "打不开 X display（DISPLAY 未设置，且本机无可用 X11/XWayland socket）\n");
+    }
     return 1;
   }
-  app.ws->set_smooth_scroll_default(platform::detect_x11_smooth_scroll(app.dpy));
+  const platform::X11DisplayProfile disp_prof = platform::detect_x11_display_profile(app.dpy);
+  app.wheel_rows = disp_prof.wheel_rows;
+  app.ws->set_smooth_scroll_default(disp_prof.smooth_scroll);
+  app.ws->set_glyph_mode_default(disp_prof.glyph_mode);
   const int screen = DefaultScreen(app.dpy);
   unsigned long bg_pixel = WhitePixel(app.dpy, screen);
   {
@@ -578,9 +635,8 @@ int main(int argc, char** argv) {
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动。
   // IC 必须在窗口映射之后创建：映射前建的 IC 拿不到焦点，fcitx5 会把键全吃掉又不转发。
   XSetLocaleModifiers("");
-  if (std::getenv("WAYLAND_DISPLAY")) {
-    // Wayland 会话里 fcitx5 没有 XIM 前端，XOpenIM 只会阻塞到超时再失败；
-    // 输入走下面的 fcitx5 DBus 客户端协议即可。
+  if (std::getenv("WAYLAND_DISPLAY") || (app.fim && app.fim->available())) {
+    // Wayland 会话或已连上 fcitx5 DBus 时不再尝试 XIM，避免 XOpenIM 阻塞超时。
     app.xim_retried = true;
   } else {
     app.im = XOpenIM(app.dpy, nullptr, nullptr, nullptr);
@@ -607,17 +663,26 @@ int main(int argc, char** argv) {
       XNextEvent(app.dpy, &ev);
       // 事件先过 XIM：组字键和上屏键被 fcitx5 接走，返回 true 就跳过本次分发。
       // 第二参数必须传 None（xterm 同款），传具体窗口 fcitx5 会认为事件不属于它的上下文。
+      bool size_changed = false;
+      bool move_redraw = false;
+      bool client_dirty = false;
+      bool drop_opened = false;
+      bool key_eaten_by_im = false;
       try {
         switch (ev.type) {
           case Expose:
-            if (ev.xexpose.count == 0) {
-              if (app.surf.has_backbuffer() && !dirty)
-                app.surf.blit();
-              else {
-                if (!app.surf.has_backbuffer())
-                  make_device(app, app.surf.width(), app.surf.height());
-                dirty = true;
-              }
+            if (app.surf.has_backbuffer() && !dirty) {
+              app.surf.blit(ev.xexpose.x, ev.xexpose.y, ev.xexpose.width, ev.xexpose.height);
+            } else if (ev.xexpose.count == 0) {
+              if (!app.surf.has_backbuffer())
+                make_device(app, app.surf.width(), app.surf.height());
+              dirty = true;
+            }
+            break;
+          case GraphicsExpose:
+            if (app.surf.has_backbuffer()) {
+              app.surf.blit(ev.xgraphicsexpose.x, ev.xgraphicsexpose.y,
+                            ev.xgraphicsexpose.width, ev.xgraphicsexpose.height);
             }
             break;
           case ConfigureNotify:
@@ -626,7 +691,7 @@ int main(int argc, char** argv) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
               // 窗口放大后只重建 surface 不重画，屏幕上就是「左上角一块界面 + 其余全白」，
               // 点哪里都不变，看起来就是卡死。
-              dirty = true;
+              size_changed = true;
             }
             app.win_root_valid = false;
             update_ime_rect(app);
@@ -637,8 +702,10 @@ int main(int argc, char** argv) {
             const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
             const bool ctrl_grave = keysym == XK_grave && (ev.xkey.state & ControlMask) != 0;
             if (app.fim && app.fim->available() && !ctrl_grave) {
-              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time))
+              if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) {
+                key_eaten_by_im = true;
                 break;
+              }
             }
             handle_key(app, ev.xkey);
             break;
@@ -700,13 +767,13 @@ int main(int argc, char** argv) {
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -3, shift, shift);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -app.wheel_rows, shift, shift);
             } else if (ev.xbutton.button == Button5) {
               const bool shift = (ev.xbutton.state & ShiftMask) != 0;
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(-1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, 3, shift, shift);
+                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, app.wheel_rows, shift, shift);
             }
             break;
           case ButtonRelease:
@@ -724,27 +791,26 @@ int main(int argc, char** argv) {
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
-            if (app.ws->take_move_redraw()) {
-              dirty = true;
-              interactive_dirty = true;
-            }
+            if (app.ws->take_move_redraw()) move_redraw = true;
             break;
           }
           case ClientMessage: {
             const Atom mt = ev.xclient.message_type;
             if (mt == app.wm_protocols &&
                 static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
-              if (app.ws->dirty())
+              if (app.ws->dirty()) {
                 app.ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
-              else
+                client_dirty = true;
+              } else {
                 running = false;
+              }
             } else if (mt == app.wm_protocols &&
                        static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_sync_request) {
               // 记下窗口管理器要的帧号，这一帧画完再回给它
               XSyncIntsToValue(&app.sync_value, static_cast<unsigned>(ev.xclient.data.l[2]),
                                static_cast<int>(ev.xclient.data.l[3]));
               app.sync_pending = true;
-              dirty = true;
+              client_dirty = true;
             } else if (mt == app.xdnd_enter) {
               app.drop_src = static_cast<Window>(ev.xclient.data.l[0]);
             } else if (mt == app.xdnd_position) {
@@ -783,7 +849,10 @@ int main(int argc, char** argv) {
               const std::string text(reinterpret_cast<const char*>(data),
                                      strnlen(reinterpret_cast<const char*>(data), n));
               XFree(data);
-              for (const std::string& path : drop_uri_paths(text)) app.ws->open_path(path);
+              for (const std::string& path : drop_uri_paths(text)) {
+                app.ws->open_path(path);
+                drop_opened = true;
+              }
             }
             XDeleteProperty(app.dpy, app.win, app.drop_prop);
             XEvent fin = {};
@@ -810,13 +879,12 @@ int main(int argc, char** argv) {
         if (app.ws->dirty()) std::fprintf(stderr, "有未保存的修改，已丢弃\n");
         running = false;
       }
-      if (ev.type != Expose && ev.type != MotionNotify && ev.type != KeyRelease &&
-          ev.type != SelectionRequest && ev.type != NoExpose && ev.type != GraphicsExpose) {
-        dirty = true;
-        if (ev.type == KeyPress || ev.type == ButtonPress || ev.type == ButtonRelease ||
-            ev.type == ConfigureNotify) {
-          interactive_dirty = true;
-        }
+      if (!key_eaten_by_im) {
+        const platform::X11EventDisposition disp = platform::classify_x11_dirty_event(
+            ev.type, ev.type == ButtonRelease ? ev.xbutton.button : 0U, size_changed, move_redraw,
+            client_dirty, drop_opened);
+        if (disp.dirty) dirty = true;
+        if (disp.interactive) interactive_dirty = true;
       }
     }
     if (app.modal_quit) {
@@ -837,9 +905,15 @@ int main(int argc, char** argv) {
       app.im_dirty = false;
     }
 
+    // scroll_copy 像素平移下 SHM 走 6250us (精确 160Hz)，非 SHM 走 16ms (~62.5Hz)。
+    const long long anim_interval_us = app.surf.using_shm() ? 6250LL : 16000LL;
+    const auto loop_now = std::chrono::steady_clock::now();
+    if (app.ws->animating() && app.pacer.anim_wake_us(loop_now, anim_interval_us) == 0) {
+      dirty = true;
+    }
+
     const core::FrameDecision dec = app.pacer.evaluate(
-        dirty, interactive_dirty, app.ws->has_render_hold(), app.ws->animating(),
-        std::chrono::steady_clock::now());
+        dirty, interactive_dirty, app.ws->has_render_hold(), app.ws->animating(), loop_now);
     if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);
@@ -899,12 +973,18 @@ int main(int argc, char** argv) {
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
     }
-    // 滚动缓动是 90ms 的动画，只有事件到达才画的话一帧就跳完了；动画期间按 8ms 出帧。
+    // 动画期间按上次落屏时间用微秒精度对齐 160Hz (6250us)，同时保留 >=2ms 休眠避免打满单核。
+    long long wait_us = static_cast<long long>(wait_ms) * 1000LL;
     if (app.ws->animating()) {
-      wait_ms = std::min(wait_ms, 8);
-      dirty = true;
+      const long long rem_us =
+          app.pacer.anim_wake_us(std::chrono::steady_clock::now(), anim_interval_us);
+      wait_us = std::min(wait_us, std::max(2000LL, rem_us));
     }
-    ::poll(fds, nfds, wait_ms);
+    struct timespec ts{
+        static_cast<time_t>(wait_us / 1000000LL),
+        static_cast<long>((wait_us % 1000000LL) * 1000LL),
+    };
+    ::ppoll(fds, nfds, &ts, nullptr);
     if (g_acquired) {
       for (int i = 0; i < g_added; ++i) {
         const short re = fds[g_base + static_cast<nfds_t>(i)].revents;

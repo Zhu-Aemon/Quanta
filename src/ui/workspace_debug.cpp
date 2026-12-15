@@ -173,23 +173,18 @@ void Workspace::activate_bottom(int which) {
     panel_.set_visible(false);
     problems_view_.set_visible(false);
     ports_view_.set_visible(false);
-    term_focus_ = true;
-    sidebar_focus_ = false;
-    sidebar_.set_focused(false);
-    search_view_.set_focus(false);
-    problems_view_.clear_focus();
-    sync_term_focus();
+    set_focus(FocusArea::Terminal);
   } else if (which == 1000) {
     const bool already = panel_.visible();
     term().set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     problems_view_.set_visible(false);
     ports_view_.set_visible(false);
     panel_.set_visible(!already);
   } else if (which == 1001) {
     const bool already = problems_view_.visible();
     term().set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     ports_view_.set_visible(false);
     problems_view_.set_visible(!already);
@@ -197,7 +192,7 @@ void Workspace::activate_bottom(int which) {
   } else {
     const bool already = ports_view_.visible();
     term().set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     problems_view_.set_visible(false);
     ports_view_.set_visible(!already);
@@ -207,11 +202,66 @@ void Workspace::activate_bottom(int which) {
 }
 
 
+int Workspace::ensure_repl_terminal(bool focus_terminal) {
+  int idx = -1;
+  for (size_t i = 0; i < term_ids_.size(); ++i) {
+    if (term_ids_[i] == repl_term_id_) {
+      idx = static_cast<int>(i);
+      break;
+    }
+  }
+  const bool created = idx < 0;
+  if (created) {
+    term_new_tab();
+    idx = term_active_;
+    if (idx >= 0 && idx < static_cast<int>(term_ids_.size())) {
+      repl_term_id_ = term_ids_[static_cast<size_t>(idx)];
+    }
+    if (idx >= 0 && idx < static_cast<int>(terms_.size())) {
+      terms_[static_cast<size_t>(idx)]->feed("\x1b]0;IPython\x07");
+      std::string bin;
+      if (tool_checker && tool_checker(std::string(core::shell::kIpython)))
+        bin = std::string(core::shell::kIpython);
+      else if (tool_checker && tool_checker("ipython"))
+        bin = "ipython";
+      else if (tool_checker && tool_checker("ipython3"))
+        bin = "ipython3";
+      const std::string ipydir = core::cache_dir() + "/ipython";
+      const std::string cmd =
+          python_utf8_env() +
+          (!bin.empty() ? core::shell::env_prefix("IPYTHONDIR", ipydir) + bin +
+                              " --no-banner --no-confirm-exit\n"
+                        : std::string(core::shell::kPython) + " -i\n");
+      terms_[static_cast<size_t>(idx)]->text(cmd);
+    }
+  } else {
+    term_active_ = idx;
+    if (term_split_ == idx) {
+      term_focus_right_ = true;
+    } else {
+      term_focus_right_ = false;
+    }
+  }
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  repl_on_ = false;
+  panel_visible_ = true;
+  if (focus_terminal) {
+    set_focus(FocusArea::Terminal);
+  } else if (term_focused() || repl_focused()) {
+    set_focus(FocusArea::Editor);
+  }
+  sync_term_views();
+  layout_views();
+  full_repaint_ = true;
+  return idx;
+}
+
+
 void Workspace::toggle_repl() {
   if (!repl_) {
-    panel_.set_visible(true);
-    panel_.set_title("Python 交互");
-    panel_.append("当前平台没有接进程宿主，无法启动交互式解释器\n");
+    ensure_repl_terminal(true);
     return;
   }
   if (!repl_->running()) {
@@ -227,7 +277,7 @@ void Workspace::toggle_repl() {
     repl_->start(cmd);
   }
   repl_on_ = true;
-  repl_focus_ = true;  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
+  set_focus(FocusArea::Repl);  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
   repl_input_.clear();
   repl_hist_ = -1;
   lsp_dirty_ = true;
@@ -245,7 +295,7 @@ void Workspace::repl_tick() {
   if (code >= 0 && repl_on_) {
     panel_.append("\n[进程已退出，退出码 " + std::to_string(code) + "]\n");
     repl_on_ = false;
-    repl_focus_ = false;
+    if (repl_focused()) set_focus(FocusArea::Editor);
     lsp_dirty_ = true;
   }
 }
@@ -253,13 +303,7 @@ void Workspace::repl_tick() {
 
 void Workspace::send_to_repl() {
   Tab* t = active();
-  if (!t) return;
-  if (!repl_ || !repl_->running()) {
-    toggle_repl();
-    if (!repl_ || !repl_->running()) return;
-  }
-  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
-  repl_focus_ = false;
+  if (!t || t->is_virtual()) return;
   std::string text = t->view->selection_text();
   if (text.empty()) {
     const int row = t->view->cursor_row();
@@ -268,6 +312,22 @@ void Workspace::send_to_repl() {
     text = t->doc->text().substr(begin, end - begin);
   }
   if (text.empty()) return;
+  if (!repl_) {
+    const int idx = ensure_repl_terminal(false);
+    if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
+    // 多行交给 exec()，保留缩进和换行，且不切走编辑器焦点。
+    const std::string payload =
+        text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")" : text;
+    terms_[static_cast<size_t>(idx)]->text(payload + "\n");
+    full_repaint_ = true;
+    return;
+  }
+  if (!repl_->running()) {
+    toggle_repl();
+    if (!repl_->running()) return;
+  }
+  // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
+  if (repl_focused()) set_focus(FocusArea::Editor);
   // 多行交给 exec()，省得往交互式解释器里一行行喂缩进
   repl_input_ = text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")"
                                                       : text;
@@ -323,7 +383,7 @@ void Workspace::repl_key(const KeyEvent& ev) {
       return;
     case Key::Escape:
       repl_on_ = false;
-      repl_focus_ = false;
+      if (repl_focused()) set_focus(FocusArea::Editor);
       lsp_dirty_ = true;
       return;
     default:
@@ -630,6 +690,8 @@ void Workspace::debug_start_or_continue() {
   const std::string fdir = from_path(to_path(path).parent_path());
   const std::string lroot = root_dir_.empty() ? fdir : root_dir_;
   std::string cfg_program, cfg_cwd, cfg_prelaunch, cfg_stop = "false";
+  std::string cfg_request = "launch", cfg_host = "127.0.0.1";
+  int cfg_port = 0;
   std::vector<std::string> cfg_args;
   std::vector<std::pair<std::string, std::string>> cfg_env;
   {
@@ -698,6 +760,25 @@ void Workspace::debug_start_or_continue() {
         };
         if (const core::Json* v = cfg.find("program"); v && v->is_string())
           cfg_program = expand(v->str());
+        if (const core::Json* v = cfg.find("request"); v && v->is_string())
+          cfg_request = v->str();
+        if (const core::Json* v = cfg.find("connect"); v && v->is_object()) {
+          if (const core::Json* h = v->find("host"); h && h->is_string()) cfg_host = h->str();
+          if (const core::Json* p = v->find("port")) {
+            if (p->is_number()) cfg_port = static_cast<int>(p->number());
+            if (p->is_string()) {
+              try {
+                cfg_port = std::stoi(p->str());
+              } catch (...) {
+                cfg_port = 0;
+              }
+            }
+          }
+        }
+        if (cfg_port <= 0) {
+          if (const core::Json* p = cfg.find("port"); p && p->is_number())
+            cfg_port = static_cast<int>(p->number());
+        }
         if (const core::Json* v = cfg.find("cwd"); v && v->is_string()) cfg_cwd = expand(v->str());
         if (const core::Json* v = cfg.find("preLaunchTask"); v && v->is_string())
           cfg_prelaunch = v->str();
@@ -744,6 +825,16 @@ void Workspace::debug_start_or_continue() {
     panel_.append("暂不支持调试 " + ext + " 文件\n");
     return;
   }
+  if (ext == ".py" && cfg_request == "attach") {
+    if (cfg_port <= 0) {
+      panel_.set_visible(true);
+      panel_.set_title("调试");
+      panel_.append("launch.json 的 attach 配置缺少 connect.port（或 port）\n");
+      return;
+    }
+    debug_attach_python(cfg_host + ":" + std::to_string(cfg_port));
+    return;
+  }
   // gdb 的 DAP 和 MinGW 的 ld 只认系统代码页路径：非 ASCII 工程用 ASCII 影子目录来跑。
   // debugpy 按 UTF-8 处理路径，Python 调试不需要（也不能）走影子。
   if (ext != ".py")
@@ -763,11 +854,9 @@ void Workspace::debug_start_or_continue() {
     if (!cfg_program.empty()) program = cfg_program;
   } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
     const std::string stem = from_path(to_path(path).stem());
-    // 和 Ctrl+B 一致：可执行文件放在源文件旁的 .quanta/ 里；launch.json 可另行指定
-    program = cfg_program.empty()
-                  ? from_path(to_path(path).parent_path() / ".quanta" /
-                              core::shell::exe_name(stem))
-                  : cfg_program;
+    const std::filesystem::path bin_dir = to_path(single_file_bin_dir(fdir));
+    // 和 Ctrl+B 一致：单文件可执行文件放到用户缓存目录，不再在源码目录建 .quanta/；launch.json 可另行指定。
+    program = cfg_program.empty() ? from_path(bin_dir / core::shell::exe_name(stem)) : cfg_program;
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     std::error_code bec;
     const bool missing = !std::filesystem::exists(io_path(program));
@@ -788,17 +877,16 @@ void Workspace::debug_start_or_continue() {
         panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
         return;
       }
-      const std::filesystem::path bin_dir = std::filesystem::path(path).parent_path() / ".quanta";
       ensure_dir(bin_dir);
       std::string cmd;
       const std::string shadow_dir = to_shadow_path(fdir);
-      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir)) {
-        // 在 ASCII 影子目录里用相对名编译：g++/ld 不会拿到非 ASCII 参数。
+      if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir) &&
+          !has_non_ascii(program)) {
+        // 在 ASCII 影子目录里编译，输出到纯 ASCII 缓存路径：g++/ld 与 gdb 均不会拿到非 ASCII 参数。
         const std::string rel_src = from_path(to_path(path).filename());
-        const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(stem));
-        cmd = compiler_temp_env(to_path(shadow_dir)) + std::string(core::shell::kCxx) +
+        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
               " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-              shell_quote(rel_exe) + " " + shell_quote(rel_src);
+              shell_quote(program) + " " + shell_quote(rel_src);
         cmd = core::shell::in_dir(shadow_dir, cmd);
       } else {
         cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
@@ -1299,19 +1387,23 @@ void Workspace::hide_bottom() {
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   // 仅隐藏底部面板时保留终端分屏配对关系，再次唤起时原样恢复左右分屏。
-  term_focus_ = false;
+  if (term_focused() || repl_focused() || focus_area_ == FocusArea::ProblemsFilter ||
+      focus_area_ == FocusArea::ProblemsList) {
+    set_focus(FocusArea::Editor);
+  } else {
+    sync_term_focus();
+  }
   panel_max_ = false;
-  sync_term_focus();
   layout_views();
 }
 
 
 void Workspace::toggle_panel() {
   for (auto& tm : terms_) tm->set_visible(false);
-  term_focus_ = false;
+  if (term_focused()) set_focus(FocusArea::Editor);
+  else sync_term_focus();
   panel_max_ = false;
   panel_.toggle();
-  sync_term_focus();
   layout_views();
 }
 
@@ -1319,8 +1411,8 @@ void Workspace::toggle_panel() {
 void Workspace::toggle_terminal() {
   if (term().visible()) {
     for (auto& tm : terms_) tm->set_visible(false);
-    term_focus_ = false;
-    sync_term_focus();
+    if (term_focused()) set_focus(FocusArea::Editor);
+    else sync_term_focus();
     layout_views();
     return;
   }
@@ -1328,16 +1420,11 @@ void Workspace::toggle_terminal() {
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   sync_term_views();
-  term_focus_ = true;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
+  set_focus(FocusArea::Terminal);
   if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
   if (term_split_on() && !terms_[static_cast<size_t>(term_split_)]->running()) {
     term_pending_[static_cast<size_t>(term_split_)] = 1;
   }
-  sync_term_focus();
   layout_views();
 }
 
@@ -1373,16 +1460,11 @@ void Workspace::toggle_term_split() {
     term_split_ = (term_active_ + 1) % static_cast<int>(terms_.size());
   }
   term_focus_right_ = true;
-  term_focus_ = true;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
+  set_focus(FocusArea::Terminal);
   if (term_split_ >= 0 && !terms_[static_cast<size_t>(term_split_)]->running()) {
     term_pending_[static_cast<size_t>(term_split_)] = 1;
   }
   sync_term_views();
-  sync_term_focus();
   layout_views();
 }
 
@@ -1426,12 +1508,7 @@ void Workspace::term_new_tab() {
   sync_term_views();
   panel_.set_visible(false);
   problems_view_.set_visible(false);
-  term_focus_ = true;
-  sidebar_focus_ = false;
-  sidebar_.set_focused(false);
-  search_view_.set_focus(false);
-  problems_view_.clear_focus();
-  sync_term_focus();
+  set_focus(FocusArea::Terminal);
   layout_views();
 }
 
@@ -1449,8 +1526,8 @@ void Workspace::term_close_tab(int idx) {
     term_active_ = 0;
     term_split_ = -1;
     term_focus_right_ = false;
-    term_focus_ = false;
-    sync_term_focus();
+    if (term_focused()) set_focus(FocusArea::Editor);
+    else sync_term_focus();
     layout_views();
     return;
   }
@@ -1481,10 +1558,11 @@ void Workspace::term_close_tab(int idx) {
 
 
 void Workspace::sync_term_focus() {
+  const bool active_term = term_focused();
   const int focus_idx = term_focus_index();
   for (int i = 0; i < static_cast<int>(terms_.size()); ++i) {
     terms_[static_cast<size_t>(i)]->set_focused(
-        term_focus_ && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
+        active_term && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
   }
 }
 
@@ -1572,19 +1650,19 @@ void Workspace::run_current(bool compile_only) {
   const std::string real_dir = from_path(p.parent_path());
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
-    const std::filesystem::path bin_dir = p.parent_path() / ".quanta";
+    const std::filesystem::path bin_dir = to_path(single_file_bin_dir(real_dir));
     const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
     ensure_dir(bin_dir);
     setup_ascii_alias(real_dir);
     last_compile_real_dir_ = real_dir;
-    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir)) {
-      // 影子目录里用相对名编译：g++/ld 的 argv 全是 ASCII。
+    if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir) &&
+        !has_non_ascii(from_path(bin))) {
+      // 影子目录里用相对源文件编译，输出放到纯 ASCII 缓存目录，不污染用户工程。
       const std::string rel_src = from_path(p.filename());
-      const std::string rel_exe = ".quanta/" + from_path(core::shell::exe_name(p.stem().string()));
-      cmd = compiler_temp_env(to_path(alias_shadow_root_)) + std::string(core::shell::kCxx) +
+      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
             " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-            shell_quote(rel_exe) + " " + shell_quote(rel_src);
-      if (!compile_only) cmd += " && " + shell_quote("./" + rel_exe);
+            shell_quote(from_path(bin)) + " " + shell_quote(rel_src);
+      if (!compile_only) cmd += " && " + shell_quote(from_path(bin));
       cmd = core::shell::in_dir(alias_shadow_root_, cmd);
     } else {
       cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
@@ -2077,7 +2155,7 @@ void Workspace::toggle_ports() {
   ports_view_.set_visible(on);
   if (on) {
     for (auto& tm : terms_) tm->set_visible(false);
-    term_focus_ = false;
+    if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     problems_view_.set_visible(false);
     refresh_ports();

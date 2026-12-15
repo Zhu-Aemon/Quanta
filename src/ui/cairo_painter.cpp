@@ -1,137 +1,51 @@
 #include "ui/cairo_painter.h"
 
-#include <fontconfig/fontconfig.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "core/text.h"
-#include "ui/embedded_assets.h"
-
-#ifndef _WIN32
-#include <cairo-ft.h>
-#include <ft2build.h>
-#include FT_FREETYPE_H
-#endif
 
 namespace ui {
 namespace {
 
-#ifdef _WIN32
-// Windows 上通常没有 Nerd Font / Noto CJK，先试它们，再退到系统自带等宽字体。
-// 只要一项能用就行：等宽是 Paint 接口的硬假设，比例字体（Segoe UI）只能兜底。
-constexpr const char* kLatinFamilies[] = {"JetBrainsMono Nerd Font Mono", "Consolas", "Courier New"};
-constexpr const char* kCjkFamilies[] = {"Noto Sans Mono CJK SC", "Microsoft YaHei", "SimHei"};
-constexpr const char* kUiLatinFamilies[] = {"Allo", "Segoe UI", "Arial"};
-constexpr const char* kUiCjkFamilies[] = {"Noto Sans CJK SC", "Microsoft YaHei", "SimHei"};
-constexpr const char* kEmojiFamilies[] = {"Segoe UI Emoji", "Segoe UI Symbol"};
-constexpr const char* kNerdFamilies[] = {"Symbols Nerd Font", "FiraCode Nerd Font Mono",
-                                         "JetBrainsMono Nerd Font Mono", "Consolas"};
-constexpr const char* kSymFamilies[] = {"Adwaita Mono", "Segoe UI Symbol", "DejaVu Sans Mono",
-                                        "Consolas"};
-#elif defined(__APPLE__)
-constexpr const char* kLatinFamilies[] = {
-    "JetBrains Mono", "Menlo", "SF Mono", "Monaco", "monospace"};
-constexpr const char* kCjkFamilies[] = {
-    "PingFang SC", "Hiragino Sans GB", "Noto Sans Mono CJK SC", "STHeiti", "sans-serif"};
-constexpr const char* kUiLatinFamilies[] = {"Allo", "SF Pro Text", "Helvetica Neue", "sans-serif"};
-constexpr const char* kUiCjkFamilies[] = {
-    "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "STHeiti", "sans-serif"};
-constexpr const char* kEmojiFamilies[] = {"Apple Color Emoji", "Noto Color Emoji"};
-constexpr const char* kNerdFamilies[] = {
-    "Symbols Nerd Font", "FiraCode Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "Menlo"};
-constexpr const char* kSymFamilies[] = {
-    "Adwaita Mono", "Apple Symbols", "Menlo", "DejaVu Sans Mono"};
-#else
-constexpr const char* kLatinFamilies[] = {
-    "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Fira Code",
-    "Adwaita Mono",                 "DejaVu Sans Mono", "Liberation Mono",
-    "Noto Sans Mono",               "monospace"};
-constexpr const char* kCjkFamilies[] = {
-    "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei Mono",
-    "Source Han Sans SC",    "sans-serif"};
-constexpr const char* kUiLatinFamilies[] = {"Allo", "Inter", "Noto Sans", "sans-serif"};
-constexpr const char* kUiCjkFamilies[] = {
-    "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "Noto Sans Mono CJK SC",
-    "sans-serif"};
-constexpr const char* kEmojiFamilies[] = {"Noto Color Emoji", "Noto Emoji"};
-constexpr const char* kNerdFamilies[] = {
-    "Symbols Nerd Font", "FiraCode Nerd Font Mono", "JetBrainsMono Nerd Font Mono",
-    "Noto Sans Mono"};
-constexpr const char* kSymFamilies[] = {
-    "Adwaita Mono", "Noto Sans Symbols 2", "DejaVu Sans Mono", "FreeMono", "Noto Sans Mono"};
-#endif
-constexpr const char* kIconFamily = "Quanta Icons";
-
-/// fontconfig 里能不能解析到这个族名（解析不到时 cairo 会悄悄退回别的字体，字宽就对不上了）。
-bool family_exists(const char* name) {
-  FcPattern* pat = FcPatternCreate();
-  FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(name));
-  FcConfigSubstitute(nullptr, pat, FcMatchPattern);
-  FcDefaultSubstitute(pat);
-  FcResult result = FcResultNoMatch;
-  FcPattern* match = FcFontMatch(nullptr, pat, &result);
-  bool ok = false;
-  if (match) {
-    FcChar8* found = nullptr;
-    // 中文/日文系统语言下，FcFontMatch 第 0 项常返回本地化族名（如「冬青黑体简体中文」），
-    // 需要遍历全部别名，不能只比第 0 项否则直接退回 sans-serif (Verdana) 导致全屏豆腐块。
-    for (int idx = 0; FcPatternGetString(match, FC_FAMILY, idx, &found) == FcResultMatch; ++idx) {
-      if (std::string(reinterpret_cast<char*>(found)) == name) {
-        ok = true;
-        break;
-      }
-    }
-    FcPatternDestroy(match);
+ResolvedFont fallback_resolve(FontRole role) {
+  auto fam = [](const char* f, bool bold = false, bool italic = false) {
+    return ResolvedFont{nullptr, f, bold, italic, false};
+  };
+  switch (role) {
+    case FontRole::MonoRegular: return fam("monospace");
+    case FontRole::MonoBold: return fam("monospace", true, false);
+    case FontRole::MonoItalic: return fam("monospace", false, true);
+    case FontRole::MonoBoldItalic: return fam("monospace", true, true);
+    case FontRole::UiLatin: return fam("sans-serif");
+    case FontRole::CjkMono: return fam("sans-serif");
+    case FontRole::CjkUi: return fam("sans-serif");
+    case FontRole::Emoji: return fam("Noto Color Emoji");
+    case FontRole::Nerd: return fam("monospace");
+    case FontRole::Sym: return fam("monospace");
+    case FontRole::Icon: return fam("Quanta Icons");
   }
-  FcPatternDestroy(pat);
-  return ok;
+  return fam("sans-serif");
 }
-
-template <size_t N>
-const char* pick_family(const char* const (&candidates)[N]) {
-  for (const char* name : candidates)
-    if (family_exists(name)) return name;
-  return candidates[N - 1];
-}
-
-#ifdef __APPLE__
-// macOS 上 cairo_select_font_face 走 Quartz/CoreText，不经过 Fontconfig；
-// 用 Cairo 自己实测是否能映射出「中」字形，确保 PingFang SC / Hiragino Sans GB 永不退化成 Verdana。
-template <size_t N>
-const char* pick_apple_cjk_family(cairo_t* cr, double size, const char* const (&candidates)[N]) {
-  cairo_save(cr);
-  for (size_t i = 0; i + 1 < N; ++i) {
-    cairo_select_font_face(cr, candidates[i], CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, size);
-    cairo_scaled_font_t* sf = cairo_get_scaled_font(cr);
-    cairo_glyph_t* glyphs = nullptr;
-    int count = 0;
-    cairo_scaled_font_text_to_glyphs(sf, 0, 0, "中", 3, &glyphs, &count, nullptr, nullptr, nullptr);
-    const bool ok = count > 0 && glyphs[0].index != 0;
-    if (glyphs) cairo_glyph_free(glyphs);
-    if (ok) {
-      cairo_restore(cr);
-      return candidates[i];
-    }
-  }
-  cairo_restore(cr);
-  return pick_family(candidates);
-}
-#endif
 
 bool emoji_at(std::string_view text, size_t pos) {
   const char32_t cp = core::codepoint_at(text, pos);
-  if (cp == 0xFE0F || cp == 0x200D || cp == 0x20E3 || cp >= 0x1F000 ||
-      (cp >= 0x2600 && cp <= 0x27BF))
+  // 只匹配 Unicode Plane 1 Emoji 区段与组合控制码，避免误伤 CJK 扩展与 Nerd Font Plane 15/16 PUA。
+  if (cp == 0xFE0F || cp == 0x200D || cp == 0x20E3 || (cp >= 0x1F000 && cp <= 0x1FAFF)) {
     return true;
-  const size_t next = std::min(text.size(), pos + core::utf8_len(
-      static_cast<unsigned char>(text[pos])));
-  return next < text.size() && core::codepoint_at(text, next) == 0x20E3;
+  }
+  const size_t next =
+      std::min(text.size(), pos + core::utf8_len(static_cast<unsigned char>(text[pos])));
+  if (next < text.size()) {
+    const char32_t ncp = core::codepoint_at(text, next);
+    if (ncp == 0x20E3 || (ncp == 0xFE0F && cp >= 0x2600 && cp <= 0x27BF)) return true;
+  }
+  return false;
 }
 
 bool emoji_needs_fallback(std::string_view text) {
@@ -153,73 +67,25 @@ int emoji_fallback_cells(std::string_view text) {
   return cells;
 }
 
-#ifndef _WIN32
-struct EmbeddedFaces {
-  FT_Library ft = nullptr;
-  cairo_font_face_t* quanta_icons = nullptr;
-  cairo_font_face_t* allo = nullptr;
-  cairo_font_face_t* jb_regular = nullptr;
-  cairo_font_face_t* jb_bold = nullptr;
-  cairo_font_face_t* jb_italic = nullptr;
-  cairo_font_face_t* jb_bold_italic = nullptr;
-  cairo_font_face_t* adwaita_mono = nullptr;
-  cairo_font_face_t* nerd_symbols = nullptr;
-};
-
-const EmbeddedFaces& embedded_faces() {
-  static const EmbeddedFaces ef = [] {
-    EmbeddedFaces f;
-    if (FT_Init_FreeType(&f.ft) != 0) return f;
-    auto load = [&](assets::Blob blob) -> cairo_font_face_t* {
-      if (!blob.data || blob.size == 0) return nullptr;
-      FT_Face ft_face = nullptr;
-      if (FT_New_Memory_Face(f.ft, blob.data, static_cast<FT_Long>(blob.size), 0, &ft_face) != 0)
-        return nullptr;
-      cairo_font_face_t* cf = cairo_ft_font_face_create_for_ft_face(ft_face, 0);
-      static cairo_user_data_key_t kFtKey;
-      cairo_font_face_set_user_data(
-          cf, &kFtKey, ft_face,
-          [](void* p) { FT_Done_Face(static_cast<FT_Face>(p)); });
-      return cf;
-    };
-    f.quanta_icons = load(assets::font_quanta_icons());
-    f.allo = load(assets::font_allo());
-    f.jb_regular = load(assets::font_jb_regular());
-    f.jb_bold = load(assets::font_jb_bold());
-    f.jb_italic = load(assets::font_jb_italic());
-    f.jb_bold_italic = load(assets::font_jb_bold_italic());
-    f.adwaita_mono = load(assets::font_adwaita_mono());
-    f.nerd_symbols = load(assets::font_nerd_symbols());
-    return f;
-  }();
-  return ef;
-}
-#endif
-
 }  // namespace
 
-CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
-    : cr_(cr), w_(width), h_(height), font_size_(font_size) {
-#ifdef _WIN32
-  const char* latin_name = pick_family(kLatinFamilies);
-  const char* ui_latin_name = pick_family(kUiLatinFamilies);
-#else
-  const EmbeddedFaces& ef = embedded_faces();
-  const char* latin_name = "JetBrains Mono";
-#endif
-#ifdef __APPLE__
-  const char* cjk_name = pick_apple_cjk_family(cr_, font_size, kCjkFamilies);
-#else
-  const char* cjk_name = pick_family(kCjkFamilies);
-#endif
-  latin_family_ = latin_name;
-  cjk_family_ = cjk_name;
-#ifdef __APPLE__
-  const char* ui_cjk_name = pick_apple_cjk_family(cr_, font_size, kUiCjkFamilies);
-#else
-  const char* ui_cjk_name = pick_family(kUiCjkFamilies);
-#endif
-  const char* emoji_name = pick_family(kEmojiFamilies);
+CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
+                           GlyphRasterMode glyph_mode)
+    : CairoPainter(cr, width, height, font_size, create_glyph_sink(glyph_mode)) {}
+
+CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
+                           std::unique_ptr<GlyphSink> glyph_sink)
+    : cr_(cr),
+      w_(width),
+      h_(height),
+      font_size_(font_size),
+      glyph_sink_(glyph_sink ? std::move(glyph_sink) : create_native_glyph_sink()),
+      fp_(font_provider()) {
+  // 必须在创建任意 scaled_font 与测量字号前让可插拔字形后端配置好字体选项。
+  glyph_sink_->configure_font_options(cr_);
+  auto resolve = [&](FontRole role) -> ResolvedFont {
+    return fp_ ? fp_->resolve(role, cr_, font_size) : fallback_resolve(role);
+  };
   auto make_scaled = [this] {
     cairo_matrix_t fm{};
     cairo_matrix_t ctm{};
@@ -231,124 +97,82 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size)
     cairo_font_options_destroy(opts);
     return sf;
   };
-#ifdef _WIN32
-  cairo_select_font_face(cr_, latin_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-#else
-  if (ef.jb_regular) {
-    latin_ = cairo_font_face_reference(ef.jb_regular);
-    cairo_set_font_face(cr_, latin_);
-  } else {
-    cairo_select_font_face(cr_, pick_family(kLatinFamilies), CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-  cairo_set_font_size(cr_, font_size);
-#endif
+  auto acquire_face = [&](const ResolvedFont& rf, double size) -> cairo_font_face_t* {
+    if (rf.face) {
+      cairo_set_font_face(cr_, rf.face);
+      cairo_set_font_size(cr_, size);
+      return rf.face;  // 拥有一次引用，由 ~CairoPainter 销毁。
+    }
+    cairo_select_font_face(
+        cr_, rf.family.c_str(),
+        rf.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
+        rf.bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr_, size);
+    return cairo_font_face_reference(cairo_get_font_face(cr_));
+  };
+
+  const ResolvedFont mono_rf = resolve(FontRole::MonoRegular);
+  latin_family_ = mono_rf.family;
+  latin_ = acquire_face(mono_rf, font_size);
   latin_scaled_ = make_scaled();
   latin_styled_[0] = latin_scaled_;
 
   cairo_font_extents_t fe{};
   cairo_font_extents(cr_, &fe);
   asc_ = fe.ascent;
-  lh_ = fe.height;
+  // Windows GDI / macOS Quartz 会返回带小数像素的 fe.height；向上取整让每行落在确定像素边界，
+  // 消除滚动帧与整帧重绘的亚像素舍入差与线框虚影（Linux FreeType 本身即整数，无影响）。
+  lh_ = std::ceil(fe.height);
 
   cairo_text_extents_t te{};
   cairo_text_extents(cr_, "M", &te);
   adv_ = te.x_advance;
 
-#ifdef _WIN32
-  cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-#else
-  if (ef.quanta_icons) {
-    icon_ = cairo_font_face_reference(ef.quanta_icons);
-  } else {
-    cairo_select_font_face(cr_, kIconFamily, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    icon_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-#endif
-  cairo_set_font_face(cr_, icon_);
-  cairo_set_font_size(cr_, font_size);
+  // 图标字体先于 CJK 初始化：Windows 上首次注册内嵌字体会让 fontconfig 缓存重建，
+  // 放在 CJK 之前可避免 CJK face 走逐字 GDI 回退。
+  icon_ = acquire_face(resolve(FontRole::Icon), font_size);
   icon_scaled_ = make_scaled();
-
-  // 宽字符按同样的字号量一次，避免全角字符错位。放在图标字体注册之后：
-  // Windows 上 AddFontResourceEx 会让 fontconfig 缓存失效，先建的 CJK face 会走
-  // 逐字回退，show_text 从 0.02ms 涨到 1ms 以上。
-  cairo_select_font_face(cr_, cjk_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  small_font_size_ = std::max(10.0, std::round(font_size * 0.85));
+  cairo_set_font_size(cr_, small_font_size_);
+  icon_small_ = make_scaled();
   cairo_set_font_size(cr_, font_size);
-  cjk_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+
+  const ResolvedFont cjk_rf = resolve(FontRole::CjkMono);
+  cjk_family_ = cjk_rf.family;
+  cjk_ = acquire_face(cjk_rf, font_size);
   cjk_scaled_ = make_scaled();
   cairo_text_extents_t tw{};
   cairo_text_extents(cr_, "中", &tw);
   adv_wide_ = tw.x_advance;
   if (adv_wide_ <= 0) adv_wide_ = adv_ * 2;
 
-#ifdef _WIN32
-  cairo_select_font_face(cr_, ui_latin_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  ui_latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-#else
-  if (ef.allo) {
-    ui_latin_ = cairo_font_face_reference(ef.allo);
-    cairo_set_font_face(cr_, ui_latin_);
-  } else {
-    cairo_select_font_face(cr_, pick_family(kUiLatinFamilies), CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    ui_latin_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-#endif
-  cairo_set_font_size(cr_, font_size);
+  ui_latin_ = acquire_face(resolve(FontRole::UiLatin), font_size);
   ui_latin_scaled_ = make_scaled();
+  cairo_set_font_size(cr_, small_font_size_);
+  ui_latin_small_ = make_scaled();
+  {
+    cairo_font_extents_t sfe{};
+    cairo_scaled_font_extents(ui_latin_small_, &sfe);
+    small_asc_ = sfe.ascent;
+    small_lh_ = std::ceil(sfe.height);
+  }
 
-  cairo_select_font_face(cr_, ui_cjk_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr_, font_size);
-  ui_cjk_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+  ui_cjk_ = acquire_face(resolve(FontRole::CjkUi), font_size);
   ui_cjk_scaled_ = make_scaled();
-
-  cairo_select_font_face(cr_, emoji_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+  cairo_set_font_size(cr_, small_font_size_);
+  ui_cjk_small_ = make_scaled();
   cairo_set_font_size(cr_, font_size);
-  emoji_ = cairo_font_face_reference(cairo_get_font_face(cr_));
+
+  emoji_ = acquire_face(resolve(FontRole::Emoji), font_size);
   emoji_scaled_ = make_scaled();
 
-#ifdef _WIN32
-  const char* nerd_name = pick_family(kNerdFamilies);
-  has_nerd_ = std::string_view(nerd_name) != "Consolas";
-  cairo_select_font_face(cr_, nerd_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  nerd_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  cairo_set_font_size(cr_, font_size);
+  const ResolvedFont nerd_rf = resolve(FontRole::Nerd);
+  has_nerd_ = nerd_rf.has_nerd;
+  nerd_ = acquire_face(nerd_rf, font_size);
   nerd_scaled_ = make_scaled();
 
-  const char* sym_name = pick_family(kSymFamilies);
-  cairo_select_font_face(cr_, sym_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-  sym_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  cairo_set_font_size(cr_, font_size);
+  sym_ = acquire_face(resolve(FontRole::Sym), font_size);
   sym_scaled_ = make_scaled();
-#else
-  if (ef.nerd_symbols) {
-    has_nerd_ = true;
-    nerd_ = cairo_font_face_reference(ef.nerd_symbols);
-    cairo_set_font_face(cr_, nerd_);
-  } else {
-    const char* nerd_name = pick_family(kNerdFamilies);
-    has_nerd_ = family_exists(nerd_name) && std::string_view(nerd_name) != "Noto Sans Mono";
-    cairo_select_font_face(cr_, nerd_name, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    nerd_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-  cairo_set_font_size(cr_, font_size);
-  nerd_scaled_ = make_scaled();
-
-  if (ef.adwaita_mono) {
-    sym_ = cairo_font_face_reference(ef.adwaita_mono);
-    cairo_set_font_face(cr_, sym_);
-  } else {
-    cairo_select_font_face(cr_, pick_family(kSymFamilies), CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    sym_ = cairo_font_face_reference(cairo_get_font_face(cr_));
-  }
-  cairo_set_font_size(cr_, font_size);
-  sym_scaled_ = make_scaled();
-#endif
 
   cairo_set_scaled_font(cr_, latin_scaled_);
   text_batch_.reserve(256);
@@ -363,6 +187,9 @@ CairoPainter::~CairoPainter() {
   if (latin_scaled_) cairo_scaled_font_destroy(latin_scaled_);
   if (cjk_bold_scaled_) cairo_scaled_font_destroy(cjk_bold_scaled_);
   if (cjk_scaled_) cairo_scaled_font_destroy(cjk_scaled_);
+  if (ui_latin_small_) cairo_scaled_font_destroy(ui_latin_small_);
+  if (ui_cjk_small_) cairo_scaled_font_destroy(ui_cjk_small_);
+  if (icon_small_) cairo_scaled_font_destroy(icon_small_);
   if (ui_latin_scaled_) cairo_scaled_font_destroy(ui_latin_scaled_);
   if (ui_cjk_scaled_) cairo_scaled_font_destroy(ui_cjk_scaled_);
   if (emoji_scaled_) cairo_scaled_font_destroy(emoji_scaled_);
@@ -390,10 +217,13 @@ void CairoPainter::clip(Rect r) {
 
 void CairoPainter::fill(Rect r, Color c) {
   if (r.empty()) return;
+  const bool opaque = c.a >= 1.0 - 1e-6;
+  if (opaque) cairo_set_operator(cr_, CAIRO_OPERATOR_SOURCE);
   cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
   cairo_new_path(cr_);
   cairo_rectangle(cr_, r.x, r.y, r.w, r.h);
   cairo_fill(cr_);
+  if (opaque) cairo_set_operator(cr_, CAIRO_OPERATOR_OVER);
 }
 
 void CairoPainter::frame(Rect r, Color c, double line_width) {
@@ -443,6 +273,207 @@ void CairoPainter::frame_rounded(Rect r, double radius, Color c, double line_wid
   cairo_stroke(cr_);
 }
 
+void CairoPainter::line(double x1, double y1, double x2, double y2, double width, Color c) {
+  cairo_save(cr_);
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_line_width(cr_, width);
+  cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+  cairo_move_to(cr_, x1, y1);
+  cairo_line_to(cr_, x2, y2);
+  cairo_stroke(cr_);
+  cairo_restore(cr_);
+}
+
+void CairoPainter::curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+                         double x2, double y2, double width, Color c) {
+  cairo_save(cr_);
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_line_width(cr_, width);
+  cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+  cairo_move_to(cr_, x1, y1);
+  cairo_curve_to(cr_, cx1, cy1, cx2, cy2, x2, y2);
+  cairo_stroke(cr_);
+  cairo_restore(cr_);
+}
+
+void CairoPainter::fill_powerline(Rect r, char32_t cp, Color c) {
+  if (r.empty()) return;
+  constexpr double kPi = 3.14159265358979323846;
+  const double x = r.x;
+  const double y = r.y;
+  const double w = r.w;
+  const double h = r.h;
+  const double cy = y + h * 0.5;
+  const double stroke_w = std::max(1.0, std::min(w, h) * 0.11);
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_new_path(cr_);
+  switch (cp) {
+    case 0xE0B0:  //  右实心三角
+      cairo_move_to(cr_, x, y);
+      cairo_line_to(cr_, x + w, cy);
+      cairo_line_to(cr_, x, y + h);
+      cairo_close_path(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0B1:  //  右折线
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_move_to(cr_, x + stroke_w * 0.5, y);
+      cairo_line_to(cr_, x + w - stroke_w * 0.5, cy);
+      cairo_line_to(cr_, x + stroke_w * 0.5, y + h);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0B2:  //  左实心三角
+      cairo_move_to(cr_, x + w, y);
+      cairo_line_to(cr_, x, cy);
+      cairo_line_to(cr_, x + w, y + h);
+      cairo_close_path(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0B3:  //  左折线
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_move_to(cr_, x + w - stroke_w * 0.5, y);
+      cairo_line_to(cr_, x + stroke_w * 0.5, cy);
+      cairo_line_to(cr_, x + w - stroke_w * 0.5, y + h);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0B4:  //  右实心半圆胶囊头
+      cairo_save(cr_);
+      cairo_translate(cr_, x, cy);
+      cairo_scale(cr_, w, h * 0.5);
+      cairo_move_to(cr_, 0.0, -1.0);
+      cairo_arc(cr_, 0.0, 0.0, 1.0, -kPi * 0.5, kPi * 0.5);
+      cairo_close_path(cr_);
+      cairo_restore(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0B5:  //  右半圆描边
+      cairo_save(cr_);
+      cairo_translate(cr_, x, cy);
+      cairo_scale(cr_, std::max(1.0, w - stroke_w * 0.5), std::max(1.0, h * 0.5 - stroke_w * 0.5));
+      cairo_arc(cr_, 0.0, 0.0, 1.0, -kPi * 0.5, kPi * 0.5);
+      cairo_restore(cr_);
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0B6:  //  左实心半圆胶囊头
+      cairo_save(cr_);
+      cairo_translate(cr_, x + w, cy);
+      cairo_scale(cr_, w, h * 0.5);
+      cairo_move_to(cr_, 0.0, 1.0);
+      cairo_arc(cr_, 0.0, 0.0, 1.0, kPi * 0.5, kPi * 1.5);
+      cairo_close_path(cr_);
+      cairo_restore(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0B7:  //  左半圆描边
+      cairo_save(cr_);
+      cairo_translate(cr_, x + w, cy);
+      cairo_scale(cr_, std::max(1.0, w - stroke_w * 0.5), std::max(1.0, h * 0.5 - stroke_w * 0.5));
+      cairo_arc(cr_, 0.0, 0.0, 1.0, kPi * 0.5, kPi * 1.5);
+      cairo_restore(cr_);
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0B8:  //  左下斜切实心
+      cairo_move_to(cr_, x, y);
+      cairo_line_to(cr_, x + w, y + h);
+      cairo_line_to(cr_, x, y + h);
+      cairo_close_path(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0B9:  //  左下斜线
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_move_to(cr_, x, y);
+      cairo_line_to(cr_, x + w, y + h);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0BA:  //  右下斜切实心
+      cairo_move_to(cr_, x + w, y);
+      cairo_line_to(cr_, x + w, y + h);
+      cairo_line_to(cr_, x, y + h);
+      cairo_close_path(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0BB:  //  右下斜线
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_move_to(cr_, x + w, y);
+      cairo_line_to(cr_, x, y + h);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0BC:  //  左上斜切实心
+      cairo_move_to(cr_, x, y);
+      cairo_line_to(cr_, x + w, y);
+      cairo_line_to(cr_, x, y + h);
+      cairo_close_path(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0BD:  //  左上斜线
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_move_to(cr_, x, y + h);
+      cairo_line_to(cr_, x + w, y);
+      cairo_stroke(cr_);
+      break;
+    case 0xE0BE:  //  右上斜切实心
+      cairo_move_to(cr_, x, y);
+      cairo_line_to(cr_, x + w, y);
+      cairo_line_to(cr_, x + w, y + h);
+      cairo_close_path(cr_);
+      cairo_fill(cr_);
+      break;
+    case 0xE0BF:  //  右上斜线
+      cairo_set_line_width(cr_, stroke_w);
+      cairo_move_to(cr_, x, y);
+      cairo_line_to(cr_, x + w, y + h);
+      cairo_stroke(cr_);
+      break;
+    default:
+      cairo_rectangle(cr_, x, y, w, h);
+      cairo_fill(cr_);
+      break;
+  }
+}
+
+bool CairoPainter::scroll_copy(Rect r, double dy) {
+  cairo_surface_t* surf = cairo_get_target(cr_);
+  if (!surf || cairo_surface_get_type(surf) != CAIRO_SURFACE_TYPE_IMAGE) return false;
+  const cairo_format_t fmt = cairo_image_surface_get_format(surf);
+  if (fmt != CAIRO_FORMAT_RGB24 && fmt != CAIRO_FORMAT_ARGB32) return false;
+
+  double sx = 1.0, sy = 1.0;
+  cairo_surface_get_device_scale(surf, &sx, &sy);
+  const int surf_w = cairo_image_surface_get_width(surf);
+  const int surf_h = cairo_image_surface_get_height(surf);
+  const int ix = std::max(0, static_cast<int>(std::floor(r.x * sx)));
+  const int iy = std::max(0, static_cast<int>(std::floor(r.y * sy)));
+  const int ix1 = std::min(surf_w, static_cast<int>(std::ceil(r.right() * sx)));
+  const int iy1 = std::min(surf_h, static_cast<int>(std::ceil(r.bottom() * sy)));
+  const int iw = ix1 - ix;
+  const int ih = iy1 - iy;
+  const int idy = static_cast<int>(std::lround(dy * sy));
+  if (idy == 0) return true;
+  if (iw <= 0 || ih <= 0 || std::abs(idy) >= ih) return false;
+
+  cairo_surface_flush(surf);
+  unsigned char* base = cairo_image_surface_get_data(surf);
+  const int stride = cairo_image_surface_get_stride(surf);
+  const size_t row_bytes = static_cast<size_t>(iw) * 4;
+  if (idy < 0) {
+    const int shift = -idy;
+    for (int y = 0; y < ih - shift; ++y) {
+      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                   base + static_cast<size_t>(iy + y + shift) * stride + ix * 4, row_bytes);
+    }
+  } else {
+    const int shift = idy;
+    for (int y = ih - 1; y >= shift; --y) {
+      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                   base + static_cast<size_t>(iy + y - shift) * stride + ix * 4, row_bytes);
+    }
+  }
+  cairo_surface_mark_dirty_rectangle(surf, ix, iy, iw, ih);
+  return true;
+}
+
 void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
   if (!argb32 || src_w <= 0 || src_h <= 0 || dst.empty()) return;
   cairo_surface_t* src = cairo_image_surface_create_for_data(
@@ -454,19 +485,24 @@ void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int s
   cairo_save(cr_);
   cairo_rectangle(cr_, dst.x, dst.y, dst.w, dst.h);
   cairo_clip(cr_);
-  cairo_translate(cr_, dst.x, dst.y);
-  cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
-  cairo_set_source_surface(cr_, src, 0, 0);
+  if (std::abs(dst.w - src_w) < 0.5 && std::abs(dst.h - src_h) < 0.5) {
+    cairo_set_source_surface(cr_, src, std::round(dst.x), std::round(dst.y));
+  } else {
+    cairo_translate(cr_, dst.x, dst.y);
+    cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
+    cairo_set_source_surface(cr_, src, 0, 0);
+  }
   cairo_paint(cr_);
   cairo_restore(cr_);
   cairo_surface_destroy(src);
 }
 
 CairoPainter::GlyphInfo CairoPainter::glyph_info(cairo_scaled_font_t* sf, RunKind kind,
-                                                  bool ui_font, const char* s, size_t len,
-                                                  char32_t cp) const {
-  const uint64_t key =
-      (static_cast<uint64_t>(ui_font ? 1 : 0) << 40) | (static_cast<uint64_t>(kind) << 32) | cp;
+                                                  bool ui_font, bool ui_compact, const char* s,
+                                                  size_t len, char32_t cp) const {
+  const uint64_t key = (static_cast<uint64_t>(ui_font ? 1 : 0) << 40) |
+                       (static_cast<uint64_t>(ui_compact ? 1 : 0) << 43) |
+                       (static_cast<uint64_t>(kind) << 32) | cp;
   auto it = glyph_cache_.find(key);
   if (it != glyph_cache_.end()) return it->second;
 
@@ -487,17 +523,20 @@ CairoPainter::GlyphInfo CairoPainter::glyph_info(cairo_scaled_font_t* sf, RunKin
 }
 
 double CairoPainter::run_width(const char* s, size_t bytes, RunKind kind, bool ui_font,
-                               size_t chars) const {
+                               bool ui_compact, size_t chars) const {
+  const bool compact = ui_font && ui_compact;
   if (kind == RunKind::Icon) {
     if (!ui_font && has_nerd_) {
       // 终端/代码区里的 Nerd Font/Powerline 图标按等宽单元格推进，否则提示符箭头会错位。
       return adv_ * static_cast<double>(chars);
     }
-    return icon_width(std::string_view(s, bytes), font_size_);
+    return icon_width(std::string_view(s, bytes), compact ? small_font_size_ : font_size_);
   }
   if (!ui_font || kind == RunKind::Emoji) {
     return (kind == RunKind::Latin ? adv_ : adv_wide_) * static_cast<double>(chars);
   }
+  cairo_scaled_font_t* lat_sf = compact ? ui_latin_small_ : ui_latin_scaled_;
+  cairo_scaled_font_t* cjk_sf = compact ? ui_cjk_small_ : ui_cjk_scaled_;
   if (kind == RunKind::Latin) {
     const bool pure_ascii =
         std::all_of(s, s + bytes, [](unsigned char ch) { return ch < 0x80; });
@@ -507,10 +546,10 @@ double CairoPainter::run_width(const char* s, size_t bytes, RunKind kind, bool u
         char buf[256];
         std::copy_n(s, bytes, buf);
         buf[bytes] = '\0';
-        cairo_scaled_font_text_extents(ui_latin_scaled_, buf, &te);
+        cairo_scaled_font_text_extents(lat_sf, buf, &te);
       } else {
         const std::string tmp(s, bytes);
-        cairo_scaled_font_text_extents(ui_latin_scaled_, tmp.c_str(), &te);
+        cairo_scaled_font_text_extents(lat_sf, tmp.c_str(), &te);
       }
       return te.x_advance;
     }
@@ -518,7 +557,7 @@ double CairoPainter::run_width(const char* s, size_t bytes, RunKind kind, bool u
     for (size_t i = 0; i < bytes;) {
       const size_t len = std::min(core::utf8_len(static_cast<unsigned char>(s[i])), bytes - i);
       const char32_t cp = core::codepoint_at(std::string_view(s, bytes), i);
-      GlyphInfo gi = glyph_info(ui_latin_scaled_, RunKind::Latin, true, s + i, len, cp);
+      GlyphInfo gi = glyph_info(lat_sf, RunKind::Latin, true, compact, s + i, len, cp);
       if (gi.index == 0 && sym_scaled_) {
         cairo_glyph_t* raw = nullptr;
         int count = 0;
@@ -541,7 +580,7 @@ double CairoPainter::run_width(const char* s, size_t bytes, RunKind kind, bool u
     const size_t len = std::min(core::utf8_len(static_cast<unsigned char>(s[i])), bytes - i);
     const char32_t cp = core::codepoint_at(std::string_view(s, bytes), i);
     if (cp != 0xFE0F) {
-      w += glyph_info(ui_cjk_scaled_, RunKind::Wide, true, s + i, len, cp).advance;
+      w += glyph_info(cjk_sf, RunKind::Wide, true, compact, s + i, len, cp).advance;
     }
     i += len;
   }
@@ -556,17 +595,23 @@ bool CairoPainter::prefer_nerd_icon(char32_t cp, bool ui_font) const {
     utf8[0] = static_cast<char>(0xC0 | (cp >> 6));
     utf8[1] = static_cast<char>(0x80 | (cp & 0x3F));
     len = 2;
-  } else {
+  } else if (cp < 0x10000) {
     utf8[0] = static_cast<char>(0xE0 | (cp >> 12));
     utf8[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
     utf8[2] = static_cast<char>(0x80 | (cp & 0x3F));
     len = 3;
+  } else {
+    utf8[0] = static_cast<char>(0xF0 | (cp >> 18));
+    utf8[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+    utf8[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+    utf8[3] = static_cast<char>(0x80 | (cp & 0x3F));
+    len = 4;
   }
   if (!ui_font) {
-    return glyph_info(nerd_scaled_, RunKind::Icon, false, utf8, len, cp).index != 0;
+    return glyph_info(nerd_scaled_, RunKind::Icon, false, false, utf8, len, cp).index != 0;
   }
-  return glyph_info(icon_scaled_, RunKind::Icon, true, utf8, len, cp).index == 0 &&
-         glyph_info(nerd_scaled_, RunKind::Icon, false, utf8, len, cp).index != 0;
+  return glyph_info(icon_scaled_, RunKind::Icon, true, false, utf8, len, cp).index == 0 &&
+         glyph_info(nerd_scaled_, RunKind::Icon, false, false, utf8, len, cp).index != 0;
 }
 
 cairo_scaled_font_t* CairoPainter::styled_mono_font(RunKind kind, uint8_t style) {
@@ -592,24 +637,20 @@ cairo_scaled_font_t* CairoPainter::styled_mono_font(RunKind kind, uint8_t style)
   const uint8_t s = style & 3;
   if (!latin_styled_[s]) {
     cairo_save(cr_);
-#ifndef _WIN32
-    const EmbeddedFaces& ef = embedded_faces();
-    cairo_font_face_t* custom =
-        s == 1 ? ef.jb_bold : s == 2 ? ef.jb_italic : s == 3 ? ef.jb_bold_italic : ef.jb_regular;
-    if (custom) {
-      cairo_set_font_face(cr_, custom);
+    const FontRole role = s == 1 ? FontRole::MonoBold
+                          : s == 2 ? FontRole::MonoItalic
+                          : s == 3 ? FontRole::MonoBoldItalic
+                                   : FontRole::MonoRegular;
+    ResolvedFont rf = fp_ ? fp_->resolve(role, cr_, font_size_) : fallback_resolve(role);
+    if (rf.face) {
+      cairo_set_font_face(cr_, rf.face);
+      cairo_font_face_destroy(rf.face);
     } else {
       cairo_select_font_face(
-          cr_, latin_family_.c_str(),
+          cr_, rf.family.empty() ? latin_family_.c_str() : rf.family.c_str(),
           (s & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
           (s & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     }
-#else
-    cairo_select_font_face(
-        cr_, latin_family_.c_str(),
-        (s & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
-        (s & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
-#endif
     cairo_set_font_size(cr_, font_size_);
     cairo_matrix_t fm{}, ctm{};
     cairo_get_font_matrix(cr_, &fm);
@@ -626,12 +667,67 @@ cairo_scaled_font_t* CairoPainter::styled_mono_font(RunKind kind, uint8_t style)
 cairo_scaled_font_t* CairoPainter::fallback_sym_font() { return sym_scaled_; }
 
 void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t style, bool ui_font,
-                            double x, double baseline) {
+                            bool ui_compact, double x, double baseline, Color color) {
+  const bool compact = ui_font && ui_compact;
   if (kind == RunKind::Icon) {
     const std::string_view utf8(s, bytes);
     const char32_t first_cp = core::codepoint_at(utf8, 0);
     if (prefer_nerd_icon(first_cp, ui_font)) {
       if (cairo_get_scaled_font(cr_) != nerd_scaled_) cairo_set_scaled_font(cr_, nerd_scaled_);
+      if (!ui_font) {
+        // 等宽单元格内的 Nerd Font 图标逐字定位，过宽图标适度居中/缩放到 <= 1.45×adv_ 避免紧贴后字。
+        double pen = x;
+        const double base_y = std::round(baseline);
+        for (size_t i = 0; i < utf8.size();) {
+          const size_t len =
+              std::min(core::utf8_len(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
+          const char32_t cp = core::codepoint_at(utf8, i);
+          const GlyphInfo gi =
+              glyph_info(nerd_scaled_, RunKind::Icon, false, false, s + i, len, cp);
+          if (gi.index != 0) {
+            cairo_glyph_t g{gi.index, 0.0, 0.0};
+            cairo_text_extents_t ge{};
+            cairo_scaled_font_glyph_extents(nerd_scaled_, &g, 1, &ge);
+            const double max_w = adv_ * 1.45;
+            const double gw = ge.width > 0 ? ge.width : gi.advance;
+            const double scale = gw > max_w ? max_w / gw : 1.0;
+            const double drawn_w = gw * scale;
+            const double shift_x =
+                drawn_w > adv_ ? -std::min(adv_ * 0.30, (drawn_w - adv_) * 0.5)
+                               : (adv_ - drawn_w) * 0.5;
+            const double gx = std::round(pen + shift_x - ge.x_bearing * scale);
+            if (scale < 0.999) {
+              const double cy = base_y - font_size_ * 0.36;
+              cairo_save(cr_);
+              cairo_translate(cr_, gx, cy);
+              cairo_scale(cr_, scale, scale);
+              g.x = 0.0;
+              g.y = base_y - cy;
+              cairo_show_glyphs(cr_, &g, 1);
+              cairo_restore(cr_);
+            } else {
+              g.x = gx;
+              g.y = base_y;
+              glyph_sink_->draw_glyphs(cr_, nerd_scaled_, &g, 1, color, batching_);
+            }
+          }
+          i += len;
+          pen += adv_;
+        }
+        return;
+      }
+      if (glyph_sink_->prefers_glyph_array()) {
+        cairo_glyph_t* raw = nullptr;
+        int count = 0;
+        cairo_scaled_font_text_to_glyphs(nerd_scaled_, std::round(x), std::round(baseline), s,
+                                         static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
+                                         nullptr);
+        if (raw && count > 0) {
+          glyph_sink_->draw_glyphs(cr_, nerd_scaled_, raw, count, color, batching_);
+        }
+        if (raw) cairo_glyph_free(raw);
+        return;
+      }
       cairo_new_path(cr_);
       cairo_move_to(cr_, std::round(x), std::round(baseline));
       if (bytes < 256) {
@@ -644,24 +740,48 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       }
       return;
     }
-    if (cairo_get_scaled_font(cr_) != icon_scaled_) cairo_set_scaled_font(cr_, icon_scaled_);
+    cairo_scaled_font_t* isf = compact ? icon_small_ : icon_scaled_;
+    if (cairo_get_scaled_font(cr_) != isf) cairo_set_scaled_font(cr_, isf);
     // 图标字形整体画在基线上方 0.13–0.94 em，略微下移以对齐正文视觉中心。
+    const double ibase = baseline + (compact ? small_font_size_ : font_size_) * 0.13;
+    if (glyph_sink_->prefers_glyph_array()) {
+      cairo_glyph_t* raw = nullptr;
+      int count = 0;
+      cairo_scaled_font_text_to_glyphs(isf, x, ibase, s, static_cast<int>(bytes), &raw, &count,
+                                       nullptr, nullptr, nullptr);
+      if (raw && count > 0) glyph_sink_->draw_glyphs(cr_, isf, raw, count, color, batching_);
+      if (raw) cairo_glyph_free(raw);
+      return;
+    }
     cairo_new_path(cr_);
-    cairo_move_to(cr_, x, baseline + font_size_ * 0.13);
+    cairo_move_to(cr_, x, ibase);
     cairo_show_text(cr_, std::string(s, bytes).c_str());
     return;
   }
 
   cairo_scaled_font_t* scaled =
-      kind == RunKind::Wide    ? (ui_font ? ui_cjk_scaled_ : styled_mono_font(kind, style))
-      : kind == RunKind::Emoji ? emoji_scaled_
-                               : (ui_font ? ui_latin_scaled_ : styled_mono_font(kind, style));
+      kind == RunKind::Wide
+          ? (ui_font ? (compact ? ui_cjk_small_ : ui_cjk_scaled_) : styled_mono_font(kind, style))
+      : kind == RunKind::Emoji
+          ? emoji_scaled_
+          : (ui_font ? (compact ? ui_latin_small_ : ui_latin_scaled_)
+                     : styled_mono_font(kind, style));
   // 长期持有 scaled font，字形缓存不会因为 Latin/CJK 来回切换而清空。
   if (cairo_get_scaled_font(cr_) != scaled) cairo_set_scaled_font(cr_, scaled);
   if (ui_font && kind == RunKind::Latin) {
     const bool pure_ascii =
         std::all_of(s, s + bytes, [](unsigned char ch) { return ch < 0x80; });
     if (pure_ascii) {
+      if (glyph_sink_->prefers_glyph_array()) {
+        cairo_glyph_t* raw = nullptr;
+        int count = 0;
+        cairo_scaled_font_text_to_glyphs(scaled, x, std::round(baseline), s,
+                                         static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
+                                         nullptr);
+        if (raw && count > 0) glyph_sink_->draw_glyphs(cr_, scaled, raw, count, color, batching_);
+        if (raw) cairo_glyph_free(raw);
+        return;
+      }
       // 纯 ASCII UI 比例字体走 show_text 保留字偶距；含 ↑/↓/● 等符号时走逐码点回退避免豆腐块。
       cairo_new_path(cr_);
       cairo_move_to(cr_, x, std::round(baseline));
@@ -676,20 +796,6 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       return;
     }
   }
-  if (kind == RunKind::Emoji && !emoji_needs_fallback(std::string_view(s, bytes))) {
-    // 简单字素一次 show_text；不支持整形的序列走下方逐码点完整回退。
-    cairo_new_path(cr_);
-    cairo_move_to(cr_, std::round(x), std::round(baseline));
-    cairo_show_text(cr_, std::string(s, bytes).c_str());
-    return;
-  }
-
-  const double fixed_adv = kind == RunKind::Latin ? adv_ : adv_wide_;
-  const std::string_view utf8(s, bytes);
-  glyph_scratch_.clear();
-  size_t i = 0;
-  double pen = x;
-  const double base_y = std::round(baseline);
   auto lookup_glyph = [&](cairo_scaled_font_t* sf, size_t offset, size_t len,
                           GlyphInfo& out_info) -> bool {
     cairo_glyph_t* raw = nullptr;
@@ -707,6 +813,23 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     if (raw) cairo_glyph_free(raw);
     return ok;
   };
+  if (kind == RunKind::Emoji && !emoji_needs_fallback(std::string_view(s, bytes))) {
+    GlyphInfo check{};
+    if (lookup_glyph(emoji_scaled_, 0, bytes, check)) {
+      // 简单字素一次 show_text；emoji 字体缺字形时走下方逐码点完整回退。
+      cairo_new_path(cr_);
+      cairo_move_to(cr_, std::round(x), std::round(baseline));
+      cairo_show_text(cr_, std::string(s, bytes).c_str());
+      return;
+    }
+  }
+
+  const double fixed_adv = kind == RunKind::Latin ? adv_ : adv_wide_;
+  const std::string_view utf8(s, bytes);
+  glyph_scratch_.clear();
+  size_t i = 0;
+  double pen = x;
+  const double base_y = std::round(baseline);
   const uint8_t s_idx = static_cast<uint8_t>(style & 3);
   while (i < utf8.size()) {
     const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
@@ -728,7 +851,9 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     }
     const size_t len = std::min(core::utf8_len(b0), utf8.size() - i);
     const char32_t cp = core::codepoint_at(utf8, i);
-    const uint64_t style_key = ui_font ? (1ULL << 40) : (static_cast<uint64_t>(s_idx) << 41);
+    const uint64_t style_key =
+        (ui_font ? (1ULL << 40) : (static_cast<uint64_t>(s_idx) << 41)) |
+        (compact ? (1ULL << 43) : 0ULL);
     const uint64_t key = style_key | (static_cast<uint64_t>(kind) << 32) | cp;
     auto it = glyph_cache_.find(key);
     GlyphInfo info{};
@@ -739,6 +864,8 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
         info.font_slot = 1;
       } else if (sym_scaled_ && lookup_glyph(sym_scaled_, i, len, info)) {
         info.font_slot = 2;
+      } else if (emoji_scaled_ && lookup_glyph(emoji_scaled_, i, len, info)) {
+        info.font_slot = 3;
       }
       glyph_cache_.emplace(key, info);
     } else {
@@ -753,12 +880,21 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       glyph_scratch_.push_back(glyph);
     } else {
       if (!glyph_scratch_.empty()) {
-        cairo_show_glyphs(cr_, glyph_scratch_.data(), static_cast<int>(glyph_scratch_.size()));
+        glyph_sink_->draw_glyphs(cr_, scaled, glyph_scratch_.data(),
+                                 static_cast<int>(glyph_scratch_.size()), color, batching_);
         glyph_scratch_.clear();
       }
-      cairo_scaled_font_t* fb = info.font_slot == 1 ? nerd_scaled_ : fallback_sym_font();
-      cairo_set_scaled_font(cr_, fb);
-      cairo_show_glyphs(cr_, &glyph, 1);
+      cairo_scaled_font_t* fb = info.font_slot == 1 ? nerd_scaled_
+                                : info.font_slot == 2 ? fallback_sym_font()
+                                                      : emoji_scaled_;
+      if (info.font_slot == 3) {
+        if (batching_) glyph_sink_->suspend_batch(cr_);
+        cairo_set_scaled_font(cr_, fb);
+        cairo_show_glyphs(cr_, &glyph, 1);
+        if (batching_) glyph_sink_->resume_batch(cr_);
+      } else {
+        glyph_sink_->draw_glyphs(cr_, fb, &glyph, 1, color, batching_);
+      }
       cairo_set_scaled_font(cr_, scaled);
     }
     i += len;
@@ -767,7 +903,14 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     }
   }
   if (!glyph_scratch_.empty()) {
-    cairo_show_glyphs(cr_, glyph_scratch_.data(), static_cast<int>(glyph_scratch_.size()));
+    if (kind == RunKind::Emoji) {
+      if (batching_) glyph_sink_->suspend_batch(cr_);
+      cairo_show_glyphs(cr_, glyph_scratch_.data(), static_cast<int>(glyph_scratch_.size()));
+      if (batching_) glyph_sink_->resume_batch(cr_);
+    } else {
+      glyph_sink_->draw_glyphs(cr_, scaled, glyph_scratch_.data(),
+                               static_cast<int>(glyph_scratch_.size()), color, batching_);
+    }
   }
 }
 
@@ -835,11 +978,12 @@ void CairoPainter::draw_text(double x, double baseline, std::string_view utf8, C
       const uint32_t off = static_cast<uint32_t>(batch_pool_.size());
       const uint32_t len = static_cast<uint32_t>(run - i);
       batch_pool_.append(base + i, len);
-      text_batch_.push_back(TextCmd{off, len, pen, baseline, c, kind, style, ui_font_});
+      text_batch_.push_back(
+          TextCmd{off, len, pen, baseline, c, kind, style, ui_font_, ui_compact_});
     } else {
-      emit_run(base + i, run - i, kind, style, ui_font_, pen, baseline);
+      emit_run(base + i, run - i, kind, style, ui_font_, ui_compact_, pen, baseline, c);
     }
-    pen += run_width(base + i, run - i, kind, ui_font_, chars);
+    pen += run_width(base + i, run - i, kind, ui_font_, ui_compact_, chars);
     i = run;
   }
 }
@@ -856,14 +1000,17 @@ void CairoPainter::end_text_batch() {
   // 同族连续绘制只让 cairo realize 一次字体面；同族内保持原绘制顺序。
   std::stable_sort(text_batch_.begin(), text_batch_.end(), [](const TextCmd& a, const TextCmd& b) {
     if (a.ui_font != b.ui_font) return !a.ui_font && b.ui_font;
+    if (a.ui_compact != b.ui_compact) return !a.ui_compact && b.ui_compact;
     if (a.kind != b.kind) return static_cast<int>(a.kind) < static_cast<int>(b.kind);
     return a.style < b.style;
   });
+  glyph_sink_->begin_batch(cr_);
   for (const TextCmd& cmd : text_batch_) {
     cairo_set_source_rgba(cr_, cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-    emit_run(batch_pool_.data() + cmd.offset, cmd.len, cmd.kind, cmd.style, cmd.ui_font, cmd.x,
-             cmd.baseline);
+    emit_run(batch_pool_.data() + cmd.offset, cmd.len, cmd.kind, cmd.style, cmd.ui_font,
+             cmd.ui_compact, cmd.x, cmd.baseline, cmd.color);
   }
+  glyph_sink_->end_batch(cr_);
   text_batch_.clear();
   batch_pool_.clear();
 }
@@ -892,7 +1039,7 @@ double CairoPainter::text_width(std::string_view utf8) const {
         run += core::utf8_len(static_cast<unsigned char>(utf8[run]));
       }
     }
-    w += run_width(utf8.data() + i, run - i, kind, ui_font_, chars);
+    w += run_width(utf8.data() + i, run - i, kind, ui_font_, ui_compact_, chars);
     i = run;
   }
   return w;

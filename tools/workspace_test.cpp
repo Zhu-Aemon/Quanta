@@ -12,13 +12,17 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 
 #include "core/file.h"
+#include "core/frame_pacer.h"
 #include "core/json.h"
 #include "core/paths.h"
 #include "core/shell.h"
+#include "platform/app_host.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
+#include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/process.h"
 #include "platform/shell.h"
@@ -30,6 +34,9 @@
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include "platform/x11/x11_surface.h"
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -217,15 +224,20 @@ class FailingTransport : public core::LspTransport {
 void test_named_recovery(const fs::path& root) {
   const fs::path source = root / "main.cpp";
   write_file(source, "int main() {}\n");
+  std::string state_path;
+  std::string rec_dir;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_path(source.string());
     workspace.text("// recovered\n");
     workspace.save_settings();
-    const std::string settings_text = read_file(root / ".quanta" / "settings.json");
+    state_path = workspace.state_file_path();
+    rec_dir = workspace.recovery_dir_path();
+    const std::string settings_text = read_file(core::io_path(state_path));
     check(settings_text.find("recovered") == std::string::npos,
-          "未保存文本不再内嵌进 settings.json");
-    check(fs::exists(root / ".quanta" / "recovery"), "恢复快照写到独立目录");
+          "未保存文本不再内嵌进状态文件");
+    check(fs::exists(core::io_path(rec_dir)), "恢复快照写到独立用户目录");
+    check(!fs::exists(root / ".quanta"), "普通打开与恢复快照不在项目目录建 .quanta/");
   }
   {
     ui::Workspace workspace(ui::Theme{});
@@ -240,11 +252,11 @@ void test_named_recovery(const fs::path& root) {
     workspace.open_folder(root.string());
     workspace.save_settings();
   }
-  check(read_file(root / ".quanta" / "settings.json").find("\"recovery\":[]") != std::string::npos,
+  check(read_file(core::io_path(state_path)).find("\"recovery\":[]") != std::string::npos,
         "文档保存后清空过期恢复快照");
   size_t leftover = 0;
   std::error_code leftover_ec;
-  for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", leftover_ec))
+  for (const auto& entry : fs::directory_iterator(core::io_path(rec_dir), leftover_ec))
     if (entry.is_regular_file()) ++leftover;
   check(!leftover_ec && leftover == 0, "过期恢复快照文件也被清理");
 }
@@ -418,17 +430,19 @@ void test_split_recovery(const fs::path& root) {
     workspace.key(split());
     workspace.save_settings();
   }
+  std::string state_path;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(root.string());
     workspace.restore_session();
     workspace.save_settings();
-    check(read_file(root / ".quanta" / "settings.json").find("\"split\":0") != std::string::npos,
+    state_path = workspace.state_file_path();
+    check(read_file(core::io_path(state_path)).find("\"split\":0") != std::string::npos,
           "会话恢复分屏组");
     workspace.key(split());
     workspace.save_settings();
   }
-  check(read_file(root / ".quanta" / "settings.json").find("\"split\":-1") != std::string::npos,
+  check(read_file(core::io_path(state_path)).find("\"split\":-1") != std::string::npos,
         "恢复后的分屏可以正常关闭");
 }
 
@@ -443,13 +457,15 @@ void test_scroll_recovery(const fs::path& root) {
     workspace.scroll_at(600, 400, 12);
     workspace.save_settings();
   }
+  std::string state_path;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(root.string());
     workspace.restore_session();
     workspace.save_settings();
+    state_path = workspace.state_file_path();
   }
-  check(read_file(root / ".quanta" / "settings.json").find("\"scroll\":12") != std::string::npos,
+  check(read_file(core::io_path(state_path)).find("\"scroll\":12") != std::string::npos,
         "会话恢复滚动位置");
 }
 
@@ -940,8 +956,10 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
   output += process.take_output();
   if (code != 0) std::printf("%s\n", output.c_str());
   check(code == 0, "Workspace 编译不依赖系统临时目录");
-  check(fs::exists(root / ".quanta" / core::shell::exe_name("compile-temp")),
-        "Workspace 在项目目录生成真实可执行文件");
+  check(fs::exists(core::io_path(workspace.run_bin_dir_for(root.string())) /
+                   core::shell::exe_name("compile-temp")),
+        "Workspace 在用户缓存目录生成真实可执行文件");
+  check(!fs::exists(root / ".quanta"), "单文件编译不在源码目录建 .quanta/");
   // 恢复原始 TEMP/TMP：后面的用例（含非 ASCII 影子目录）依赖真实的临时目录。
   set_env("TMPDIR", saved_tmpdir.c_str());
   set_env("TEMP", saved_temp.c_str());
@@ -1097,9 +1115,11 @@ void run_path_debug_case(const fs::path& root, const std::string& dir_name,
                 stopped ? 1 : 0, stack_line, dap_log.c_str());
   check(stopped && stack_line == 3,
         (label + "：F5 命中源码断点（走 ASCII 影子路径）").c_str());
-  check(fs::exists(core::io_path(project_dir + "/.quanta/" +
-                                 core::shell::exe_name("main"))),
-        (label + "：编译出的程序落在真实目录").c_str());
+  check(fs::exists(core::io_path(workspace.run_bin_dir_for(project_dir)) /
+                   core::shell::exe_name("main")),
+        (label + "：编译出的程序落在用户缓存目录").c_str());
+  check(!fs::exists(core::io_path(project_dir + "/.quanta")),
+        (label + "：F5 编译调试不在源码目录建 .quanta/").c_str());
   if (stopped) {
     for (int i = 0; i < 500 && !have_value; ++i) {
       dap.pump();
@@ -1524,7 +1544,12 @@ void test_launch_json_python_attach(const fs::path& root) {
   }
   platform::ProcessHost debuggee;
   debuggee.start(core::shell::quote(python) + " " + core::shell::quote(core::from_path(source)));
-  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  std::string out;
+  for (int i = 0; i < 100; ++i) {
+    out += debuggee.poll();
+    if (out.find("listening") != std::string::npos) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
   core::DapClient dap;
   ui::Workspace workspace(ui::Theme{});
   workspace.resize(1280, 860);
@@ -4076,7 +4101,8 @@ void test_disk_reload_safety(const fs::path& root) {
           "脏文档保护不会擅自覆盖外部文件");
     bool recovered = false;
     std::error_code recovery_ec;
-    for (const auto& entry : fs::directory_iterator(root / ".quanta" / "recovery", recovery_ec))
+    for (const auto& entry :
+         fs::directory_iterator(core::io_path(workspace.recovery_dir_path()), recovery_ec))
       if (entry.is_regular_file() &&
           read_file(entry.path()).find("local unsaved") != std::string::npos)
         recovered = true;
@@ -4246,7 +4272,7 @@ void test_scm_multi_root_refresh(const fs::path& root) {
     workspace.poll_scm();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  check(read_file(main_root / ".quanta" / "settings.json").find("multi-extra") ==
+  check(read_file(core::io_path(workspace.state_file_path())).find("multi-extra") ==
             std::string::npos,
         "从工作区移除菜单删除新增根配置");
   check(main_statuses > before_remove && workspace.scm_change_count() == 0,
@@ -4474,17 +4500,20 @@ void test_unicode_workspace(const fs::path& root, const std::string& original_co
   const std::string utf8_config = core::from_path(config);
   set_env("XDG_CONFIG_HOME", utf8_config.c_str());
   set_env("APPDATA", utf8_config.c_str());
+  std::string proj_state_path;
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(core::from_path(project));
     workspace.open_or_focus(core::from_path(source));
     workspace.text("// restored\n");
     workspace.save_settings();
+    proj_state_path = workspace.state_file_path();
   }
   check(fs::is_regular_file(config / "quanta" / "state.json"),
         "中文配置目录保存全局工作区状态");
-  check(fs::is_regular_file(project / ".quanta" / "settings.json"),
-        "中文工作区保存项目设置和恢复数据");
+  check(fs::is_regular_file(core::io_path(proj_state_path)),
+        "中文工作区在配置目录保存项目设置和恢复数据");
+  check(!fs::exists(project / ".quanta"), "中文工作区打开和保存不污染源码目录");
   {
     ui::Workspace workspace(ui::Theme{});
     workspace.open_folder(core::from_path(project));
@@ -4515,7 +4544,7 @@ void test_tree_external_sync(const fs::path& root) {
     workspace.resize(1280, 860);
     workspace.open_folder(core::from_path(project));
     check(visible(workspace, "原始.cpp") == false, "折叠目录不会提前展示内部文件");
-    workspace.disk_tick();  // 先吸收工作区初始化时创建的 .quanta 会话目录。
+    workspace.disk_tick();  // 空跑一轮文件树磁盘检测，确认稳态不重复刷新。
     std::this_thread::sleep_for(std::chrono::milliseconds(2100));
     check(!workspace.disk_tick(), "文件树稳定后没有磁盘变化时不重复刷新");
   }
@@ -4948,9 +4977,9 @@ void test_activity_and_bottom_button_clicks(const fs::path& root) {
   check(click("\uf52a") && !shown("输入关键字后回车") && !shown("ui-buttons"),
         "再次点击当前搜索图标像 VS Code 一样收起侧边栏");
   check(click("\uf52a") && shown("输入关键字后回车"), "再次点击活动栏图标重新展开对应侧栏视图");
-  check(click("\uf69d") && shown("0 个改动") && !shown("输入关键字后回车"),
+  check(click("\uf69d") && shown("暂存 0 · 更改 0") && !shown("输入关键字后回车"),
         "活动栏图标打开源代码管理");
-  check(click("\uf1dc") && shown("调用栈") && !shown("0 个改动"), "活动栏图标打开运行和调试");
+  check(click("\uf1dc") && shown("调用栈") && !shown("暂存 0 · 更改 0"), "活动栏图标打开运行和调试");
   check(click("\uf3e5") && shown("自动保存"), "活动栏齿轮打开设置页");
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
@@ -5312,7 +5341,7 @@ void test_modal_drag_isolation(const fs::path& root) {
   workspace.mouse_down(288, 400, false);
   workspace.mouse_move(340, 400);
   workspace.mouse_up(340, 400);
-  core::Json saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  core::Json saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* initial_width = saved.find("sidebar_width");
   check(initial_width && initial_width->is_number() && initial_width->number() == 292,
         "侧栏分隔线在无弹窗时可正常拖动");
@@ -5322,7 +5351,7 @@ void test_modal_drag_isolation(const fs::path& root) {
   workspace.mouse_down(340, 400, false);
   workspace.mouse_move(400, 400);
   workspace.mouse_up(400, 400);
-  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* width = saved.find("sidebar_width");
   check(width && width->is_number() && width->number() == 292,
         "命令面板打开时拖动侧栏分隔线不改变后台布局");
@@ -5339,7 +5368,7 @@ void test_modal_drag_isolation(const fs::path& root) {
   workspace.mouse_down(340, 400, false);
   workspace.mouse_move(400, 400);
   workspace.mouse_up(400, 400);
-  saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* search_width = saved.find("sidebar_width");
   check(search_width && search_width->is_number() && search_width->number() == 352,
         "搜索页聚焦时仍然能拖侧栏宽度");
@@ -5478,7 +5507,8 @@ void test_settings_single_click(const fs::path& root) {
   if (entry != painter.entries.end())
     workspace.mouse_down(entry->x + 1,
                          entry->baseline - painter.ascent() + painter.line_height() / 2, false);
-  const core::Json saved = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json saved =
+      core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* automatic = saved.find("auto_save");
   check(automatic && automatic->is_bool() && automatic->boolean(),
         "设置行单击一次即可启用自动保存");
@@ -5518,7 +5548,8 @@ void test_settings_single_click(const fs::path& root) {
     }
   }
   if (seg8_x > 0) workspace.mouse_down(seg8_x, seg8_y, false);
-  const core::Json saved2 = core::Json::parse(read_file(project / ".quanta" / "settings.json"));
+  const core::Json saved2 =
+      core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
   const core::Json* indent8 = saved2.find("indent");
   check(saw_sidebar && saw_settings_tab && indent8 && indent8->is_number() &&
             indent8->number() == 8,
@@ -5542,7 +5573,7 @@ void test_settings_single_click(const fs::path& root) {
   PositionPainter p3;
   workspace.draw(p3);
   const bool still_open = std::any_of(p3.entries.begin(), p3.entries.end(), [](const auto& item) {
-    return item.text == "工作区配置 · .quanta/settings.json" ||
+    return item.text == "工作区配置 · 本地用户目录自动保存" ||
            (item.text == "设置" && item.baseline >= 30 && item.baseline < 64);
   });
   check(!still_open, "点击设置标签页 × 按钮可关闭设置页");
@@ -5579,7 +5610,7 @@ void test_settings_apply_and_persist(const fs::path& root) {
   ui::KeyEvent escape;
   escape.key = ui::Key::Escape;
   workspace.key(escape);
-  const std::string saved = read_file(project / ".quanta" / "settings.json");
+  const std::string saved = read_file(core::io_path(workspace.state_file_path()));
   core::Json settings = core::Json::parse(saved);
   const core::Json* indent = settings.find("indent");
   const core::Json* font = settings.find("font_size");
@@ -5837,7 +5868,7 @@ void test_command_arguments(const fs::path& root) {
   check(fs::equivalent(core::to_path(workspace.last_workspace()), first, ec) && !ec,
         "命令行首目录成为主工作区且后续目录保留");
   check(workspace.title().find("opened.cpp") != std::string::npos &&
-            read_file(first / ".quanta" / "settings.json").find("argument-second") !=
+            read_file(core::io_path(workspace.state_file_path())).find("argument-second") !=
                 std::string::npos,
         "目录与文件混合参数不会丢掉文件或新增根");
 }
@@ -5901,7 +5932,7 @@ void test_reopen_same_file(const fs::path& root) {
     close.code = 'w';
     reopened.key(close);
     reopened.open_path(upper.string());
-    const std::string saved = read_file(root / ".quanta" / "settings.json");
+    const std::string saved = read_file(core::io_path(reopened.state_file_path()));
     check(saved.find("case-open.txt") == std::string::npos &&
               saved.find("CASE-OPEN.TXT") != std::string::npos,
           "大小写变体重开后最近记录不保留重复旧路径");
@@ -5947,7 +5978,7 @@ void test_native_path_pickers(const fs::path& root) {
   workspace.key(enter);
   workspace.save_settings();
   check(folder_called, "添加文件夹到工作区调用原生路径选择器");
-  check(read_file(root / ".quanta" / "settings.json").find("added") != std::string::npos,
+  check(read_file(core::io_path(workspace.state_file_path())).find("added") != std::string::npos,
         "原生选择的工作区路径已加入并保存");
 
   const std::string before_cancel = workspace.title();
@@ -6074,7 +6105,7 @@ void test_timeline_commit_diff_click(const fs::path& root) {
   alt_z.alt = true;
   alt_z.code = 'z';
   workspace.key(alt_z);
-  const std::string saved_cfg = read_file(dir / ".quanta" / "settings.json");
+  const std::string saved_cfg = read_file(core::io_path(workspace.state_file_path()));
   const core::Json parsed_cfg = core::Json::parse(saved_cfg);
   const core::Json* wrap_cfg = parsed_cfg.find("word_wrap");
   check(wrap_cfg && wrap_cfg->is_bool() && wrap_cfg->boolean(),
@@ -6223,7 +6254,7 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   workspace.lsp_tick();  // 记录新版本、安排 1 秒后落盘
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
   workspace.lsp_tick();  // 真正写 settings.json 的热退出快照
-  const fs::path settings = project / ".quanta" / "settings.json";
+  const fs::path settings = core::io_path(workspace.state_file_path());
   const auto recovery_count = [&settings] {
     std::ifstream in(settings);
     if (!in) return static_cast<size_t>(999);
@@ -7093,6 +7124,8 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     ui::CairoPainter cp(cr, 1280, 860, 15);
     ws_drag.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
     ws_drag.resize(1280, 860);
+    fs::create_directories(root / "drag-ws");
+    ws_drag.open_folder((root / "drag-ws").string());
     ws_drag.new_blank();
     ws_drag.toggle_terminal();
     ui::Rect dmg;
@@ -7340,10 +7373,894 @@ void test_terminal_macos_cmd_and_arrow_keys() {
         "macOS 终端 Command+V 粘贴剪贴板内容");
 }
 
+void test_image_tab_preview_layout(const fs::path& root) {
+  const fs::path png = root / "preview.png";
+  cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 1200);
+  cairo_t* cr = cairo_create(surf);
+  cairo_set_source_rgb(cr, 0.2, 0.4, 0.8);
+  cairo_paint(cr);
+  cairo_destroy(cr);
+  cairo_surface_write_to_png(surf, png.string().c_str());
+  cairo_surface_destroy(surf);
+
+  class ImageCheckPainter : public PositionPainter {
+   public:
+    double line_height() const override { return 31.0; }
+    double ascent() const override { return 25.0; }
+    double advance() const override { return 14.0; }
+    void image(ui::Rect dst, const unsigned char*, int sw, int sh) override {
+      last_dst = dst;
+      last_sw = sw;
+      last_sh = sh;
+      ++img_count;
+    }
+    ui::Rect last_dst{};
+    int last_sw = 0;
+    int last_sh = 0;
+    int img_count = 0;
+  } painter;
+
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 28.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(png.string());
+  ws.draw(painter);
+
+  bool saw_fake_line_num = false;
+  bool saw_top_caption = false;
+  bool saw_status_dims = false;
+  for (const auto& e : painter.entries) {
+    if (e.text == "1" && e.x >= 280.0 && e.x < 360.0 && e.baseline > 110.0) {
+      saw_fake_line_num = true;
+    }
+    if (e.text.find("preview.png") != std::string::npos &&
+        e.text.find("800") != std::string::npos) {
+      saw_top_caption = true;
+    }
+    if (e.text.find("800") != std::string::npos && e.text.find("1200") != std::string::npos &&
+        e.baseline > 820.0) {
+      saw_status_dims = true;
+    }
+  }
+  check(!saw_fake_line_num, "图片标签页不再在左侧误绘行号 1 与文本编辑器槽");
+  check(!saw_top_caption && saw_status_dims,
+        "图片上方不绘冗余文字，尺寸与缩放百分比展示在底部状态栏");
+  check(painter.img_count == 1 && painter.last_sw == static_cast<int>(painter.last_dst.w) &&
+            painter.last_sh == static_cast<int>(painter.last_dst.h),
+        "图片预览按展示像素预缩放缓存 1:1 传给 Painter");
+
+  // Ctrl+= / zoom(1) 放大图片而不改全局字号；zoom(0) 重置回自适应大小。
+  const double fit_w = painter.last_dst.w;
+  const int px_before = ws.font_px();
+  ws.zoom(1);
+  painter.entries.clear();
+  painter.img_count = 0;
+  ws.draw(painter);
+  const double zoomed_w = painter.last_dst.w;
+  ws.zoom(0);
+  painter.entries.clear();
+  ws.draw(painter);
+  const double reset_w = painter.last_dst.w;
+  check(ws.font_px() == px_before && zoomed_w > fit_w + 5.0 && std::abs(reset_w - fit_w) < 1.5,
+        "图片标签页 Ctrl+= 放大且 Ctrl+0 重置适应视口，不改编辑器字号");
+}
+
+void test_editor_scroll_copy_pixel_equivalence() {
+  core::Document doc = core::Document::blank();
+  std::string body;
+  for (int i = 0; i < 120; ++i) {
+    body += "int item_" + std::to_string(i) + " = " + std::to_string(i * 17) +
+            ";  // sample line for scroll_copy verification\n";
+  }
+  doc.insert(0, body);
+  const ui::Theme theme = ui::resolve_theme("Solarized Light");
+  auto render_full = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit,
+                         int steps) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 900, 500);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 900, 500, 18.0);
+    ev.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ev.resize(900, 500);
+    ev.set_status_visible(false);
+    ev.set_smooth_scroll(false);
+    ev.draw(cp, false);
+    for (int k = 0; k < steps; ++k) {
+      ev.scroll_rows(k % 2 == 0 ? 3 : -1);
+      ev.draw(cp, blit);
+    }
+    cairo_surface_flush(s);
+    const int stride = cairo_image_surface_get_stride(s);
+    out.assign(cairo_image_surface_get_data(s),
+               cairo_image_surface_get_data(s) + stride * 500);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  };
+  ui::EditorView ev_ref(doc, theme);
+  ui::EditorView ev_blit(doc, theme);
+  std::vector<unsigned char> px_ref, px_blit;
+  render_full(ev_ref, px_ref, false, 5);
+  render_full(ev_blit, px_blit, true, 5);
+  check(px_ref == px_blit, "EditorView scroll_copy 增量平移与整帧重绘像素完全一致");
+
+  // Retina 2.0x + 中文注释 + sticky header 进出切换场景，像素必须与整帧重绘完全一致（无横切/残影）
+  core::Document zh_doc = core::Document::blank();
+  std::string zh_body =
+      "namespace ui {\n"
+      "\n"
+      "/// 独立图片预览标签页：封装预乘 ARGB32 原图、视口裁剪缩放缓存。\n"
+      "class ImageTabContent {\n"
+      " public:\n";
+  for (int i = 0; i < 60; ++i) {
+    zh_body += "  /// 第 " + std::to_string(i) + " 行中文注释测试：保持完整不割裂\n";
+    zh_body += "  int field_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+  }
+  zh_body += "};\n}\n";
+  zh_doc.insert(0, zh_body);
+  auto render_retina_sticky = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1800, 1000);
+    cairo_surface_set_device_scale(s, 2.0, 2.0);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 900, 500, 15.0);
+    ev.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ev.resize(900, 500);
+    ev.set_status_visible(false);
+    ev.set_smooth_scroll(false);
+    ev.draw(cp, false);
+    const double deltas[] = {1.3, 2.4, 3.0, -2.5, -2.7, -1.5, 0.8};
+    for (const double d : deltas) {
+      ev.scroll_precise(d);
+      ev.draw(cp, blit);
+    }
+    cairo_surface_flush(s);
+    const int stride = cairo_image_surface_get_stride(s);
+    out.assign(cairo_image_surface_get_data(s),
+               cairo_image_surface_get_data(s) + stride * 1000);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  };
+  ui::EditorView zh_ref(zh_doc, theme);
+  ui::EditorView zh_blit(zh_doc, theme);
+  std::vector<unsigned char> zpx_ref, zpx_blit;
+  render_retina_sticky(zh_ref, zpx_ref, false);
+  render_retina_sticky(zh_blit, zpx_blit, true);
+  check(zpx_ref == zpx_blit,
+        "Retina 2x 中文注释与 Sticky Header 进出切换时 scroll_copy 与整帧重绘像素完全一致");
+}
+
+void test_retained_editor_scroll(const fs::path& root) {
+  const fs::path f = root / "retained_scroll.cpp";
+  {
+    std::ofstream out(f);
+    for (int i = 0; i < 80; ++i) out << "int line_" << i << " = " << i << ";\n";
+  }
+  PositionPainter painter;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(f.string());
+
+  ui::Rect dmg;
+  ws.draw_retained(painter, dmg);
+  painter.entries.clear();
+  ws.scroll_at(700, 400, 3);
+  ws.draw_retained(painter, dmg);
+  check(dmg.y >= 80.0 && dmg.h < 800.0,
+        "编辑区单滚动走局部脏矩形重绘，不陪跑重绘菜单栏与侧边栏");
+}
+
+void test_markdown_link_open_and_image_status_click(const fs::path& root) {
+  const fs::path figs = root / "figs";
+  fs::create_directories(figs);
+  const fs::path png = figs / "fig1_map.png";
+  cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1600, 1200);
+  cairo_t* cr = cairo_create(surf);
+  cairo_set_source_rgb(cr, 0.3, 0.6, 0.4);
+  cairo_paint(cr);
+  cairo_destroy(cr);
+  cairo_surface_write_to_png(surf, png.string().c_str());
+  cairo_surface_destroy(surf);
+
+  const fs::path notes = root / "notes.txt";
+  {
+    std::ofstream out(notes);
+    out << "line1\nline2\nline3 target\nline4\n";
+  }
+  const fs::path md = root / "report.md";
+  {
+    std::ofstream out(md);
+    out << "Look at ![map](figs/fig1_map.png)\nAnd [notes](notes.txt:3)\n";
+  }
+
+  PositionPainter painter;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(md.string());
+  ws.draw(painter);
+
+  // 把光标移到 Markdown 图片链接的括号内，F12 / Ctrl+Click 应直接打开图片标签页。
+  for (int i = 0; i < 18; ++i) {
+    ui::KeyEvent r;
+    r.key = ui::Key::Right;
+    ws.key(r);
+  }
+  ui::KeyEvent f12;
+  f12.key = ui::Key::F12;
+  ws.key(f12);
+  check(ws.title().find("fig1_map.png") != std::string::npos,
+        "Markdown 图片链接 F12 / Ctrl+Click 直接打开对应图片标签页");
+
+  painter.entries.clear();
+  ws.draw(painter);
+  bool saw_fit_pct = false;
+  for (const auto& e : painter.entries) {
+    if (e.text.find("1600") != std::string::npos && e.text.find("100%") == std::string::npos &&
+        e.baseline > 820.0) {
+      saw_fit_pct = true;
+    }
+  }
+  // 点状态栏左端尺寸/缩放文本，切换 Fit <-> 100%。
+  ws.mouse_down(320.0, 847.0, false);
+  ws.mouse_up(320.0, 847.0);
+  painter.entries.clear();
+  ws.draw(painter);
+  bool saw_100_pct = false;
+  for (const auto& e : painter.entries) {
+    if (e.text.find("1600") != std::string::npos && e.text.find("100%") != std::string::npos &&
+        e.baseline > 820.0) {
+      saw_100_pct = true;
+    }
+  }
+  check(saw_fit_pct && saw_100_pct, "点击图片状态栏尺寸/缩放信息可一键切换 Fit 与 100%");
+
+  // 切回 report.md，跳到第二行的 [notes](notes.txt:3) 并按 F12 跳转到第 3 行（offset 12）。
+  ws.open_or_focus(md.string());
+  {
+    ui::KeyEvent home;
+    home.key = ui::Key::Home;
+    ws.key(home);
+    ui::KeyEvent down;
+    down.key = ui::Key::Down;
+    ws.key(down);
+    for (int i = 0; i < 10; ++i) {
+      ui::KeyEvent r;
+      r.key = ui::Key::Right;
+      ws.key(r);
+    }
+  }
+  ws.key(f12);
+  check(ws.title().find("notes.txt") != std::string::npos && ws.caret_offset() == 12,
+        "Markdown 带行号相对路径链接可打开目标文件并定位到对应行");
+}
+
+void test_terminal_ipython_repl_integration(const fs::path& root) {
+  const fs::path py = root / "factor.py";
+  {
+    std::ofstream out(py);
+    out << "alpha = 42\nbeta = alpha * 2\n";
+  }
+  PositionPainter painter;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(painter.advance(), 16.0, painter.line_height(), painter.ascent());
+  ws.resize(1280, 860);
+  ws.tool_checker = [](const std::string& bin) {
+    return bin == core::shell::kIpython || bin == core::shell::kPython ||
+           bin == "ipython3" || bin == "python3";
+  };
+  ws.open_path(py.string());
+
+  const int base_terms = ws.term_tab_count();
+  ws.toggle_repl();
+  check(ws.term_tab_count() == base_terms + 1 && ws.term_focused(),
+        "未注入旧 REPL 宿主时 toggle_repl 在 libghostty-vt 终端内打开 IPython 标签并聚焦");
+
+  std::string startup_in;
+  std::string dir;
+  const int ipy_idx = ws.term_tab_count() - 1;
+  ws.term_wants_start(ipy_idx, dir);
+  ws.term_set_running(ipy_idx, true);
+  ws.term_take_input(ipy_idx, startup_in);
+  check(startup_in.find(core::shell::kIpython) != std::string::npos &&
+            startup_in.find("PYTHONIOENCODING=") != std::string::npos,
+        "IPython 终端标签启动时注入 UTF-8 环境与 ipython3 命令");
+
+  // 切回编辑器并发送代码到 IPython，不抢走编辑器焦点也不重复建标签。
+  ws.mouse_down(500, 95, false);
+  ws.mouse_up(500, 95);
+  ui::KeyEvent send;
+  send.ctrl = true;
+  send.alt = true;
+  send.key = ui::Key::Enter;
+  ws.key(send);
+  std::string code_in;
+  ws.term_take_input(ipy_idx, code_in);
+  check(!ws.term_focused() && ws.term_tab_count() == base_terms + 1 && code_in == "alpha = 42\n",
+        "Ctrl+Alt+Enter 发送当前行到 IPython 终端且保持编辑器焦点");
+}
+
+void test_rebased_git_workflow(const fs::path& root) {
+  if (platform::exec("git --version").code != 0) {
+    std::printf("SKIP 未安装 git，跳过 Rebased Git 集成回归\n");
+    return;
+  }
+  const fs::path repo = root / "rebased-git";
+  std::error_code ec;
+  fs::create_directories(repo, ec);
+  const auto git_sh = [&](const std::string& args) {
+    return platform::exec("git -C " + std::string(core::shell::quote(repo.string())) + " " + args);
+  };
+  check(git_sh("init -b main").code == 0, "初始化测试 git 仓库");
+  git_sh("config user.name TestUser");
+  git_sh("config user.email test@example.com");
+  write_file(repo / "app.cpp", "int v = 1;\nint k = 2;\n");
+  git_sh("add app.cpp");
+  git_sh("commit -m \"init commit\"");
+
+  // 制造分支与二次提交，形成真实历史和工作区修改
+  git_sh("checkout -b feat");
+  write_file(repo / "feat.cpp", "int feat = 1;\n");
+  git_sh("add feat.cpp");
+  git_sh("commit -m \"feat: add feature\"");
+  git_sh("checkout main");
+  write_file(repo / "app.cpp", "int v = 10;\nint k = 2;\n");
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+  ws.resize(1280, 860);
+  ws.set_metrics(8, 16, 20, 15);
+  ws.open_folder(repo.string());
+  for (int i = 0; i < 2000 && ws.scm_change_count() == 0; ++i) {
+    ws.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(ws.scm_change_count() == 1, "SCM 自动检测真实 git 仓库工作区改动");
+
+  // 1) 通过活动栏切换到 SCM 面板并点击 app.cpp 打开工作区 DiffView（带 Hunk 暂存按钮）
+  ws.toggle_scm();
+  const auto find_text = [&](std::string_view needle, double min_x = 0.0) {
+    PositionPainter pp;
+    ws.draw(pp);
+    for (const auto& e : pp.entries) {
+      if (e.x >= min_x && e.text.find(needle) != std::string::npos) return e;
+    }
+    return PositionPainter::Entry{};
+  };
+  const auto app_entry = find_text("app.cpp");
+  check(!app_entry.text.empty(), "SCM 面板显示工作区修改文件 app.cpp");
+  ws.mouse_down(app_entry.x + 10, app_entry.baseline - 4, false);
+
+  const auto hunk_btn = find_text("暂存块", 288.0);
+  check(!hunk_btn.text.empty(), "工作区 DiffView 展示 Hunk 级暂存按钮");
+  ws.mouse_down(hunk_btn.x + 8, hunk_btn.baseline - 4, false);
+  for (int i = 0; i < 2000; ++i) {
+    ws.poll_scm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (git_sh("diff --cached --name-only").out.find("app.cpp") != std::string::npos) break;
+  }
+  check(git_sh("diff --cached --name-only").out.find("app.cpp") != std::string::npos,
+        "点击 + 暂存块 真正把单块修改暂存到 git index");
+
+  // 2) 点击 SCM 内联提交框输入消息并用 Ctrl+Enter 提交，再点击「日志」打开 GitLogView
+  const auto hint_entry = find_text("提交消息");
+  check(!hint_entry.text.empty(), "SCM 面板展示内联提交输入框");
+  ws.mouse_down(hint_entry.x + 8, hint_entry.baseline, false);
+  ws.text("chore: update v");
+  ui::KeyEvent c_enter;
+  c_enter.ctrl = true;
+  c_enter.key = ui::Key::Enter;
+  ws.key(c_enter);
+  check(git_sh("log -1 --pretty=%s").out.find("chore: update v") != std::string::npos,
+        "SCM 内联提交框 Ctrl+Enter 写入 git 仓库");
+
+  const auto log_btn = find_text("日志");
+  check(!log_btn.text.empty(), "SCM 标题栏展示 Git 日志按钮");
+  ws.mouse_down(log_btn.x + 6, log_btn.baseline - 4, false);
+  for (int i = 0; i < 2000; ++i) {
+    PositionPainter pp;
+    ws.draw(pp);
+    const bool saw_log = std::any_of(pp.entries.begin(), pp.entries.end(), [](const auto& e) {
+      return e.text.find("chore: update v") != std::string::npos;
+    });
+    if (saw_log) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  // 选中 chore: update v 提交行，验证改动文件列表与详情
+  const auto commit_entry = find_text("chore: update v", 288.0);
+  if (!commit_entry.text.empty()) ws.mouse_down(commit_entry.x + 10, commit_entry.baseline - 4, false);
+  PositionPainter pp_log;
+  ws.draw(pp_log);
+  const bool saw_commits = std::any_of(pp_log.entries.begin(), pp_log.entries.end(), [](const auto& e) {
+    return e.text.find("chore: update v") != std::string::npos;
+  }) && std::any_of(pp_log.entries.begin(), pp_log.entries.end(), [](const auto& e) {
+    return e.text.find("feat: add feature") != std::string::npos;
+  });
+  const bool saw_file_stat = std::any_of(pp_log.entries.begin(), pp_log.entries.end(), [](const auto& e) {
+    return e.text == "app.cpp";
+  });
+  check(saw_commits && saw_file_stat,
+        "GitLogView 在主编辑区标签页渲染多分支历史图谱与选中提交的改动文件");
+
+  // 回归：点击 GitLogView 右侧改动文件触发 add_tab 扩容 tabs_ 后不得解引用悬垂 Tab* t。
+  {
+    PositionPainter::Entry file_entry{};
+    for (const auto& e : pp_log.entries) {
+      if (e.text == "app.cpp" && e.x > 600.0 && e.baseline > 180.0) {
+        file_entry = e;
+        break;
+      }
+    }
+    check(!file_entry.text.empty(), "GitLogView 详情区定位到 app.cpp 改动项");
+    const int before_tabs = ws.tab_count();
+    ws.mouse_down(file_entry.x + 12, file_entry.baseline - 4, false);
+    PositionPainter pp_diff;
+    ws.draw(pp_diff);
+    check(ws.tab_count() >= before_tabs + 1,
+          "GitLogView 点击改动文件触发 tabs_ 扩容不崩溃并成功打开对比标签页");
+    // 回到 Git 日志标签页准备后续渲染/Blame 测试
+    ws.mouse_down(log_btn.x + 6, log_btn.baseline - 4, false);
+    PositionPainter pp_back;
+    ws.draw(pp_back);
+  }
+
+  // 3) 真实渲染 GitLogView + SCM 到 PNG 并验证 Alt+B Blame 边栏
+  {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 1280, 860, 15);
+    ws.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ws.draw(cp);
+    cairo_surface_write_to_png(s, "build/agent/rebased-git-log.png");
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  }
+  ws.open_or_focus((repo / "app.cpp").string());
+  ui::KeyEvent alt_b;
+  alt_b.alt = true;
+  alt_b.code = 'b';
+  ws.key(alt_b);
+  PositionPainter pp_blame;
+  ws.draw(pp_blame);
+
+  // 4) SCM 标题栏 ↓ 按钮悬停提示与异步拉取错误 toast 验证
+  {
+    const auto pull_btn = find_text("↓");
+    check(!pull_btn.text.empty(), "SCM 标题栏展示 ↓ 拉取按钮");
+    ws.mouse_move(pull_btn.x + 2, pull_btn.baseline - 4);
+    const auto tip_entry = find_text("拉取 (git pull)");
+    check(!tip_entry.text.empty(), "悬停 SCM ↓ 按钮立即显示「拉取 (git pull)」提示");
+
+    ws.set_git_runner([](const std::string& cmd) -> std::string {
+      if (cmd.find("pull --ff-only") != std::string::npos) {
+        return "fatal: could not read Username for 'http://example': Device not configured\n"
+               "hint: configure credential helper\n";
+      }
+      return "## main\n";
+    });
+    ws.mouse_down(pull_btn.x + 2, pull_btn.baseline - 4, false);
+    bool saw_err_toast = false;
+    for (int i = 0; i < 1000; ++i) {
+      ws.poll_scm();
+      PositionPainter pp_toast;
+      ws.draw(pp_toast);
+      for (const auto& e : pp_toast.entries) {
+        if (e.text.find("fatal: could not read Username") != std::string::npos) {
+          saw_err_toast = true;
+          break;
+        }
+      }
+      if (saw_err_toast) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(saw_err_toast, "点击 SCM ↓ 按钮异步执行 pull 且 toast 优先展示 fatal 真实错误而非 hint");
+  }
+  const bool saw_blame = std::any_of(pp_blame.entries.begin(), pp_blame.entries.end(), [](const auto& e) {
+    return e.text.find("TestUser") != std::string::npos;
+  });
+  check(saw_blame, "Alt+B 打开编辑器 Git Blame 边栏并展示作者与提交哈希");
+
+  // 4) 验证仓库相对路径面包屑 + SCM 焦点隔离（点击编辑器/标签/终端后不残留输入框焦点）
+  fs::create_directories(repo / "src" / "ui", ec);
+  {
+    std::ofstream out(repo / "src" / "ui" / "widget.cpp");
+    out << "void widget_fn() {}\n";
+  }
+  ws.open_or_focus((repo / "src" / "ui" / "widget.cpp").string());
+  PositionPainter pp_crumb;
+  ws.draw(pp_crumb);
+  const auto saw_src =
+      std::find_if(pp_crumb.entries.begin(), pp_crumb.entries.end(),
+                   [](const auto& e) { return e.text == "src" && e.baseline < 100.0; });
+  const auto saw_ui =
+      std::find_if(pp_crumb.entries.begin(), pp_crumb.entries.end(),
+                   [](const auto& e) { return e.text == "ui" && e.baseline < 100.0; });
+  check(saw_src != pp_crumb.entries.end() && saw_ui != pp_crumb.entries.end(),
+        "面包屑展示相对仓库根目录的多级目录层级");
+  if (saw_ui != pp_crumb.entries.end()) {
+    ws.mouse_down(saw_ui->x + 4, saw_ui->baseline - 4, false);
+    PositionPainter pp_pick;
+    ws.draw(pp_pick);
+    const bool opened_dir_picker =
+        std::any_of(pp_pick.entries.begin(), pp_pick.entries.end(),
+                    [](const auto& e) { return e.text == "widget.cpp"; });
+    check(opened_dir_picker, "点击面包屑目录段弹出同级文件选择器");
+    ui::KeyEvent esc;
+    esc.key = ui::Key::Escape;
+    ws.key(esc);
+  }
+  const auto hint2 = find_text("提交消息");
+  check(!hint2.text.empty(), "再次定位 SCM 提交框");
+  ws.mouse_down(hint2.x + 8, hint2.baseline, false);
+  ws.mouse_down(400, 48, false);  // 点击顶部标签栏（在编辑器外部）
+  ws.text("Q");
+  PositionPainter pp_after_tab;
+  ws.draw(pp_after_tab);
+  const bool leaked_to_scm =
+      std::any_of(pp_after_tab.entries.begin(), pp_after_tab.entries.end(),
+                  [](const auto& e) { return e.text == "Q" && e.x < 288.0; });
+  check(!leaked_to_scm, "点击 SCM 面板外（标签栏等）正确释放提交框焦点，后续按键不再串入提交框");
+}
+
+void test_x11_scroll_and_retained_invariants(const fs::path& root) {
+  const fs::path dir = root / "x11-scroll-inv";
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const fs::path file = dir / "scroll.cpp";
+  {
+    std::ofstream out(file);
+    for (int i = 0; i < 200; ++i) {
+      out << "int row_" << i << " = " << i << ";\n";
+    }
+  }
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_smooth_scroll_default(false);
+  ws.open_folder(dir.string());
+  ws.open_or_focus(file.string());
+
+  cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* cr = cairo_create(surf);
+  ui::CairoPainter cp(cr, 1280, 860, 15);
+  ws.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+  ws.resize(1280, 860);
+
+  platform::HostServices svc;
+  platform::pump_workspace_runtime(ws, svc);
+
+  ui::Rect dmg;
+  check(ws.draw_retained(cp, dmg) && !dmg.empty(), "首帧 draw_retained 正常绘制整窗");
+  dmg = ui::Rect{};
+  check(!ws.draw_retained(cp, dmg) && dmg.empty(),
+        "状态未变化时 draw_retained 严格短路（零绘制零提交）");
+
+  // 已经在第 0 行继续向上滚轮：不应触发重绘或整窗 blit。
+  ws.scroll_at(600, 300, -3, false);
+  dmg = ui::Rect{};
+  check(!ws.draw_retained(cp, dmg) && dmg.empty(),
+        "第 0 行边界继续向上滚轮不触发冗余重绘");
+
+  // 开平滑滚动后，pump_workspace_runtime 在 animating() 期间不得重置 full_repaint_。
+  ws.set_smooth_scroll_default(true);
+  ws.draw_retained(cp, dmg);
+  ws.scroll_at(600, 300, 3, false);
+  check(ws.animating(), "开启平滑滚动后滚轮进入动画态");
+  const bool pump_dirty = platform::pump_workspace_runtime(ws, svc);
+  check(pump_dirty && !ws.needs_full_repaint(),
+        "pump_workspace_runtime 在 animating 期间不污染 full_repaint_");
+  dmg = ui::Rect{};
+  check(ws.draw_retained(cp, dmg) && dmg.w < 1280.0,
+        "动画帧仅局部重绘编辑区而不退化为整窗重绘");
+
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+  // X11 事件白名单分类契约：滚轮松手/同尺寸 ConfigureNotify/NoExpose 一律不置脏。
+  const auto d_press =
+      platform::classify_x11_dirty_event(ButtonPress, Button5, false, false, false, false);
+  const auto d_wheel_rel5 =
+      platform::classify_x11_dirty_event(ButtonRelease, Button5, false, false, false, false);
+  const auto d_wheel_rel4 =
+      platform::classify_x11_dirty_event(ButtonRelease, Button4, false, false, false, false);
+  const auto d_left_rel =
+      platform::classify_x11_dirty_event(ButtonRelease, Button1, false, false, false, false);
+  const auto d_cfg_same =
+      platform::classify_x11_dirty_event(ConfigureNotify, 0, false, false, false, false);
+  const auto d_cfg_diff =
+      platform::classify_x11_dirty_event(ConfigureNotify, 0, true, false, false, false);
+  const auto d_noexp =
+      platform::classify_x11_dirty_event(NoExpose, 0, false, false, false, false);
+  const auto d_mot_idle =
+      platform::classify_x11_dirty_event(MotionNotify, 0, false, false, false, false);
+  check(d_press.dirty && d_press.interactive, "X11 ButtonPress(Button5) 触发交互帧");
+  check(!d_wheel_rel5.dirty && !d_wheel_rel4.dirty,
+        "X11 滚轮 ButtonRelease(Button4/5) 不触发冗余渲染");
+  check(d_left_rel.dirty && d_left_rel.interactive, "X11 左键 ButtonRelease(Button1) 正常触发");
+  check(!d_cfg_same.dirty && d_cfg_diff.dirty,
+        "X11 同尺寸 ConfigureNotify 不置脏，尺寸变化才置脏");
+  check(!d_noexp.dirty && !d_mot_idle.dirty,
+        "X11 NoExpose 与未触发悬停的 MotionNotify 不置脏");
+
+  // 真实 X11 Surface / Presenter 端到端测试（DISPLAY 可用或 xvfb-run 下执行）。
+  if (Display* dpy = XOpenDisplay(nullptr)) {
+    const int scr = DefaultScreen(dpy);
+    Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, 1280, 860, 0,
+                                     BlackPixel(dpy, scr), WhitePixel(dpy, scr));
+    ui::Workspace xws(ui::resolve_theme("Quanta Light"));
+    xws.open_folder(dir.string());
+    xws.open_or_focus(file.string());
+    // 模拟在打开工作区后才检测到 VNC / 禁用平滑滚动的真实启动顺序。
+    xws.set_smooth_scroll_default(false);
+    platform::X11SurfacePresenter pres;
+    pres.make_device(dpy, win, xws, 1280, 860);
+
+    core::FramePacer pacer;
+    auto now = std::chrono::steady_clock::now();
+    check(pres.render(xws), "X11SurfacePresenter 首帧渲染成功");
+    pacer.mark_presented(now);
+
+    const uint64_t before_blits = pres.blit_count();
+    // 模拟 1 次滚轮 Press + Release 依次经过白名单、pump 与 FramePacer。
+    bool dirty = false;
+    bool interactive = false;
+    {
+      const auto dp =
+          platform::classify_x11_dirty_event(ButtonPress, Button5, false, false, false, false);
+      xws.scroll_at(600, 300, 3, false);
+      if (dp.dirty) dirty = true;
+      if (dp.interactive) interactive = true;
+      if (platform::pump_workspace_runtime(xws, svc)) dirty = true;
+      const auto dec = pacer.evaluate(dirty, interactive, xws.has_render_hold(), xws.animating(),
+                                      now + std::chrono::milliseconds(1));
+      if (dec.draw_now) {
+        pres.render(xws);
+        pacer.mark_presented(now + std::chrono::milliseconds(1));
+      }
+    }
+    check(pres.blit_count() == before_blits + 1 && pres.last_blit_rect().w < 1280.0,
+          "X11 单次滚轮 Press 仅触发 1 次局部 editor_pane blit");
+
+    // 紧接着到达滚轮 ButtonRelease(Button5) 与空 pump，不得再增加任何 blit。
+    dirty = false;
+    interactive = false;
+    {
+      const auto dr =
+          platform::classify_x11_dirty_event(ButtonRelease, Button5, false, false, false, false);
+      if (dr.dirty) dirty = true;
+      if (dr.interactive) interactive = true;
+      if (platform::pump_workspace_runtime(xws, svc)) dirty = true;
+      const auto dec = pacer.evaluate(dirty, interactive, xws.has_render_hold(), xws.animating(),
+                                      now + std::chrono::milliseconds(38));
+      if (dec.draw_now) pres.render(xws);
+    }
+    check(pres.blit_count() == before_blits + 1,
+          "X11 滚轮 Release 与后续空闲 pump 不再产生第 2 次 blit");
+
+    pres.teardown_device();
+    pres.release_gc();
+    XDestroyWindow(dpy, win);
+    XCloseDisplay(dpy);
+  }
+
+  // 可插拔 RemoteCopyPresentBackend（VNC/CopyRect 后端）：验证滚轮单帧像素上传量 < 25% editor_pane，
+  // 且 FrameUpdate（scroll_rect + dirty_rects）在整区重绘基准下 100% 像素等价。
+  {
+    ui::Workspace vws(ui::resolve_theme("Quanta Light"));
+    vws.set_smooth_scroll_default(false);
+    vws.open_folder(dir.string());
+    vws.open_or_focus(file.string());
+
+    cairo_surface_t* s_inc = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+    cairo_t* cr_inc = cairo_create(s_inc);
+    ui::CairoPainter cp_inc(cr_inc, 1280, 860, 15);
+    vws.set_metrics(cp_inc.advance(), cp_inc.advance_wide(), cp_inc.line_height(),
+                    cp_inc.ascent());
+    vws.resize(1280, 860);
+    ui::FrameUpdate upd0;
+    vws.draw_retained(cp_inc, upd0);
+
+    vws.scroll_at(600, 300, 3, false);
+    ui::FrameUpdate upd1;
+    check(vws.draw_retained(cp_inc, upd1) && upd1.has_scroll && !upd1.dirty_rects.empty(),
+          "RemoteCopy FrameUpdate 上报精确平移区域与增量脏矩形");
+    uint64_t dirty_area = 0;
+    for (const ui::Rect& dr : upd1.dirty_rects) {
+      dirty_area += static_cast<uint64_t>(std::max(0.0, dr.w) * std::max(0.0, dr.h));
+    }
+    const uint64_t pane_area =
+        static_cast<uint64_t>(std::max(1.0, upd1.bounds.w * upd1.bounds.h));
+    check(dirty_area * 4 < pane_area,
+          "RemoteCopy 单次滚轮增量脏矩形面积低于编辑器区域 25%");
+
+    // 对照整窗重绘（allow_scroll_blit=false）验证零像素误差
+    cairo_surface_t* s_ref = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+    cairo_t* cr_ref = cairo_create(s_ref);
+    ui::CairoPainter cp_ref(cr_ref, 1280, 860, 15);
+    vws.invalidate_all();
+    ui::FrameUpdate upd_ref;
+    vws.draw_retained(cp_ref, upd_ref);
+    cairo_surface_flush(s_inc);
+    cairo_surface_flush(s_ref);
+    const unsigned char* p_inc = cairo_image_surface_get_data(s_inc);
+    const unsigned char* p_ref = cairo_image_surface_get_data(s_ref);
+    const int stride = cairo_image_surface_get_stride(s_inc);
+    int diff_px = 0;
+    for (int y = 0; y < 860; ++y) {
+      if (std::memcmp(p_inc + y * stride, p_ref + y * stride, 1280 * 4) != 0) ++diff_px;
+    }
+    check(diff_px == 0, "FrameUpdate 增量滚动输出与全量重绘像素 100% 一致");
+
+    cairo_destroy(cr_ref);
+    cairo_surface_destroy(s_ref);
+    cairo_destroy(cr_inc);
+    cairo_surface_destroy(s_inc);
+
+    if (Display* dpy = XOpenDisplay(nullptr)) {
+      const int scr = DefaultScreen(dpy);
+      Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, 1280, 860, 0,
+                                       BlackPixel(dpy, scr), WhitePixel(dpy, scr));
+      ui::Workspace xws(ui::resolve_theme("Quanta Light"));
+      xws.open_folder(dir.string());
+      xws.open_or_focus(file.string());
+      xws.set_smooth_scroll_default(false);
+
+      platform::X11SurfacePresenter pres;
+      pres.set_backend_factory([](Display*) { return platform::create_x11_remote_copy_backend(); });
+      pres.make_device(dpy, win, xws, 1280, 860);
+      check(std::strcmp(pres.backend_name(), "copy") == 0,
+            "可插拔 X11SurfacePresenter 成功挂载 RemoteCopyPresentBackend");
+      check(pres.render(xws), "RemoteCopyPresentBackend 首帧上传成功");
+      const uint64_t base_px = pres.upload_pixels();
+      xws.scroll_at(600, 300, 3, false);
+      check(pres.render(xws), "RemoteCopyPresentBackend 单次滚轮提交成功");
+      const uint64_t delta_px = pres.upload_pixels() - base_px;
+      check(delta_px > 0 && delta_px < 1280ULL * 860ULL / 4,
+            "RemoteCopyPresentBackend 通过 XCopyArea + 最小脏带大幅压低单次滚动上传像素量");
+
+      pres.teardown_device();
+      XDestroyWindow(dpy, win);
+      XCloseDisplay(dpy);
+    }
+  }
+
+  // 可插拔 GlyphSink 与 X11DisplayCaps 解耦策略回归：
+  // 1) 参数化 QuantizedSubpixelGlyphSink（含 4 级 / 5 级）可独立注入 CairoPainter 且显著压低色彩数；
+  // 2) AliasedGlyphSink 将代码区色彩收敛至纯主题调色板（<= 16 色）；
+  // 3) resolve_x11_display_profile(X11DisplayCaps) 独立于环境变量正确决策。
+  {
+    auto count_unique_colors = [&](ui::GlyphRasterMode gm, int& out_non_bg) -> size_t {
+      ui::Workspace gws(ui::resolve_theme("Quanta Light"));
+      gws.set_glyph_mode_default(gm);
+      gws.open_folder(dir.string());
+      gws.open_or_focus(file.string());
+      cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+      cairo_t* cr = cairo_create(surf);
+      ui::CairoPainter cp(cr, 1280, 860, 15, gm);
+      gws.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+      gws.resize(1280, 860);
+      gws.draw(cp);
+      cairo_surface_flush(surf);
+      const unsigned char* px = cairo_image_surface_get_data(surf);
+      const int stride = cairo_image_surface_get_stride(surf);
+      std::unordered_set<uint32_t> uniq;
+      const uint32_t bg =
+          *reinterpret_cast<const uint32_t*>(px + 140 * stride + 350 * 4) & 0xFFFFFFu;
+      out_non_bg = 0;
+      for (int y = 120; y < 780; ++y) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(px + y * stride);
+        for (int x = 320; x < 1050; ++x) {
+          const uint32_t c = row[x] & 0xFFFFFFu;
+          uniq.insert(c);
+          if (c != bg) ++out_non_bg;
+        }
+      }
+      cairo_destroy(cr);
+      cairo_surface_destroy(surf);
+      return uniq.size();
+    };
+
+    int non_bg_aa = 0;
+    int non_bg_quant = 0;
+    int non_bg_aliased = 0;
+    const size_t colors_aa = count_unique_colors(ui::GlyphRasterMode::Default, non_bg_aa);
+    const size_t colors_quant =
+        count_unique_colors(ui::GlyphRasterMode::SubpixelQuantized, non_bg_quant);
+    const size_t colors_aliased = count_unique_colors(ui::GlyphRasterMode::Aliased, non_bg_aliased);
+    check(non_bg_quant > 500 && colors_aa > 64 && colors_quant <= 192,
+          "SubpixelQuantized 保留亚像素锐度同时把代码区色彩压入 Tight 256 色调色板（<= 192 色）");
+    check(non_bg_aliased > 500 && colors_aliased <= 16,
+          "Aliased 把代码区颜色从抗锯齿渐变色收敛到纯主题调色板（<= 16 色）");
+
+    // 直接注入自定义参数化的 GlyphSink（4 级 × 4 相位）验证可插拔接口
+    {
+      cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 600, 120);
+      cairo_t* cr = cairo_create(surf);
+      auto custom_sink = ui::create_quantized_subpixel_glyph_sink(
+          ui::QuantizedSubpixelConfig{4, 4, CAIRO_SUBPIXEL_ORDER_RGB, CAIRO_HINT_STYLE_SLIGHT});
+      check(custom_sink && std::strcmp(custom_sink->name(), "subpixel_quantized") == 0,
+            "create_quantized_subpixel_glyph_sink 返回可插拔参数化实现");
+      ui::CairoPainter cp(cr, 600, 120, 15, std::move(custom_sink));
+      cp.fill(ui::Rect{0, 0, 600, 120}, ui::Color::hex(0xFFFFFF));
+      cp.text(12, 40, "int main() { return 0; }", ui::Color::hex(0x222222));
+      cairo_surface_flush(surf);
+      const unsigned char* px = cairo_image_surface_get_data(surf);
+      const int stride = cairo_image_surface_get_stride(surf);
+      std::unordered_set<uint32_t> u;
+      for (int y = 0; y < 120; ++y) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(px + y * stride);
+        for (int x = 0; x < 600; ++x) u.insert(row[x] & 0xFFFFFFu);
+      }
+      check(u.size() > 2 && u.size() <= 64, "注入 4 级参数化 GlyphSink 渲染结果颜色严格收敛");
+      cairo_destroy(cr);
+      cairo_surface_destroy(surf);
+    }
+
+    platform::X11DisplayCaps local_caps{};
+    local_caps.dri3 = true;
+    const platform::X11DisplayProfile local_prof = platform::resolve_x11_display_profile(local_caps);
+    check(local_prof.smooth_scroll && local_prof.wheel_rows == 3 &&
+              local_prof.glyph_mode == ui::GlyphRasterMode::Default,
+          "X11DisplayCaps 本地显示策略启用平滑滚动、3 行步长与 Default 字形");
+
+    // 统一 FocusArea 路由：切换焦点的同时自动清除其他控件残留输入状态，彻底杜绝串键。
+    ws.open_or_focus(file.string());
+    ui::KeyEvent open_search_ev;
+    open_search_ev.ctrl = true;
+    open_search_ev.shift = true;
+    open_search_ev.code = 'f';
+    ws.key(open_search_ev);
+    check(ws.focus_area() == ui::Workspace::FocusArea::SearchView,
+          "Ctrl+Shift+F 将统一焦点切换到 SearchView");
+    ws.text("leak_check");
+    ws.toggle_terminal();
+    check(ws.focus_area() == ui::Workspace::FocusArea::Terminal && ws.term_focused(),
+          "toggle_terminal 将焦点切换到 Terminal 并自动撤销 SearchView 焦点");
+    ws.text("echo ok");
+    check(!ws.dirty(), "FocusArea 互斥路由确保搜索与终端输入均不泄漏进编辑器正文");
+    ws.toggle_terminal();
+    check(ws.focus_area() == ui::Workspace::FocusArea::Editor && !ws.term_focused(),
+          "关闭终端后焦点自动回归 Editor");
+
+    platform::X11DisplayCaps vnc_caps{};
+    vnc_caps.vnc_extension = true;
+    const platform::X11DisplayProfile vnc_prof = platform::resolve_x11_display_profile(vnc_caps);
+    check(!vnc_prof.smooth_scroll && vnc_prof.wheel_rows == 6 &&
+              vnc_prof.glyph_mode == ui::GlyphRasterMode::SubpixelQuantized,
+          "X11DisplayCaps VNC 能力位开启 6 行步长、关闭平滑滚动并选用 SubpixelQuantized");
+
+    const char* prev_vnc = std::getenv("VNCDESKTOP");
+    const std::string saved_vnc = prev_vnc ? prev_vnc : "";
+#ifdef _WIN32
+    _putenv_s("VNCDESKTOP", "1");
+#else
+    setenv("VNCDESKTOP", "1", 1);
+#endif
+    if (Display* dpy = XOpenDisplay(nullptr)) {
+      const platform::X11DisplayProfile prof = platform::detect_x11_display_profile(dpy);
+      check(!prof.smooth_scroll && prof.wheel_rows == 6 &&
+                prof.glyph_mode == ui::GlyphRasterMode::SubpixelQuantized,
+            "检测到 VNC 时默认启用 6 行步长、关闭平滑滚动并启用 SubpixelQuantized");
+      auto backend = platform::create_x11_present_backend(dpy);
+      check(backend && std::strcmp(backend->name(), "shm") == 0,
+            "本地 VNC 下仍优先保留零拷贝 SHM 后端以避免 CPU 翻倍");
+      XCloseDisplay(dpy);
+    }
+#ifdef _WIN32
+    _putenv_s("VNCDESKTOP", saved_vnc.c_str());
+#else
+    if (prev_vnc)
+      setenv("VNCDESKTOP", saved_vnc.c_str(), 1);
+    else
+      unsetenv("VNCDESKTOP");
+#endif
+  }
+#endif
+}
+
 }  // namespace
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
+  ui::set_font_provider(platform::make_platform_font_provider());
   // CI 卡死时不要干等 20 分钟：强制退出，日志里能保留最后完成的用例。
   std::thread([] {
     std::this_thread::sleep_for(std::chrono::minutes(8));
@@ -7361,8 +8278,11 @@ int main() {
   }
   TempDir temp;
   const std::string config = (temp.path / "config").string();
+  const std::string cache = (temp.path / "cache").string();
   set_env("XDG_CONFIG_HOME", config.c_str());
   set_env("APPDATA", config.c_str());
+  set_env("XDG_CACHE_HOME", cache.c_str());
+  set_env("LOCALAPPDATA", cache.c_str());
   test_named_recovery(temp.path);
   test_deleted_source_recovery(temp.path);
   test_untitled_recovery(temp.path);
@@ -7487,6 +8407,13 @@ int main() {
   test_workspace_precise_trackpad_scroll(temp.path);
   test_terminal_trackpad_horizontal_drift_ignored();
   test_terminal_macos_cmd_and_arrow_keys();
+  test_image_tab_preview_layout(temp.path);
+  test_editor_scroll_copy_pixel_equivalence();
+  test_retained_editor_scroll(temp.path);
+  test_markdown_link_open_and_image_status_click(temp.path);
+  test_terminal_ipython_repl_integration(temp.path);
+  test_rebased_git_workflow(temp.path);
+  test_x11_scroll_and_retained_invariants(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

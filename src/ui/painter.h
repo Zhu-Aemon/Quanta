@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string_view>
+#include <vector>
 
 namespace ui {
 
@@ -13,11 +14,29 @@ struct Color {
   constexpr Color with_alpha(double alpha) const { return Color{r, g, b, alpha}; }
 };
 
+/// 字形光栅化策略：
+/// - Default：沿用宿主机系统默认抗锯齿
+/// - SubpixelQuantized：将 RGB 子像素覆盖率量化为有限档位，兼顾 1x 屏幕锐度与低色盘压缩
+/// - Aliased：1 位硬边无抗锯齿（极端低带宽手工选项）
+enum class GlyphRasterMode { Default, SubpixelQuantized, Aliased };
+
 struct Rect {
   double x = 0, y = 0, w = 0, h = 0;
   constexpr bool empty() const { return w <= 0 || h <= 0; }
   constexpr double right() const { return x + w; }
   constexpr double bottom() const { return y + h; }
+};
+
+/// 局部刷新几何描述：UI 层只报告纯粹的像素平移与增量脏矩形，
+/// 平台后端据此在 MIT-SHM 整区提交与 XCopyArea + 最小脏带提交之间自由切换。
+struct FrameUpdate {
+  Rect bounds;
+  bool has_scroll = false;
+  Rect scroll_rect;
+  double scroll_dy = 0.0;
+  std::vector<Rect> dirty_rects;
+
+  bool empty() const { return bounds.empty() && dirty_rects.empty() && !has_scroll; }
 };
 
 /// 平台无关的绘制接口：只有矩形、描边、单字体文本，够画一个编辑器。
@@ -43,6 +62,35 @@ class Painter {
   virtual void frame_rounded(Rect r, double radius, Color c, double line_width) {
     (void)radius;
     frame(r, c, line_width);
+  }
+  /// 矢量线段与三次贝塞尔曲线（用于 Git 提交图泳道等），默认空实现供极简测试 Painter 跳过。
+  virtual void line(double x1, double y1, double x2, double y2, double width, Color c) {
+    (void)x1;
+    (void)y1;
+    (void)x2;
+    (void)y2;
+    (void)width;
+    (void)c;
+  }
+  virtual void curve(double x1, double y1, double cx1, double cy1, double cx2, double cy2,
+                     double x2, double y2, double width, Color c) {
+    (void)cx1;
+    (void)cy1;
+    (void)cx2;
+    (void)cy2;
+    line(x1, y1, x2, y2, width, c);
+  }
+  /// Powerline 分隔符（0xE0B0..0xE0BF）矢量绘制：满格对齐单元格高宽，避免字形偏矮留缝。
+  virtual void fill_powerline(Rect r, char32_t cp, Color c) {
+    (void)cp;
+    fill(r, c);
+  }
+  /// 在支持像素自拷贝的离屏画布上把区域 r 里的像素垂直平移 dy（>0 向下、<0 向上）；
+  /// 返回 true 表示已平移（调用方只需补绘新露出条带），false 表示不支持需整区重绘。
+  virtual bool scroll_copy(Rect r, double dy) {
+    (void)r;
+    (void)dy;
+    return false;
   }
   /// 把预乘 ARGB32 位图（cairo 的 BGRA 字节序）缩放到 dst 画上去，图片预览用。
   virtual void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) = 0;
@@ -78,6 +126,11 @@ class Painter {
   /// 测试用假 Painter 不必重写，保留原有行为。
   virtual void set_ui_font(bool ui) { (void)ui; }
   virtual bool ui_font() const { return false; }
+  /// 紧凑型 UI 字体（约 0.85× 字号，用于面包屑、辅助元信息）；默认 false。
+  virtual void set_ui_compact(bool compact) { (void)compact; }
+  virtual bool ui_compact() const { return false; }
+  virtual double compact_line_height() const { return line_height(); }
+  virtual double compact_ascent() const { return ascent(); }
 };
 
 /// 作用域内切到指定字体模式，离开作用域恢复原状，避免跨控件污染。
@@ -90,6 +143,24 @@ struct UiFontScope {
   ~UiFontScope() { painter.set_ui_font(prev); }
   UiFontScope(const UiFontScope&) = delete;
   UiFontScope& operator=(const UiFontScope&) = delete;
+};
+
+/// 作用域内切到紧凑型 UI 比例字体（面包屑等），离开时恢复原字号与字体模式。
+struct UiCompactScope {
+  Painter& painter;
+  bool prev_ui;
+  bool prev_compact;
+  explicit UiCompactScope(Painter& p)
+      : painter(p), prev_ui(p.ui_font()), prev_compact(p.ui_compact()) {
+    painter.set_ui_font(true);
+    painter.set_ui_compact(true);
+  }
+  ~UiCompactScope() {
+    painter.set_ui_compact(prev_compact);
+    painter.set_ui_font(prev_ui);
+  }
+  UiCompactScope(const UiCompactScope&) = delete;
+  UiCompactScope& operator=(const UiCompactScope&) = delete;
 };
 
 /// 柔和多层圆角阴影：用极低透明度逐层扩散，替代生硬的纯黑直角投影。

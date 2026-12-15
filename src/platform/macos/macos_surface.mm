@@ -23,6 +23,17 @@ void unite_rect(ui::Rect& dst, const ui::Rect& src) {
   dst = ui::Rect{nx0, ny0, nx1 - nx0, ny1 - ny0};
 }
 
+void append_dirty(std::vector<ui::Rect>& list, const ui::Rect& r) {
+  if (r.empty()) return;
+  if (list.size() >= 8) {
+    ui::Rect merged = r;
+    for (const ui::Rect& existing : list) unite_rect(merged, existing);
+    list.assign(1, merged);
+    return;
+  }
+  list.push_back(r);
+}
+
 }  // namespace
 
 void MacSurfacePresenter::teardown_surfaces() {
@@ -42,7 +53,7 @@ void MacSurfacePresenter::teardown_surfaces() {
     }
     io_base_[i] = nullptr;
     io_stride_[i] = 0;
-    surf_dirty_[i] = ui::Rect{};
+    surf_dirty_[i].clear();
   }
   front_idx_ = 0;
   has_presented_ = false;
@@ -97,10 +108,10 @@ bool MacSurfacePresenter::init_slot(int idx) {
       io_stride_[idx]);
   cairo_surface_set_device_scale(io_cairo_[idx], scale_, scale_);
   io_cr_[idx] = cairo_create(io_cairo_[idx]);
-  io_painters_[idx] =
-      std::make_unique<ui::CairoPainter>(io_cr_[idx], width_, height_, painter_font_px_);
-  surf_dirty_[idx] =
-      ui::Rect{0, 0, static_cast<double>(width_), static_cast<double>(height_)};
+  io_painters_[idx] = std::make_unique<ui::CairoPainter>(io_cr_[idx], width_, height_,
+                                                         painter_font_px_, painter_glyph_mode_);
+  surf_dirty_[idx] = {
+      ui::Rect{0, 0, static_cast<double>(width_), static_cast<double>(height_)}};
   return true;
 }
 
@@ -113,8 +124,9 @@ bool MacSurfacePresenter::ensure_device(NSView* view, ui::Workspace* ws, int wid
   const int pw = std::max(1, static_cast<int>(std::lround(width * scale)));
   const int ph = std::max(1, static_cast<int>(std::lround(height * scale)));
   const int want_px = ws ? ws->font_px() : kDefaultFontPx;
+  const ui::GlyphRasterMode want_gm = ws ? ws->glyph_mode() : ui::GlyphRasterMode::Default;
   if (io_surfs_[0] && io_surfs_[1] && width_ == width && height_ == height && px_width_ == pw &&
-      px_height_ == ph && painter_font_px_ == want_px) {
+      px_height_ == ph && painter_font_px_ == want_px && painter_glyph_mode_ == want_gm) {
     return true;
   }
   // 缩放字体或改窗口大小时保留旧 layer.contents 直至新帧提交，不在中间刷出空白帧。
@@ -126,6 +138,7 @@ bool MacSurfacePresenter::ensure_device(NSView* view, ui::Workspace* ws, int wid
   px_height_ = ph;
   scale_ = scale;
   painter_font_px_ = want_px;
+  painter_glyph_mode_ = want_gm;
   if (!init_slot(0) || !init_slot(1)) {
     teardown_surfaces();
     return false;
@@ -198,22 +211,27 @@ bool MacSurfacePresenter::render_and_present(NSView* view, ui::Workspace& ws, do
   if (ws.needs_full_repaint() || !has_presented_) {
     ws.invalidate_all();
   } else if (!surf_dirty_[back_idx].empty()) {
-    copy_surface_rect(front_idx_, back_idx, surf_dirty_[back_idx]);
+    for (const ui::Rect& sr : surf_dirty_[back_idx]) copy_surface_rect(front_idx_, back_idx, sr);
   }
 
-  ui::Rect dmg;
-  const bool drew = ws.draw_retained(*io_painters_[back_idx], dmg);
-  if (!drew || dmg.empty()) {
+  ui::FrameUpdate upd;
+  const bool drew = ws.draw_retained(*io_painters_[back_idx], upd);
+  if (!drew || upd.empty()) {
     IOSurfaceUnlock(io_surfs_[back_idx], 0, nullptr);
-    surf_dirty_[back_idx] = ui::Rect{};
+    surf_dirty_[back_idx].clear();
     return true;
   }
   cairo_surface_flush(io_cairo_[back_idx]);
   IOSurfaceUnlock(io_surfs_[back_idx], 0, nullptr);
 
-  surf_dirty_[back_idx] = ui::Rect{};
+  surf_dirty_[back_idx].clear();
   for (int i = 0; i < kMaxSurfs; ++i) {
-    if (i != back_idx && io_surfs_[i]) unite_rect(surf_dirty_[i], dmg);
+    if (i == back_idx || !io_surfs_[i]) continue;
+    if (!upd.has_scroll && !upd.dirty_rects.empty()) {
+      for (const ui::Rect& dr : upd.dirty_rects) append_dirty(surf_dirty_[i], dr);
+    } else {
+      append_dirty(surf_dirty_[i], upd.bounds);
+    }
   }
   front_idx_ = back_idx;
   has_presented_ = true;

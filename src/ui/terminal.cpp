@@ -140,11 +140,58 @@ bool is_mergeable_text_cell(const core::VtCell& c, std::string_view pool) {
   const unsigned char b0 = static_cast<unsigned char>(pool[c.utf8_offset]);
   if (b0 < 0x80) return true;
   const char32_t cp = core::codepoint_at(pool.substr(c.utf8_offset, c.utf8_len), 0);
-  // 盲文点阵走几何矩形自绘，Emoji 与私有区图标各自独立定位，其余单宽字符（如 ─│┌┐）合并批绘。
+  // 盲文点阵、方块/阴影块（0x2580..0x259F）、Powerline 分隔符走像素对齐几何绘制，
+  // Emoji 与私有区图标各自独立定位，其余单宽字符（如 ─│┌┐）合并批绘。
+  if (cp >= 0x2580 && cp <= 0x259F) return false;
   if (cp >= 0x2800 && cp <= 0x28FF) return false;
   if (core::icon_codepoint(cp)) return false;
-  if (cp >= 0x1F000) return false;
+  if (cp >= 0x1F000 && cp <= 0x1FAFF) return false;
   return true;
+}
+
+bool is_graphic_cell_cp(char32_t cp) {
+  return (cp >= 0x2580 && cp <= 0x259F) || (cp >= 0xE0B0 && cp <= 0xE0D7);
+}
+
+void draw_block_element(Painter& p, double rx0, double ry0, double rx1, double ry1, char32_t cp,
+                        Color fg) {
+  const double rw = std::max(0.0, rx1 - rx0);
+  const double rh = std::max(0.0, ry1 - ry0);
+  if (rw <= 0 || rh <= 0) return;
+  if (cp == 0x2580) {  // ▀
+    p.fill(Rect{rx0, ry0, rw, std::round(rh * 0.5)}, fg);
+  } else if (cp >= 0x2581 && cp <= 0x2588) {  // ▁▂▃▄▅▆▇█
+    const int k = static_cast<int>(cp - 0x2580);
+    const double top = std::round(ry0 + rh * (8 - k) / 8.0);
+    p.fill(Rect{rx0, top, rw, std::max(1.0, ry1 - top)}, fg);
+  } else if (cp >= 0x2589 && cp <= 0x258F) {  // ▉▊▋▌▍▎▏
+    const int k = static_cast<int>(0x2590 - cp);
+    const double right = std::round(rx0 + rw * k / 8.0);
+    p.fill(Rect{rx0, ry0, std::max(1.0, right - rx0), rh}, fg);
+  } else if (cp == 0x2590) {  // ▐
+    const double left = std::round(rx0 + rw * 0.5);
+    p.fill(Rect{left, ry0, std::max(1.0, rx1 - left), rh}, fg);
+  } else if (cp == 0x2591 || cp == 0x2592 || cp == 0x2593) {  // ░▒▓
+    const double alpha = cp == 0x2591 ? 0.25 : cp == 0x2592 ? 0.50 : 0.75;
+    p.fill(Rect{rx0, ry0, rw, rh}, fg.with_alpha(fg.a * alpha));
+  } else if (cp == 0x2594) {  // ▔
+    p.fill(Rect{rx0, ry0, rw, std::max(1.0, std::round(rh / 8.0))}, fg);
+  } else if (cp == 0x2595) {  // ▕
+    const double w1 = std::max(1.0, std::round(rw / 8.0));
+    p.fill(Rect{rx1 - w1, ry0, w1, rh}, fg);
+  } else {
+    // 2x2 象限块 U+2596..U+259F: bit0=TL, bit1=TR, bit2=BL, bit3=BR
+    static constexpr uint8_t kQuadMasks[10] = {
+        0x4, 0x8, 0x1, 0xD, 0x9, 0x7, 0xB, 0x2, 0x6, 0xE,
+    };
+    const uint8_t m = kQuadMasks[cp - 0x2596];
+    const double mx = std::round(rx0 + rw * 0.5);
+    const double my = std::round(ry0 + rh * 0.5);
+    if (m & 0x1) p.fill(Rect{rx0, ry0, mx - rx0, my - ry0}, fg);
+    if (m & 0x2) p.fill(Rect{mx, ry0, rx1 - mx, my - ry0}, fg);
+    if (m & 0x4) p.fill(Rect{rx0, my, mx - rx0, ry1 - my}, fg);
+    if (m & 0x8) p.fill(Rect{mx, my, rx1 - mx, ry1 - my}, fg);
+  }
 }
 
 }  // namespace
@@ -925,20 +972,29 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
             cell_bg = rgb_to_color(c.bg);
           }
 
-          Color fg = def_fg;
+          Color raw_fg = def_fg;
           if (c.inverse) {
-            fg = c.has_bg ? rgb_to_color(c.fg == c.bg ? c.fg : c.bg) : def_bg;
+            raw_fg = c.has_bg ? rgb_to_color(c.fg == c.bg ? c.fg : c.bg) : def_bg;
           } else if (c.has_fg) {
-            fg = rgb_to_color(c.fg);
+            raw_fg = rgb_to_color(c.fg);
           }
-          if (has_last_contrast && last_in_faint == c.faint && same_color(last_in_fg, fg) &&
-              same_color(last_in_bg, cell_bg)) {
+          const std::string_view cell_utf8 =
+              c.utf8_len > 0 ? row.utf8_pool.substr(c.utf8_offset, c.utf8_len)
+                             : std::string_view{};
+          const char32_t first_cp =
+              cell_utf8.empty() ? 0 : core::codepoint_at(cell_utf8, 0);
+          Color fg = raw_fg;
+          if (is_graphic_cell_cp(first_cp)) {
+            // Powerline 分隔符与方块/阴影的前景色往往直接充当相邻色块的底色过渡，不能做对比度改色。
+            if (c.faint) fg.a *= 0.62;
+          } else if (has_last_contrast && last_in_faint == c.faint &&
+                     same_color(last_in_fg, raw_fg) && same_color(last_in_bg, cell_bg)) {
             fg = last_out_fg;
           } else {
-            last_in_fg = fg;
+            last_in_fg = raw_fg;
             last_in_bg = cell_bg;
             last_in_faint = c.faint;
-            fg = ensure_contrast(fg, cell_bg, c.faint ? 3.0 : 4.5);
+            fg = ensure_contrast(raw_fg, cell_bg, c.faint ? 3.0 : 4.5);
             if (c.faint) fg.a *= 0.62;
             last_out_fg = fg;
             has_last_contrast = true;
@@ -958,7 +1014,6 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
             flush_tr();
             continue;
           }
-          const std::string_view cell_utf8 = row.utf8_pool.substr(c.utf8_offset, c.utf8_len);
           if (is_mergeable_text_cell(c, row.utf8_pool)) {
             if (tr_open && tr_next_col == c.col && same_color(tr_fg, fg) && tr_bold == c.bold &&
                 tr_italic == c.italic) {
@@ -979,9 +1034,19 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
             }
           } else {
             flush_tr();
+            const char32_t cp = first_cp;
+            const double rx0 = std::round(cx);
+            const double rx1 = std::round(x0 + (c.col + std::max<uint8_t>(1, c.width)) * adv_);
+            if (cp >= 0x2580 && cp <= 0x259F) {
+              draw_block_element(p, rx0, ry0, rx1, ry1, cp, fg);
+              continue;
+            }
+            if (cp >= 0xE0B0 && cp <= 0xE0BF) {
+              p.fill_powerline(Rect{rx0, ry0, std::max(0.0, rx1 - rx0), rh}, cp, fg);
+              continue;
+            }
             // 盲文点阵（U+2800..U+28FF）由几何子像素矩形直接绘制：btop 等监控图表
             // 无论宿主有没有特定符号字体都能像素级对齐，绝不出现豆腐块。
-            const char32_t cp = core::codepoint_at(cell_utf8, 0);
             if (cp >= 0x2800 && cp <= 0x28FF) {
               const uint8_t mask = static_cast<uint8_t>(cp - 0x2800);
               if (mask != 0) {

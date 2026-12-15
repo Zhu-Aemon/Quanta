@@ -56,7 +56,7 @@ class Picker {
   void scroll(double rows);
   void text(std::string_view s);
   void mouse_down(double x, double y, bool shift = false);
-  void mouse_move(double x, double y);
+  bool mouse_move(double x, double y);
   void mouse_up();
 
  private:
@@ -69,9 +69,14 @@ class Picker {
   void replace_selection(std::string_view text);
   void move_cursor(size_t pos, bool selecting);
   double measure(std::string_view text) const;
+  double row_h() const;
+  double input_h() const;
+  double box_w() const;
+  int max_rows() const;
   size_t offset_at(double x) const;
   Rect box() const;
   int row_at(double y) const;
+  int row_at(double x, double y) const;
 
   bool active_ = false;
   bool dragging_ = false;
@@ -84,6 +89,9 @@ class Picker {
   std::vector<size_t> hits_;     // 当前过滤结果，已按得分排序
   int selected_ = 0;
   int first_ = 0;
+  int hot_ = -1;
+  double last_mouse_x_ = -1.0;
+  double last_mouse_y_ = -1.0;
   std::function<void(const std::string&)> submit_;
   bool allow_empty_submit_ = false;
   std::function<void(const std::string&)> on_query_;

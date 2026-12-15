@@ -143,6 +143,9 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
 void DiffView::open(std::string title, const std::string& old_text, const std::string& new_text,
                     core::Lang lang_a, core::Lang lang_b) {
   title_ = std::move(title);
+  hunk_actions_.reset();
+  hunk_hits_.clear();
+  hot_hunk_btn_ = -1;
   build(old_text, new_text, lang_a, lang_b);
   vscroll_.pos = 0;
   scroll_x_ = 0;
@@ -269,6 +272,35 @@ void DiffView::rebuild_wrap(double code_w) {
   clamp_scroll();
 }
 
+void DiffView::set_hunk_actions(std::optional<HunkActions> actions) {
+  hunk_actions_ = std::move(actions);
+  for (Row& r : rows_) {
+    r.hunk_idx = -1;
+    r.hunk_head = false;
+  }
+  if (!hunk_actions_) return;
+  for (size_t hi = 0; hi < hunk_actions_->hunks.size(); ++hi) {
+    const core::GitDiffHunk& h = hunk_actions_->hunks[hi];
+    const int a0 = std::max(0, h.old_start - 1);
+    const int a1 = a0 + std::max(1, h.old_count);
+    const int b0 = std::max(0, h.new_start - 1);
+    const int b1 = b0 + std::max(1, h.new_count);
+    bool marked_head = false;
+    for (Row& r : rows_) {
+      if (r.kind == Kind::Same) continue;
+      const bool in_a = r.a >= a0 && r.a < a1;
+      const bool in_b = r.b >= b0 && r.b < b1;
+      if (in_a || in_b) {
+        r.hunk_idx = static_cast<int>(hi);
+        if (!marked_head) {
+          r.hunk_head = true;
+          marked_head = true;
+        }
+      }
+    }
+  }
+}
+
 int DiffView::total_rows() const {
   return wrap_ ? static_cast<int>(wrapped_.size()) : static_cast<int>(rows_.size());
 }
@@ -300,12 +332,34 @@ bool DiffView::mouse_down(double x, double y) {
     close();
     return true;
   }
+  if (hunk_actions_) {
+    for (const HunkBtnHit& hit : hunk_hits_) {
+      if (inside(hit.box, x, y)) {
+        if (hit.action == 1 && hunk_actions_->on_toggle_hunk)
+          hunk_actions_->on_toggle_hunk(hit.hunk_idx);
+        else if (hit.action == 2 && hunk_actions_->on_discard_hunk)
+          hunk_actions_->on_discard_hunk(hit.hunk_idx);
+        else if (hit.action == 3 && hunk_actions_->on_toggle_file)
+          hunk_actions_->on_toggle_file();
+        else if (hit.action == 4 && hunk_actions_->on_open_file)
+          hunk_actions_->on_open_file();
+        return true;
+      }
+    }
+  }
   return false;
 }
 
 void DiffView::mouse_move(double x, double y) {
   if (!visible_) return;
   hot_close_ = inside(close_box_, x, y);
+  hot_hunk_btn_ = -1;
+  for (size_t i = 0; i < hunk_hits_.size(); ++i) {
+    if (inside(hunk_hits_[i].box, x, y)) {
+      hot_hunk_btn_ = static_cast<int>(i);
+      break;
+    }
+  }
 }
 
 bool DiffView::key(const KeyEvent& ev) {
@@ -352,6 +406,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
   p.frame(area_, t.hairline, 1);
 
   // 标题条：标题、增删统计与关闭按钮（Word Wrap 由全局设置统一控制，不单独铺按钮）
+  hunk_hits_.clear();
   const double th = title_height();
   p.fill({area_.x, area_.y, area_.w, th}, t.panel);
   p.fill({area_.x, area_.y + th - 1, area_.w, 1}, t.hairline);
@@ -367,7 +422,35 @@ void DiffView::draw(Painter& p, const Theme& t) {
     const double stats_w = p.text_width(stats);
     const double stats_x = close_box_.x - 10 - stats_w;
     p.text(stats_x, title_base, stats, t.text_secondary);
-    text_fit(p, area_.x + 12, stats_x - 10, title_base, title_, t.text_primary);
+    double left_limit = stats_x - 10;
+
+    if (hunk_actions_) {
+      const double bh = std::max(18.0, th - 8.0);
+      const double by = area_.y + (th - bh) / 2.0;
+      const char* open_lbl = "打开文件";
+      const double ow = p.text_width(open_lbl) + 14.0;
+      left_limit -= ow;
+      Rect ob{left_limit, by, ow, bh};
+      const int oi = static_cast<int>(hunk_hits_.size());
+      hunk_hits_.push_back({ob, -1, 4});
+      p.fill_rounded(ob, 4, hot_hunk_btn_ == oi ? ui_hover(t) : t.window);
+      p.frame_rounded(ob, 4, t.border, 1.0);
+      p.text(ob.x + 7.0, title_base, open_lbl, t.text_secondary);
+      left_limit -= 6.0;
+
+      const char* st_lbl = hunk_actions_->staged ? "取消暂存文件" : "暂存文件";
+      const double sw = p.text_width(st_lbl) + 14.0;
+      left_limit -= sw;
+      Rect sb{left_limit, by, sw, bh};
+      const int si = static_cast<int>(hunk_hits_.size());
+      hunk_hits_.push_back({sb, -1, 3});
+      p.fill_rounded(sb, 4, t.accent.with_alpha(hot_hunk_btn_ == si ? 0.28 : 0.16));
+      p.frame_rounded(sb, 4, t.accent.with_alpha(0.55), 1.0);
+      p.text(sb.x + 7.0, title_base, st_lbl, t.accent);
+      left_limit -= 10.0;
+    }
+
+    text_fit(p, area_.x + 12, left_limit, title_base, title_, t.text_primary);
   }
 
   const double top = area_.y + th;
@@ -489,6 +572,43 @@ void DiffView::draw(Painter& p, const Theme& t) {
                                   rp->spans_b, off, len, adv_, adv_wide_);
     }
     p.restore();
+  }
+
+  // Hunk 级快捷按钮（挂在右栏每个修改块首行的右上角，支持单块暂存/撤回/放弃）
+  if (hunk_actions_) {
+    UiFontScope ui_font(p);
+    for (int i = first; i < end; ++i) {
+      const Row& r = wrap_ ? rows_[static_cast<size_t>(wrapped_[static_cast<size_t>(i)].row)]
+                           : rows_[static_cast<size_t>(i)];
+      const bool head =
+          (!wrap_ || wrapped_[static_cast<size_t>(i)].head) && r.hunk_head && r.hunk_idx >= 0;
+      if (!head) continue;
+      const double y = top + (i - first) * lh_ - frac_y;
+      const double bh = std::max(16.0, lh_ - 2.0);
+      const double by = y + (lh_ - bh) / 2.0;
+      const double base = y + pad_top + asc_;
+      double hx = right_pane.right() - 12.0;
+      if (!hunk_actions_->staged) {
+        const double dw = p.text_width("↺") + 10.0;
+        hx -= dw;
+        Rect db{hx, by, dw, bh};
+        const int di = static_cast<int>(hunk_hits_.size());
+        hunk_hits_.push_back({db, r.hunk_idx, 2});
+        p.fill_rounded(db, 3.0, hot_hunk_btn_ == di ? t.syntax_error.with_alpha(0.24) : t.panel);
+        p.frame_rounded(db, 3.0, t.border, 1.0);
+        p.text(db.x + 5.0, base, "↺", t.syntax_error);
+        hx -= 4.0;
+      }
+      const char* hl = hunk_actions_->staged ? "− 撤回块" : "+ 暂存块";
+      const double hw = p.text_width(hl) + 10.0;
+      hx -= hw;
+      Rect hb{hx, by, hw, bh};
+      const int hi = static_cast<int>(hunk_hits_.size());
+      hunk_hits_.push_back({hb, r.hunk_idx, 1});
+      p.fill_rounded(hb, 3.0, t.accent.with_alpha(hot_hunk_btn_ == hi ? 0.28 : 0.16));
+      p.frame_rounded(hb, 3.0, t.accent.with_alpha(0.55), 1.0);
+      p.text(hb.x + 5.0, base, hl, t.accent);
+    }
   }
 
   // 右侧垂直滚动条
