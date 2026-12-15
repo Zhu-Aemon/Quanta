@@ -5300,9 +5300,13 @@ void test_modal_scroll_isolation(const fs::path& root) {
   const auto visible_lines = [&] {
     PositionPainter painter;
     workspace.draw(painter);
-    std::vector<std::string> lines;
+    // Plain Text 现在也会把数字/符号拆成着色片段，按基线把编辑区里的片段拼回整行再比较。
+    std::map<double, std::string> rows;
     for (const auto& entry : painter.entries)
-      if (entry.text.starts_with("line-")) lines.push_back(entry.text);
+      if (entry.x >= 350) rows[entry.baseline] += entry.text;
+    std::vector<std::string> lines;
+    for (const auto& [y, text] : rows)
+      if (text.starts_with("line-")) lines.push_back(text);
     return lines;
   };
   ui::KeyEvent prompt;
