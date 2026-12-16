@@ -262,18 +262,6 @@ static void pump_all(MacApp& app, bool interactive) {
   }
 }
 
-static void pump_scroll(MacApp& app) {
-  if (!app.ws) return;
-  const core::FrameDecision dec = app.pacer.evaluate(
-      app.dirty, true, app.ws->has_render_hold(), app.ws->animating(),
-      std::chrono::steady_clock::now(), true);
-  if (dec.draw_now) {
-    pump_all(app, true);
-  } else {
-    schedule_pacer_wake(app, dec.next_wake_ms);
-  }
-}
-
 static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_ime_bypass) {
   if (!app.ws) return false;
   const NSEventModifierFlags flags = [event modifierFlags];
@@ -534,7 +522,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     const double lh = g_app->surface.current_line_height();
     // 纵向触控板滚动时总是伴随极小的横向手指微漂移；屏蔽它避免不断触发水平滚动而废掉 scroll_copy。
     const bool ignore_micro_dx =
-        !shift && std::abs(dy) >= std::abs(dx) * 2.0 && std::abs(dx) < 1.5;
+        !shift && std::abs(dy) >= std::abs(dx) * 2.5 && std::abs(dx) < 4.0;
     if (std::abs(dy) > 1e-4) {
       g_app->ws->scroll_at(p.x, p.y, -dy / lh, shift, shift);
       g_app->dirty = true;
@@ -553,7 +541,8 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
       g_app->dirty = true;
     }
   }
-  if (g_app->dirty) pump_scroll(*g_app);
+  // 紧跟 macOS AppKit 原生滚轮事件流（ProMotion 120Hz 下即到即画），绝不用定时器人为降帧引入节拍抖动。
+  if (g_app->dirty) pump_all(*g_app, true);
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent*)event {

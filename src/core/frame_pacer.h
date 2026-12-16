@@ -22,25 +22,14 @@ class FramePacer {
   static constexpr int kAnimIntervalMs = 16;
 
   FrameDecision evaluate(bool dirty, bool interactive, bool render_hold, bool animating,
-                         std::chrono::steady_clock::time_point now, bool scroll_paced = false) {
+                         std::chrono::steady_clock::time_point now) {
     if (!dirty && !deferred_) {
       hold_active_ = false;
-      deferred_scroll_ = false;
       return FrameDecision{false, animating ? kAnimIntervalMs : -1};
     }
 
     if (interactive) {
-      if (scroll_paced && has_presented_) {
-        const int elapsed_ms = static_cast<int>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_presented_at_).count());
-        if (elapsed_ms < kAnimIntervalMs) {
-          deferred_ = true;
-          deferred_scroll_ = true;
-          return FrameDecision{false, std::max(1, kAnimIntervalMs - elapsed_ms)};
-        }
-      }
       deferred_ = false;
-      deferred_scroll_ = false;
       hold_active_ = false;
       return FrameDecision{true, animating ? kAnimIntervalMs : -1};
     }
@@ -62,22 +51,19 @@ class FramePacer {
 
     if (animating) {
       deferred_ = false;
-      deferred_scroll_ = false;
       return FrameDecision{true, kAnimIntervalMs};
     }
 
-    const int coalesce_ms = deferred_scroll_ ? kAnimIntervalMs : kCoalesceMs;
     if (has_presented_) {
       const int elapsed_ms = static_cast<int>(
           std::chrono::duration_cast<std::chrono::milliseconds>(now - last_presented_at_).count());
-      if (elapsed_ms < coalesce_ms) {
+      if (elapsed_ms < kCoalesceMs) {
         deferred_ = true;
-        return FrameDecision{false, std::max(1, coalesce_ms - elapsed_ms)};
+        return FrameDecision{false, std::max(1, kCoalesceMs - elapsed_ms)};
       }
     }
 
     deferred_ = false;
-    deferred_scroll_ = false;
     return FrameDecision{true, -1};
   }
 
@@ -85,13 +71,11 @@ class FramePacer {
     has_presented_ = true;
     last_presented_at_ = now;
     deferred_ = false;
-    deferred_scroll_ = false;
     hold_active_ = false;
   }
 
   void reset() {
     deferred_ = false;
-    deferred_scroll_ = false;
     hold_active_ = false;
     has_presented_ = false;
   }
@@ -117,7 +101,6 @@ class FramePacer {
 
  private:
   bool deferred_ = false;
-  bool deferred_scroll_ = false;
   bool hold_active_ = false;
   bool has_presented_ = false;
   std::chrono::steady_clock::time_point hold_started_at_{};
