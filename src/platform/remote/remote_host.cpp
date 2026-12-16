@@ -77,13 +77,13 @@ std::string base64_encode_lines(std::string_view raw) {
   return out;
 }
 
-std::string local_linux_arch() {
 #if defined(__linux__)
+std::string local_linux_arch() {
   struct utsname u{};
   if (::uname(&u) == 0) return u.machine;
-#endif
   return {};
 }
+#endif
 
 std::string find_agent_binary(const std::string& self_exe, const std::string& remote_arch) {
   namespace fs = std::filesystem;
