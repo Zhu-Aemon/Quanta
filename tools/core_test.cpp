@@ -2360,8 +2360,9 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
       core::plan_project_build_at(lists, core::from_path(rel_build), true, false, "Release", "app");
   check(rel_plan.error.empty() &&
             rel_plan.command.find("-DCMAKE_BUILD_TYPE=Release") != std::string::npos &&
-            rel_plan.command.find("--target 'app'") != std::string::npos &&
-            rel_plan.command.find("--config 'Release'") != std::string::npos &&
+            rel_plan.command.find("--target " + core::shell::quote("app")) != std::string::npos &&
+            rel_plan.command.find("--config " + core::shell::quote("Release")) !=
+                std::string::npos &&
             rel_plan.command.find("cmake --build") != std::string::npos,
         "plan_project_build_at 支持 buildType=Release 与指定 target");
   fs::create_directories(rel_build);
@@ -2378,8 +2379,9 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
       core::plan_project_build_at(lists, core::from_path(rel_build), true, true, "Release", "app");
   check(rel_same.command.find("cmake -S ") == std::string::npos &&
             rel_same.command.find("--clean-first") != std::string::npos &&
-            rel_same.command.find("--target 'app'") != std::string::npos &&
-            rel_same.command.find("--config 'Release'") != std::string::npos,
+            rel_same.command.find("--target " + core::shell::quote("app")) != std::string::npos &&
+            rel_same.command.find("--config " + core::shell::quote("Release")) !=
+                std::string::npos,
         "buildType 与 cache 一致时不重配，clean 构建带 --clean-first 与 target/config");
 }
 
