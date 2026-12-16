@@ -84,9 +84,9 @@ struct HostServices {
 void open_remote_menu(ui::Workspace& ws, HostServices& svc);
 /// 刷新左侧“远程开发 (SSH)”侧边栏的主机、历史项目与端口转发列表。
 void sync_remote_panel(ui::Workspace& ws, HostServices& svc);
-/// 发起异步 OpenSSH 连接并在就绪后原地切换工作区。
-void start_remote_connect(ui::Workspace& ws, HostServices& svc, const std::string& host,
-                          const std::string& initial_folder = {},
+/// 发起异步 OpenSSH 连接并在就绪后原地切换工作区（按值传参防止回调刷新列表造成悬垂引用）。
+void start_remote_connect(ui::Workspace& ws, HostServices& svc, std::string host,
+                          std::string initial_folder = {},
                           RemoteOpenMode mode = RemoteOpenMode::SmartPicker);
 /// 断开远端会话并原地切回本地工作区。
 void switch_to_local(ui::Workspace& ws, HostServices& svc);

@@ -8745,6 +8745,36 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             if (ready3) platform::switch_to_local(ws3, svc3);
           }
 
+          // 回归验证：直接点击 RemotePanel 内的“连接”按钮不会因 sync_remote_panel 重建 hosts_ 而产生悬垂引用
+          {
+            ui::Workspace ws4(ui::resolve_theme("Quanta Light"));
+            platform::HostServices svc4;
+            svc4.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws4, svc4, "headless", "gdb", false);
+            ws4.resize(1280, 800);
+            ws4.set_metrics(9, 18, 20, 15);
+            cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+            cairo_t* cr = cairo_create(surf);
+            ui::CairoPainter painter(cr, 1280, 800, 15);
+            ws4.draw(painter);
+            // 点击活动栏远程开发图标打开面板并同步 ssh config 列表
+            ws4.mouse_down(24, 30 + 8 + 4 * 46 + 20, false);
+            ws4.draw(painter);
+            // 悬停第一台主机行（“SSH 主机”标题行下面第 1 行）以显示并点击“连接”按钮
+            const double host_y = 30 + 34 + 8 + 27 + 13;
+            ws4.mouse_move(120, host_y);
+            ws4.draw(painter);
+            ws4.mouse_down(260, host_y, false);
+            cairo_destroy(cr);
+            cairo_surface_destroy(surf);
+            check(svc4.pending_remote && svc4.pending_remote->target_host() == "real-quanta-ssh",
+                  "点击 RemotePanel 连接按钮不因 hosts_ 重建而损坏主机名");
+            if (svc4.pending_remote) {
+              svc4.pending_remote->disconnect();
+              svc4.pending_remote.reset();
+            }
+          }
+
           if (prev_cfg) setenv("QUANTA_SSH_CONFIG", saved_cfg.c_str(), 1);
           else unsetenv("QUANTA_SSH_CONFIG");
           if (prev_sock) setenv("SSH_AUTH_SOCK", saved_sock.c_str(), 1);

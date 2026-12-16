@@ -645,8 +645,8 @@ void sync_remote_panel(ui::Workspace& ws, HostServices& svc) {
   ws.remote_panel().set_forwards(std::move(fwds));
 }
 
-void start_remote_connect(ui::Workspace& ws, HostServices& svc, const std::string& host,
-                          const std::string& initial_folder, RemoteOpenMode mode) {
+void start_remote_connect(ui::Workspace& ws, HostServices& svc, std::string host,
+                          std::string initial_folder, RemoteOpenMode mode) {
   if (host.empty()) return;
   if (svc.pending_remote) {
     svc.pending_remote->disconnect();

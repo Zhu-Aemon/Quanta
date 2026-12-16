@@ -414,11 +414,16 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
 
 bool RemotePanel::mouse_down(double x, double y) {
   if (!visible_ || !inside_rect(area_, x, y)) return false;
-  // 按最精细子矩形优先（逆序查找：按钮排在行矩形之后注册）
+  // 按最精细子矩形优先（逆序查找：按钮排在行矩形之后注册）；
+  // 先把字符串参数拷贝到本地再回调，避免回调内 sync_remote_panel 重置 hosts_/hits_ 造成悬垂引用。
   for (int i = static_cast<int>(hits_.size()) - 1; i >= 0; --i) {
     const HitBox& h = hits_[static_cast<size_t>(i)];
     if (!inside_rect(h.rect, x, y)) continue;
-    switch (h.kind) {
+    const int kind = h.kind;
+    const int hi = h.host_idx;
+    const int fi = h.folder_idx;
+    const int port = h.port;
+    switch (kind) {
       case HitAddHost:
       case HitEmptyConnect:
         if (actions_.on_add_host) actions_.on_add_host();
@@ -427,48 +432,52 @@ bool RemotePanel::mouse_down(double x, double y) {
         if (actions_.on_refresh) actions_.on_refresh();
         return true;
       case HitActiveBrowse:
-        if (actions_.on_browse_folder) actions_.on_browse_folder(connected_host_);
+        if (actions_.on_browse_folder) {
+          const std::string active_host = connected_host_;
+          actions_.on_browse_folder(active_host);
+        }
         return true;
       case HitActiveDisconnect:
         if (actions_.on_disconnect) actions_.on_disconnect();
         return true;
       case HitHostRow:
-        if (h.host_idx >= 0 && h.host_idx < static_cast<int>(hosts_.size())) {
-          hosts_[static_cast<size_t>(h.host_idx)].expanded =
-              !hosts_[static_cast<size_t>(h.host_idx)].expanded;
+        if (hi >= 0 && hi < static_cast<int>(hosts_.size())) {
+          hosts_[static_cast<size_t>(hi)].expanded = !hosts_[static_cast<size_t>(hi)].expanded;
           const double body_h = std::max(0.0, area_.h - header_h());
           const int total_rows = static_cast<int>(std::ceil(content_height() / row_h()));
           scroll_.clamp(total_rows, body_h / row_h());
         }
         return true;
       case HitHostConnect:
-        if (h.host_idx >= 0 && h.host_idx < static_cast<int>(hosts_.size()) &&
-            actions_.on_connect_host) {
-          actions_.on_connect_host(hosts_[static_cast<size_t>(h.host_idx)].alias, "");
+        if (hi >= 0 && hi < static_cast<int>(hosts_.size()) && actions_.on_connect_host) {
+          const std::string alias = hosts_[static_cast<size_t>(hi)].alias;
+          actions_.on_connect_host(alias, "");
         }
         return true;
       case HitHostBrowse:
       case HitBrowseHostRow:
-        if (h.host_idx >= 0 && h.host_idx < static_cast<int>(hosts_.size()) &&
-            actions_.on_browse_folder) {
-          actions_.on_browse_folder(hosts_[static_cast<size_t>(h.host_idx)].alias);
+        if (hi >= 0 && hi < static_cast<int>(hosts_.size()) && actions_.on_browse_folder) {
+          const std::string alias = hosts_[static_cast<size_t>(hi)].alias;
+          actions_.on_browse_folder(alias);
         }
         return true;
       case HitRepoRow:
-        if (h.host_idx >= 0 && h.host_idx < static_cast<int>(hosts_.size()) &&
-            h.folder_idx >= 0) {
-          const HostItem& host = hosts_[static_cast<size_t>(h.host_idx)];
-          if (h.folder_idx < static_cast<int>(host.folders.size()) && actions_.on_connect_host) {
-            actions_.on_connect_host(host.alias, host.folders[static_cast<size_t>(h.folder_idx)]);
+        if (hi >= 0 && hi < static_cast<int>(hosts_.size()) && fi >= 0) {
+          const HostItem& host = hosts_[static_cast<size_t>(hi)];
+          if (fi < static_cast<int>(host.folders.size()) && actions_.on_connect_host) {
+            const std::string alias = host.alias;
+            const std::string folder = host.folders[static_cast<size_t>(fi)];
+            actions_.on_connect_host(alias, folder);
           }
         }
         return true;
       case HitRepoRemove:
-        if (h.host_idx >= 0 && h.host_idx < static_cast<int>(hosts_.size()) &&
-            h.folder_idx >= 0) {
-          const HostItem& host = hosts_[static_cast<size_t>(h.host_idx)];
-          if (h.folder_idx < static_cast<int>(host.folders.size()) && actions_.on_remove_folder) {
-            actions_.on_remove_folder(host.alias, host.folders[static_cast<size_t>(h.folder_idx)]);
+        if (hi >= 0 && hi < static_cast<int>(hosts_.size()) && fi >= 0) {
+          const HostItem& host = hosts_[static_cast<size_t>(hi)];
+          if (fi < static_cast<int>(host.folders.size()) && actions_.on_remove_folder) {
+            const std::string alias = host.alias;
+            const std::string folder = host.folders[static_cast<size_t>(fi)];
+            actions_.on_remove_folder(alias, folder);
           }
         }
         return true;
@@ -476,7 +485,7 @@ bool RemotePanel::mouse_down(double x, double y) {
         if (actions_.on_add_forward) actions_.on_add_forward();
         return true;
       case HitRemoveForward:
-        if (actions_.on_remove_forward) actions_.on_remove_forward(h.port);
+        if (actions_.on_remove_forward) actions_.on_remove_forward(port);
         return true;
       default:
         return true;
