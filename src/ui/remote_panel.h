@@ -46,6 +46,7 @@ class RemotePanel {
   bool visible() const { return visible_; }
 
   void set_actions(Actions actions) { actions_ = std::move(actions); }
+  const Actions& actions() const { return actions_; }
   void set_connection(std::string host, std::string current_folder, bool connected,
                       bool reconnecting);
   void set_hosts(std::vector<HostItem> hosts);
@@ -53,6 +54,7 @@ class RemotePanel {
 
   void draw(Painter& p, const Theme& t);
   bool mouse_down(double x, double y, bool double_click = false);
+  std::string host_at(double x, double y, bool* is_connected = nullptr) const;
   bool mouse_move(double x, double y);
   void mouse_up() {}
   bool scroll(double delta_lines);

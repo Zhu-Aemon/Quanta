@@ -444,6 +444,42 @@ void Workspace::right_click(double x, double y) {
     scm_.right_click(x, y);
     return;
   }
+  if (remote_panel_.visible() && x >= side_x && x < side_x + side_w_ &&
+      y >= menu_h() && y < work_bottom()) {
+    bool is_conn = false;
+    const std::string host = remote_panel_.host_at(x, y, &is_conn);
+    std::vector<ContextMenu::Item> ritems;
+    if (!host.empty()) {
+      if (is_conn) {
+        ritems.push_back({"打开远端目录…", [this, host] {
+                            if (remote_panel_.actions().on_browse_folder)
+                              remote_panel_.actions().on_browse_folder(host);
+                          }});
+        ritems.push_back({"断开 SSH", [this] {
+                            if (remote_panel_.actions().on_disconnect)
+                              remote_panel_.actions().on_disconnect();
+                          }});
+      } else {
+        ritems.push_back({"连接到 " + host, [this, host] {
+                            if (remote_panel_.actions().on_connect_host)
+                              remote_panel_.actions().on_connect_host(host, "");
+                          }});
+      }
+      ritems.push_back({"", nullptr, true});
+    } else {
+      ritems.push_back({"+ 连接新 SSH 主机…", [this] {
+                          if (remote_panel_.actions().on_add_host)
+                            remote_panel_.actions().on_add_host();
+                        }});
+    }
+    ritems.push_back({"刷新主机列表", [this] {
+                        if (remote_panel_.actions().on_refresh)
+                          remote_panel_.actions().on_refresh();
+                      }});
+    ctx_.open(x, y, std::move(ritems));
+    return;
+  }
+  if (!sidebar_.visible()) return;
   std::string path;
   bool is_dir = false;
   if (!sidebar_.hit(x, y, path, is_dir)) {

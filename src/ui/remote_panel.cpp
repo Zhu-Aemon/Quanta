@@ -200,8 +200,19 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
       const Rect row{body.x + 6.0, y, std::max(20.0, body.w - 12.0), rh};
       const bool row_live = row.bottom() >= body.y && row.y <= body.bottom();
       const bool is_cur_host = (connected_ || reconnecting_) && h.alias == connected_host_;
+      bool has_visible_active_folder = false;
+      if (is_cur_host && h.expanded && !current_folder_.empty()) {
+        for (const std::string& f : h.folders) {
+          if (f == current_folder_) {
+            has_visible_active_folder = true;
+            break;
+          }
+        }
+      }
+      // 仅当当前主机的已打开目录未展开可见时（折叠或无匹配历史项），才高亮主机行，避免与下方目录行双重高亮
+      const bool highlight_host_row = is_cur_host && !has_visible_active_folder;
 
-      const double conn_w = is_cur_host ? 22.0 : std::max(34.0, p.text_width("连接") + 12.0);
+      const double conn_w = 22.0;
       const Rect action_r{row.right() - 4.0 - conn_w, row.y + (rh - 20.0) / 2.0, conn_w, 20.0};
       int hid = -1;
       int haid = -1;
@@ -214,7 +225,7 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
         }
       }
       const bool row_hot = hot_index_ >= 0 && (hot_index_ == hid || hot_index_ == haid);
-      if (is_cur_host)
+      if (highlight_host_row)
         p.fill_rounded(row, 6.0, ui_active_row(t));
       else if (row_hot)
         p.fill_rounded(row, 6.0, ui_hover(t));
@@ -223,26 +234,25 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
       const double chev_x = row.x + 6.0;
       const double h_icon_x = chev_x + chev_step;
       const double text_x = h_icon_x + icon_gap;
-      p.text(chev_x, base, h.expanded ? "\uf282" : "\uf285", t.text_tertiary);
+      if (!h.folders.empty()) {
+        p.text(chev_x, base, h.expanded ? "\uf282" : "\uf285", t.text_tertiary);
+      }
       p.text(h_icon_x, base, "\uf5c3", is_cur_host ? t.accent : t.text_secondary);
 
       const double right_reserve = (row_hot || is_cur_host) ? (conn_w + 12.0) : 8.0;
       const double avail = std::max(20.0, row.right() - right_reserve - text_x);
       const std::string alias_s = clip_utf8_text(p, h.alias, avail);
-      p.text(text_x, base, alias_s, is_cur_host ? t.text_primary : t.text_secondary);
+      p.text(text_x, base, alias_s,
+             (highlight_host_row || row_hot) ? t.text_primary : t.text_secondary);
 
-      if (row_live && is_cur_host) {
-        if (hot_index_ == haid) p.fill_rounded(action_r, 4.0, ui_hover(t));
+      if (row_live && (row_hot || is_cur_host)) {
+        if (hot_index_ == haid)
+          p.fill_rounded(action_r, 4.0, t.accent.with_alpha(0.18));
+        else if (row_hot && !is_cur_host)
+          p.fill_rounded(action_r, 4.0, t.accent.with_alpha(0.12));
         p.text(action_r.x + (action_r.w - p.text_width("+")) / 2.0,
                action_r.y + (20.0 - lh_) / 2.0 + asc_, "+",
-               hot_index_ == haid ? t.text_primary : t.accent);
-      } else if (row_live && row_hot) {
-        p.fill_rounded(action_r, 4.0,
-                       hot_index_ == haid ? t.accent : t.accent.with_alpha(0.16));
-        const std::string clbl = "连接";
-        p.text(action_r.x + (action_r.w - p.text_width(clbl)) / 2.0,
-               action_r.y + (20.0 - lh_) / 2.0 + asc_, clbl,
-               hot_index_ == haid ? Color::hex(0xFFFFFF) : t.accent);
+               (hot_index_ == haid || row_hot || is_cur_host) ? t.accent : t.text_secondary);
       }
       y += rh;
 
@@ -380,14 +390,17 @@ bool RemotePanel::mouse_down(double x, double y, bool double_click) {
         return true;
       case HitHostRow:
         if (hi >= 0 && hi < static_cast<int>(hosts_.size())) {
-          if (double_click) {
-            hosts_[static_cast<size_t>(hi)].expanded = true;
+          HostItem& host = hosts_[static_cast<size_t>(hi)];
+          const bool empty_inactive = host.folders.empty() &&
+                                      !((connected_ || reconnecting_) && host.alias == connected_host_);
+          if (double_click || empty_inactive) {
+            if (!host.folders.empty()) host.expanded = true;
             if (actions_.on_connect_host) {
-              const std::string alias = hosts_[static_cast<size_t>(hi)].alias;
+              const std::string alias = host.alias;
               actions_.on_connect_host(alias, "");
             }
           } else {
-            hosts_[static_cast<size_t>(hi)].expanded = !hosts_[static_cast<size_t>(hi)].expanded;
+            host.expanded = !host.expanded;
           }
           const double body_h = std::max(0.0, area_.h - header_h());
           const int total_rows = static_cast<int>(std::ceil(content_height() / row_h()));
@@ -438,6 +451,20 @@ bool RemotePanel::mouse_down(double x, double y, bool double_click) {
     }
   }
   return true;
+}
+
+std::string RemotePanel::host_at(double x, double y, bool* is_connected) const {
+  if (!visible_ || !inside_rect(area_, x, y)) return {};
+  for (int i = static_cast<int>(hits_.size()) - 1; i >= 0; --i) {
+    const HitBox& h = hits_[static_cast<size_t>(i)];
+    if (!inside_rect(h.rect, x, y)) continue;
+    if (h.host_idx >= 0 && h.host_idx < static_cast<int>(hosts_.size())) {
+      const std::string& alias = hosts_[static_cast<size_t>(h.host_idx)].alias;
+      if (is_connected) *is_connected = (connected_ || reconnecting_) && alias == connected_host_;
+      return alias;
+    }
+  }
+  return {};
 }
 
 bool RemotePanel::mouse_move(double x, double y) {

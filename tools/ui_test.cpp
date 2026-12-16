@@ -3746,7 +3746,8 @@ void test_remote_panel_interactions() {
 
   rp.set_connection("gpu-node", "/home/alice/envs/Quanta", true, false);
   rp.set_hosts({{"gpu-node", "alice@10.0.0.5", {"/home/alice/envs/Quanta", "/home/alice/proj"},
-                 true}});
+                 true},
+                {"cpu-node", "bob@10.0.0.6", {}, false}});
   rp.set_forwards({{8888, 51234}});
 
   RecordingPainter p;
@@ -3788,6 +3789,52 @@ void test_remote_panel_interactions() {
   }
   check(clicked_active_plus && browsed_host == "gpu-node",
         "RemotePanel 已连接主机行点击 + 按钮打开远端目录选择");
+  // 验证主机行高亮规则：展开且激活目录可见时仅高亮目录行(>120)；折叠隐藏后高亮主机行(<120)
+  double expanded_active_y = -1;
+  int expanded_row_fills = 0;
+  for (const ui::Rect& f : p.fills) {
+    if (f.w > 200 && f.h >= 24 && f.h <= 30 && f.y > 70) {
+      ++expanded_row_fills;
+      expanded_active_y = f.y;
+    }
+  }
+  // 收起 gpu-node 并刷新：此时激活目录被折叠隐藏，应高亮 gpu-node 主机行
+  check(find_text_pos("gpu-node", cx, cy) && rp.mouse_down(cx, cy),
+        "RemotePanel 点击展开主机行可收起目录列表");
+  p.fills.clear();
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  rp.draw(p, theme);
+  double collapsed_active_y = -1;
+  int collapsed_row_fills = 0;
+  for (const ui::Rect& f : p.fills) {
+    if (f.w > 200 && f.h >= 24 && f.h <= 30 && f.y > 70) {
+      ++collapsed_row_fills;
+      collapsed_active_y = f.y;
+    }
+  }
+  check(expanded_row_fills == 1 && collapsed_row_fills == 1 &&
+            expanded_active_y > collapsed_active_y + 20.0,
+        "RemotePanel 展开时仅高亮激活目录行，折叠隐藏后改为高亮主机行");
+  // 悬停未连接主机 cpu-node 时应显示 hover 特效与连接 + 按钮，点击 + 触发连接
+  check(find_text_pos("cpu-node", cx, cy), "RemotePanel 渲染未连接主机 cpu-node");
+  rp.mouse_move(cx, cy);
+  p.fills.clear();
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  rp.draw(p, theme);
+  bool hover_plus_clicked = false;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == "+" && p.text_xs[i] > 200 &&
+        std::abs((p.text_ys[i] - 6) - cy) < 14.0) {
+      hover_plus_clicked = rp.mouse_down(p.text_xs[i] + 2, p.text_ys[i] - 6);
+      break;
+    }
+  }
+  check(hover_plus_clicked && got_host == "cpu-node",
+        "RemotePanel 悬停未连接主机显示 + 按钮，点击触发 SSH 连接");
   check(find_text_pos("+", cx, cy) && rp.mouse_down(cx, cy) && added,
         "RemotePanel 点击标题栏 + 触发新建主机");
   check(find_text_pos("\uf116", cx, cy) && rp.mouse_down(cx, cy) && refreshed,
