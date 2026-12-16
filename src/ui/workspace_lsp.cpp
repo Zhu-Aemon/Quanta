@@ -126,7 +126,7 @@ void Workspace::format_selection() {
     t->view->prepare_edit();
     t->doc->splice(0, before.size(), after);
     t->view->sync_to_document();
-    panel_.append("已格式化 " + std::filesystem::path(path).filename().string() + " 第 " +
+    panel_.append("已格式化 " + ws_filename(path) + " 第 " +
                   std::to_string(first) + "-" + std::to_string(last) + " 行\n");
     lsp_dirty_ = true;
   }
@@ -155,7 +155,7 @@ void Workspace::format_document() {
     t->view->prepare_edit();
     t->doc->splice(0, before.size(), after);
     t->view->sync_to_document();
-    panel_.append("已格式化 " + std::filesystem::path(path).filename().string() + "\n");
+    panel_.append("已格式化 " + ws_filename(path) + "\n");
     lsp_dirty_ = true;
   }
   layout_views();
@@ -169,7 +169,9 @@ void Workspace::collect_problems(const std::string& output) {
   const auto resolve_problem_path = [this](std::string path) {
     if (path.empty() || alias_shadow_root_.empty()) return path;
     path = from_shadow_path(path);
-    if (!std::filesystem::path(to_path(path)).is_absolute() && !last_compile_real_dir_.empty())
+    const bool is_abs = (!path.empty() && path.front() == '/') ||
+                        (!is_remote() && std::filesystem::path(to_path(path)).is_absolute());
+    if (!is_abs && !last_compile_real_dir_.empty())
       path = from_path(to_path(last_compile_real_dir_) / to_path(path));
     return path;
   };
@@ -331,8 +333,8 @@ void Workspace::on_lsp_symbols(int id, std::vector<core::LspSymbol> syms) {
   items.reserve(syms.size());
   for (const core::LspSymbol& s : syms) {
     std::error_code ec;
-    std::string rel = std::filesystem::relative(s.loc.path, root_for(s.loc.path), ec).string();
-    if (ec) rel = s.loc.path;
+    std::string rel = ws_rel(s.loc.path, root_for(s.loc.path));
+    if (rel.empty()) rel = s.loc.path;
     Picker::Item item;
     item.label = s.name + "   " + rel;
     const int line = s.loc.range.start.line + 1;
@@ -606,7 +608,7 @@ bool Workspace::completion_key(const KeyEvent& ev) {
     case Key::Tab:
       // 片段优先于补全：输完 "for" 按 Tab 该展开循环模板，而不是补 std::ranges 里的名字
       if (Tab* t = active()) {
-        if (t->view->try_expand_snippet(std::filesystem::path(t->doc->path()).extension().string())) {
+        if (t->view->try_expand_snippet(ws_ext(t->doc->path()))) {
           close_completion();
           return true;
         }
@@ -768,20 +770,21 @@ bool Workspace::try_open_link_at_cursor() {
                                raw.find('.') != std::string::npos;
   if (!looks_like_path || raw.empty()) return false;
 
-  std::vector<std::filesystem::path> bases;
-  if (!t->doc->path().empty()) bases.push_back(to_path(t->doc->path()).parent_path());
-  if (!root_dir_.empty()) bases.push_back(to_path(root_dir_));
-  for (const std::string& er : extra_roots_) bases.push_back(to_path(er));
+  std::vector<std::string> bases;
+  if (!t->doc->path().empty()) bases.push_back(ws_parent(t->doc->path()));
+  if (!root_dir_.empty()) bases.push_back(root_dir_);
+  for (const std::string& er : extra_roots_) bases.push_back(er);
 
-  const std::filesystem::path rel = to_path(raw);
-  std::error_code ec;
-  std::filesystem::path found;
-  if (rel.is_absolute()) {
-    if (std::filesystem::is_regular_file(rel, ec)) found = rel;
+  const bool abs_raw = (!raw.empty() && raw.front() == '/') ||
+                       (!is_remote() && to_path(raw).is_absolute());
+  std::string found;
+  if (abs_raw) {
+    const std::string norm = ws_abs(raw);
+    if (ws_stat(norm).is_regular) found = norm;
   } else {
-    for (const auto& base : bases) {
-      const std::filesystem::path cand = (base / rel).lexically_normal();
-      if (std::filesystem::is_regular_file(cand, ec)) {
+    for (const std::string& base : bases) {
+      const std::string cand = vfs_ref().normalize_path(raw, base);
+      if (ws_stat(cand).is_regular) {
         found = cand;
         break;
       }
@@ -790,7 +793,7 @@ bool Workspace::try_open_link_at_cursor() {
   if (found.empty()) return false;
 
   remember_cursor();
-  open_or_focus(from_path(found));
+  open_or_focus(found);
   if (jump_line > 0) {
     if (Tab* dest = active(); dest && !dest->is_virtual())
       dest->view->goto_position(jump_line - 1, static_cast<size_t>(jump_col));
@@ -972,27 +975,30 @@ std::vector<Picker::Item> Workspace::workspace_symbol_items() {
   static const std::set<std::string> kCodeExt{".c",    ".cc",  ".cpp",  ".cxx", ".h",    ".hh",
                                               ".hpp",  ".hxx", ".py",   ".pyw", ".js",   ".mjs",
                                               ".ts",   ".tsx", ".jsx",  ".java", ".go",  ".rs"};
-  const std::string root = root_dir_.empty() ? std::filesystem::current_path().string() : root_dir_;
+  const std::string root = root_dir_.empty() ? ws_abs(".") : root_dir_;
   std::vector<Picker::Item> items;
   int budget = 2000;
   for (const std::string& path : list_project_files()) {
     if (budget <= 0) break;
-    const std::string ext = std::filesystem::path(path).extension().string();
+    const std::string ext = ws_ext(path);
     if (kCodeExt.count(ext) == 0) continue;
-    std::ifstream in(io_path(path));
-    if (!in) continue;
-    std::error_code ec;
-    const std::string rel = std::filesystem::relative(path, root, ec).string();
-    std::string line;
+    std::string content;
+    if (!ws_read_file(path, content)) continue;
+    const std::string rel = ws_rel(path, root);
     int row = 0;
-    while (std::getline(in, line)) {
+    size_t pos = 0;
+    while (pos < content.size()) {
       ++row;
       if (row > 4000) break;
+      const size_t eol = content.find('\n', pos);
+      const size_t len = (eol == std::string::npos ? content.size() : eol) - pos;
+      const std::string line = content.substr(pos, len);
+      pos = eol == std::string::npos ? content.size() : eol + 1;
       std::string name = symbol_in_line(line, ext);
       if (name.empty()) continue;
       Picker::Item item;
       item.label = std::move(name);
-      item.detail = (ec ? path : rel) + ":" + std::to_string(row);
+      item.detail = (rel.empty() ? path : rel) + ":" + std::to_string(row);
       const std::string target = path;
       const int at = row - 1;
       item.run = [this, target, at] {
@@ -1191,7 +1197,7 @@ int Workspace::apply_workspace_edit(const core::Json& edit) {
   if (const core::Json* changes = edit.find("changes")) {
     if (const auto* items = changes->object_items()) {
       for (const auto& [uri, list] : *items)
-        groups.push_back({absolute_path(core::uri_to_path(uri)), &list});
+        groups.push_back({ws_abs(core::uri_to_path(uri)), &list});
     }
   } else if (const core::Json* docs = edit.find("documentChanges")) {
     if (const auto* items = docs->array_items()) {
@@ -1200,7 +1206,7 @@ int Workspace::apply_workspace_edit(const core::Json& edit) {
         const core::Json* edits = d.find("edits");
         if (!td || !edits) continue;  // 文件改名之类的资源操作，跳过
         if (const core::Json* uri = td->find("uri"))
-          groups.push_back({absolute_path(core::uri_to_path(uri->str())), edits});
+          groups.push_back({ws_abs(core::uri_to_path(uri->str())), edits});
       }
     }
   }
@@ -1209,7 +1215,7 @@ int Workspace::apply_workspace_edit(const core::Json& edit) {
     if (path.empty() || !list || !list->is_array()) continue;
     Tab* tab = nullptr;
     for (Tab& t : tabs_) {
-      if (absolute_path(t.doc->path()) == path) {
+      if (ws_abs(t.doc->path()) == path) {
         tab = &t;
         break;
       }
@@ -1301,8 +1307,8 @@ void Workspace::show_locations(const std::string& title,
   for (const core::LspLocation& loc : locations) {
     Picker::Item item;
     std::error_code ec;
-    std::string rel = std::filesystem::relative(loc.path, root_for(loc.path), ec).string();
-    if (ec) rel = loc.path;
+    std::string rel = ws_rel(loc.path, root_for(loc.path));
+    if (rel.empty()) rel = loc.path;
     const int line_number = std::max(0, loc.range.start.line) + 1;
     item.label = rel + ":" + std::to_string(line_number);
     item.detail = "行 " + std::to_string(line_number) + "，列 " +
@@ -1331,18 +1337,23 @@ void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locatio
   const core::LspLocation& loc = locations.front();
   if (peek_pending_) {
     peek_pending_ = false;
-    std::ifstream in(io_path(loc.path));
-    if (!in) return;
+    std::string content;
+    if (!ws_read_file(loc.path, content)) return;
     std::string text;
     const int target = std::max(0, loc.range.start.line);
     int row = 0;
-    std::string line;
-    while (std::getline(in, line)) {
-      if (row >= target - 2 && row <= target + 3) text += line + "\n";
+    size_t pos = 0;
+    while (pos < content.size()) {
+      const size_t eol = content.find('\n', pos);
+      const size_t len = (eol == std::string::npos ? content.size() : eol) - pos;
+      if (row >= target - 2 && row <= target + 3) {
+        text += content.substr(pos, len);
+        text.push_back('\n');
+      }
+      pos = eol == std::string::npos ? content.size() : eol + 1;
       if (row++ > target + 3) break;
     }
-    const std::string head = std::filesystem::path(loc.path).filename().string() + ":" +
-                             std::to_string(target + 1) + "\n";
+    const std::string head = ws_filename(loc.path) + ":" + std::to_string(target + 1) + "\n";
     hover_text_ = head + text;
     peek_show_ = true;
     lsp_dirty_ = true;
@@ -1451,9 +1462,8 @@ void Workspace::on_lsp_calls(int id, std::vector<core::LspCall> calls) {
   items.reserve(calls.size());
   for (const core::LspCall& call : calls) {
     std::error_code ec;
-    std::string rel =
-        std::filesystem::relative(call.item.path, root_for(call.item.path), ec).string();
-    if (ec) rel = call.item.path;
+    std::string rel = ws_rel(call.item.path, root_for(call.item.path));
+    if (rel.empty()) rel = call.item.path;
     const core::LspRange target =
         call.call_ranges.empty() ? call.item.range : call.call_ranges.front();
     const int line = std::max(0, target.start.line) + 1;
@@ -1552,8 +1562,8 @@ void Workspace::on_lsp_types(int id, std::vector<core::LspCallItem> items) {
   list.reserve(items.size());
   for (const core::LspCallItem& item : items) {
     std::error_code ec;
-    std::string rel = std::filesystem::relative(item.path, root_for(item.path), ec).string();
-    if (ec) rel = item.path;
+    std::string rel = ws_rel(item.path, root_for(item.path));
+    if (rel.empty()) rel = item.path;
     const int line = std::max(0, item.range.start.line) + 1;
     Picker::Item pick;
     pick.label = item.name + " — " + rel + ":" + std::to_string(line);
@@ -1592,15 +1602,15 @@ std::vector<Problems::Row> Workspace::problem_rows() {
         break;
       }
     }
-    const std::string name = std::filesystem::path(full).filename().string();
+    const std::string name = ws_filename(full);
     for (const core::ResolvedLspDiagnostic& d : core::resolve_lsp_diagnostics(doc, diagnostics)) {
       rows.push_back(Problems::Row{full, name, d.row, static_cast<int>(d.col), d.severity,
                                    d.message, d.character});
     }
   }
   for (const Problem& problem : problems_) {
-    const std::string full = absolute_path(problem.path);
-    rows.push_back(Problems::Row{full, std::filesystem::path(full).filename().string(),
+    const std::string full = ws_abs(problem.path);
+    rows.push_back(Problems::Row{full, ws_filename(full),
                                  problem.row, problem.col, problem.severity, problem.message});
   }
   std::stable_sort(rows.begin(), rows.end(), [](const Problems::Row& a, const Problems::Row& b) {
@@ -1839,7 +1849,7 @@ bool Workspace::lsp_tick() {
     close_lsp_document();
     return repaint;
   }
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c) {
     close_lsp_document();
@@ -1850,16 +1860,14 @@ bool Workspace::lsp_tick() {
     close_lsp_document();
     LspStartState& state = lsp_start_state_[c];
     if (now_ms() < state.retry_ms) return repaint;
-    const std::string root = root_dir_.empty()
-                                 ? std::filesystem::path(path).parent_path().string()
-                                 : root_dir_;
+    const std::string root = root_dir_.empty() ? ws_parent(path) : root_dir_;
     const bool cpp = c == lsp_cpp_;
     const std::string cmd = cpp ? "clangd --background-index=false --log=error"
-                                : python_launcher(root) + " -m pylsp";
+                                : python_launcher(root, vfs_) + " -m pylsp";
     // 语言服务器的 cwd 也走 ASCII 影子：clangd/pylsp 的 CreateProcess 不认超长/中文 cwd，
-    // 但文件本身仍用真实路径的 URI，响应里的路径也按真实路径映射。
+    // 但文件本身仍用真实路径的 URI，响应里的路径也按真实路径映射。远端 Linux 不走本地影子。
     std::string launch_root = root;
-    if (ascii_alias_factory && !root.empty()) {
+    if (!is_remote() && ascii_alias_factory && !root.empty()) {
       const std::string alias = ascii_alias_factory(root);
       if (!alias.empty()) launch_root = alias;
     }

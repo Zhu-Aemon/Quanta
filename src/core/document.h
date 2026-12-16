@@ -28,14 +28,19 @@ struct Change {
   bool valid = false;
 };
 
+class Vfs;
+
 /// 一个打开的文件：整块 UTF-8 缓冲 + 行首索引。
 /// 编辑是一次 O(n) 的重建行索引，对几十万字符的源码足够；
 /// 撤销用整块快照，不做增量日志（M0 阶段够用）。
 class Document {
  public:
   Document() { record_saved_baseline(); }
-  static Document open(const std::string& path);
+  static Document open(const std::string& path, Vfs* vfs = nullptr);
   static Document blank();
+
+  void set_vfs(Vfs* vfs) { vfs_ = vfs; }
+  Vfs* vfs() const { return vfs_; }
 
   const std::string& text() const { return text_; }
   const std::string& path() const { return path_; }
@@ -155,8 +160,10 @@ class Document {
   std::string encoding_ = "UTF-8";
   std::string saved_encoding_ = "UTF-8";
   static Codec codec_;
+  Vfs* vfs_ = nullptr;
   std::string history_dir_;
   std::filesystem::file_time_type mtime_{};
+  int64_t remote_mtime_ns_ = 0;
   unsigned version_ = 0;
   Change last_change_;
   bool typing_group_ = false;

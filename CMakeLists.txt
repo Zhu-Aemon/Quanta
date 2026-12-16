@@ -54,6 +54,8 @@ set(QUANTA_CORE_SOURCES
   src/core/header_switch.cpp
   src/core/diff.cpp
   src/core/git_model.cpp
+  src/core/vfs.cpp
+  src/core/remote_mux.cpp
 )
 
 set(QUANTA_UI_WIDGET_SOURCES
@@ -170,6 +172,12 @@ target_precompile_headers(quanta_ui_widgets PRIVATE
 
 set(QUANTA_GRAPHICS_LIBS PkgConfig::CAIRO PkgConfig::FONTCONFIG Threads::Threads quanta_assets)
 
+set(QUANTA_REMOTE_SOURCES
+  src/platform/remote/ssh_config.cpp
+  src/platform/remote/ssh_askpass.cpp
+  src/platform/remote/remote_host.cpp
+)
+
 if(WIN32)
   enable_language(RC)
   list(APPEND QUANTA_GRAPHICS_LIBS jpeg webp)
@@ -188,7 +196,8 @@ if(WIN32)
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/win32/font_provider_win32.cpp
-    src/platform/app_host.cpp)
+    src/platform/app_host.cpp
+    ${QUANTA_REMOTE_SOURCES})
   set(QUANTA_ENTRY_SOURCES
     src/platform/win32/main_win32.cpp
     src/platform/win32/quanta.rc)
@@ -223,7 +232,8 @@ elseif(APPLE)
     src/platform/app_host.cpp
     src/platform/macos/font_provider_macos.cpp
     src/platform/macos/dialogs_macos.mm
-    src/platform/macos/clipboard_macos.mm)
+    src/platform/macos/clipboard_macos.mm
+    ${QUANTA_REMOTE_SOURCES})
   set(QUANTA_ENTRY_SOURCES
     src/platform/macos/macos_surface.mm
     src/platform/macos/macos_menu.mm
@@ -258,7 +268,8 @@ else()
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/linux/font_provider_linux.cpp
-    src/platform/x11/clipboard_x11.cpp)
+    src/platform/x11/clipboard_x11.cpp
+    ${QUANTA_REMOTE_SOURCES})
   set(QUANTA_ENTRY_SOURCES
     src/platform/x11/x11_surface.cpp
     src/platform/x11/main_x11.cpp)
@@ -285,6 +296,33 @@ target_link_libraries(quanta PRIVATE quanta_platform_shared)
 target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(NOT WIN32 AND NOT APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
   target_link_options(quanta PRIVATE -s)
+endif()
+
+if(UNIX AND NOT APPLE)
+  # 远端 Linux 代理：纯 core+posix（不依赖 Cairo/X11/FreeType/libghostty-vt），可直接单文件下发到无图形环境服务器。
+  add_executable(quanta_agent
+    src/agent/main_agent.cpp
+    src/agent/agent_server.cpp
+    src/core/remote_mux.cpp
+    src/core/json.cpp
+    src/core/fs_tree.cpp
+    src/core/search.cpp
+    src/core/vfs.cpp
+    src/platform/posix/shell.cpp
+    src/platform/posix/process_posix.cpp
+    src/platform/posix/subprocess.cpp
+    src/platform/posix/exec.cpp
+    src/platform/posix/ports.cpp
+    src/platform/posix/file_ops.cpp
+    src/platform/posix/watch.cpp
+    src/platform/posix/tcp.cpp)
+  set_target_properties(quanta_agent PROPERTIES OUTPUT_NAME quanta-agent)
+  target_include_directories(quanta_agent PRIVATE src)
+  target_link_libraries(quanta_agent PRIVATE quanta_version Threads::Threads util)
+  target_compile_options(quanta_agent PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    target_link_options(quanta_agent PRIVATE -s)
+  endif()
 endif()
 
 if(APPLE)

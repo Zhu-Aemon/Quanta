@@ -12,11 +12,16 @@
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
+namespace core {
+class Vfs;
+}
+
 namespace ui {
 
 /// 左侧资源管理器：目录树 + 滚动。点击文件时把路径交给 Workspace 去开标签。
 class Sidebar {
  public:
+  void set_vfs(core::Vfs* vfs) { vfs_ = vfs; }
   void set_root(const std::string& path);
   /// 多根工作区：paths 里每个目录在树上各占一节；只有一项时等同于 set_root。
   void set_roots(const std::vector<std::string>& paths);
@@ -110,6 +115,7 @@ class Sidebar {
 
   void rebuild();
   std::map<std::string, std::string> directory_snapshot() const;
+  core::Vfs& vfs_ref() const;
   int row_at(double y) const;
   /// 时间线区块占的高度；没条目时为 0（不占地方）。
   double timeline_h() const;
@@ -128,6 +134,7 @@ class Sidebar {
   void toggle_row(int row);
   void select_range(int row);
 
+  core::Vfs* vfs_ = nullptr;
   core::FsNode root_;
   std::vector<std::string> roots_;
   std::map<std::string, std::string> disk_dirs_;

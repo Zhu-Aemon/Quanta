@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "core/file.h"
+#include "core/vfs.h"
 
 namespace core {
 
@@ -225,11 +226,21 @@ void Document::set_replacer(Replacer replacer) { g_replacer = std::move(replacer
 
 void Document::set_syncer(Syncer syncer) { g_syncer = std::move(syncer); }
 
-Document Document::open(const std::string& path) {
+Document Document::open(const std::string& path, Vfs* vfs) {
   Document d;
   d.path_ = path;
-  d.mtime_ = mtime_of(path);
-  d.text_ = strip_utf8_bom(read_file(path), d.utf8_bom_);
+  d.vfs_ = vfs;
+  std::string raw;
+  if (vfs && vfs->is_remote()) {
+    d.remote_mtime_ns_ = vfs->stat(path).mtime_ns;
+    std::string err;
+    if (!vfs->read_file(path, raw, &err))
+      throw std::runtime_error(err.empty() ? "打不开文件: " + path : err);
+  } else {
+    d.mtime_ = mtime_of(path);
+    raw = read_file(path);
+  }
+  d.text_ = strip_utf8_bom(std::move(raw), d.utf8_bom_);
   // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）。
   // 只有「解码再编码能逐字节还原」才接受，否则老文件/二进制会被误判并在保存时转码损坏。
   if (!utf8_valid(d.text_)) {
@@ -262,7 +273,13 @@ void Document::set_encoding(std::string enc) {
   }
   std::string raw;
   try {
-    raw = read_file(path_);
+    if (vfs_ && vfs_->is_remote()) {
+      std::string err;
+      if (!vfs_->read_file(path_, raw, &err))
+        throw std::runtime_error(err.empty() ? "打不开文件: " + path_ : err);
+    } else {
+      raw = read_file(path_);
+    }
   } catch (const std::exception&) {
     // 文件已经不在或读不了：只记下用户选择的编码，不制造空文档。
     encoding_ = std::move(enc);
@@ -607,7 +624,12 @@ void Document::snapshot() {
     std::fprintf(stderr, "本地历史目录创建失败，跳过快照: %s\n", history_dir_.c_str());
     return;
   }
-  const std::string old = read_all(path_);
+  std::string old;
+  if (vfs_ && vfs_->is_remote()) {
+    if (!vfs_->read_file(path_, old)) old.clear();
+  } else {
+    old = read_all(path_);
+  }
   if (old.empty()) return;  // 新文件第一次保存，没有旧版本可存
   const std::string stamp = std::to_string(static_cast<long long>(std::time(nullptr)));
   // 自动保存可能在一秒内触发多次；只追加序号，时间线仍能按秒解析文件名。
@@ -640,25 +662,47 @@ void Document::save() {
   if (path_.empty() || read_only_) return;
   end_undo_group();
   if (dirty_) snapshot();
-  write_file(path_, encode_bytes(disk_text()));
+  const std::string bytes = encode_bytes(disk_text());
+  if (vfs_ && vfs_->is_remote()) {
+    std::string err;
+    if (!vfs_->write_file_atomic(path_, bytes, &err))
+      throw std::runtime_error(err.empty() ? "写入失败: " + path_ : err);
+    remote_mtime_ns_ = vfs_->stat(path_).mtime_ns;
+  } else {
+    write_file(path_, bytes);
+    mtime_ = mtime_of(path_);
+  }
   saved_state_ = current_state_;
   record_saved_baseline();
-  mtime_ = mtime_of(path_);
 }
 
 void Document::save_as(const std::string& path) {
   if (read_only_) return;
   end_undo_group();
   if (dirty_) snapshot();
-  write_file(path, encode_bytes(disk_text()));
-  path_ = path;
+  const std::string bytes = encode_bytes(disk_text());
+  if (vfs_ && vfs_->is_remote()) {
+    std::string err;
+    if (!vfs_->write_file_atomic(path, bytes, &err))
+      throw std::runtime_error(err.empty() ? "写入失败: " + path : err);
+    path_ = path;
+    remote_mtime_ns_ = vfs_->stat(path_).mtime_ns;
+  } else {
+    write_file(path, bytes);
+    path_ = path;
+    mtime_ = mtime_of(path_);
+  }
   saved_state_ = current_state_;
   record_saved_baseline();
-  mtime_ = mtime_of(path_);
 }
 
 bool Document::disk_changed() const {
   if (path_.empty() || read_only_) return false;
+  if (vfs_ && vfs_->is_remote()) {
+    const FileStat st = vfs_->stat(path_);
+    if (!st.exists) return false;
+    return st.mtime_ns != remote_mtime_ns_;
+  }
   std::error_code ec;
   if (!std::filesystem::exists(io_path(path_), ec)) return false;
   return mtime_of(path_) != mtime_;
@@ -666,6 +710,7 @@ bool Document::disk_changed() const {
 
 bool Document::disk_missing() const {
   if (path_.empty() || read_only_) return false;
+  if (vfs_ && vfs_->is_remote()) return !vfs_->stat(path_).exists;
   std::error_code ec;
   const bool exists = std::filesystem::exists(io_path(path_), ec);
   return !ec && !exists;
@@ -674,7 +719,15 @@ bool Document::disk_missing() const {
 void Document::reload() {
   if (path_.empty() || read_only_) return;
   bool has_bom = false;
-  const std::string raw = strip_utf8_bom(read_file(path_), has_bom);
+  std::string raw_bytes;
+  if (vfs_ && vfs_->is_remote()) {
+    std::string err;
+    if (!vfs_->read_file(path_, raw_bytes, &err))
+      throw std::runtime_error(err.empty() ? "打不开文件: " + path_ : err);
+  } else {
+    raw_bytes = read_file(path_);
+  }
+  const std::string raw = strip_utf8_bom(std::move(raw_bytes), has_bom);
   std::string text;
   if (encoding_ == "UTF-8") {
     text = sanitize_utf8(raw);
@@ -689,7 +742,10 @@ void Document::reload() {
   reset_history();
   rebuild_lines();
   ++version_;
-  mtime_ = mtime_of(path_);
+  if (vfs_ && vfs_->is_remote())
+    remote_mtime_ns_ = vfs_->stat(path_).mtime_ns;
+  else
+    mtime_ = mtime_of(path_);
 }
 
 }  // namespace core

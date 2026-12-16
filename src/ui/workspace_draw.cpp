@@ -631,6 +631,11 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.hot_tab = hot_tab_;
   s.hot_breadcrumb = hot_breadcrumb_;
   s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
+  s.hot_status_remote =
+      !status_remote_rect_.empty() && inside(status_remote_rect_, last_x_, last_y_);
+  s.remote_label = remote_label_;
+  s.remote_connected = remote_connected_;
+  s.remote_reconnecting = remote_reconnecting_;
   s.hot_activity = hot_activity_;
   s.hot_bottom = hot_bottom_hit_;
   {
@@ -768,22 +773,24 @@ std::vector<Workspace::BreadcrumbItem> Workspace::breadcrumb_items(Tab* t) const
     items.push_back({t->content->breadcrumb_title(), "", -1, false, false});
     return items;
   }
-  const std::string full = absolute_path(t->doc->path());
+  const std::string full = ws_abs(t->doc->path());
   const std::string base = !full.empty() ? root_for(full) : root_dir_;
-  if (!full.empty() && !base.empty()) {
-    std::error_code ec;
-    const std::filesystem::path base_p = to_path(base);
-    const std::filesystem::path rel = to_path(full).lexically_relative(base_p);
-    if (!rel.empty() && rel.begin() != rel.end() && rel.begin()->string() != ".." &&
-        rel.begin()->string() != ".") {
-      std::filesystem::path acc = base_p;
-      const std::filesystem::path parent_rel = rel.parent_path();
-      for (const auto& part : parent_rel) {
-        const std::string seg = core::from_path(part);
+  if (!full.empty() && !base.empty() && ws_inside(full, base)) {
+    const std::string rel = ws_rel(full, base);
+    if (!rel.empty() && rel != "." && rel.rfind("..", 0) != 0) {
+      std::string acc = base;
+      const size_t last_sep = rel.find_last_of("/\\");
+      const std::string parent_rel = last_sep == std::string::npos ? std::string() : rel.substr(0, last_sep);
+      size_t pos = 0;
+      while (pos < parent_rel.size()) {
+        size_t next = parent_rel.find_first_of("/\\", pos);
+        if (next == std::string::npos) next = parent_rel.size();
+        const std::string seg = parent_rel.substr(pos, next - pos);
+        pos = next + 1;
         if (seg.empty() || seg == ".") continue;
-        acc /= part;
-        if (std::filesystem::is_directory(acc, ec)) {
-          items.push_back({seg, core::from_path(acc), -1, false, false});
+        acc = ws_join(acc, seg);
+        if (ws_stat(acc).is_dir) {
+          items.push_back({seg, acc, -1, false, false});
         } else {
           items.push_back({seg, "", -1, false, false});
         }
@@ -845,8 +852,7 @@ void Workspace::draw_welcome(Painter& p) {
     section("最近");
     const size_t n = std::min<size_t>(recents.size(), 5);
     for (size_t i = 0; i < n; ++i) {
-      const std::filesystem::path fp(recents[i]);
-      const std::string name = fp.filename().string();
+      const std::string name = ws_filename(recents[i]);
       const int id = 100 + static_cast<int>(i);
       const Rect row{x0, y - 4, col, lh + 8};
       const bool hot = welcome_hover_ == id;
@@ -854,7 +860,7 @@ void Workspace::draw_welcome(Painter& p) {
       p.text(x0 + 14, y + asc, name, hot ? t.text_primary : t.text_secondary);
       // 目录太长就从左边截，保证文件名始终看得见
       const double avail = col - 28 - p.text_width(name) - 16;
-      std::string dir = fp.parent_path().string();
+      std::string dir = ws_parent(recents[i]);
       while (!dir.empty() && p.text_width(dir) > avail) dir.erase(0, 1);
       if (!dir.empty()) p.text(x0 + col - 14 - p.text_width(dir), y + asc, dir, t.text_tertiary);
       welcome_hits_.push_back({row, id});
@@ -1391,13 +1397,46 @@ void Workspace::draw_completion(Painter& p) {
 
 void Workspace::draw_status_bar(Painter& p) {
   status_git_rect_ = Rect{};
+  status_remote_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
   const double status_y = work_bottom();
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
 
-  double ed_left = editor_x_;
+  double left_x = 4.0;
+  {
+    UiFontScope ui_font(p);
+    const bool remote = is_remote();
+    std::string rlbl = "SSH";
+    if (remote) {
+      if (remote_reconnecting_)
+        rlbl = "SSH 重连中…";
+      else if (!remote_connected_)
+        rlbl = "SSH 已断开";
+      else if (!remote_label_.empty())
+        rlbl = "SSH: " + remote_label_;
+    }
+    const double max_rw = std::min(220.0, w_ * 0.28);
+    const double rw = std::min(max_rw, 16.0 + p.text_width(rlbl));
+    status_remote_rect_ = Rect{left_x, status_y + 2.0, rw, st_h - 4.0};
+    const bool hot = inside(status_remote_rect_, last_x_, last_y_);
+    Color bg = remote ? (remote_reconnecting_ || !remote_connected_ ? theme_->syntax_type.with_alpha(0.24)
+                                                                   : theme_->accent.with_alpha(0.22))
+                      : (hot ? ui_hover(*theme_) : theme_->elevated);
+    if (remote && hot) bg = bg.with_alpha(std::min(1.0, bg.a + 0.12));
+    p.fill_rounded(status_remote_rect_, 4.0, bg);
+    const Color fg = remote ? (remote_reconnecting_ || !remote_connected_ ? theme_->syntax_type
+                                                                           : theme_->accent)
+                            : (hot ? theme_->text_primary : theme_->text_secondary);
+    p.save();
+    p.clip(status_remote_rect_);
+    p.text(left_x + 8.0, status_y + (st_h - lh_) / 2.0 + asc_, rlbl, fg);
+    p.restore();
+    left_x = status_remote_rect_.right() + 6.0;
+  }
+
+  double ed_left = std::max(editor_x_, left_x);
   if (!scm_.branch().empty()) {
     UiFontScope ui_font(p);
     const core::GitStatus& st = scm_.status();
@@ -1408,20 +1447,24 @@ void Workspace::draw_status_bar(Painter& p) {
       git_lbl += " · !" + std::to_string(st.conflicted_count);
     else if (scm_.change_count() > 0)
       git_lbl += " · " + std::to_string(scm_.change_count());
-    const double max_gw = editor_x_ > 100.0 ? editor_x_ - 16.0 : std::min(190.0, w_ * 0.25);
+    const double max_gw =
+        editor_x_ > left_x + 80.0 ? editor_x_ - left_x - 8.0 : std::min(190.0, w_ * 0.25);
     const double iw = std::max(13.0, p.icon_width("\uf69d", asc_));
     const double gw = std::min(max_gw, iw + 16.0 + p.text_width(git_lbl));
-    status_git_rect_ = Rect{8.0, status_y + 2.0, gw, st_h - 4.0};
-    p.save();
-    p.clip(status_git_rect_);
-    const Color fg = st.conflicted_count > 0 ? theme_->syntax_error : theme_->accent;
-    if (inside(status_git_rect_, last_x_, last_y_))
-      p.fill_rounded(status_git_rect_, 4.0, ui_hover(*theme_));
-    const double base = status_y + (st_h - lh_) / 2.0 + asc_;
-    p.text(12.0, base, "\uf69d", fg);
-    p.text(12.0 + iw + 5.0, base, git_lbl, st.conflicted_count > 0 ? fg : theme_->text_secondary);
-    p.restore();
-    ed_left = std::max(editor_x_, status_git_rect_.right() + 6.0);
+    if (gw > 20.0) {
+      status_git_rect_ = Rect{left_x, status_y + 2.0, gw, st_h - 4.0};
+      p.save();
+      p.clip(status_git_rect_);
+      const Color fg = st.conflicted_count > 0 ? theme_->syntax_error : theme_->accent;
+      if (inside(status_git_rect_, last_x_, last_y_))
+        p.fill_rounded(status_git_rect_, 4.0, ui_hover(*theme_));
+      const double base = status_y + (st_h - lh_) / 2.0 + asc_;
+      p.text(left_x + 4.0, base, "\uf69d", fg);
+      p.text(left_x + 4.0 + iw + 5.0, base, git_lbl,
+             st.conflicted_count > 0 ? fg : theme_->text_secondary);
+      p.restore();
+      ed_left = std::max(editor_x_, status_git_rect_.right() + 6.0);
+    }
   }
 
   if (Tab* t = active(); t && t->content) {
@@ -1455,7 +1498,7 @@ void Workspace::draw_lsp_status(Painter& p) {
     else if (m.severity == 2)
       ++warnings;
   }
-  core::LspClient* client = lsp_for(absolute_path(t->doc->path()));
+  core::LspClient* client = lsp_for(ws_abs(t->doc->path()));
   const auto state = lsp_start_state_.find(client);
   const bool down = client && !client->running() && state != lsp_start_state_.end() &&
                     state->second.retry_ms > 0;

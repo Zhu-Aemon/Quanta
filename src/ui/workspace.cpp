@@ -179,7 +179,7 @@ void Workspace::editor_key(const KeyEvent& ev) {
         v.indent_lines(-1);  // 选区/多光标也能整块反缩进
       } else if (v.has_selection()) {
         v.indent_lines(1);
-      } else if (!v.try_expand_snippet(std::filesystem::path(t->doc->path()).extension().string())) {
+      } else if (!v.try_expand_snippet(ws_ext(t->doc->path()))) {
         v.tab();
       }
       return;
@@ -220,22 +220,19 @@ void Workspace::paste_clipboard() {
   // 剪贴板里是图片：先落盘成 assets/paste-时间戳.png，再往正文里插链接
   const std::string png = clipboard_->get_image();
   if (!png.empty()) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    const std::string base = root_dir_.empty() ? fs::current_path(ec).string() : root_dir_;
-    fs::create_directories(io_path(base) / "assets", ec);
+    core::Vfs& v = vfs_ref();
+    const std::string base = root_dir_.empty() ? ws_abs(".") : root_dir_;
+    const std::string assets_dir = v.join_path(base, "assets");
+    v.mkdir_p(assets_dir);
     std::time_t now = std::time(nullptr);
     std::tm tm{};
     core::localtime_of(now, tm);
     char stamp[32] = {};
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
     const std::string name = std::string("paste-") + stamp + ".png";
-    const fs::path full = io_path(base) / "assets" / name;
-    std::ofstream out(full, std::ios::binary);
-    if (!out) return;
-    out.write(png.data(), static_cast<std::streamsize>(png.size()));
-    out.close();
-    const std::string rel = (fs::path("assets") / name).string();
+    const std::string full = v.join_path(assets_dir, name);
+    if (!v.write_file_atomic(full, png)) return;
+    const std::string rel = "assets/" + name;
     const std::string snippet = lower_ext(t->doc->path()) == ".md" ? "![](" + rel + ")" : rel;
     t->view->insert_text(snippet);
     return;
@@ -460,8 +457,7 @@ void Workspace::right_click(double x, double y) {
                       }}});
     return;
   }
-  const std::filesystem::path target = to_path(path);
-  const std::string dir = from_path(is_dir ? target : target.parent_path());
+  const std::string dir = is_dir ? path : ws_parent(path);
   std::vector<ContextMenu::Item> items;
   items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
@@ -470,16 +466,14 @@ void Workspace::right_click(double x, double y) {
                      if (clipboard_) clipboard_->set(path);
                    }});
   items.push_back({"复制相对路径", [this, path] {
-                     std::error_code ec;
-                     std::filesystem::path rel =
-                         std::filesystem::relative(path, root_dir_.empty() ? "." : root_dir_, ec);
-                     if (clipboard_) clipboard_->set(ec ? path : rel.string());
+                     const std::string rel = ws_rel(path, root_dir_.empty() ? "." : root_dir_);
+                     if (clipboard_) clipboard_->set(rel.empty() ? path : rel);
                    }});
   if (!is_dir) {
     items.push_back({"选择以比较", [this, path] { compare_path_ = path; }});
     if (!compare_path_.empty() && compare_path_ != path) {
       const std::string other = compare_path_;
-      items.push_back({"与 " + std::filesystem::path(other).filename().string() + " 比较",
+      items.push_back({"与 " + ws_filename(other) + " 比较",
                        [this, other, path] { compare_files(other, path); }});
     }
   }
@@ -1536,22 +1530,22 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         int ref_line = 1;
         int ref_col = 1;
         if (terms_[static_cast<size_t>(target)]->link_at(x, y, ref_path, ref_line, ref_col)) {
-          namespace fs = std::filesystem;
-          std::error_code ec;
-          fs::path p = core::to_path(ref_path);
-          if (!p.is_absolute()) {
+          std::string p = ref_path;
+          const bool is_abs = (!p.empty() && p.front() == '/') ||
+                              (!is_remote() && core::to_path(p).is_absolute());
+          if (!is_abs) {
             const std::string& tc = terms_[static_cast<size_t>(target)]->cwd();
             if (!tc.empty()) {
-              fs::path cand = core::to_path(tc) / p;
-              if (fs::is_regular_file(cand, ec)) p = cand;
+              const std::string cand = ws_join(tc, p);
+              if (ws_stat(cand).is_regular) p = cand;
             }
-            if (!fs::is_regular_file(p, ec) && !root_dir_.empty()) {
-              fs::path cand = core::to_path(root_dir_) / p;
-              if (fs::is_regular_file(cand, ec)) p = cand;
+            if (!ws_stat(p).is_regular && !root_dir_.empty()) {
+              const std::string cand = ws_join(root_dir_, p);
+              if (ws_stat(cand).is_regular) p = cand;
             }
           }
-          if (fs::is_regular_file(p, ec)) {
-            open_path(core::from_path(p));
+          if (ws_stat(p).is_regular) {
+            open_path(p);
             if (Tab* tab = active()) tab->view->goto_position(ref_line - 1, ref_col - 1);
             set_focus(FocusArea::Editor);
             return;
@@ -1581,6 +1575,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
   if (win_status_h() > 0 && y >= work_bottom() && y < h_) {
+    if (!status_remote_rect_.empty() && inside(status_remote_rect_, x, y)) {
+      if (on_remote_action) on_remote_action();
+      return;
+    }
     if (!status_git_rect_.empty() && inside(status_git_rect_, x, y)) {
       show_branch_picker();
       return;
@@ -2167,7 +2165,7 @@ void Workspace::mouse_move(double x, double y) {
                  hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
                  y >= work_bottom() - bottom_h_ || split_on() ||
-                 inside(status_git_rect_, x, y);
+                 inside(status_git_rect_, x, y) || inside(status_remote_rect_, x, y);
   }();
   if (move_redraw_) full_repaint_ = true;
 }
@@ -2369,18 +2367,19 @@ void Workspace::mouse_up(double x, double y) {
     std::string dst;
     bool is_dir = false;
     if (sidebar_.hit(x, y, dst, is_dir)) {
-      const std::filesystem::path src = io_path(tree_drag_path_);
-      const std::filesystem::path target = is_dir ? io_path(dst) : io_path(dst).parent_path();
-      std::error_code ec;
-      if (std::filesystem::is_directory(src, ec) && path_within(target, src)) {
+      core::Vfs& v = vfs_ref();
+      const std::string target = is_dir ? dst : v.parent_path(dst);
+      const core::FileStat src_st = v.stat(tree_drag_path_);
+      const bool inside_self = src_st.is_dir &&
+                               (is_remote() ? v.path_inside(target, tree_drag_path_)
+                                            : path_within(io_path(target), io_path(tree_drag_path_)));
+      if (inside_self) {
         notify("不能把目录移动到它自己或子目录中");
-      } else if (!same_path(core::from_path(target), core::from_path(src)) &&
-                 !same_path(core::from_path(target), core::from_path(src.parent_path()))) {
-        const std::filesystem::path moved = target / src.filename();
-        ec.clear();
-        std::filesystem::rename(src, moved, ec);
-        if (ec) {
-          notify("拖拽移动失败：" + from_path(src.filename()));
+      } else if (!v.same_path(target, tree_drag_path_) &&
+                 !v.same_path(target, v.parent_path(tree_drag_path_))) {
+        const std::string moved = v.join_path(target, v.filename(tree_drag_path_));
+        if (!v.rename_path(tree_drag_path_, moved)) {
+          notify("拖拽移动失败：" + v.filename(tree_drag_path_));
         } else {
           path_renamed(tree_drag_path_, moved);
           sidebar_.reload();

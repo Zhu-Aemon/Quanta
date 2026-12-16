@@ -3,6 +3,7 @@
 #include "ui/file_icons.h"
 
 #include "core/file.h"
+#include "core/vfs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,9 +24,11 @@ bool inside(const Rect& r, double x, double y) {
 
 }  // namespace
 
+core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
+
 void Sidebar::set_root(const std::string& path) {
   roots_ = {path};
-  root_ = core::fs_root(path);
+  root_ = core::fs_root(path, vfs_);
   scroll_.pos = 0;
   hot_row_ = -1;
   focused_row_ = -1;
@@ -44,14 +47,15 @@ void Sidebar::set_roots(const std::vector<std::string>& paths) {
   root_.name = "工作区";
   root_.dir = true;
   root_.loaded = true;  // 别让 fs_load 去读空路径
+  core::Vfs& v = vfs_ref();
   for (const std::string& p : paths) {
     core::FsNode n;
     n.path = p;
-    n.name = core::from_path(core::to_path(p).filename());
+    n.name = v.filename(p);
     if (n.name.empty()) n.name = p;
     n.dir = true;
     n.expanded = true;
-    core::fs_load(n);
+    core::fs_load(n, vfs_);
     root_.children.push_back(std::move(n));
   }
   scroll_.pos = 0;
@@ -111,7 +115,7 @@ void Sidebar::rebuild() {
     // 过滤模式：先把整棵树读满，再只保留命中项和它们的祖先目录
     std::function<void(core::FsNode&)> load_all = [&](core::FsNode& n) {
       if (!n.dir) return;
-      if (!n.loaded) core::fs_load(n);
+      if (!n.loaded) core::fs_load(n, vfs_);
       for (core::FsNode& c : n.children) load_all(c);
     };
     load_all(root_);
@@ -180,11 +184,11 @@ void Sidebar::set_expanded(const std::vector<std::string>& paths) {
                         want_expanded_.end();
       if (!want) continue;
       c.expanded = true;
-      core::fs_load(c);
+      core::fs_load(c, vfs_);
       walk(c);
     }
   };
-  if (!root_.loaded) core::fs_load(root_);
+  if (!root_.loaded) core::fs_load(root_, vfs_);
   walk(root_);
   dirty_ = true;
   scroll_.pos = 0;
@@ -192,43 +196,48 @@ void Sidebar::set_expanded(const std::vector<std::string>& paths) {
 
 bool Sidebar::reveal(const std::string& path) {
   if (!root_.dir) return false;
-  if (!root_.loaded) core::fs_load(root_);
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  fs::path target = fs::absolute(path, ec).lexically_normal();
-  if (ec) return false;
-  fs::path base;
+  if (!root_.loaded) core::fs_load(root_, vfs_);
+  core::Vfs& v = vfs_ref();
+  const std::string target = v.normalize_path(path);
+  if (target.empty()) return false;
+  std::string base;
   core::FsNode* branch = &root_;
   if (root_.path.empty()) {
     // 多根工作区：挑最长的、确实包含目标的那个根
     size_t best = 0;
     for (core::FsNode& c : root_.children) {
       if (!c.dir) continue;
-      const fs::path cb = fs::absolute(c.path, ec).lexically_normal();
-      if (ec) continue;
-      const fs::path rel0 = target.lexically_relative(cb);
-      if (rel0.empty() || *rel0.begin() == fs::path("..")) continue;
-      if (cb.string().size() >= best) {
-        best = cb.string().size();
+      const std::string cb = v.normalize_path(c.path);
+      if (cb.empty() || !v.path_inside(target, cb)) continue;
+      if (cb.size() >= best) {
+        best = cb.size();
         base = cb;
         branch = &c;
       }
     }
     if (base.empty()) return false;
   } else {
-    base = fs::absolute(root_.path, ec).lexically_normal();
-    if (ec) return false;
+    base = v.normalize_path(root_.path);
+    if (base.empty() || !v.path_inside(target, base)) return false;
   }
   // 逐级展开：root/sub/a.txt → 打开 root/sub
-  fs::path cur = base;
-  const fs::path rel = target.lexically_relative(base);
-  if (rel.empty()) return false;
-  for (const fs::path& part : rel) {
-    if (part == rel.filename() && part.has_extension()) break;  // 最后一段是文件本身
-    cur /= part;
+  const std::string rel = v.relative_path(target, base);
+  if (rel.empty() || rel == ".") return false;
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos < rel.size()) {
+    size_t next = rel.find_first_of("/\\", pos);
+    if (next == std::string::npos) next = rel.size();
+    if (next > pos) parts.push_back(rel.substr(pos, next - pos));
+    pos = next + 1;
+  }
+  if (parts.empty()) return false;
+  std::string cur = base;
+  for (size_t idx = 0; idx + 1 < parts.size(); ++idx) {
+    cur = v.join_path(cur, parts[idx]);
     std::function<core::FsNode*(core::FsNode&)> find = [&](core::FsNode& n) -> core::FsNode* {
       for (core::FsNode& c : n.children) {
-        if (c.dir && c.path == cur.string()) return &c;
+        if (c.dir && v.same_path(c.path, cur)) return &c;
       }
       return nullptr;
     };
@@ -236,12 +245,12 @@ bool Sidebar::reveal(const std::string& path) {
     if (!node) return false;
     branch = node;  // 下一层从刚展开的目录往下找
     node->expanded = true;
-    core::fs_load(*node);
+    core::fs_load(*node, vfs_);
   }
   dirty_ = true;
   rebuild();
   for (size_t i = 0; i < rows_.size(); ++i) {
-    if (rows_[i].node->path != target.string()) continue;
+    if (!v.same_path(rows_[i].node->path, target)) continue;
     focused_ = true;
     focused_row_ = static_cast<int>(i);
     select_only(static_cast<int>(i));
@@ -385,7 +394,7 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
     case Key::Right:
       if (n->dir && !n->expanded) {
         n->expanded = true;
-        core::fs_load(*n);
+        core::fs_load(*n, vfs_);
         dirty_ = true;
         expanded_changed_ = true;
       } else if (n->dir && focused_row_ + 1 < static_cast<int>(rows_.size()) &&
@@ -413,7 +422,7 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
     case Key::Enter:
       if (n->dir) {
         n->expanded = !n->expanded;
-        if (n->expanded) core::fs_load(*n);
+        if (n->expanded) core::fs_load(*n, vfs_);
         dirty_ = true;
         expanded_changed_ = true;
       } else {
@@ -503,7 +512,7 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
   if (n->dir) {
     // 第一次单击已经展开/收起，双击的第二次点击不要再翻回去。
     if (!dbl) n->expanded = !n->expanded;
-    if (n->expanded) core::fs_load(*n);
+    if (n->expanded) core::fs_load(*n, vfs_);
     dirty_ = true;
     expanded_changed_ = true;
     return true;
@@ -584,8 +593,8 @@ std::map<std::string, std::string> Sidebar::directory_snapshot() const {
     if (!n.dir || !n.loaded) return;
     if (!n.path.empty()) {
       std::vector<std::string> entries;
-      // 目录枚举走平台注入实现（Windows 长路径安全）；按名字+类型做快照。
-      for (const core::DirEntry& entry : core::list_dir(n.path)) {
+      // 目录枚举统一走 Vfs（本地走平台注入以兼容 Windows 长路径，远端走 SSH agent）。
+      for (const core::DirEntry& entry : vfs_ref().list_dir(n.path)) {
         if (entry.name.empty()) continue;
         entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
       }
@@ -625,18 +634,19 @@ void Sidebar::reload() {
   if (root_.path.empty() && roots_.size() > 1) {
     // 多根的根节点只是容器，空路径不能交给 fs_load，否则会误读进程当前目录。
     root_.loaded = true;
+    core::Vfs& v = vfs_ref();
     for (const std::string& path : roots_) {
       core::FsNode n;
       n.path = path;
-      n.name = core::from_path(core::to_path(path).filename());
+      n.name = v.filename(path);
       if (n.name.empty()) n.name = path;
       n.dir = true;
-      core::fs_load(n);
+      core::fs_load(n, vfs_);
       root_.children.push_back(std::move(n));
     }
   } else {
     root_.loaded = false;
-    core::fs_load(root_);
+    core::fs_load(root_, vfs_);
   }
   std::function<void(core::FsNode&)> restore = [&](core::FsNode& n) {
     if (&n == &root_) return;  // 根已经重新加载过，再调一次 fs_load 会追加一份
@@ -645,7 +655,7 @@ void Sidebar::reload() {
     n.expanded = true;
     n.loaded = false;
     n.children.clear();  // fs_load 只追加；重读前必须清掉旧的一份
-    core::fs_load(n);
+    core::fs_load(n, vfs_);
     for (core::FsNode& c : n.children) restore(c);
   };
   for (core::FsNode& c : root_.children) restore(c);
@@ -658,11 +668,10 @@ void Sidebar::reload() {
   };
   focused_row_ = row_for(focused_path);
   anchor_row_ = row_for(anchor_path);
-  selected_.erase(std::remove_if(selected_.begin(), selected_.end(), [](const std::string& path) {
-                    std::error_code ec;
-                    const bool exists = std::filesystem::exists(core::io_path(path), ec);
-                    return !ec && !exists;
-                  }),
+  selected_.erase(std::remove_if(selected_.begin(), selected_.end(),
+                                 [this](const std::string& path) {
+                                   return !vfs_ref().stat(path).exists;
+                                 }),
                   selected_.end());
   if (hot_row_ >= static_cast<int>(rows_.size())) hot_row_ = -1;
 }

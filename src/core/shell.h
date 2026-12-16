@@ -78,5 +78,41 @@ inline std::string exe_name(std::string_view stem) {
 #endif
 }
 
+/// 远端 Linux 始终使用 POSIX sh 语法，即使本机是 Windows 客户端也必须走这套拼装。
+inline std::string posix_quote(std::string_view s) {
+  std::string out = "'";
+  for (const char c : s) {
+    if (c == '\'') out += "'\\''";
+    else out.push_back(c);
+  }
+  out += "'";
+  return out;
+}
+
+inline std::string posix_env_prefix(std::string_view name, std::string_view value) {
+  return std::string(name) + "=" + posix_quote(value) + " ";
+}
+
+inline std::string posix_in_dir(std::string_view dir, std::string_view command) {
+  if (dir.empty()) return std::string(command);
+  return "cd " + posix_quote(dir) + " && " + std::string(command);
+}
+
+inline std::string target_quote(bool remote, std::string_view s) {
+  return remote ? posix_quote(s) : quote(s);
+}
+
+inline std::string target_env_prefix(bool remote, std::string_view name, std::string_view value) {
+  return remote ? posix_env_prefix(name, value) : env_prefix(name, value);
+}
+
+inline std::string target_in_dir(bool remote, std::string_view dir, std::string_view command) {
+  return remote ? posix_in_dir(dir, command) : in_dir(dir, command);
+}
+
+inline std::string target_exe_name(bool remote, std::string_view stem) {
+  return remote ? std::string(stem) : exe_name(stem);
+}
+
 }  // namespace shell
 }  // namespace core

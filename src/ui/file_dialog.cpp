@@ -4,6 +4,7 @@
 
 #include "core/file.h"
 #include "core/text.h"
+#include "core/vfs.h"
 #include "ui/clipboard.h"
 
 namespace ui {
@@ -32,7 +33,13 @@ std::string normalize_name(const std::string& s) {
 
 }  // namespace
 
+core::Vfs& FileDialog::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
+
 void FileDialog::open(FileMode mode, const std::filesystem::path& start, const std::string& name) {
+  open_utf8(mode, core::from_path(start), name);
+}
+
+void FileDialog::open_utf8(FileMode mode, const std::string& start, const std::string& name) {
   mode_ = mode;
   active_ = true;
   has_result_ = false;
@@ -43,12 +50,12 @@ void FileDialog::open(FileMode mode, const std::filesystem::path& start, const s
   input_scroll_ = 0;
   error_.clear();
   last_click_row_ = -1;
-  std::error_code ec;
-  std::filesystem::path dir = std::filesystem::absolute(start, ec);  // 相对路径统一成绝对，否则 cwd_ 会叠成 samples/samples
-  if (ec) dir = start;
-  if (!std::filesystem::is_directory(dir, ec)) dir = dir.parent_path();
-  if (dir.empty()) dir = std::filesystem::current_path();
-  cwd_ = dir;
+  core::Vfs& v = vfs_ref();
+  std::string dir = v.normalize_path(start.empty() ? v.home_dir() : start);
+  const core::FileStat st = v.stat(dir);
+  if (st.exists && !st.is_dir) dir = v.parent_path(dir);
+  if (dir.empty()) dir = v.home_dir();
+  cwd_ = std::move(dir);
   reload();
 }
 
@@ -57,19 +64,13 @@ void FileDialog::reload() {
   entries_.push_back(Entry{"..", true});
   std::vector<Entry> dirs;
   std::vector<Entry> files;
-  std::error_code ec;
-  std::filesystem::directory_iterator it(cwd_, ec);
-  const std::filesystem::directory_iterator end;
-  if (ec) {
-    error_ = "打不开目录: " + core::from_path(cwd_);
+  core::Vfs& v = vfs_ref();
+  const core::FileStat st = v.stat(cwd_);
+  if (!st.exists || !st.is_dir) {
+    error_ = "打不开目录: " + cwd_;
   } else {
-    while (it != end) {
-      std::error_code entry_ec;
-      const bool dir = it->is_directory(entry_ec);
-      const std::string name = core::from_path(it->path().filename());
-      if (!entry_ec && !name.empty()) (dir ? dirs : files).push_back(Entry{name, dir});
-      it.increment(ec);
-      if (ec) break;
+    for (const core::DirEntry& e : v.list_dir(cwd_)) {
+      if (!e.name.empty()) (e.dir ? dirs : files).push_back(Entry{e.name, e.dir});
     }
   }
   const auto by_name = [](const Entry& a, const Entry& b) { return a.name < b.name; };
@@ -81,7 +82,7 @@ void FileDialog::reload() {
   scroll_ = 0;
 }
 
-void FileDialog::enter(const std::filesystem::path& p) {
+void FileDialog::enter(const std::string& p) {
   cwd_ = p;
   typed_.clear();
   cursor_ = 0;
@@ -93,8 +94,9 @@ void FileDialog::enter(const std::filesystem::path& p) {
 }
 
 void FileDialog::up_dir() {
-  if (!cwd_.has_parent_path()) return;
-  enter(cwd_.parent_path());
+  const std::string parent = vfs_ref().parent_path(cwd_);
+  if (parent.empty() || parent == cwd_) return;
+  enter(parent);
 }
 
 void FileDialog::cancel() {
@@ -208,7 +210,7 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   const double path_base = baseline_in(box_.y + kTitleH, kPathH, lh_, asc_);
   p.save();
   p.clip(Rect{box_.x + kPad, box_.y + kTitleH, box_.w - kPad * 2, kPathH});
-  p.text(box_.x + kPad, path_base, core::from_path(cwd_), t.text_secondary);
+  p.text(box_.x + kPad, path_base, cwd_, t.text_secondary);
   p.restore();
 
   p.fill(list_, t.window);
@@ -378,19 +380,19 @@ void FileDialog::scroll(double rows) {
 
 void FileDialog::confirm() {
   if (!active_) return;
+  core::Vfs& v = vfs_ref();
   if (mode_ == FileMode::Folder) {
-    std::error_code fec;
-    std::filesystem::path dir;
+    std::string dir;
     if (!typed_.empty()) {
-      const std::filesystem::path typed = core::to_path(normalize_name(typed_));
-      dir = typed.is_absolute() ? typed : cwd_ / typed;
+      dir = v.normalize_path(normalize_name(typed_), cwd_);
     } else if (sel_ > 0 && sel_ < static_cast<int>(entries_.size())) {
       const Entry& e = entries_[static_cast<size_t>(sel_)];
-      dir = cwd_ / e.name;
+      dir = v.join_path(cwd_, e.name);
     } else {
       dir = cwd_;  // 没选或停在 “..” 上：直接要当前目录，否则没法选 home 这种起点
     }
-    if (dir.empty() || !std::filesystem::is_directory(dir, fec)) {
+    const core::FileStat st = dir.empty() ? core::FileStat{} : v.stat(dir);
+    if (!st.exists || !st.is_dir) {
       error_ = "请选择文件夹";
       return;
     }
@@ -400,13 +402,12 @@ void FileDialog::confirm() {
     return;
   }
   const std::string typed = normalize_name(typed_);
-  std::filesystem::path target;
-  std::error_code ec;
+  std::string target;
 
   if (!typed.empty()) {
-    const std::filesystem::path typed_path = core::to_path(typed);
-    target = typed_path.is_absolute() ? typed_path : cwd_ / typed_path;
-    if (std::filesystem::is_directory(target, ec)) {
+    target = v.normalize_path(typed, cwd_);
+    const core::FileStat st = v.stat(target);
+    if (st.exists && st.is_dir) {
       enter(target);
       return;
     }
@@ -416,7 +417,7 @@ void FileDialog::confirm() {
       up_dir();
       return;
     }
-    target = cwd_ / e.name;
+    target = v.join_path(cwd_, e.name);
     if (e.dir) {
       enter(target);
       return;
@@ -424,9 +425,12 @@ void FileDialog::confirm() {
   }
   if (target.empty()) return;
 
-  if (mode_ == FileMode::Open && !std::filesystem::is_regular_file(target, ec)) {
-    error_ = "不是文件: " + core::from_path(target.filename());
-    return;
+  if (mode_ == FileMode::Open) {
+    const core::FileStat st = v.stat(target);
+    if (!st.exists || !st.is_regular) {
+      error_ = "不是文件: " + v.filename(target);
+      return;
+    }
   }
   result_ = target;
   has_result_ = true;
@@ -472,7 +476,7 @@ void FileDialog::mouse_down(double x, double y, bool shift) {
   if (e.name == "..") {
     up_dir();
   } else if (e.dir) {
-    enter(cwd_ / e.name);
+    enter(vfs_ref().join_path(cwd_, e.name));
   } else {
     typed_ = e.name;
     cursor_ = typed_.size();
@@ -494,6 +498,11 @@ void FileDialog::mouse_move(double x, double y) {
 void FileDialog::mouse_up() { input_dragging_ = false; }
 
 std::filesystem::path FileDialog::take_result() {
+  has_result_ = false;
+  return core::to_path(result_);
+}
+
+std::string FileDialog::take_result_utf8() {
   has_result_ = false;
   return result_;
 }

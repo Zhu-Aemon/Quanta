@@ -5,7 +5,9 @@
 
 namespace core {
 
-/// 一个目录节点。只做标准库的文件枚举，不碰平台 API。
+class Vfs;
+
+/// 一个目录节点。通过 Vfs 枚举目录（本地或远端），不碰平台 API。
 struct FsNode {
   std::string name;
   std::string path;
@@ -17,9 +19,9 @@ struct FsNode {
 
 /// 读一层目录：目录在前、文件在后，各自按名字不区分大小写排序。
 /// 已经读过或不是目录时什么都不做。没有权限的子项直接跳过。
-void fs_load(FsNode& node);
+void fs_load(FsNode& node, Vfs* vfs = nullptr);
 
 /// 由文件或目录路径造根节点：文件取父目录，相对路径先转绝对路径。
-FsNode fs_root(const std::string& path);
+FsNode fs_root(const std::string& path, Vfs* vfs = nullptr);
 
 }  // namespace core

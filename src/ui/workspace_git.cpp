@@ -17,14 +17,14 @@ using namespace ws_detail;
 
 namespace {
 
-std::string devnull_err() { return " 2>" + std::string(core::shell::kDevNull); }
+std::string devnull_err(bool remote = false) {
+  return remote ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
+}
 
-std::string git_rel_path(const std::string& root, const std::string& full) {
-  std::error_code ec;
-  std::string rel =
-      core::from_path(std::filesystem::relative(to_path(full), to_path(root), ec));
-  if (ec || rel.empty() || rel.rfind("..", 0) == 0) {
-    rel = core::from_path(to_path(full).filename());
+std::string git_rel_path(core::Vfs& vfs, const std::string& root, const std::string& full) {
+  std::string rel = vfs.relative_path(full, root);
+  if (rel.empty() || rel.rfind("..", 0) == 0 || rel == full) {
+    rel = vfs.filename(full);
   }
   std::replace(rel.begin(), rel.end(), '\\', '/');
   return rel;
@@ -88,10 +88,11 @@ void Workspace::open_git_log() {
     const std::string root = root_dir_.empty() ? "." : root_dir_;
     const std::string qroot = shell_quote(root);
     const std::string qsha = shell_quote(c.hash);
+    const std::string err_null = devnull_err(is_remote());
     const std::string num =
-        git_run_("git -C " + qroot + " show --numstat --format= " + qsha + devnull_err());
+        git_run_("git -C " + qroot + " show --numstat --format= " + qsha + err_null);
     const std::string ns =
-        git_run_("git -C " + qroot + " show --name-status --format= " + qsha + devnull_err());
+        git_run_("git -C " + qroot + " show --name-status --format= " + qsha + err_null);
     auto files = core::parse_git_commit_files(num + "\n@@NAMESTATUS@@\n" + ns);
     for (Tab& tab : tabs_) {
       if (GitLogView* tab_gl = tab.git_log()) tab_gl->set_selected_files(c.hash, files);
@@ -101,19 +102,20 @@ void Workspace::open_git_log() {
     if (!git_run_) return;
     const std::string root = root_dir_.empty() ? "." : root_dir_;
     const std::string qroot = shell_quote(root);
+    const std::string err_null = devnull_err(is_remote());
     std::string before;
     if (!c.parents.empty()) {
       const std::string& old_p = f.old_path.empty() ? f.path : f.old_path;
       before = git_run_("git -C " + qroot + " show " +
-                        shell_quote(c.parents[0] + ":./" + old_p) + devnull_err());
+                        shell_quote(c.parents[0] + ":./" + old_p) + err_null);
     }
     const std::string after =
         f.status == 'D'
             ? std::string{}
             : git_run_("git -C " + qroot + " show " + shell_quote(c.hash + ":./" + f.path) +
-                       devnull_err());
+                       err_null);
     const core::Lang lang = core::lang_of(f.path);
-    const std::string name = core::from_path(to_path(f.path).filename());
+    const std::string name = ws_filename(f.path);
     open_diff_tab("commit:" + c.hash + ":" + f.path,
                   c.short_hash + "  " + name + "  (提交对比)", before, after, lang, lang);
   };
@@ -171,16 +173,17 @@ void Workspace::refresh_git_log() {
   git_log_running_ = true;
   const bool all_branches = git_log_all_branches_;
   auto runner = git_run_;
-  git_log_thread_ = std::thread([this, root, generation, all_branches, runner] {
+  const std::string err_null = devnull_err(is_remote());
+  git_log_thread_ = std::thread([this, root, generation, all_branches, runner, err_null] {
     const std::string qroot = shell_quote(root);
-    std::string branch = runner("git -C " + qroot + " rev-parse --abbrev-ref HEAD" + devnull_err());
+    std::string branch = runner("git -C " + qroot + " rev-parse --abbrev-ref HEAD" + err_null);
     while (!branch.empty() && (branch.back() == '\n' || branch.back() == '\r')) branch.pop_back();
     const std::string scope = all_branches ? "--all " : "";
     const std::string log_raw = runner(
         "git -C " + qroot + " log " + scope +
         "--date-order --max-count=500 --date=short "
         "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%s%x1f%b%x1e" +
-        devnull_err());
+        err_null);
     auto commits = core::parse_git_log(log_raw);
     core::compute_git_graph(commits);
     {
@@ -269,7 +272,7 @@ void Workspace::git_commit_ext(const std::string& msg, bool amend, bool push) {
 void Workspace::open_working_diff(const std::string& path, bool staged, bool untracked,
                                   bool conflicted) {
   const std::string root = root_dir_.empty() ? "." : root_dir_;
-  const std::string full = core::join_path(root, path);
+  const std::string full = ws_join(root, path);
   if (untracked) {
     open_or_focus(full);
     return;
@@ -289,23 +292,22 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
     return;
   }
   const std::string qroot = shell_quote(root);
+  const std::string err_null = devnull_err(is_remote());
   std::string rel = path;
   std::replace(rel.begin(), rel.end(), '\\', '/');
   std::string old_text;
   std::string new_text;
   std::string patch_raw;
   if (staged) {
-    old_text =
-        git_run_("git -C " + qroot + " show " + shell_quote("HEAD:./" + rel) + devnull_err());
-    new_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + devnull_err());
-    patch_raw =
-        git_run_("git -C " + qroot + " diff --cached -- " + shell_quote(rel) + devnull_err());
+    old_text = git_run_("git -C " + qroot + " show " + shell_quote("HEAD:./" + rel) + err_null);
+    new_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + err_null);
+    patch_raw = git_run_("git -C " + qroot + " diff --cached -- " + shell_quote(rel) + err_null);
   } else {
-    old_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + devnull_err());
-    new_text = core::read_all(full);
-    patch_raw = git_run_("git -C " + qroot + " diff -- " + shell_quote(rel) + devnull_err());
+    old_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + err_null);
+    if (!ws_read_file(full, new_text)) new_text.clear();
+    patch_raw = git_run_("git -C " + qroot + " diff -- " + shell_quote(rel) + err_null);
   }
-  const std::string name = core::from_path(to_path(path).filename());
+  const std::string name = ws_filename(path);
   const core::Lang lang = core::lang_of(path);
   const std::string key = std::string(staged ? "staged:" : "working:") + rel;
   const std::string title =
@@ -336,18 +338,19 @@ void Workspace::apply_git_hunk(const std::string& rel_path, bool staged, int hun
   if (!git_run_ || hunk_idx < 0) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string qroot = shell_quote(root);
+  const std::string err_null = devnull_err(is_remote());
   const std::string diff_cmd =
-      staged ? "git -C " + qroot + " diff --cached -- " + shell_quote(rel_path) + devnull_err()
-             : "git -C " + qroot + " diff -- " + shell_quote(rel_path) + devnull_err();
+      staged ? "git -C " + qroot + " diff --cached -- " + shell_quote(rel_path) + err_null
+             : "git -C " + qroot + " diff -- " + shell_quote(rel_path) + err_null;
   std::string hdr;
   const auto hunks = core::parse_unified_diff_hunks(git_run_(diff_cmd), &hdr);
   if (static_cast<size_t>(hunk_idx) >= hunks.size()) return;
   const std::string patch =
       core::build_single_hunk_patch(hdr, hunks[static_cast<size_t>(hunk_idx)]);
-  const std::string patch_dir = core::cache_dir() + "/tmp";
-  ensure_dir(to_path(patch_dir));
-  const std::string patch_file = patch_dir + "/hunk.patch";
-  if (!core::write_all(patch_file, patch)) {
+  const std::string patch_dir = is_remote() ? "/tmp" : core::cache_dir() + "/tmp";
+  if (!is_remote()) ensure_dir(to_path(patch_dir));
+  const std::string patch_file = patch_dir + "/quanta-hunk.patch";
+  if (!ws_write_file(patch_file, patch)) {
     notify("写入临时补丁失败");
     return;
   }
@@ -357,13 +360,12 @@ void Workspace::apply_git_hunk(const std::string& rel_path, bool staged, int hun
   else cmd += " --cached";
   cmd += " " + shell_quote(patch_file) + " 2>&1";
   const std::string out = git_run_(cmd);
-  std::error_code ec;
-  std::filesystem::remove(io_path(patch_file), ec);
+  vfs_ref().remove_file(patch_file);
   if (!out.empty()) notify(git_last_msg(out));
   if (discard) {
-    const std::string full = core::join_path(root, rel_path);
+    const std::string full = ws_join(root, rel_path);
     for (Tab& tab : tabs_) {
-      if (!tab.is_virtual() && same_path(tab.doc->path(), full) && !tab.doc->dirty()) {
+      if (!tab.is_virtual() && ws_same(tab.doc->path(), full) && !tab.doc->dirty()) {
         tab.doc->reload();
       }
     }
@@ -391,11 +393,10 @@ void Workspace::scm_discard(const std::string& path, bool untracked) {
   std::vector<Picker::Item> items;
   items.push_back({"确认放弃本地修改（不可恢复）：" + path, untracked ? "将删除未跟踪文件" : "git checkout --",
                    [this, root, path, untracked] {
-                     const std::string full = core::join_path(root, path);
+                     const std::string full = ws_join(root, path);
                      if (untracked) {
-                       std::error_code ec;
-                       std::filesystem::remove_all(io_path(full), ec);
-                       notify(ec ? "删除失败" : "已删除未跟踪文件: " + path);
+                       const bool ok = vfs_ref().remove_tree(full);
+                       notify(!ok ? "删除失败" : "已删除未跟踪文件: " + path);
                      } else {
                        const std::string cmd =
                            "git -C " + shell_quote(root) + " checkout -- " + shell_quote(path) +
@@ -403,7 +404,7 @@ void Workspace::scm_discard(const std::string& path, bool untracked) {
                        const std::string out = git_run_(cmd);
                        notify(out.empty() ? "已恢复: " + path : git_last_msg(out));
                        for (Tab& tab : tabs_) {
-                         if (!tab.is_virtual() && same_path(tab.doc->path(), full) &&
+                         if (!tab.is_virtual() && ws_same(tab.doc->path(), full) &&
                              !tab.doc->dirty()) {
                            tab.doc->reload();
                          }
@@ -487,7 +488,7 @@ void Workspace::show_branch_picker() {
       "git -C " + qroot + " for-each-ref --sort=-committerdate --format=" +
       shell_quote("%(HEAD)%x1f%(refname:short)%x1f%(refname)%x1f%(upstream:short)%x1f"
                   "%(upstream:track)%x1f%(committerdate:relative)%x1f%(subject)") +
-      " refs/heads refs/remotes refs/tags" + devnull_err());
+      " refs/heads refs/remotes refs/tags" + devnull_err(is_remote()));
   auto branches = core::parse_git_branches(raw);
   std::vector<Picker::Item> items;
   items.push_back({"＋ 新建分支…", "从当前 HEAD 创建并切换", [this] {
@@ -696,7 +697,7 @@ void Workspace::show_stash_manager() {
   const std::string qroot = shell_quote(root_dir_);
   const std::string raw = git_run_(
       "git -C " + qroot + " stash list --format=" + shell_quote("%gd%x1f%cr%x1f%gs") +
-      devnull_err());
+      devnull_err(is_remote()));
   const auto stashes = core::parse_git_stashes(raw);
   std::vector<Picker::Item> items;
   items.push_back({"＋ 储藏当前改动 (git stash push)…", "输入说明文字（可选）", [this, qroot] {
@@ -757,12 +758,13 @@ void Workspace::open_interactive_rebase(const std::string& onto_ref) {
   if (!git_run_ || onto_ref.empty()) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string qroot = shell_quote(root);
+  const std::string err_null = devnull_err(is_remote());
   std::string branch =
-      git_run_("git -C " + qroot + " rev-parse --abbrev-ref HEAD" + devnull_err());
+      git_run_("git -C " + qroot + " rev-parse --abbrev-ref HEAD" + err_null);
   while (!branch.empty() && (branch.back() == '\n' || branch.back() == '\r')) branch.pop_back();
   const std::string raw = git_run_(
       "git -C " + qroot + " log --reverse --format=%H%x1f%h%x1f%an%x1f%s%x1e " +
-      shell_quote(onto_ref + "..HEAD") + devnull_err());
+      shell_quote(onto_ref + "..HEAD") + err_null);
   std::vector<RebaseView::Entry> entries;
   size_t pos = 0;
   while (pos < raw.size()) {
@@ -808,25 +810,20 @@ void Workspace::open_interactive_rebase(const std::string& onto_ref) {
           script += RebaseView::action_name(e.action);
           script += " " + e.hash + " " + e.subject + "\n";
         }
-        const std::string tmp_dir = core::cache_dir() + "/tmp";
-        ensure_dir(to_path(tmp_dir));
+        const std::string tmp_dir = is_remote() ? "/tmp" : core::cache_dir() + "/tmp";
+        if (!is_remote()) ensure_dir(to_path(tmp_dir));
         const std::string todo_file = tmp_dir + "/quanta-rebase-todo";
-        if (!core::write_all(todo_file, script)) {
+        if (!ws_write_file(todo_file, script)) {
           notify("写入 rebase todo 失败");
           return;
         }
-#ifdef _WIN32
         const std::string seq_ed = "cp " + shell_quote(todo_file);
-#else
-        const std::string seq_ed = "cp " + shell_quote(todo_file);
-#endif
         std::string cmd = "git -C " + qroot + " -c core.editor=true -c sequence.editor=" +
                           shell_quote(seq_ed) + " rebase -i";
         if (auto_stash) cmd += " --autostash";
         cmd += " " + shell_quote(onto) + " 2>&1";
         const std::string out = git_run_(cmd);
-        std::error_code ec;
-        std::filesystem::remove(io_path(todo_file), ec);
+        vfs_ref().remove_file(todo_file);
         notify("交互变基: " + git_last_msg(out));
         for (size_t i = 0; i < tabs_.size(); ++i) {
           if (tabs_[i].is_rebase()) {
@@ -865,11 +862,11 @@ void Workspace::refresh_active_blame() {
       t->doc->path().empty()) {
     return;
   }
-  const std::string full = absolute_path(t->doc->path());
+  const std::string full = ws_abs(t->doc->path());
   const std::string root = root_for(full);
-  const std::string rel = git_rel_path(root, full);
+  const std::string rel = git_rel_path(vfs_ref(), root, full);
   const std::string out = git_run_("git -C " + shell_quote(root) + " blame --line-porcelain -- " +
-                                   shell_quote(rel) + devnull_err());
+                                   shell_quote(rel) + devnull_err(is_remote()));
   t->view->set_blame_lines(core::parse_git_blame_porcelain(out));
 }
 

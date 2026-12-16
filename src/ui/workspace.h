@@ -21,6 +21,8 @@
 #include "core/document.h"
 #include "core/git_model.h"
 #include "core/lsp_client.h"
+#include "core/search.h"
+#include "core/vfs.h"
 #include "ui/clipboard.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
@@ -145,6 +147,33 @@ class Workspace {
     for (auto& terminal : terms_) terminal->set_clipboard(clipboard);
   }
   void set_process_host(ProcessHost* host) { proc_ = host; }
+  /// 注入文件系统抽象（本地默认 LocalVfs，远端 SSH 模式为 RemoteVfs）。
+  void set_vfs(core::Vfs* vfs);
+  core::Vfs& vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
+  bool is_remote() const { return vfs_ref().is_remote(); }
+  const std::string& root_dir() const { return root_dir_; }
+  void show_open_folder();
+  /// 远端开发状态条与认证/连接回调（UI 层不直接碰 OpenSSH 进程）。
+  void set_remote_status(std::string label, bool connected, bool reconnecting = false);
+  std::function<void()> on_remote_action;
+  std::function<void(const std::string&)> on_connect_ssh;
+  std::function<void()> on_disconnect_ssh;
+  std::function<void(int)> on_forward_port;
+  /// 远端全局搜索：在远端 agent 进程就地 grep 后返回命中结果。
+  std::function<core::SearchResult(
+      const std::vector<std::string>& roots, const std::string& query,
+      const core::SearchOptions& options, size_t max_results,
+      const std::vector<std::string>& excludes, const std::vector<std::string>& includes)>
+      remote_search;
+  /// OpenSSH SSH_ASKPASS 弹窗：在 UI 事件循环内异步弹出密码/口令/主机确认框。
+  void open_auth_prompt(std::string title, bool masked,
+                        std::function<void(const std::string&)> submit,
+                        std::function<void()> cancel);
+  void open_picker(std::string title, std::vector<Picker::Item> items);
+  void open_prompt(std::string title, std::string initial,
+                   std::function<void(const std::string&)> submit);
+  /// 原地切换本地/远端工作区前重置打开的标签、LSP/DAP、终端与后台检索。
+  void reset_for_remote_switch(const std::string& new_root = "");
   /// dependsOrder: parallel 需要额外的进程宿主；未注入时并行依赖退化为顺序执行并提示。
   std::function<std::unique_ptr<ProcessHost>()> process_host_factory;
   /// 交互式解释器（REPL）宿主，可空。
@@ -561,7 +590,6 @@ class Workspace {
   void compare_with_saved();
   /// 文件树里「选择以比较」选中的那一侧，和另一个文件做差异。
   std::string compare_path_;
-  void show_open_folder();
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
   std::string normalized_root_key(const std::string& dir) const;
@@ -623,7 +651,20 @@ class Workspace {
   void on_lsp_symbols(int id, std::vector<core::LspSymbol> syms);
   void prompt_new(const std::string& dir, bool folder);
   /// 文件或目录已在磁盘上改名后，同步编辑器内的路径引用。
-  void path_renamed(const std::string& old_path, const std::filesystem::path& new_path);
+  /// 经由 Vfs 的工作区路径/文件操作（本地与远端 SSH 共用）。
+  std::string ws_abs(const std::string& path) const;
+  bool ws_same(const std::string& a, const std::string& b) const;
+  bool ws_inside(const std::string& child, const std::string& root) const;
+  std::string ws_rel(const std::string& full, const std::string& root) const;
+  std::string ws_join(const std::string& a, const std::string& b) const;
+  std::string ws_parent(const std::string& path) const;
+  std::string ws_filename(const std::string& path) const;
+  std::string ws_stem(const std::string& path) const;
+  std::string ws_ext(const std::string& path) const;
+  core::FileStat ws_stat(const std::string& path) const;
+  bool ws_read_file(const std::string& path, std::string& out) const;
+  bool ws_write_file(const std::string& path, std::string_view data) const;
+  void path_renamed(const std::string& old_path, const std::string& new_path);
   void prompt_rename(const std::string& path);
   void confirm_delete(const std::string& path, double x, double y);
   void confirm_delete_many(const std::vector<std::string>& paths, double x, double y);
@@ -1084,6 +1125,10 @@ class Workspace {
     int hot_activity = -1;
     int hot_bottom = -1;
     std::string hot_scm_tip;
+    std::string remote_label;
+    bool remote_connected = false;
+    bool remote_reconnecting = false;
+    bool hot_status_remote = false;
     bool overlays_open = false;
     bool operator==(const DrawnState&) const = default;
   } drawn_state_;
@@ -1268,6 +1313,12 @@ class Workspace {
   std::string renderer_name_ = "Cairo 矢量绘制";
   std::string cpp_dap_command_;
   bool cpp_dap_warn_non_ascii_ = true;
+  core::Vfs* vfs_ = nullptr;
+  std::string remote_label_;
+  bool remote_connected_ = false;
+  bool remote_reconnecting_ = false;
+  Rect status_remote_rect_;
+  bool hot_status_remote_ = false;
 };
 
 }  // namespace ui

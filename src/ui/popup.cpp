@@ -205,10 +205,29 @@ void Prompt::open(std::string title, std::string value, std::function<void(const
   title_ = std::move(title);
   value_ = std::move(value);
   submit_ = std::move(submit);
+  cancel_ = nullptr;
   active_ = true;
+  masked_ = false;
+  allow_empty_ = false;
   dragging_ = false;
   cursor_ = value_.size();
   anchor_ = value_.empty() ? cursor_ : 0;  // 重命名时保留原文本，但首次输入可整体替换。
+  scroll_x_ = 0;
+}
+
+void Prompt::open_auth(std::string title, bool masked,
+                       std::function<void(const std::string&)> submit,
+                       std::function<void()> cancel) {
+  title_ = std::move(title);
+  value_.clear();
+  submit_ = std::move(submit);
+  cancel_ = std::move(cancel);
+  active_ = true;
+  masked_ = masked;
+  allow_empty_ = true;
+  dragging_ = false;
+  cursor_ = 0;
+  anchor_ = 0;
   scroll_x_ = 0;
 }
 
@@ -217,10 +236,27 @@ void Prompt::close() {
   title_.clear();
   value_.clear();
   submit_ = nullptr;
+  cancel_ = nullptr;
+  masked_ = false;
+  allow_empty_ = false;
   dragging_ = false;
   cursor_ = 0;
   anchor_ = 0;
   scroll_x_ = 0;
+}
+
+void Prompt::cancel_and_close() {
+  std::function<void()> cancel = cancel_;
+  close();
+  if (cancel) cancel();
+}
+
+std::string Prompt::display_text(size_t max_bytes) const {
+  const size_t limit = std::min(max_bytes, value_.size());
+  if (!masked_) return value_.substr(0, limit);
+  size_t count = 0;
+  for (size_t pos = 0; pos < limit; pos = core::next_codepoint(value_, pos)) ++count;
+  return std::string(count, '*');
 }
 
 void Prompt::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -262,8 +298,8 @@ size_t Prompt::offset_at(double x) const {
   size_t pos = 0;
   while (pos < value_.size()) {
     const size_t next = core::next_codepoint(value_, pos);
-    const double width = run_width(std::string_view(value_).substr(pos, next - pos),
-                                   adv_, adv_wide_);
+    const double width =
+        masked_ ? adv_ : run_width(std::string_view(value_).substr(pos, next - pos), adv_, adv_wide_);
     if (target < pen + width / 2) return pos;
     pen += width;
     pos = next;
@@ -274,7 +310,7 @@ size_t Prompt::offset_at(double x) const {
 void Prompt::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
   if (!hit(x, y)) {
-    close();
+    cancel_and_close();
     return;
   }
   const Rect input = input_box();
@@ -292,14 +328,13 @@ void Prompt::mouse_up() { dragging_ = false; }
 bool Prompt::caret_view_rect(double& x, double& y, double& h) const {
   if (!active_) return false;
   const Rect input = input_box();
-  const double caret = run_width(std::string_view(value_).substr(0, cursor_), adv_, adv_wide_);
+  const double caret = run_width(display_text(cursor_), adv_, adv_wide_);
   const double view_w = std::max(1.0, input.w - 20);
   // IME 可能先于下一帧查询位置，因此用局部滚动值计算，不等 draw() 更新状态。
   double scroll_x = scroll_x_;
   if (caret < scroll_x) scroll_x = caret;
   if (caret > scroll_x + view_w - 2) scroll_x = caret - view_w + 2;
-  const double max_scroll =
-      std::max(0.0, run_width(value_, adv_, adv_wide_) - view_w + 2);
+  const double max_scroll = std::max(0.0, run_width(display_text(), adv_, adv_wide_) - view_w + 2);
   scroll_x = std::clamp(scroll_x, 0.0, max_scroll);
   x = input.x + 10 - scroll_x + caret + 1;
   y = input.y + 4;
@@ -350,15 +385,15 @@ void Prompt::draw(Painter& p, const Theme& t) {
   p.save();
   p.clip({input.x + 6, input.y, input.w - 12, input.h});
 
-  const std::string_view text = value_;
+  const std::string shown = display_text();
   const auto width_to = [&](size_t pos) {
-    return run_width(text.substr(0, pos), adv_, adv_wide_);
+    return run_width(display_text(pos), adv_, adv_wide_);
   };
   const double view_w = std::max(1.0, input.w - 20);
   const double caret_offset = width_to(cursor_);
   if (caret_offset < scroll_x_) scroll_x_ = caret_offset;
   if (caret_offset > scroll_x_ + view_w - 2) scroll_x_ = caret_offset - view_w + 2;
-  const double max_scroll = std::max(0.0, run_width(text, adv_, adv_wide_) - view_w + 2);
+  const double max_scroll = std::max(0.0, run_width(shown, adv_, adv_wide_) - view_w + 2);
   scroll_x_ = std::clamp(scroll_x_, 0.0, max_scroll);
   const double text_x = input.x + 10 - scroll_x_;
 
@@ -370,7 +405,7 @@ void Prompt::draw(Painter& p, const Theme& t) {
     p.fill({selection_x, input.y + 4, width_to(end) - width_to(begin), input.h - 8},
            t.accent.with_alpha(0.35));
   }
-  p.text(text_x, input.y + (input.h - lh_) / 2 + asc_, value_, t.text_primary);
+  p.text(text_x, input.y + (input.h - lh_) / 2 + asc_, shown, t.text_primary);
   p.fill({text_x + caret_offset + 1, input.y + 6, 1.5, input.h - 12}, t.accent);
   p.restore();
   p.restore();
@@ -383,7 +418,7 @@ void Prompt::text(std::string_view s) {
 bool Prompt::key(const KeyEvent& ev) {
   if (!active_) return false;
   if (ev.key == Key::Escape) {
-    close();
+    cancel_and_close();
     return true;
   }
   if (ev.ctrl && !ev.alt) {
@@ -393,7 +428,7 @@ bool Prompt::key(const KeyEvent& ev) {
       cursor_ = value_.size();
       return true;
     }
-    if ((code == 'c' || code == 'x') && clipboard_ && has_selection()) {
+    if ((code == 'c' || code == 'x') && clipboard_ && has_selection() && !masked_) {
       clipboard_->set(selected_text());
       if (code == 'x') replace_selection("");
       return true;
@@ -446,9 +481,14 @@ bool Prompt::key(const KeyEvent& ev) {
   }
   if (ev.key == Key::Enter) {
     const std::string v = value_;
+    const bool allow_empty = allow_empty_;
     std::function<void(const std::string&)> submit = submit_;
+    std::function<void()> cancel = cancel_;
     close();
-    if (submit && !v.empty()) submit(v);
+    if (submit && (allow_empty || !v.empty()))
+      submit(v);
+    else if (cancel)
+      cancel();
     return true;
   }
   return true;

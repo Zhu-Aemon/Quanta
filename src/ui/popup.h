@@ -61,6 +61,9 @@ class Clipboard;
 class Prompt {
  public:
   void open(std::string title, std::string value, std::function<void(const std::string&)> submit);
+  /// 远端 SSH passphrase / 主机确认专用浮层：支持掩码显示、空输入回车以及 Esc/点外部取消回调。
+  void open_auth(std::string title, bool masked, std::function<void(const std::string&)> submit,
+                 std::function<void()> cancel = {});
   void close();
   bool active() const { return active_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
@@ -79,6 +82,8 @@ class Prompt {
  private:
   Rect box() const;
   Rect input_box() const;
+  std::string display_text(size_t max_bytes = std::string::npos) const;
+  void cancel_and_close();
   size_t offset_at(double x) const;
   bool has_selection() const { return anchor_ != cursor_; }
   void selection_range(size_t& begin, size_t& end) const;
@@ -89,8 +94,11 @@ class Prompt {
   std::string title_;
   std::string value_;
   std::function<void(const std::string&)> submit_;
+  std::function<void()> cancel_;
   Clipboard* clipboard_ = nullptr;
   bool active_ = false;
+  bool masked_ = false;
+  bool allow_empty_ = false;
   bool dragging_ = false;
   size_t cursor_ = 0;
   size_t anchor_ = 0;

@@ -13,6 +13,7 @@
 #include "core/paths.h"
 #include "core/shell.h"
 #include "core/text.h"
+#include "core/vfs.h"
 #include "ui/workspace.h"
 
 namespace ui::ws_detail {
@@ -187,12 +188,11 @@ inline std::string lower_ext(const std::string& path) {
   return ext;
 }
 
-inline std::string python_launcher(const std::string& root) {
-  const std::string folder = from_path(
-      std::filesystem::absolute(to_path(root.empty() ? "." : root)).lexically_normal());
-  std::ifstream in(io_path(folder + "/.vscode/settings.json"));
-  if (in) {
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+inline std::string python_launcher(const std::string& root, core::Vfs* vfs = nullptr) {
+  core::Vfs& v = vfs ? *vfs : core::local_vfs();
+  const std::string folder = v.normalize_path(root.empty() ? v.home_dir() : root);
+  std::string text;
+  if (v.read_file(v.join_path(folder, ".vscode/settings.json"), text)) {
     std::string err;
     const core::Json settings = core::Json::parse(text, &err);
     const core::Json* configured = settings.find("python.defaultInterpreterPath");
@@ -201,10 +201,18 @@ inline std::string python_launcher(const std::string& root) {
       for (size_t at = value.find("${workspaceFolder}"); at != std::string::npos;
            at = value.find("${workspaceFolder}"))
         value.replace(at, std::string("${workspaceFolder}").size(), folder);
-      if (!to_path(value).has_parent_path()) return value;  // 允许直接写 PATH 中的解释器名。
-      if (!to_path(value).is_absolute()) value = from_path(to_path(folder) / to_path(value));
+      if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos)
+        return value;  // 允许直接写 PATH 中的解释器名。
+      value = v.normalize_path(value, folder);
       return quote(value);
     }
+  }
+  if (v.is_remote()) {
+    for (const char* rel : {".venv/bin/python", ".venv/bin/python3"}) {
+      const std::string cand = v.join_path(folder, rel);
+      if (v.stat(cand).is_regular) return quote(cand);
+    }
+    return "python3";
   }
 #ifdef _WIN32
   const std::vector<std::filesystem::path> candidates = {
