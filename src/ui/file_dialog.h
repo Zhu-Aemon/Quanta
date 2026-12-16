@@ -69,6 +69,9 @@ class FileDialog {
   bool active_ = false;
   bool has_result_ = false;
   bool input_dragging_ = false;
+  bool show_hidden_ = false;
+  int hot_btn_ = 0;   // 0=无, 1=确认, 2=取消, 3=上级, 4=隐藏文件
+  int hot_row_ = -1;
   FileMode mode_ = FileMode::Open;
   core::Vfs* vfs_ = nullptr;
   Clipboard* clipboard_ = nullptr;
@@ -89,6 +92,8 @@ class FileDialog {
   double asc_ = 14;
 
   Rect box_;
+  Rect up_btn_;
+  Rect hidden_btn_;
   Rect list_;
   Rect input_;
   Rect ok_;

@@ -1403,6 +1403,7 @@ void Workspace::refresh_timeline() {
 
 void Workspace::scm_refresh() {
   if (!git_run_) return;
+  if (is_remote() && root_dir_.empty()) return;
   const uint64_t generation = ++scm_generation_;
   if (scm_running_) {
     scm_pending_ = true;
@@ -1470,10 +1471,15 @@ bool Workspace::poll_scm() {
     std::vector<std::string> roots = workspace_roots();
     if (roots.empty()) roots.push_back(".");
     const std::string& main_root = roots[0];
-    const std::string gdir = ws_join(main_root, ".git");
-    scm_in_merge_ = ws_stat(ws_join(gdir, "MERGE_HEAD")).exists;
-    scm_in_rebase_ = ws_stat(ws_join(gdir, "rebase-merge")).exists ||
-                     ws_stat(ws_join(gdir, "rebase-apply")).exists;
+    if (!is_remote() || scm_.visible()) {
+      const std::string gdir = ws_join(main_root, ".git");
+      scm_in_merge_ = ws_stat(ws_join(gdir, "MERGE_HEAD")).exists;
+      scm_in_rebase_ = ws_stat(ws_join(gdir, "rebase-merge")).exists ||
+                       ws_stat(ws_join(gdir, "rebase-apply")).exists;
+    } else {
+      scm_in_merge_ = false;
+      scm_in_rebase_ = false;
+    }
     std::map<std::string, char> marks;
     static const std::string kSep = "\n@@ROOT\n";
     size_t pos = 0;

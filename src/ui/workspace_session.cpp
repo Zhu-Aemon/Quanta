@@ -266,16 +266,17 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   if (!new_root.empty()) {
     apply_open_folder(new_root);
   } else {
-    const std::string home = vfs_ref().home_dir();
-    if (!home.empty()) {
-      sidebar_.set_root(home);
-      sidebar_.reload();
-    }
+    sidebar_.set_root("");
+    side_tab_ = SideTab::Remote;
+    sidebar_open_ = true;
+    sync_side_visibility();
+    layout_views();
   }
   full_repaint_ = true;
 }
 
 Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_theme_) {
+  if (theme.name && *theme.name) settings_.set_theme(theme.name);
   load_global_state();  // 跨工作区记忆：上次的目录、最近工作区、最近文件
   terms_.push_back(std::make_unique<Terminal>());
   term_pending_.assign(1, 0);
@@ -459,6 +460,7 @@ Workspace::~Workspace() {
   if (git_op_thread_.joinable()) git_op_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
   if (git_log_thread_.joinable()) git_log_thread_.join();
+  if (ports_thread_.joinable()) ports_thread_.join();
 }
 
 
@@ -885,6 +887,7 @@ void Workspace::ensure_root(const std::string& hint) {
 void Workspace::set_theme(const Theme& theme) {
   full_repaint_ = true;
   owned_theme_ = theme;
+  if (theme.name && *theme.name) settings_.set_theme(theme.name);
   for (Tab& t : tabs_) t.view->set_theme(owned_theme_);
 }
 
@@ -1196,6 +1199,27 @@ void Workspace::load_settings() {
         if (item.is_string()) extra_roots_.push_back(item.str());
     }
     if (!extra_roots_.empty()) sync_sidebar_roots();
+  }
+  auto strip_display_local = [](core::Json& cfg) {
+    if (!cfg.is_object()) return;
+    if (const auto* map = cfg.object_items()) {
+      core::Json filtered = core::Json::object();
+      for (const auto& [k, v] : *map) {
+        if (k == "theme" || k == "font_size" || k == "glyph_mode" || k == "vnc_glyph_mode" ||
+            k == "smooth_scroll" || k == "sidebar_width") {
+          continue;
+        }
+        filtered.set(k, v);
+      }
+      cfg = std::move(filtered);
+    }
+  };
+  if (is_remote()) {
+    // 远端工程的字体字号、主题、光栅化与侧栏宽度不覆盖本机显示设置（例如 4K Linux 与 Mac 互连）。
+    strip_display_local(j);
+    strip_display_local(proj_cfg);
+  } else if (has_state && has_proj) {
+    strip_display_local(proj_cfg);
   }
   settings_.load(j);
   if (has_state && has_proj) {
@@ -2135,7 +2159,9 @@ void Workspace::force_disk_refresh() { disk_check_ms_ = 0; }
 
 bool Workspace::disk_tick() {
   const double now = now_ms();
-  if (now - disk_check_ms_ < 2000) return false;
+  // 远端已有 inotify 事件实时清零 disk_check_ms_，把兜底轮询放宽到 15s，避免每 2s 同步 SSH RPC 卡顿。
+  const double interval = is_remote() ? 15000.0 : 2000.0;
+  if (now - disk_check_ms_ < interval) return false;
   disk_check_ms_ = now;
   bool changed = sidebar_.visible() && sidebar_.sync_disk();
   for (Tab& t : tabs_) {

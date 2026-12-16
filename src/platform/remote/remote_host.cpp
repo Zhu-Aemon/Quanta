@@ -1371,6 +1371,8 @@ struct RemoteSession::Impl {
   std::string home;
   std::string arch;
   std::string last_error;
+  std::mutex tool_mu;
+  std::unordered_map<std::string, bool> tool_cache;
 
   std::mutex cb_mu;
   std::function<void()> on_wake;
@@ -1572,6 +1574,11 @@ std::string RemoteSession::exec(const std::string& cmd, int* exit_code) {
 }
 
 bool RemoteSession::tool_available(const std::string& name) {
+  {
+    std::lock_guard<std::mutex> lk(impl_->tool_mu);
+    auto it = impl_->tool_cache.find(name);
+    if (it != impl_->tool_cache.end()) return it->second;
+  }
   core::Json req = core::Json::object();
   req.set("op", core::Json("tool_check"));
   req.set("name", core::Json(name));
@@ -1579,7 +1586,10 @@ bool RemoteSession::tool_available(const std::string& name) {
   std::string raw;
   if (!impl_->call_rpc(req, {}, resp, raw, 5000)) return false;
   const core::Json* a = resp.find("available");
-  return a && a->is_bool() && a->boolean();
+  const bool ok = a && a->is_bool() && a->boolean();
+  std::lock_guard<std::mutex> lk(impl_->tool_mu);
+  impl_->tool_cache[name] = ok;
+  return ok;
 }
 
 std::vector<core::PortInfo> RemoteSession::list_ports() {

@@ -703,10 +703,13 @@ int main(int argc, char** argv) {
 
     app.svc.self_exe_path = platform::current_executable_path(argc > 0 ? argv[0] : nullptr);
     app.svc.on_remote_wake = [&app] {
-      update_watched_fds(app);
-      if (app.wake_pipe[1] >= 0) {
-        const char b = 1;
-        (void)::write(app.wake_pipe[1], &b, 1);
+      // 只在主队列触发泵循环，绝不在 SSH reader_thread 里直接读 app.ws / app.svc.shells。
+      std::lock_guard<std::mutex> lock(app.poll_mu);
+      if (!app.pump_scheduled && !app.stop_poller.load()) {
+        app.pump_scheduled = true;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (g_app) pump_all(*g_app);
+        });
       }
     };
     app.ws = std::make_unique<ui::Workspace>(theme);

@@ -1036,14 +1036,17 @@ void Workspace::draw_activity(Painter& p) {
       p.fill_rounded(Rect{cx - 2.0, cy + 5.0, 4.0, 4.0}, 1.5, fg);
     }
     if (i == 2 && scm_.change_count() > 0) {
+      UiCompactScope compact(p);
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
-      const double bw = std::max(15.0, p.text_width(badge) + 7.0);
-      const double bh = 15.0;
-      const Rect br{b.right() - bw - 4.0, b.y + 6.0, bw, bh};
+      const double clh = p.compact_line_height();
+      const double casc = p.compact_ascent();
+      const double bh = std::max(14.0, std::round(clh * 0.88));
+      const double bw = std::max(bh, std::ceil(p.text_width(badge)) + 8.0);
+      const Rect br{b.right() - bw - 4.0, b.bottom() - bh - 5.0, bw, bh};
       p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
-      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - lh_) / 2.0 + asc_, badge,
-             t.window);
+      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - clh) / 2.0 + casc, badge,
+             Color::hex(0xFFFFFF));
     } else if (i == 4 && (is_remote() || remote_reconnecting_)) {
       const Color dot =
           remote_reconnecting_ || !remote_connected_ ? t.syntax_type : t.accent;

@@ -263,6 +263,8 @@ class Workspace {
   void format_selection();
   /// 编辑器字号（Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+滚轮），平台层据此重建画笔。
   int font_px() const { return font_px_; }
+  std::string_view theme_name() const { return owned_theme_.name; }
+  const Settings& settings() const { return settings_; }
   void zoom(int delta);
   std::function<void()> on_zoom;
   std::function<void()> on_fullscreen;
@@ -892,6 +894,11 @@ class Workspace {
   Problems problems_view_;
   Ports ports_view_;
   std::chrono::steady_clock::time_point ports_stamp_{};
+  std::thread ports_thread_;
+  std::atomic<bool> ports_running_{false};
+  std::atomic<bool> ports_ready_{false};
+  std::mutex ports_mu_;
+  std::vector<core::PortInfo> ports_pending_rows_;
   std::string timeline_path_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;

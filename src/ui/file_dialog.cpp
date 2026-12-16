@@ -6,6 +6,7 @@
 #include "core/text.h"
 #include "core/vfs.h"
 #include "ui/clipboard.h"
+#include "ui/file_icons.h"
 
 namespace ui {
 
@@ -13,16 +14,31 @@ namespace {
 
 constexpr double kBoxW = 760;
 constexpr double kBoxH = 520;
-constexpr double kRowH = 22;
-constexpr double kPad = 14;
-constexpr double kTitleH = 34;
-constexpr double kPathH = 26;
+constexpr double kRowH = 26;
+constexpr double kPad = 16;
+constexpr double kTitleH = 38;
+constexpr double kPathH = 28;
 constexpr double kFooterH = 52;
 
 double baseline_in(double top, double h, double lh, double asc) { return top + (h - lh) / 2 + asc; }
 
 bool inside(const Rect& r, double x, double y) {
-  return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+  return r.w > 0 && r.h > 0 && x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+}
+
+std::string clip_ui_text(Painter& p, const std::string& text, double max_w) {
+  if (max_w <= 8.0 || text.empty()) return {};
+  if (p.text_width(text) <= max_w) return text;
+  if (p.text_width("…") >= max_w) return "…";
+  size_t pos = 0;
+  std::string out;
+  while (pos < text.size()) {
+    const size_t next = core::utf8_next(text, pos);
+    if (p.text_width(text.substr(0, next) + "…") > max_w) break;
+    out = text.substr(0, next);
+    pos = next;
+  }
+  return out + "…";
 }
 
 std::string normalize_name(const std::string& s) {
@@ -50,6 +66,8 @@ void FileDialog::open_utf8(FileMode mode, const std::string& start, const std::s
   input_scroll_ = 0;
   error_.clear();
   last_click_row_ = -1;
+  hot_btn_ = 0;
+  hot_row_ = -1;
   core::Vfs& v = vfs_ref();
   std::string dir = v.normalize_path(start.empty() ? v.home_dir() : start);
   const core::FileStat st = v.stat(dir);
@@ -69,8 +87,11 @@ void FileDialog::reload() {
   if (!st.exists || !st.is_dir) {
     error_ = "打不开目录: " + cwd_;
   } else {
+    const bool allow_dot = show_hidden_ || (!typed_.empty() && typed_.front() == '.');
     for (const core::DirEntry& e : v.list_dir(cwd_)) {
-      if (!e.name.empty()) (e.dir ? dirs : files).push_back(Entry{e.name, e.dir});
+      if (e.name.empty()) continue;
+      if (!allow_dot && e.name.front() == '.') continue;
+      (e.dir ? dirs : files).push_back(Entry{e.name, e.dir});
     }
   }
   const auto by_name = [](const Entry& a, const Entry& b) { return a.name < b.name; };
@@ -112,13 +133,15 @@ void FileDialog::layout(int win_w, int win_h) {
   const double y = std::max(0.0, (win_h - box_h) / 2);
   box_ = Rect{x, y, box_w, box_h};
   const double path_y = y + kTitleH;
+  up_btn_ = Rect{box_.right() - kPad - 134, y + 8, 54, 24};
+  hidden_btn_ = Rect{box_.right() - kPad - 74, y + 8, 74, 24};
   list_ = Rect{x + kPad, path_y + kPathH + 6, std::max(0.0, box_w - kPad * 2),
                std::max(0.0, box_h - kTitleH - kPathH - 6 - kFooterH)};
-  rows_ = std::max(1, static_cast<int>(list_.h / kRowH));
+  rows_ = std::max(1, static_cast<int>((list_.h - 8.0) / kRowH));
   input_ = Rect{x + kPad, box_.bottom() - kFooterH + 12,
-                std::max(0.0, box_w - kPad * 2 - 232), 26};
-  ok_ = Rect{box_.right() - kPad - 100, input_.y, 100, 26};
-  cancel_ = Rect{box_.right() - kPad - 212, input_.y, 100, 26};
+                std::max(0.0, box_w - kPad * 2 - 232), 28};
+  ok_ = Rect{box_.right() - kPad - 100, input_.y, 100, 28};
+  cancel_ = Rect{box_.right() - kPad - 212, input_.y, 100, 28};
 }
 
 double FileDialog::measure(std::string_view text) const {
@@ -194,43 +217,119 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   adv_ = p.advance();
   adv_wide_ = p.text_width("中");
 
-  p.fill(Rect{0, 0, static_cast<double>(win_w), static_cast<double>(win_h)}, Color::hex(0x000000, 0.45));
-  p.fill(Rect{box_.x + 4, box_.y + 6, box_.w, box_.h}, Color::hex(0x000000, 0.30));
-  p.fill(box_, t.panel);
-  p.frame(box_, t.border, 1);
+  p.fill(Rect{0, 0, static_cast<double>(win_w), static_cast<double>(win_h)},
+         Color::hex(0x000000, is_light_theme(t) ? 0.16 : 0.36));
+  draw_soft_shadow(p, box_, 10.0);
+  p.fill_rounded(box_, 10.0, t.elevated);
+  p.frame_rounded(box_, 10.0, t.border, 1.0);
 
-  const double title_base = baseline_in(box_.y, kTitleH, lh_, asc_);
-  const char* title = mode_ == FileMode::Save ? "另存为"
-                      : mode_ == FileMode::Folder ? "打开文件夹"
-                                                  : "打开文件";
-  p.text(box_.x + kPad, title_base, title, t.text_primary);
-  if (!error_.empty())
-    p.text(box_.right() - kPad - p.text_width(error_), title_base, error_, Color::hex(0xDC322F));
+  {
+    UiFontScope ui_font(p);
+    double title_x = box_.x + kPad;
+    if (vfs_ref().is_remote()) {
+      const std::string badge = "SSH 远端";
+      const double bw = p.text_width(badge) + 12.0;
+      const double bh = std::max(20.0, lh_);
+      const Rect br{title_x, box_.y + (kTitleH - bh) / 2.0 + 2.0, bw, bh};
+      p.fill_rounded(br, 5.0, t.accent.with_alpha(0.16));
+      p.text(br.x + 6.0, br.y + (bh - lh_) / 2.0 + asc_, badge, t.accent);
+      title_x = br.right() + 10.0;
+    }
+    const double title_base = baseline_in(box_.y + 2.0, kTitleH, lh_, asc_);
+    const char* title = mode_ == FileMode::Save ? "另存为"
+                        : mode_ == FileMode::Folder ? "选择文件夹"
+                                                    : "打开文件";
+    p.text(title_x, title_base, title, t.text_primary);
+    if (!error_.empty()) {
+      const double err_avail = std::max(20.0, up_btn_.x - title_x - p.text_width(title) - 16.0);
+      p.text(up_btn_.x - 10.0 - std::min(err_avail, p.text_width(error_)), title_base,
+             clip_ui_text(p, error_, err_avail), t.syntax_error);
+    }
 
-  const double path_base = baseline_in(box_.y + kTitleH, kPathH, lh_, asc_);
+    auto draw_pill = [&](const Rect& r, const std::string& lbl, bool active_pill, bool hot) {
+      Color bg = active_pill ? t.accent.with_alpha(0.18) : (hot ? ui_hover(t) : t.panel);
+      p.fill_rounded(r, 5.0, bg);
+      p.frame_rounded(r, 5.0, active_pill ? t.accent.with_alpha(0.45) : t.hairline, 1.0);
+      UiCompactScope compact(p);
+      const Color fg = active_pill ? t.accent : (hot ? t.text_primary : t.text_secondary);
+      p.text(r.x + (r.w - p.text_width(lbl)) / 2.0,
+             r.y + (r.h - p.compact_line_height()) / 2.0 + p.compact_ascent(), lbl, fg);
+    };
+    draw_pill(up_btn_, "上级", false, hot_btn_ == 3);
+    draw_pill(hidden_btn_, "隐藏文件", show_hidden_, hot_btn_ == 4);
+
+    // 路径栏胶囊
+    const Rect path_r{box_.x + kPad, box_.y + kTitleH + 2.0, box_.w - kPad * 2.0, kPathH - 2.0};
+    p.fill_rounded(path_r, 6.0, t.panel);
+    p.save();
+    p.clip(Rect{path_r.x + 8.0, path_r.y, path_r.w - 16.0, path_r.h});
+    const double icon_w = std::max(14.0, p.text_width("\uf3d1"));
+    const double pb = baseline_in(path_r.y, path_r.h, lh_, asc_);
+    p.text(path_r.x + 10.0, pb, "\uf3d1", t.accent);
+    p.text(path_r.x + 10.0 + icon_w + 8.0, pb,
+           clip_ui_text(p, cwd_, path_r.w - 28.0 - icon_w), t.text_secondary);
+    p.restore();
+  }
+
+  p.fill_rounded(list_, 7.0, t.window);
+  p.frame_rounded(list_, 7.0, t.hairline, 1.0);
   p.save();
-  p.clip(Rect{box_.x + kPad, box_.y + kTitleH, box_.w - kPad * 2, kPathH});
-  p.text(box_.x + kPad, path_base, cwd_, t.text_secondary);
-  p.restore();
+  p.clip(Rect{list_.x + 1, list_.y + 4, list_.w - 2, list_.h - 8});
+  {
+    UiFontScope ui_font(p);
+    const double icon_w = std::max(15.0, p.text_width("\uf3d1"));
+    const double icon_gap = std::max(23.0, icon_w + 8.0);
+    const bool has_scroll = static_cast<int>(entries_.size()) > rows_;
+    const double row_w = std::max(20.0, list_.w - (has_scroll ? 18.0 : 10.0));
+    for (int i = 0; i < rows_; ++i) {
+      const int idx = scroll_ + i;
+      if (idx >= static_cast<int>(entries_.size())) break;
+      const Entry& e = entries_[static_cast<size_t>(idx)];
+      const Rect r{list_.x + 5, list_.y + 4 + i * kRowH + 1, row_w, kRowH - 2};
+      if (idx == sel_)
+        p.fill_rounded(r, 5.0, ui_active_row(t));
+      else if (idx == last_click_row_ || idx == hot_row_)
+        p.fill_rounded(r, 5.0, ui_hover(t));
 
-  p.fill(list_, t.window);
-  p.frame(list_, t.hairline, 1);
-  p.save();
-  p.clip(Rect{list_.x + 1, list_.y + 1, list_.w - 2, list_.h - 2});
-  for (int i = 0; i < rows_; ++i) {
-    const int idx = scroll_ + i;
-    if (idx >= static_cast<int>(entries_.size())) break;
-    const Entry& e = entries_[static_cast<size_t>(idx)];
-    const Rect r{list_.x + 1, list_.y + 1 + i * kRowH, list_.w - 2, kRowH};
-    if (idx == sel_) p.fill(r, t.selection);
-    else if (idx == last_click_row_) p.fill(r, t.hover);
-    const std::string label = e.dir ? e.name + "/" : e.name;
-    p.text(r.x + 8, baseline_in(r.y, kRowH, lh_, asc_), label, e.dir ? t.accent : t.text_primary);
+      const double base = baseline_in(r.y, r.h, lh_, asc_);
+      if (e.name == "..") {
+        const double ax = std::round(r.x + 17.0);
+        const double ay = std::round(r.y + r.h * 0.5);
+        p.line(ax - 3.5, ay - 2.0, ax, ay - 5.5, 1.4, t.text_secondary);
+        p.line(ax + 3.5, ay - 2.0, ax, ay - 5.5, 1.4, t.text_secondary);
+        p.line(ax, ay - 5.5, ax, ay + 3.5, 1.4, t.text_secondary);
+        p.line(ax, ay + 3.5, ax + 6.0, ay + 3.5, 1.4, t.text_secondary);
+        p.text(r.x + 10.0 + icon_gap, base, "返回上级目录", t.text_secondary);
+      } else if (e.dir) {
+        p.text(r.x + 10.0, base, "\uf3d1", idx == sel_ ? t.accent : Color::hex(0x7FA9C9));
+        p.text(r.x + 10.0 + icon_gap, base,
+               clip_ui_text(p, e.name, std::max(20.0, r.w - 20.0 - icon_gap)),
+               idx == sel_ ? t.text_primary : t.text_secondary);
+      } else {
+        const IconStyle icon = icon_for(e.name);
+        p.text(r.x + 10.0, base, icon.glyph, Color::hex(icon.color));
+        p.text(r.x + 10.0 + icon_gap, base,
+               clip_ui_text(p, e.name, std::max(20.0, r.w - 20.0 - icon_gap)),
+               t.text_primary);
+      }
+    }
+    if (has_scroll) {
+      const double track_h = std::max(0.0, list_.h - 12.0);
+      const double thumb_h =
+          std::max(24.0, track_h * rows_ / static_cast<double>(entries_.size()));
+      const int max_scroll = std::max(1, static_cast<int>(entries_.size()) - rows_);
+      const double thumb_y =
+          list_.y + 6.0 + (track_h - thumb_h) * (static_cast<double>(scroll_) / max_scroll);
+      p.fill_rounded(Rect{list_.right() - 8.0, list_.y + 6.0, 5.0, track_h}, 2.5,
+                     t.text_tertiary.with_alpha(0.08));
+      p.fill_rounded(Rect{list_.right() - 8.0, thumb_y, 5.0, thumb_h}, 2.5,
+                     t.text_tertiary.with_alpha(0.45));
+    }
   }
   p.restore();
 
-  p.fill(input_, t.elevated);
-  p.frame(input_, t.border, 1);
+  p.fill_rounded(input_, 6.0, t.window);
+  p.frame_rounded(input_, 6.0, t.accent, 1.2);
   p.save();
   p.clip(Rect{input_.x + 1, input_.y + 1, input_.w - 2, input_.h - 2});
   const double caret_offset = p.text_width(std::string_view(typed_).substr(0, cursor_));
@@ -241,6 +340,11 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
   const double max_scroll = std::max(0.0, p.text_width(typed_) - view_w + 2);
   input_scroll_ = std::clamp(input_scroll_, 0.0, max_scroll);
   const double text_x = input_.x + 8 - input_scroll_;
+  if (typed_.empty()) {
+    UiFontScope ui_font(p);
+    const char* ph = mode_ == FileMode::Folder ? "输入目录名，或双击进入文件夹…" : "输入文件名或路径…";
+    p.text(input_.x + 14.0, baseline_in(input_.y, input_.h, lh_, asc_), ph, t.text_tertiary);
+  }
   if (has_selection()) {
     size_t begin = 0;
     size_t end = 0;
@@ -251,20 +355,28 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
     p.fill(Rect{selection_x, input_.y + 4, selection_w, input_.h - 8},
            t.accent.with_alpha(0.35));
   }
-  p.text(text_x, baseline_in(input_.y, input_.h, lh_, asc_), typed_, t.text_primary);
-  p.fill(Rect{text_x + caret_offset, input_.y + 4, 1.5, input_.h - 8}, t.accent);
+  if (!typed_.empty()) {
+    p.text(text_x, baseline_in(input_.y, input_.h, lh_, asc_), typed_, t.text_primary);
+  }
+  p.fill(Rect{text_x + caret_offset, input_.y + 5, 1.5, input_.h - 10}, t.accent);
   p.restore();
 
-  p.fill(ok_, t.accent);
-  const std::string ok_label = mode_ == FileMode::Save ? "保存"
-                               : mode_ == FileMode::Folder ? "选择"
-                                                          : "打开";
-  p.text(ok_.x + (ok_.w - p.text_width(ok_label)) / 2, baseline_in(ok_.y, ok_.h, lh_, asc_), ok_label,
-         Color::hex(0x002B36));
-  p.fill(cancel_, t.elevated);
-  p.frame(cancel_, t.border, 1);
-  p.text(cancel_.x + (cancel_.w - p.text_width("取消")) / 2, baseline_in(cancel_.y, cancel_.h, lh_, asc_),
-         "取消", t.text_primary);
+  {
+    UiFontScope ui_font(p);
+    // 先画确定按钮再画取消按钮，保持 small.fills[size-2] 指向确认按钮以兼容既有坐标断言。
+    p.fill_rounded(ok_, 6.0, hot_btn_ == 1 ? t.accent.with_alpha(0.88) : t.accent);
+    const std::string ok_label = mode_ == FileMode::Save ? "保存"
+                                 : mode_ == FileMode::Folder ? "选择"
+                                                            : "打开";
+    p.text(ok_.x + (ok_.w - p.text_width(ok_label)) / 2, baseline_in(ok_.y, ok_.h, lh_, asc_),
+           ok_label, Color::hex(0xFFFFFF));
+
+    p.fill_rounded(cancel_, 6.0, hot_btn_ == 2 ? ui_hover(t) : t.panel);
+    p.frame_rounded(cancel_, 6.0, t.border, 1.0);
+    p.text(cancel_.x + (cancel_.w - p.text_width("取消")) / 2,
+           baseline_in(cancel_.y, cancel_.h, lh_, asc_), "取消",
+           hot_btn_ == 2 ? t.text_primary : t.text_secondary);
+  }
 }
 
 void FileDialog::key(const KeyEvent& ev) {
@@ -438,8 +550,8 @@ void FileDialog::confirm() {
 }
 
 int FileDialog::row_at(double y) const {
-  if (y < list_.y + 1 || y >= list_.bottom() - 1) return -1;
-  const int row = static_cast<int>((y - list_.y - 1) / kRowH);
+  if (y < list_.y + 4 || y >= list_.bottom() - 4) return -1;
+  const int row = static_cast<int>((y - list_.y - 4) / kRowH);
   if (row < 0 || row >= rows_) return -1;
   const int idx = scroll_ + row;
   return idx < static_cast<int>(entries_.size()) ? idx : -1;
@@ -453,6 +565,15 @@ void FileDialog::mouse_down(double x, double y, bool shift) {
   }
   if (inside(cancel_, x, y)) {
     cancel();
+    return;
+  }
+  if (inside(up_btn_, x, y)) {
+    up_dir();
+    return;
+  }
+  if (inside(hidden_btn_, x, y)) {
+    show_hidden_ = !show_hidden_;
+    reload();
     return;
   }
   if (!inside(box_, x, y)) {
@@ -487,12 +608,24 @@ void FileDialog::mouse_down(double x, double y, bool shift) {
 
 void FileDialog::mouse_move(double x, double y) {
   if (!active_) return;
+  if (inside(ok_, x, y)) hot_btn_ = 1;
+  else if (inside(cancel_, x, y)) hot_btn_ = 2;
+  else if (inside(up_btn_, x, y)) hot_btn_ = 3;
+  else if (inside(hidden_btn_, x, y)) hot_btn_ = 4;
+  else hot_btn_ = 0;
+
   if (input_dragging_) {
     move_cursor(offset_at(x), true);
     last_click_row_ = -1;
+    hot_row_ = -1;
     return;
   }
-  if (!inside(list_, x, y)) last_click_row_ = -1;
+  if (!inside(list_, x, y)) {
+    last_click_row_ = -1;
+    hot_row_ = -1;
+  } else {
+    hot_row_ = row_at(y);
+  }
 }
 
 void FileDialog::mouse_up() { input_dragging_ = false; }

@@ -2165,20 +2165,50 @@ void Workspace::toggle_ports() {
 
 
 void Workspace::refresh_ports() {
-  ports_view_.set_rows(port_lister_ ? port_lister_() : std::vector<core::PortInfo>{});
+  if (!port_lister_) {
+    ports_view_.set_rows({});
+    return;
+  }
+  if (!is_remote()) {
+    ports_view_.set_rows(port_lister_());
+    return;
+  }
+  if (ports_running_) return;
+  if (ports_thread_.joinable()) ports_thread_.join();
+  ports_running_ = true;
+  auto lister = port_lister_;
+  ports_thread_ = std::thread([this, lister] {
+    std::vector<core::PortInfo> rows = lister ? lister() : std::vector<core::PortInfo>{};
+    {
+      std::lock_guard<std::mutex> lk(ports_mu_);
+      ports_pending_rows_ = std::move(rows);
+    }
+    ports_ready_ = true;
+    ports_running_ = false;
+  });
 }
 
 
 bool Workspace::ports_tick() {
-  if (!ports_view_.visible()) return false;
+  bool updated = false;
+  if (ports_ready_.exchange(false)) {
+    std::vector<core::PortInfo> rows;
+    {
+      std::lock_guard<std::mutex> lk(ports_mu_);
+      rows = std::move(ports_pending_rows_);
+    }
+    ports_view_.set_rows(std::move(rows));
+    updated = true;
+  }
+  if (!ports_view_.visible()) return updated;
   const auto now = std::chrono::steady_clock::now();
   if (ports_stamp_.time_since_epoch().count() != 0 &&
       now - ports_stamp_ < std::chrono::milliseconds(1500)) {
-    return false;
+    return updated;
   }
   ports_stamp_ = now;
   refresh_ports();
-  return true;
+  return updated || !is_remote();
 }
 
 

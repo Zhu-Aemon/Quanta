@@ -155,9 +155,7 @@ void open_remote_repo_picker(ui::Workspace& ws, HostServices& svc) {
     seen.push_back(d);
     items.push_back({rvfs.filename(d), d, [&ws, d] { ws.open_folder(d); }});
   }
-  items.push_back({"保持在当前家目录", home, [&ws, home] {
-                     if (ws.root_dir() != home) ws.open_folder(home);
-                   }});
+  items.push_back({"打开远端家目录", home, [&ws, home] { ws.open_folder(home); }});
   ws.open_picker("选择远端项目目录 (" + host + ")", std::move(items));
 }
 
@@ -336,22 +334,28 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
       [rs](core::DapClient& dap) { dap.attach(rs->create_lsp_transport(true)); });
   ws.set_lsp_servers(&svc.lsp_cpp, &svc.lsp_py);
 
-  std::string folder = requested_folder;
-  if (folder.empty() || !rvfs->stat(folder).is_dir) folder = rs->home_dir();
+  // 只有显式指定了目标工程目录时才立即打开；选目录或浏览远端时保持在远程面板，避免先扫描家目录。
+  std::string folder;
+  if (mode == RemoteOpenMode::DirectFolder && !requested_folder.empty() &&
+      rvfs->stat(requested_folder).is_dir) {
+    folder = requested_folder;
+  }
 
   ws.set_vfs(rvfs);
   ws.reset_for_remote_switch(folder);
   ws.set_remote_status(rs->target_host(), true, false);
-  ws.restore_session();
-  svc.active_remote_last_folder = ws.root_dir().empty() ? folder : ws.root_dir();
+  if (!folder.empty()) ws.restore_session();
+  svc.active_remote_last_folder = ws.root_dir();
   save_recent_remote_host(rs->target_host(),
                           mode == RemoteOpenMode::DirectFolder ? svc.active_remote_last_folder
                                                                : std::string{});
   sync_remote_panel(ws, svc);
   ws.notify("已连接到 SSH: " + rs->target_host());
   if (mode == RemoteOpenMode::BrowseDialog) {
+    ws.open_remote_sidebar();
     ws.show_open_folder();
   } else if (mode == RemoteOpenMode::SmartPicker) {
+    ws.open_remote_sidebar();
     open_remote_repo_picker(ws, svc);
   }
 }

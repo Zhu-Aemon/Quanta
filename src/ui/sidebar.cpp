@@ -27,12 +27,22 @@ bool inside(const Rect& r, double x, double y) {
 core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
 
 void Sidebar::set_root(const std::string& path) {
-  roots_ = {path};
-  root_ = core::fs_root(path, vfs_);
   scroll_.pos = 0;
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
+  if (path.empty()) {
+    roots_.clear();
+    root_ = core::FsNode{};
+    root_.name = "未打开文件夹";
+    root_.dir = true;
+    root_.loaded = true;
+    rows_.clear();
+    dirty_ = false;
+    return;
+  }
+  roots_ = {path};
+  root_ = core::fs_root(path, vfs_);
   dirty_ = true;
 }
 

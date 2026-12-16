@@ -8708,9 +8708,45 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             const bool saw_repo_picker = std::any_of(
                 pp2.entries.begin(), pp2.entries.end(),
                 [](const auto& e) { return e.text.find("浏览远端目录") != std::string::npos; });
-            check(ready2 && saw_repo_picker,
-                  "未指定目录连入远端时自动弹出远端项目目录选择框");
+            check(ready2 && saw_repo_picker && ws2.root_dir().empty(),
+                  "未指定目录连入远端时先弹选框且不提前打开远端家目录");
             if (ready2) platform::switch_to_local(ws2, svc2);
+          }
+
+          // 回归验证：远端工程 .quanta/settings.json 里的主题/字号/侧栏宽度不覆盖本机显示设置
+          {
+            const fs::path remote_proj = sshd_dir / "proj-4k";
+            write_file(remote_proj / ".quanta" / "settings.json",
+                       R"({"theme":"Solarized Light","font_size":23,"sidebar_width":480,"indent":2})");
+            ui::Workspace ws5(ui::resolve_theme("Quanta Dark"));
+            platform::HostServices svc5;
+            svc5.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws5, svc5, "headless", "gdb", false);
+            ws5.resize(1280, 800);
+            ws5.set_metrics(9, 18, 20, 15);
+            platform::start_remote_connect(ws5, svc5, "real-quanta-ssh", remote_proj.string(),
+                                           platform::RemoteOpenMode::DirectFolder);
+            bool ready5 = false;
+            for (int i = 0; i < 400; ++i) {
+              platform::pump_workspace_runtime(ws5, svc5);
+              if (svc5.askpass_active) {
+                ws5.text("quanta-ssh-secret");
+                ui::KeyEvent enter;
+                enter.key = ui::Key::Enter;
+                ws5.key(enter);
+              }
+              if (ws5.is_remote() && svc5.active_remote &&
+                  svc5.active_remote->state() == platform::RemoteConnState::Ready) {
+                ready5 = true;
+                break;
+              }
+              if (!svc5.pending_remote && !svc5.active_remote) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            check(ready5 && ws5.font_px() == 15 && ws5.theme_name() == "Quanta Dark" &&
+                      ws5.settings().indent() == 2,
+                  "远端工程配置只继承缩进等编辑规则而不覆盖本机主题与字号");
+            if (ready5) platform::switch_to_local(ws5, svc5);
           }
 
           // 也验证粘贴完整 `ssh -p <port> real-quanta-ssh` 字符串能正常解析并直连
