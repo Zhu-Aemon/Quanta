@@ -3081,7 +3081,7 @@ void Workspace::add_python_launch_config() {
     picker_.open("选择要调试的 Python 文件", std::move(items));
     return;
   }
-  prompt_.open("Python 文件路径", "main.py", [this, root, finish](const std::string& text) {
+  prompt_.open("Python 文件路径", "main.py", [root, finish](const std::string& text) {
     if (text.empty()) return;
     finish(resolve_config_path(root, text));
   });

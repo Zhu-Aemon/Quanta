@@ -1846,7 +1846,7 @@ void Workspace::draw_status_bar(Painter& p) {
   std::string py_text = python_bar_text_;
   {
     UiFontScope ui_font(p);
-    const double max_py_w = std::min(360.0, std::max(120.0, static_cast<double>(w_) * 0.28));
+    const double max_py_w = std::min(240.0, std::max(120.0, static_cast<double>(w_) * 0.22));
     const std::string prefix = "Python: ";
     if (p.text_width(py_text) > max_py_w) {
       // 宽度不够时保留 `Python: ` 前缀，从路径头部省略，保证文件名/末端目录可见。
