@@ -2456,6 +2456,15 @@ std::string Workspace::active_file_for_tools() const {
 
 void Workspace::refresh_python_bar() {
   const std::string root = workspace_launch_root();
+  if (is_remote()) {
+    // 远端路径不能每帧用 std::filesystem 轮询，否则 macOS 会触发 /home autofs_lookup 并卡死界面。
+    if (!python_bar_dirty_ && root == python_bar_root_) return;
+    python_bar_dirty_ = false;
+    python_bar_root_ = root;
+    python_bar_stamp_.clear();
+    python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
+    return;
+  }
   const std::string primary = core::launch_config_path(root);
   const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
   const std::string settings = from_path(to_path(root) / ".vscode" / "settings.json");
@@ -2467,7 +2476,7 @@ void Workspace::refresh_python_bar() {
   python_bar_dirty_ = false;
   python_bar_stamp_ = stamp;
   python_bar_root_ = root;
-  python_bar_text_ = "Python: " + python_interpreter_display(root);
+  python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
 }
 
 void Workspace::apply_python_interpreter(const std::string& value) {
@@ -2526,6 +2535,15 @@ double Workspace::ipython_dock_max_width() const {
 
 void Workspace::refresh_cmake_bar(bool force) {
   const std::string root = workspace_launch_root();
+  if (is_remote()) {
+    // 远端工作区避免在绘制热路径用 std::filesystem 扫 /home，只在工作区切换或显式失效时重读。
+    if (!force && !cmake_bar_dirty_ && root == cmake_bar_root_) return;
+    cmake_bar_dirty_ = false;
+    cmake_bar_root_ = root;
+    cmake_bar_stamp_.clear();
+    cmake_bar_ = CmakeBarState{};
+    return;
+  }
   const std::string primary = core::launch_config_path(root);
   const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
   const std::string stamp = root + "|" + path_change_stamp(primary) + "|" +

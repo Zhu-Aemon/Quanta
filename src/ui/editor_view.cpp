@@ -801,8 +801,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const int shown = std::min(rows_ + 1, total_v - top_i);
 
   const std::vector<int> sticky = sticky_rows(pos);
+  const double sticky_h = static_cast<double>(sticky.size()) * lh_;
   const bool state_unchanged =
-      scroll_cache_valid_ && status_h_ <= 0.0 && sticky.empty() && !cached_sticky_ &&
+      scroll_cache_valid_ && status_h_ <= 0.0 && sticky == cached_sticky_rows_ &&
       cached_w_ == w_ && cached_h_ == h_ && cached_doc_ver_ == doc_.version() &&
       cached_spans_ver_ == spans_version_ && cached_folds_ver_ == folds_version_ &&
       cached_fold_rev_ == fold_rev_ && cached_cursor_ == cur && cached_anchor_ == anchor_ &&
@@ -822,17 +823,19 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const double dy_px = cached_scroll_px_ - snapped_px;
   bool blit_mode = false;
   Rect dirty_strip{};
-  if (allow_scroll_blit && state_unchanged && std::abs(dy_px) < editor_h - 4.0) {
+  const Rect scroll_box{0, sticky_h, scroll_x_end, std::max(0.0, editor_h - sticky_h)};
+  if (allow_scroll_blit && state_unchanged && scroll_box.h > 4.0 &&
+      std::abs(dy_px) < scroll_box.h - 4.0) {
     if (dy_px == 0.0) {
       // 不足半像素的尾段收敛帧：只更新缩略图视口框和滚动条（不重清 3000px 背景）。
       blit_mode = true;
       dirty_strip = Rect{};
-    } else if (p.scroll_copy(Rect{0, 0, scroll_x_end, editor_h}, dy_px)) {
+    } else if (p.scroll_copy(scroll_box, dy_px)) {
       blit_mode = true;
       // 脏条带按整行边界外扩，绝不从文字字形腰部横切（避免半新半旧像素拼接割裂）。
-      const double sh = std::min(editor_h, std::abs(dy_px) + top_ + 2.0);
       const double y_base = top_ - sub * lh_;
       if (dy_px < 0.0) {
+        const double sh = std::min(editor_h, std::abs(dy_px) + top_ + 2.0);
         const double raw_top = std::max(0.0, editor_h - sh);
         const int first_i =
             std::max(0, static_cast<int>(std::floor((raw_top - y_base) / lh_)));
@@ -840,11 +843,19 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
             raw_top, std::max(0.0, std::floor(y_base + static_cast<double>(first_i) * lh_)));
         dirty_strip = Rect{0, snap_top, scroll_x_end, editor_h - snap_top};
       } else {
-        const int last_i = std::max(0, static_cast<int>(std::floor((sh - y_base) / lh_)));
+        const double raw_top = sticky_h;
+        const double raw_bot = std::min(editor_h, sticky_h + std::abs(dy_px) + top_ + 2.0);
+        const int first_i =
+            std::max(0, static_cast<int>(std::floor((raw_top - y_base) / lh_)));
+        const int last_i =
+            std::max(first_i, static_cast<int>(std::floor((raw_bot - y_base) / lh_)));
+        const double snap_top = sticky_h <= 0.0
+                                    ? 0.0
+                                    : std::min(raw_top,
+                                               std::max(0.0, std::floor(y_base + first_i * lh_)));
         const double snap_bot = std::max(
-            sh,
-            std::min(editor_h, std::ceil(y_base + static_cast<double>(last_i + 1) * lh_)));
-        dirty_strip = Rect{0, 0, scroll_x_end, snap_bot};
+            raw_bot, std::min(editor_h, std::ceil(y_base + static_cast<double>(last_i + 1) * lh_)));
+        dirty_strip = Rect{0, snap_top, scroll_x_end, std::max(0.0, snap_bot - snap_top)};
       }
     }
   }
@@ -857,7 +868,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     p.fill({0, 0, gutter_, editor_h}, t.sidebar);
     p.fill({gutter_, 0, 1, editor_h}, t.hairline);
   } else {
-    const double blank_top = dy_px < 0.0 ? std::max(0.0, top_ - sub * lh_) : 0.0;
+    const double blank_top = (dy_px < 0.0 && sticky_h <= 0.0) ? std::max(0.0, top_ - sub * lh_) : 0.0;
     if (blank_top > 0.0) {
       const double gw = std::min(gutter_, scroll_x_end);
       const double bt_px = std::ceil(blank_top);
@@ -1210,6 +1221,26 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     p.restore();
   }
 
+  // 增量平移帧中，滚动条与缩略图区域必须自己清底再画，避免旧滑块残影；
+  // 同时把落在滚动条带内的当前行/调试行高光尾段补齐，与整帧重绘像素完全一致。
+  if (blit_mode && scroll_x_end < static_cast<double>(w_)) {
+    p.fill({scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h}, t.window);
+    const double band_w = static_cast<double>(w_) - mm - scroll_x_end;
+    if (band_w > 0.0) {
+      p.save();
+      p.clip({scroll_x_end, 0, band_w, editor_h});
+      for (int i = 0; i < shown; ++i) {
+        const int r = segs_[static_cast<size_t>(top_i + i)].row;
+        if (r != row_ && r != debug_row_) continue;
+        const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
+        if (r == row_) p.fill({scroll_x_end, y, band_w, lh_}, t.elevated);
+        if (r == debug_row_)
+          p.fill({scroll_x_end, y, band_w, lh_}, t.syntax_type.with_alpha(0.22));
+      }
+      p.restore();
+    }
+  }
+
   // 粘性滚动：把外层作用域的起始行固定在顶部（最多 3 行），连同左侧行号一起冻结。
   if (!sticky.empty()) {
     const double sw = static_cast<double>(w_) - gutter_ - 1 - mm;
@@ -1236,26 +1267,6 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       sy += lh_;
     }
     p.restore();
-  }
-
-  // 增量平移帧中，滚动条与缩略图区域必须自己清底再画，避免旧滑块残影；
-  // 同时把落在滚动条带内的当前行/调试行高光尾段补齐，与整帧重绘像素完全一致。
-  if (blit_mode && scroll_x_end < static_cast<double>(w_)) {
-    p.fill({scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h}, t.window);
-    const double band_w = static_cast<double>(w_) - mm - scroll_x_end;
-    if (band_w > 0.0) {
-      p.save();
-      p.clip({scroll_x_end, 0, band_w, editor_h});
-      for (int i = 0; i < shown; ++i) {
-        const int r = segs_[static_cast<size_t>(top_i + i)].row;
-        if (r != row_ && r != debug_row_) continue;
-        const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
-        if (r == row_) p.fill({scroll_x_end, y, band_w, lh_}, t.elevated);
-        if (r == debug_row_)
-          p.fill({scroll_x_end, y, band_w, lh_}, t.syntax_type.with_alpha(0.22));
-      }
-      p.restore();
-    }
   }
 
   // 缩略图：短文件静止铺开；超长文件按比例同步滚动缩略图内容与视口框，避免框滑出屏幕。
@@ -1343,11 +1354,15 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   last_frame_update_.dirty_rects.clear();
   if (blit_mode) {
     last_frame_update_.has_scroll = (dy_px != 0.0);
-    last_frame_update_.scroll_rect = Rect{0, 0, scroll_x_end, editor_h};
+    last_frame_update_.scroll_rect = scroll_box;
     last_frame_update_.scroll_dy = dy_px;
-    const double blank_top = dy_px < 0.0 ? std::max(0.0, top_ - sub * lh_) : 0.0;
+    const double blank_top =
+        (dy_px < 0.0 && sticky_h <= 0.0) ? std::max(0.0, top_ - sub * lh_) : 0.0;
     if (blank_top > 0.0 && scroll_x_end > 0.0) {
       last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, blank_top});
+    }
+    if (sticky_h > 0.0 && scroll_x_end > 0.0) {
+      last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, sticky_h});
     }
     if (!dirty_strip.empty()) {
       last_frame_update_.dirty_rects.push_back(dirty_strip);
@@ -1363,8 +1378,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     last_frame_update_.dirty_rects.push_back(last_frame_update_.bounds);
   }
 
-  scroll_cache_valid_ = (status_h_ <= 0.0 && sticky.empty());
+  scroll_cache_valid_ = (status_h_ <= 0.0);
   cached_sticky_ = !sticky.empty();
+  cached_sticky_rows_ = sticky;
   cached_w_ = w_;
   cached_h_ = h_;
   cached_doc_ver_ = doc_.version();

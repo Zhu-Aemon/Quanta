@@ -11782,7 +11782,8 @@ void test_editor_scroll_copy_pixel_equivalence() {
   }
   zh_body += "};\n}\n";
   zh_doc.insert(0, zh_body);
-  auto render_retina_sticky = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit) {
+  auto render_retina_sticky = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit,
+                                  int* sticky_blits = nullptr) {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1800, 1000);
     cairo_surface_set_device_scale(s, 2.0, 2.0);
     cairo_t* cr = cairo_create(s);
@@ -11796,6 +11797,10 @@ void test_editor_scroll_copy_pixel_equivalence() {
     for (const double d : deltas) {
       ev.scroll_precise(d);
       ev.draw(cp, blit);
+      if (sticky_blits && ev.last_frame_update().has_scroll &&
+          ev.last_frame_update().scroll_rect.y > 0.0) {
+        ++(*sticky_blits);
+      }
     }
     cairo_surface_flush(s);
     const int stride = cairo_image_surface_get_stride(s);
@@ -11807,8 +11812,10 @@ void test_editor_scroll_copy_pixel_equivalence() {
   ui::EditorView zh_ref(zh_doc, theme);
   ui::EditorView zh_blit(zh_doc, theme);
   std::vector<unsigned char> zpx_ref, zpx_blit;
+  int sticky_blits = 0;
   render_retina_sticky(zh_ref, zpx_ref, false);
-  render_retina_sticky(zh_blit, zpx_blit, true);
+  render_retina_sticky(zh_blit, zpx_blit, true, &sticky_blits);
+  check(sticky_blits >= 2, "Retina 2x Sticky Header 滚动期间 scroll_copy 生效");
   check(zpx_ref == zpx_blit,
         "Retina 2x 中文注释与 Sticky Header 进出切换时 scroll_copy 与整帧重绘像素完全一致");
 }
@@ -15644,6 +15651,96 @@ int main(int argc, char** argv) {
     ws.mouse_down(24, 30 + 8 + 1 * 46 + 20, false);
     ws.right_click(120, 200);
     check(last_cur == 0, "在侧栏上方右键/悬停保持合法光标状态且不穿透至资源管理器");
+  }
+
+  // 远端 SSH 模式：滚动侧边栏 10 帧期间，draw() 不得对任何远端路径发 stat RPC（避免卡死）。
+  {
+    struct CountingRemoteVfs final : core::Vfs {
+      int stat_calls = 0;
+      bool is_remote() const override { return true; }
+      std::string target_label() const override { return "ssh://u@test"; }
+      std::string home_dir() override { return "/home/u"; }
+      std::string join_path(const std::string& a, const std::string& b) override {
+        return core::posix_join(a, b);
+      }
+      std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+      std::string filename(const std::string& p) override { return core::posix_filename(p); }
+      std::string normalize_path(const std::string& p, const std::string& base = "") override {
+        return core::posix_normalize(p, base);
+      }
+      std::string relative_path(const std::string& full, const std::string& root) override {
+        return core::posix_relative(full, root);
+      }
+      bool same_path(const std::string& a, const std::string& b) override {
+        return core::posix_normalize(a) == core::posix_normalize(b);
+      }
+      bool path_inside(const std::string& child, const std::string& root) override {
+        return core::posix_path_inside(child, root);
+      }
+      std::string path_to_uri(const std::string& path) override {
+        return core::posix_path_to_uri(path);
+      }
+      std::string uri_to_path(const std::string& uri) override {
+        return core::posix_uri_to_path(uri);
+      }
+      core::FileStat stat(const std::string& path) override {
+        ++stat_calls;
+        core::FileStat s;
+        if (path == "/home/u/proj" || path == "/home/u/proj/a" || path == "/home/u/proj/a/b") {
+          s.exists = true;
+          s.is_dir = true;
+        } else if (path.rfind("/home/u/proj/a/b/f", 0) == 0) {
+          s.exists = true;
+          s.is_regular = true;
+          s.size = 12;
+        }
+        return s;
+      }
+      bool read_file(const std::string& path, std::string& out, std::string* = nullptr) override {
+        if (path.rfind("/home/u/proj/a/b/f", 0) == 0) {
+          out = "int x = 1;\n";
+          return true;
+        }
+        return false;
+      }
+      bool write_file_atomic(const std::string&, std::string_view,
+                             std::string* = nullptr) override {
+        return false;
+      }
+      bool mkdir_p(const std::string&) override { return false; }
+      bool remove_file(const std::string&) override { return false; }
+      bool remove_tree(const std::string&) override { return false; }
+      bool rename_path(const std::string&, const std::string&) override { return false; }
+      bool copy_tree(const std::string&, const std::string&) override { return false; }
+      std::vector<core::DirEntry> list_dir(const std::string& dir) override {
+        std::vector<core::DirEntry> out;
+        if (dir == "/home/u/proj") {
+          out.push_back({"a", true});
+        } else if (dir == "/home/u/proj/a") {
+          out.push_back({"b", true});
+        } else if (dir == "/home/u/proj/a/b") {
+          for (int i = 0; i < 60; ++i)
+            out.push_back({"f" + std::to_string(i) + ".cpp", false});
+        }
+        return out;
+      }
+    };
+    CountingRemoteVfs rvfs;
+    ui::Workspace rws(ui::resolve_theme("Quanta Dark"));
+    rws.set_vfs(&rvfs);
+    rws.resize(1280, 860);
+    rws.set_metrics(8, 16, 20, 15);
+    rws.open_folder("/home/u/proj");
+    rws.open_path("/home/u/proj/a/b/f0.cpp");
+    PositionPainter rp;
+    rws.draw(rp);  // 首帧刷新允许初始化 status bar
+    rvfs.stat_calls = 0;
+    for (int i = 0; i < 10; ++i) {
+      rws.scroll_at(150, 300, 1.5, false, false);
+      ui::FrameUpdate upd;
+      rws.draw_retained(rp, upd);
+    }
+    check(rvfs.stat_calls == 0, "远端 SSH 模式滚动侧边栏不触发任何 per-frame stat RPC");
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

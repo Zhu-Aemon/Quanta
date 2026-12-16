@@ -1880,6 +1880,17 @@ void test_frame_pacer() {
         "FramePacer 微秒级节拍精确计算 160Hz (6250us) 剩余唤醒时间");
   check(pacer.anim_wake_us(t_anim + std::chrono::microseconds(6250), 6250) == 0,
         "FramePacer 微秒级节拍到点返回 0");
+
+  // 6) scroll_paced 在 16ms 内合并高频触控板滚轮并按 16ms (~60fps) 唤醒，不跌回 33ms
+  const auto t_scroll = t0 + std::chrono::milliseconds(300);
+  d = pacer.evaluate(true, true, false, false, t_scroll, true);
+  check(d.draw_now, "FramePacer 首帧滚动立即响应 (0ms)");
+  pacer.mark_presented(t_scroll);
+  d = pacer.evaluate(true, true, false, false, t_scroll + std::chrono::milliseconds(8), true);
+  check(!d.draw_now && d.next_wake_ms == 8, "FramePacer 120Hz 滚动中间帧合并到 16ms");
+  d = pacer.evaluate(false, false, false, false, t_scroll + std::chrono::milliseconds(16), false);
+  check(d.draw_now, "FramePacer 滚动唤醒按 16ms 门限出帧");
+  pacer.mark_presented(t_scroll + std::chrono::milliseconds(16));
 }
 
 void test_icon_codepoint_ranges() {

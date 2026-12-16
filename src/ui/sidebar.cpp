@@ -22,8 +22,9 @@ bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
 }
 
-std::string sidebar_path_key(const std::string& path) {
+std::string sidebar_path_key(const std::string& path, core::Vfs& vfs) {
   if (path.empty()) return {};
+  if (vfs.is_remote()) return vfs.normalize_path(path);
   std::error_code ec;
   std::filesystem::path p = core::to_path(path);
   if (p.is_relative()) p = std::filesystem::absolute(p, ec);
@@ -703,7 +704,8 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   if (!visible_) return;
   UiFontScope ui_font(p);
   if (dirty_) rebuild();
-  const std::string emphasized_key = sidebar_path_key(emphasized_path);
+  core::Vfs& v = vfs_ref();
+  const std::string emphasized_key = sidebar_path_key(emphasized_path, v);
 
   p.fill(area_, t.sidebar);
 
@@ -792,7 +794,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
       }
       p.save();
       p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
-      if (!emphasized_key.empty() && sidebar_path_key(row.node->path) == emphasized_key)
+      if (!emphasized_key.empty() && sidebar_path_key(row.node->path, v) == emphasized_key)
         p.text_styled(name_x, baseline, row.node->name, t.text_primary, true, false);
       else
         p.text(name_x, baseline, row.node->name,

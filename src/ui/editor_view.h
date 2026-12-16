@@ -520,6 +520,7 @@ class EditorView {
   mutable int minimap_last_row_ = -1;
   mutable bool scroll_cache_valid_ = false;
   mutable bool cached_sticky_ = false;
+  mutable std::vector<int> cached_sticky_rows_;
   mutable FrameUpdate last_frame_update_;
   mutable int cached_w_ = 0;
   mutable int cached_h_ = 0;

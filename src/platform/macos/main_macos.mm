@@ -262,6 +262,18 @@ static void pump_all(MacApp& app, bool interactive) {
   }
 }
 
+static void pump_scroll(MacApp& app) {
+  if (!app.ws) return;
+  const core::FrameDecision dec = app.pacer.evaluate(
+      app.dirty, true, app.ws->has_render_hold(), app.ws->animating(),
+      std::chrono::steady_clock::now(), true);
+  if (dec.draw_now) {
+    pump_all(app, true);
+  } else {
+    schedule_pacer_wake(app, dec.next_wake_ms);
+  }
+}
+
 static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_ime_bypass) {
   if (!app.ws) return false;
   const NSEventModifierFlags flags = [event modifierFlags];
@@ -520,11 +532,14 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   // 不叠加 90ms 缓动，消除松手后尾段像素攒够一行才跳动造成的 stutter。
   if ([event hasPreciseScrollingDeltas]) {
     const double lh = g_app->surface.current_line_height();
+    // 纵向触控板滚动时总是伴随极小的横向手指微漂移；屏蔽它避免不断触发水平滚动而废掉 scroll_copy。
+    const bool ignore_micro_dx =
+        !shift && std::abs(dy) >= std::abs(dx) * 2.0 && std::abs(dx) < 1.5;
     if (std::abs(dy) > 1e-4) {
       g_app->ws->scroll_at(p.x, p.y, -dy / lh, shift, shift);
       g_app->dirty = true;
     }
-    if (std::abs(dx) > 1e-4) {
+    if (!ignore_micro_dx && std::abs(dx) > 1e-4) {
       g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true, false);
       g_app->dirty = true;
     }
@@ -538,7 +553,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
       g_app->dirty = true;
     }
   }
-  if (g_app->dirty) pump_all(*g_app, true);
+  if (g_app->dirty) pump_scroll(*g_app);
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent*)event {

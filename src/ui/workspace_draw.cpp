@@ -1046,11 +1046,7 @@ std::vector<Workspace::BreadcrumbItem> Workspace::breadcrumb_items(Tab* t) const
         pos = next + 1;
         if (seg.empty() || seg == ".") continue;
         acc = ws_join(acc, seg);
-        if (ws_stat(acc).is_dir) {
-          items.push_back({seg, acc, -1, false, false});
-        } else {
-          items.push_back({seg, "", -1, false, false});
-        }
+        items.push_back({seg, acc, -1, false, false});
       }
     }
   }
