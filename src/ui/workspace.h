@@ -24,10 +24,12 @@
 #include "core/search.h"
 #include "core/vfs.h"
 #include "ui/clipboard.h"
+#include "ui/diff_peek.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/focus_target.h"
+#include "ui/ref_popup.h"
 #include "ui/git_log_view.h"
 #include "ui/image_tab_content.h"
 #include "ui/keymap.h"
@@ -268,8 +270,10 @@ class Workspace {
   void zoom(int delta);
   std::function<void()> on_zoom;
   std::function<void()> on_fullscreen;
-  /// 光标悬停到可拖动的分界线上时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本。
+  /// 光标悬停到可拖动的分界线/链接/差异块时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本 4=手型。
   std::function<void(int)> on_cursor;
+  /// 平台层按下/松开 Cmd(macOS) 或 Ctrl(Linux/Win) 时同步，让悬停中的符号立即出现/消去链接下划线。
+  void set_nav_mod(bool down);
   /// 用系统文件夹选择器；参数是建议起点，返回空串表示用户取消。没有注入时退回自绘 FileDialog。
   std::function<std::string(const std::string&)> pick_folder;
   /// 系统打开/另存文件选择器；参数是建议起点，返回空串表示取消。
@@ -1071,11 +1075,24 @@ class Workspace {
   int def_request_ = -1;
   int def_kind_ = 0;
   double def_sent_ms_ = 0;
+  bool def_from_click_ = false;
+  std::string def_click_path_;
+  int def_click_row_ = -1;
+  int def_click_col_ = 0;
+  std::string def_click_symbol_;
   bool peek_pending_ = false;
   bool peek_show_ = false;
   bool refs_pending_ = false;
   int refs_request_ = -1;
   double refs_sent_ms_ = 0;
+  bool refs_popup_mode_ = false;
+  std::string refs_symbol_;
+  bool nav_mod_ = false;
+  void update_nav_hover(double x, double y);
+  void show_references_popup(const std::string& symbol,
+                             const std::vector<core::LspLocation>& locations);
+  void open_gutter_diff_peek(int row, double anchor_y);
+  void revert_diff_hunk(const core::GitDiffHunk& hunk);
   bool call_pending_ = false;
   int call_request_ = -1;
   double call_sent_ms_ = 0;
@@ -1151,6 +1168,8 @@ class Workspace {
   bool metrics_ready_ = false;
   bool root_set_ = false;
   Picker picker_;
+  RefPopup ref_popup_;
+  DiffPeek diff_peek_;
   ContextMenu ctx_;
   Prompt prompt_;
   /// 自绘保存窗口异步完成，原生窗口同步完成；两边都必须通知等待中的“保存并关闭”。

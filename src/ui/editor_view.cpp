@@ -191,16 +191,43 @@ void EditorView::resize(int width, int height) {
 
 void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
-  // 折叠箭头单独占一列，行号整体右移，避免箭头和行号贴在一起；折叠关掉时不占空列。
+  // 折叠箭头单独占一列，Git diff 提示贴在行号左侧（留足与最左边界和行号之间的呼吸空间）。
   constexpr double kFoldCol = 14;
   blame_w_ = (blame_visible_ && !blame_lines_.empty())
                  ? std::clamp(adv_ * 23.0, 140.0, std::max(140.0, static_cast<double>(w_) * 0.26))
                  : 0.0;
-  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0) + blame_w_;
+  gutter_ = (show_numbers_ ? digits * adv_ + 34 : 16) + (folds_on_ ? kFoldCol : 0) + blame_w_;
   const double top_pad = lh_ <= 21 ? kTopPad : 8.0;
   rows_ = std::max(1, static_cast<int>((h_ - status_h_ - top_pad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = top_pad;
+}
+
+double EditorView::git_bar_x() const {
+  const double num_edge = gutter_ - blame_w_;
+  if (!show_numbers_) return std::max(4.0, num_edge - 8.0);
+  const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
+  return std::max(folds_on_ ? 19.0 : 6.0, num_edge - 14.0 - digits * adv_ - 9.0);
+}
+
+bool EditorView::git_mark_at(double lx, double ly, int& out_row) const {
+  if (git_marks_.empty()) return false;
+  const double bx = git_bar_x();
+  if (lx < bx - 4.0 || lx > bx + 8.0) return false;
+  const int r = line_at_y(ly);
+  if (r < 0 || !git_marks_.count(r)) return false;
+  out_row = r;
+  return true;
+}
+
+bool EditorView::word_span_at(size_t off, size_t& begin, size_t& end) const {
+  const std::string& t = doc_.text();
+  if (off >= t.size() || !ident_char(t[off])) return false;
+  begin = off;
+  while (begin > 0 && ident_char(t[begin - 1])) --begin;
+  end = off + 1;
+  while (end < t.size() && ident_char(t[end])) ++end;
+  return end > begin;
 }
 
 int EditorView::line_at_y(double y) const {
@@ -783,7 +810,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       cached_wrap_ == wrap_ && cached_scroll_x_ == scroll_x_ &&
       cached_debug_row_ == debug_row_ && cached_inline_row_ == inline_row_ &&
       cached_preedit_ == !preedit_text_.empty() && cached_marks_count_ == marks_.size() &&
-      cached_git_count_ == git_marks_.size() && cached_finds_count_ == matches_.size() &&
+      cached_git_count_ == git_marks_.size() && cached_hot_git_row_ == hot_git_row_ &&
+      cached_nav_begin_ == nav_link_begin_ && cached_nav_end_ == nav_link_end_ &&
+      cached_finds_count_ == matches_.size() &&
       cached_find_cur_ == match_cur_ && cached_bps_ == breakpoints_.size() &&
       cached_render_ws_ == render_ws_ && cached_indent_guides_ == indent_guides_ &&
       cached_mm_ == mm && cached_total_v_ == total_v;
@@ -895,10 +924,38 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
              folded_.count(r) ? t.accent : t.text_tertiary);
     }
     if (const auto git = git_marks_.find(r); git != git_marks_.end()) {
-      const Color bar = git->second == '+' ? Color::hex(0x81B88B)
+      const Color bar = git->second == '+' ? Color::hex(0x2DA44E)
                         : git->second == '-' ? Color::hex(0xDC322F)
                                              : Color::hex(0x268BD2);
-      p.fill({0, y, 3, lh_}, bar);
+      bool hot = false;
+      if (hot_git_row_ >= 0 && git_marks_.count(hot_git_row_)) {
+        if (r == hot_git_row_) {
+          hot = true;
+        } else if (r < hot_git_row_) {
+          hot = true;
+          for (int k = r + 1; k <= hot_git_row_; ++k) {
+            if (!git_marks_.count(k)) {
+              hot = false;
+              break;
+            }
+          }
+        } else {
+          hot = true;
+          for (int k = hot_git_row_; k <= r; ++k) {
+            if (!git_marks_.count(k)) {
+              hot = false;
+              break;
+            }
+          }
+        }
+      }
+      const double bx = git_bar_x();
+      if (hot) {
+        p.fill({bx - 2.0, y, 8.0, lh_}, bar.with_alpha(0.18));
+        p.fill_rounded({bx - 0.5, y, 5.5, lh_}, 1.5, bar);
+      } else {
+        p.fill_rounded({bx, y, 4.0, lh_}, 1.0, bar.with_alpha(0.85));
+      }
     }
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
@@ -1101,6 +1158,17 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       const double ix = content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
       if (ix + adv_ * static_cast<double>(inline_text_.size()) < w_ - mm - 30)
         p.text(ix, y + asc_, inline_text_, t.text_secondary);
+    }
+
+    // Cmd/Ctrl 悬停跳转下划线
+    if (nav_link_end_ > nav_link_begin_ && nav_link_end_ > lb && nav_link_begin_ < le) {
+      const size_t b = std::clamp(nav_link_begin_, lb, le);
+      const size_t e = std::clamp(nav_link_end_, lb, le);
+      if (e > b) {
+        const double x1 = content_x + width_between(lb, b);
+        const double x2 = content_x + width_between(lb, e);
+        p.fill({x1, baseline + 2.0, std::max(adv_ * 0.5, x2 - x1), 1.2}, t.accent);
+      }
     }
 
     // 诊断下划线：错误红、警告黄、提示蓝
@@ -1312,6 +1380,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   cached_preedit_ = !preedit_text_.empty();
   cached_marks_count_ = marks_.size();
   cached_git_count_ = git_marks_.size();
+  cached_hot_git_row_ = hot_git_row_;
+  cached_nav_begin_ = nav_link_begin_;
+  cached_nav_end_ = nav_link_end_;
   cached_finds_count_ = matches_.size();
   cached_find_cur_ = match_cur_;
   cached_bps_ = breakpoints_.size();
@@ -3280,17 +3351,24 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
       ++pos;
       continue;
     }
+    const bool in_link =
+        nav_link_end_ > nav_link_begin_ && pos >= nav_link_begin_ && pos < nav_link_end_;
     size_t end = pos;
     double width = 0;
     while (end < le && tok_at(end) == tok &&
            !(bare && (is_open(text[end]) || is_close(text[end])))) {
+      if (nav_link_end_ > nav_link_begin_) {
+        if (!in_link && end == nav_link_begin_) break;
+        if (in_link && end == nav_link_end_) break;
+      }
       width += advance_at(text, end);
       end += core::utf8_len(static_cast<unsigned char>(text[end]));
       if (origin + pen + width >= right) break;
     }
+    const Color run_color = in_link ? t.accent : tok_color(t, tok);
     const std::string_view part = slice(text, pos, end);
     if (part.find('\t') == std::string_view::npos) {
-      p.text(origin + pen, baseline, part, tok_color(t, tok));
+      p.text(origin + pen, baseline, part, run_color);
     } else {
       std::string expanded;
       expanded.reserve(part.size() * static_cast<size_t>(std::max(1, indent_width_)));
@@ -3300,7 +3378,7 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
         else
           expanded.push_back(c);
       }
-      p.text(origin + pen, baseline, expanded, tok_color(t, tok));
+      p.text(origin + pen, baseline, expanded, run_color);
     }
     pen += width;
     pos = end;

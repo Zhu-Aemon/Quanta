@@ -661,6 +661,7 @@ void Workspace::request_navigation(int kind, bool peek) {
   def_pending_ = true;
   def_kind_ = kind;
   peek_pending_ = peek;
+  if (kind != 0 || peek) def_from_click_ = false;
   def_sent_ms_ = now_ms();
   const core::LspPosition pos = document_position();
   switch (kind) {
@@ -847,6 +848,12 @@ void Workspace::find_references() {
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
   lsp_sync_now();
+  size_t wb = 0, we = 0;
+  if (t->view->word_span_at(t->view->caret(), wb, we))
+    refs_symbol_ = t->doc->text().substr(wb, we - wb);
+  else
+    refs_symbol_.clear();
+  refs_popup_mode_ = true;
   refs_pending_ = true;
   refs_sent_ms_ = now_ms();
   refs_request_ = c->references(path, document_position());
@@ -1321,20 +1328,148 @@ void Workspace::show_locations(const std::string& title,
 }
 
 
+void Workspace::show_references_popup(const std::string& symbol,
+                                      const std::vector<core::LspLocation>& locations) {
+  std::map<std::string, std::vector<std::string>> file_lines;
+  auto lines_for = [&](const std::string& p) -> const std::vector<std::string>* {
+    auto it = file_lines.find(p);
+    if (it != file_lines.end()) return &it->second;
+    std::string content;
+    // 若文件在当前已打开标签里且有未保存改动，直接读内存缓冲确保行号与预览精准一致
+    bool found_open = false;
+    for (const Tab& tb : tabs_) {
+      if (!tb.is_virtual() && !tb.doc->path().empty() &&
+          same_path(absolute_path(tb.doc->path()), p)) {
+        content = tb.doc->text();
+        found_open = true;
+        break;
+      }
+    }
+    if (!found_open && !ws_read_file(p, content)) return nullptr;
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos <= content.size()) {
+      const size_t eol = content.find('\n', pos);
+      std::string line =
+          content.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      out.push_back(std::move(line));
+      if (eol == std::string::npos) break;
+      pos = eol + 1;
+    }
+    auto [ins, ok] = file_lines.emplace(p, std::move(out));
+    return &ins->second;
+  };
+
+  std::vector<RefPopup::Item> items;
+  items.reserve(locations.size());
+  for (const core::LspLocation& loc : locations) {
+    RefPopup::Item item;
+    item.path = loc.path;
+    item.rel_path = ws_rel(loc.path, root_for(loc.path));
+    if (item.rel_path.empty()) item.rel_path = loc.path;
+    item.line = std::max(0, loc.range.start.line);
+    item.col = std::max(0, loc.range.start.character);
+    item.lang = core::lang_of(loc.path);
+    // 列表不超过 40 条时预先填好预览行与上下文；更大结果集按选中项懒加载，防止远端卡顿
+    if (items.size() < 40) {
+      if (const std::vector<std::string>* ls = lines_for(loc.path)) {
+        if (item.line < static_cast<int>(ls->size()))
+          item.preview_line = (*ls)[static_cast<size_t>(item.line)];
+        const int ctx_from = std::max(0, item.line - 3);
+        const int ctx_to = std::min(static_cast<int>(ls->size()), item.line + 4);
+        item.context_start_line = ctx_from;
+        for (int r = ctx_from; r < ctx_to; ++r)
+          item.context_lines.push_back((*ls)[static_cast<size_t>(r)]);
+      }
+    }
+    items.push_back(std::move(item));
+  }
+  ref_popup_.open(
+      symbol, std::move(items),
+      [this](const RefPopup::Item& chosen) {
+        core::LspLocation loc;
+        loc.path = chosen.path;
+        loc.range.start = {chosen.line, chosen.col};
+        loc.range.end = {chosen.line, chosen.col};
+        goto_location(loc);
+      },
+      [this](RefPopup::Item& target) {
+        std::string content;
+        bool found_open = false;
+        for (const Tab& tb : tabs_) {
+          if (!tb.is_virtual() && !tb.doc->path().empty() &&
+              same_path(absolute_path(tb.doc->path()), target.path)) {
+            content = tb.doc->text();
+            found_open = true;
+            break;
+          }
+        }
+        if (!found_open && !ws_read_file(target.path, content)) return;
+        std::vector<std::string> ls;
+        size_t pos = 0;
+        while (pos <= content.size()) {
+          const size_t eol = content.find('\n', pos);
+          std::string line =
+              content.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+          if (!line.empty() && line.back() == '\r') line.pop_back();
+          ls.push_back(std::move(line));
+          if (eol == std::string::npos) break;
+          pos = eol + 1;
+        }
+        if (target.line < static_cast<int>(ls.size()))
+          target.preview_line = ls[static_cast<size_t>(target.line)];
+        const int ctx_from = std::max(0, target.line - 3);
+        const int ctx_to = std::min(static_cast<int>(ls.size()), target.line + 4);
+        target.context_start_line = ctx_from;
+        target.context_lines.clear();
+        for (int r = ctx_from; r < ctx_to; ++r)
+          target.context_lines.push_back(ls[static_cast<size_t>(r)]);
+      });
+  lsp_dirty_ = true;
+}
+
+
 void Workspace::on_lsp_definition(int id, std::vector<core::LspLocation> locations) {
   if (!def_pending_ || id != def_request_) return;
   def_pending_ = false;
   def_request_ = -1;
+  const bool from_click = def_from_click_;
+  def_from_click_ = false;
   static const char* kNames[] = {"定义", "声明", "类型定义", "实现"};
   const std::string name = kNames[std::clamp(def_kind_, 0, 3)];
   if (locations.empty()) {
     peek_pending_ = false;
+    // Cmd/Ctrl+点击若已在声明处或 definition 无异处可跳，自动查全部引用并弹出调用弹窗
+    if (from_click && !def_click_path_.empty()) {
+      if (core::LspClient* c = lsp_for(def_click_path_); c && c->running()) {
+        refs_popup_mode_ = true;
+        refs_symbol_ = def_click_symbol_;
+        refs_pending_ = true;
+        refs_sent_ms_ = now_ms();
+        refs_request_ = c->references(def_click_path_, {def_click_row_, def_click_col_});
+        return;
+      }
+    }
     panel_.append("没有找到" + name + "\n");
     panel_.set_visible(true);
     lsp_dirty_ = true;
     return;
   }
   const core::LspLocation& loc = locations.front();
+  if (from_click && !peek_pending_ && locations.size() == 1 && !def_click_path_.empty() &&
+      same_path(loc.path, def_click_path_) &&
+      def_click_row_ >= loc.range.start.line - 1 &&
+      def_click_row_ <= loc.range.end.line + 1) {
+    if (core::LspClient* c = lsp_for(def_click_path_); c && c->running()) {
+      refs_popup_mode_ = true;
+      refs_symbol_ = def_click_symbol_;
+      refs_pending_ = true;
+      refs_sent_ms_ = now_ms();
+      refs_request_ = c->references(def_click_path_, {def_click_row_, def_click_col_});
+      return;
+    }
+  }
   if (peek_pending_) {
     peek_pending_ = false;
     std::string content;
@@ -1370,10 +1505,15 @@ void Workspace::on_lsp_references(int id, std::vector<core::LspLocation> locatio
   if (!refs_pending_ || id != refs_request_) return;
   refs_pending_ = false;
   refs_request_ = -1;
+  const bool popup = refs_popup_mode_;
+  refs_popup_mode_ = false;
   if (locations.empty()) {
-    panel_.append("没有找到引用\n");
-    panel_.set_visible(true);
+    notify("没有找到调用或引用");
     lsp_dirty_ = true;
+    return;
+  }
+  if (popup) {
+    show_references_popup(refs_symbol_, locations);
     return;
   }
   show_locations("引用", locations);

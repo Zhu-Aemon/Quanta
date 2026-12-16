@@ -1608,6 +1608,75 @@ bool Workspace::poll_git_marks() {
 }
 
 
+void Workspace::open_gutter_diff_peek(int row, double anchor_y) {
+  Tab* t = active();
+  if (!t || t->is_virtual() || !git_run_) return;
+  const std::string full = absolute_path(t->doc->path());
+  const std::string root = root_for(full);
+  const std::string out =
+      git_run_("git -C " + shell_quote(root) + " diff -U2 -- " + shell_quote(full));
+  std::vector<core::GitDiffHunk> hunks = core::parse_unified_diff_hunks(out);
+  if (hunks.empty()) {
+    notify("当前文件暂无可预览的 Git 差异块");
+    return;
+  }
+  const int target_line = row + 1;  // 1-based
+  int best = 0;
+  int best_dist = 1 << 29;
+  for (int i = 0; i < static_cast<int>(hunks.size()); ++i) {
+    const core::GitDiffHunk& h = hunks[static_cast<size_t>(i)];
+    const int s = h.new_start;
+    const int e = std::max(s, s + h.new_count - 1);
+    const int d = target_line < s ? (s - target_line)
+                  : target_line > e ? (target_line - e)
+                                    : 0;
+    if (d < best_dist) {
+      best_dist = d;
+      best = i;
+    }
+  }
+  std::string rel = ws_rel(full, root);
+  if (rel.empty()) rel = ws_filename(full);
+  DiffPeek::Actions act;
+  act.on_revert_hunk = [this](const core::GitDiffHunk& hk) { revert_diff_hunk(hk); };
+  act.on_open_full_diff = [this, rel] { open_working_diff(rel, false, false, false); };
+  diff_peek_.open(ws_filename(full), core::lang_of(full), std::move(hunks), best, anchor_y,
+                  std::move(act));
+  full_repaint_ = true;
+}
+
+
+void Workspace::revert_diff_hunk(const core::GitDiffHunk& hunk) {
+  Tab* t = active();
+  if (!t || t->is_virtual()) return;
+  const int lines = t->doc->line_count();
+  int first_new = std::max(1, hunk.new_start);
+  int new_cnt = std::max(0, hunk.new_count);
+  std::string old_block;
+  for (const std::string& raw : hunk.lines) {
+    if (raw.empty()) continue;
+    if (raw[0] == '-' || raw[0] == ' ') {
+      old_block += raw.size() > 1 ? raw.substr(1) : "";
+      old_block.push_back('\n');
+    }
+  }
+  // 去掉末尾多余换行，保持与 [begin, end) 替换区一致
+  const int r0 = std::clamp(first_new - 1, 0, std::max(0, lines - 1));
+  const size_t begin = t->doc->line_begin(r0);
+  size_t end = begin;
+  if (new_cnt > 0) {
+    const int r1 = std::clamp(first_new - 1 + new_cnt - 1, 0, std::max(0, lines - 1));
+    end = t->doc->line_end(r1);
+    if (end < t->doc->text().size() && t->doc->text()[end] == '\n') ++end;
+    else if (!old_block.empty() && old_block.back() == '\n') old_block.pop_back();
+  }
+  t->view->replace_range(begin, end, old_block);
+  lsp_dirty_ = true;
+  refresh_git_marks();
+  notify("已还原该差异块（可 Ctrl/Cmd+Z 撤销）");
+}
+
+
 void Workspace::scm_act(const std::string& path, bool unstage) {
   if (!git_run_) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;

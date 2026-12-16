@@ -567,11 +567,16 @@ int main(int argc, char** argv) {
     const Cursor horiz = XCreateFontCursor(app.dpy, XC_sb_h_double_arrow);
     const Cursor vert = XCreateFontCursor(app.dpy, XC_sb_v_double_arrow);
     const Cursor text = XCreateFontCursor(app.dpy, XC_xterm);
-    app.ws->on_cursor = [&app, arrow, horiz, vert, text](int kind) {
+    const Cursor hand = XCreateFontCursor(app.dpy, XC_hand2);
+    app.ws->on_cursor = [&app, arrow, horiz, vert, text, hand](int kind) {
       if (kind == app.last_cursor) return;
       app.last_cursor = kind;
       XDefineCursor(app.dpy, app.win,
-                    kind == 1 ? horiz : kind == 2 ? vert : kind == 3 ? text : arrow);
+                    kind == 1 ? horiz
+                    : kind == 2 ? vert
+                    : kind == 3 ? text
+                    : kind == 4 ? hand
+                                : arrow);
       XFlush(app.dpy);
     };
   }
@@ -703,6 +708,10 @@ int main(int argc, char** argv) {
             // 把按键（含 Alt+M / Ctrl+Space / Super+Space / 独立 Shift 等输入法热键）交给 fcitx5；
             // 仅保留 Ctrl+` 给编辑器开关终端，避免被 Rime 方案选单劫持。
             const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+            if (keysym == XK_Control_L || keysym == XK_Control_R) {
+              app.ws->set_nav_mod(true);
+              if (app.ws->take_move_redraw()) move_redraw = true;
+            }
             const bool ctrl_grave = keysym == XK_grave && (ev.xkey.state & ControlMask) != 0;
             if (app.fim && app.fim->available() && !ctrl_grave) {
               if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) {
@@ -714,9 +723,13 @@ int main(int argc, char** argv) {
             break;
           }
           case KeyRelease: {
+            const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+            if (keysym == XK_Control_L || keysym == XK_Control_R) {
+              app.ws->set_nav_mod(false);
+              if (app.ws->take_move_redraw()) move_redraw = true;
+            }
             // 独立修饰键切换（如 Shift_L）依赖 KeyPress + KeyRelease 配对才触发。
             if (app.fim && app.fim->available()) {
-              const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
               app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, true, ev.xkey.time);
             }
             break;
@@ -793,6 +806,7 @@ int main(int argc, char** argv) {
             // 就是上次在窗口外松手丢了 ButtonRelease，先清掉再动，否则拖到窗口外
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
+            app.ws->set_nav_mod((ev.xmotion.state & ControlMask) != 0);
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
             if (app.ws->take_move_redraw()) move_redraw = true;
             break;

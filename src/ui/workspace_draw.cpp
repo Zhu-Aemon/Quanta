@@ -292,6 +292,12 @@ void Workspace::layout_views() {
   layout_side(debug_panel_);
   layout_side(outline_);
   layout_side(remote_panel_);
+  ref_popup_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  ref_popup_.place(Rect{0, top_menu_h, static_cast<double>(w_),
+                        std::max(0.0, work_bottom() - top_menu_h)});
+  diff_peek_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  diff_peek_.place(Rect{editor_x_, editor_top_, content_w(),
+                        std::max(0.0, work_bottom() - editor_top_ - bottom_h_)});
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
@@ -507,6 +513,8 @@ void Workspace::draw(Painter& p) {
   draw_status_bar(p);
   find_.draw(p, *theme_);
   draw_completion(p);
+  diff_peek_.draw(p, *theme_);
+  ref_popup_.draw(p, *theme_);
   picker_.draw(p, *theme_);
   ctx_.draw(p, *theme_);
 
@@ -577,8 +585,9 @@ void Workspace::draw(Painter& p) {
     }
     double bw = 0;
     for (const std::string& l : lines) bw = std::max(bw, p.text_width(l));
-    bw += 20;
-    const double bh = static_cast<double>(lines.size()) * lh_ + 14;
+    bw += 24;
+    const double extra_gap = lines.size() > 1 ? 6.0 : 0.0;
+    const double bh = static_cast<double>(lines.size()) * lh_ + 16 + extra_gap;
     double bx = last_x_ + 14;
     double by = last_y_ + 20;
     if (sig_box_ || peek_show_) {
@@ -593,12 +602,24 @@ void Workspace::draw(Painter& p) {
     bx = std::clamp(bx, editor_x_ + 4, std::max(editor_x_ + 4, w_ - bw - 8));
     by = std::clamp(by, static_cast<double>(menu_h()) + 4, std::max(menu_h() + 4.0, h_ - bh - 8));
     hover_box_ = Rect{bx, by, bw, bh};
-    p.fill(hover_box_, theme_->elevated);
-    p.frame(hover_box_, theme_->hairline, 1);
-    double ty = by + 7 + asc_;
-    for (const std::string& l : lines) {
-      p.text(bx + 10, ty, l, theme_->text_secondary);
+    // 亮色主题下 elevated 常与白色编辑器同色，弹出说明框抬升成浅灰蓝卡片并加柔和阴影以示区分
+    const bool light = is_light_theme(*theme_);
+    const int d = std::abs(theme_->elevated.r - theme_->window.r) +
+                  std::abs(theme_->elevated.g - theme_->window.g) +
+                  std::abs(theme_->elevated.b - theme_->window.b);
+    const Color card_bg = d < 18 ? (light ? Color::hex(0xF3F6FA) : Color::hex(0x252932))
+                                 : theme_->elevated;
+    draw_soft_shadow(p, hover_box_, 8.0);
+    p.fill_rounded(hover_box_, 8.0, card_bg);
+    p.frame_rounded(hover_box_, 8.0, theme_->border, 1.0);
+    double ty = by + 8 + asc_;
+    for (size_t i = 0; i < lines.size(); ++i) {
+      p.text(bx + 12, ty, lines[i], i == 0 ? theme_->text_primary : theme_->text_secondary);
       ty += lh_;
+      if (i == 0 && lines.size() > 1) {
+        p.fill(Rect{bx + 10, ty - asc_ + 2, bw - 20, 1.0}, theme_->hairline);
+        ty += extra_gap;
+      }
     }
   }
   drawn_state_ = current_drawn_state();
@@ -649,10 +670,11 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
                                                               : std::string());
   }
   s.overlays_open =
-      menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
-      dialog_.active() || md_.visible() || comp_.active ||
-      !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
-      git_op_ready_ || git_diff_ready_ || git_log_ready_ || !s.hot_scm_tip.empty();
+      menu_.open() || ctx_.active() || picker_.active() || ref_popup_.active() ||
+      diff_peek_.active() || prompt_.active() || find_.active() || dialog_.active() ||
+      md_.visible() || comp_.active || !hover_text_.empty() || !toasts_.empty() ||
+      !ime_preedit_.empty() || scm_ready_ || git_op_ready_ || git_diff_ready_ ||
+      git_log_ready_ || !s.hot_scm_tip.empty();
   return s;
 }
 
@@ -1405,8 +1427,16 @@ void Workspace::draw_completion(Painter& p) {
   int first = 0;
   if (comp_.selected >= visible) first = comp_.selected - visible + 1;
 
-  p.fill({x, y, width, height}, theme_->elevated);
-  p.frame({x, y, width, height}, theme_->hairline, 1);
+  const bool light = is_light_theme(*theme_);
+  const int d = std::abs(theme_->elevated.r - theme_->window.r) +
+                std::abs(theme_->elevated.g - theme_->window.g) +
+                std::abs(theme_->elevated.b - theme_->window.b);
+  const Color card_bg = d < 18 ? (light ? Color::hex(0xF3F6FA) : Color::hex(0x252932))
+                               : theme_->elevated;
+  const Rect cbox{x, y, width, height};
+  draw_soft_shadow(p, cbox, 8.0);
+  p.fill_rounded(cbox, 8.0, card_bg);
+  p.frame_rounded(cbox, 8.0, theme_->border, 1.0);
   for (int i = 0; i < visible; ++i) {
     const int index = first + i;
     const double ry = y + 4 + i * 20;

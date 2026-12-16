@@ -250,6 +250,7 @@ LPCWSTR cursor_name(int kind) {
   return kind == 1 ? reinterpret_cast<LPCWSTR>(IDC_SIZEWE)
          : kind == 2 ? reinterpret_cast<LPCWSTR>(IDC_SIZENS)
          : kind == 3 ? reinterpret_cast<LPCWSTR>(IDC_IBEAM)
+         : kind == 4 ? reinterpret_cast<LPCWSTR>(IDC_HAND)
                      : reinterpret_cast<LPCWSTR>(IDC_ARROW);
 }
 
@@ -369,6 +370,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_MOUSEMOVE:
       // 只记录，不立即重绘：主循环每帧取最新位置处理一次
+      app->ws->set_nav_mod((wparam & MK_CONTROL) != 0);
       app->mouse_x = static_cast<double>(GET_X_LPARAM(lparam));
       app->mouse_y = static_cast<double>(GET_Y_LPARAM(lparam));
       app->mouse_moved = true;
@@ -424,11 +426,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         app->shift_latched = false;
       } else if (wparam == VK_SHIFT && (::GetKeyState(VK_MENU) & 0x8000) == 0) {
         app->shift_latched = false;
+      } else if (wparam == VK_CONTROL) {
+        app->ws->set_nav_mod(false);
+        if (app->ws->take_move_redraw()) app->interactive_dirty = true;
       }
       return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+      if (wparam == VK_CONTROL) {
+        app->ws->set_nav_mod(true);
+        if (app->ws->take_move_redraw()) app->interactive_dirty = true;
+      }
       bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
       const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
       if (wparam == VK_SHIFT) app->shift_latched = true;

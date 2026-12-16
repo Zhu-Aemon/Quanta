@@ -8807,7 +8807,7 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             if (ready3) platform::switch_to_local(ws3, svc3);
           }
 
-          // 回归验证：直接点击 RemotePanel 内的“连接”按钮不会因 sync_remote_panel 重建 hosts_ 而产生悬垂引用
+          // 回归验证：直接点击 RemotePanel 内的“连接”按钮（悬停后右端 + 按钮）不会产生悬垂引用
           {
             ui::Workspace ws4(ui::resolve_theme("Quanta Light"));
             platform::HostServices svc4;
@@ -8822,7 +8822,7 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             // 点击活动栏远程开发图标打开面板并同步 ssh config 列表
             ws4.mouse_down(24, 30 + 8 + 4 * 46 + 20, false);
             ws4.draw(painter);
-            // 悬停第一台主机行（“SSH 主机”标题行下面第 1 行）以显示并点击“连接”按钮
+            // 悬停第一台主机行（“SSH 主机”标题行下面第 1 行）以显示并点击右端 + 连接按钮
             const double host_y = 30 + 34 + 8 + 27 + 13;
             ws4.mouse_move(120, host_y);
             ws4.draw(painter);
@@ -9014,6 +9014,81 @@ int main(int argc, char** argv) {
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
   test_remote_ssh_and_agent_integration(temp.path);
+  // Cmd/Ctrl + Hover 下划线手型光标、点击声明自动弹出 RefPopup 并双击跳转、Gutter Git Diff Peek
+  {
+    const fs::path proj = temp.path / "nav-diff-peek";
+    fs::create_directories(proj);
+    const fs::path file = proj / "demo.cpp";
+    const std::string src_text =
+        "void helper_fn() {\n"
+        "  int x = 1;\n"
+        "}\n"
+        "void caller() {\n"
+        "  helper_fn();\n"
+        "}\n";
+    {
+      std::ofstream out(file);
+      out << src_text;
+    }
+    ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+    int last_cur = 0;
+    ws.on_cursor = [&](int c) { last_cur = c; };
+    core::LspClient cpp_lsp;
+    auto transport = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* tr = transport.get();
+    cpp_lsp.attach(std::move(transport));
+    ws.set_lsp_servers(&cpp_lsp, nullptr);
+    ws.resize(1200, 800);
+    ws.set_metrics(9, 18, 20, 15);
+    ws.open_folder(proj.string());
+    ws.open_path(file.string());
+    ws.lsp_tick();
+    auto push_msg = [&](const std::string& body) {
+      tr->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    };
+    const std::string uri = core::path_to_uri(file.string());
+    // 回复 initialize 请求
+    push_msg("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    // 1) Cmd/Ctrl + Hover 在 helper_fn 上应高亮下划线并切手型光标 (4)
+    const double sym_x = 288 + 64 + 14 + 7 * 9;
+    const double sym_y = 86 + 6 + 10;
+    ws.set_nav_mod(true);
+    ws.mouse_move(sym_x, sym_y);
+    check(last_cur == 4, "Cmd/Ctrl 悬停函数符号切手型光标 4");
+    // 2) Cmd/Ctrl + 点击声明处 -> definition 命中自身 -> 自动查 references 并弹出 RefPopup -> 回车跳转
+    ws.mouse_down(sym_x, sym_y, false, false, true, false);
+    const auto reply_next_id = [&](const std::string& result_json) {
+      const size_t p = tr->outgoing.rfind("\"id\":");
+      if (p == std::string::npos) return;
+      const int id = std::atoi(tr->outgoing.c_str() + p + 5);
+      push_msg("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":" +
+               result_json + "}");
+    };
+    reply_next_id("[{\"uri\":\"" + uri +
+                  "\",\"range\":{\"start\":{\"line\":0,\"character\":5},"
+                  "\"end\":{\"line\":0,\"character\":14}}}]");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    reply_next_id("[{\"uri\":\"" + uri +
+                  "\",\"range\":{\"start\":{\"line\":0,\"character\":5},"
+                  "\"end\":{\"line\":0,\"character\":14}}},"
+                  "{\"uri\":\"" + uri +
+                  "\",\"range\":{\"start\":{\"line\":4,\"character\":2},"
+                  "\"end\":{\"line\":4,\"character\":11}}}]");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    ui::KeyEvent down;
+    down.key = ui::Key::Down;
+    ws.key(down);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    ws.key(enter);
+    const size_t line5_off = src_text.find("  helper_fn();");
+    check(line5_off != std::string::npos && ws.caret_offset() >= line5_off,
+          "Cmd/Ctrl 点击声明弹出 RefPopup 并可跳转到第 5 行调用处");
+  }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

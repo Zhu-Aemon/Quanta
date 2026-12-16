@@ -258,7 +258,8 @@ void Workspace::right_click(double x, double y) {
   full_repaint_ = true;
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
   // 右键隔离按当前可见区为准：切走设置标签页时不再拦截正常文件编辑的快捷键/右键。
-  if (dialog_.active() || prompt_.active() || picker_.active() ||
+  if (dialog_.active() || prompt_.active() || picker_.active() || ref_popup_.active() ||
+      diff_peek_.active() ||
       (any_settings_visible() && inside(settings_.area(), x, y)) || menu_.open() || md_.visible())
     return;
   // 右侧终端列表或底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
@@ -591,7 +592,8 @@ void Workspace::key(const KeyEvent& raw_ev) {
   }
   // 面板后面的筛选焦点不能把浮层输入吃掉。
   const bool overlay_input = prompt_.active() || ctx_.active() || picker_.active() ||
-                             find_.active() || dialog_.active() || menu_.open();
+                             ref_popup_.active() || find_.active() || dialog_.active() ||
+                             menu_.open();
   // 侧栏搜索/问题筛选/SCM 提交框统一经 active_focus_ 路由，拦截编辑键防止泄漏到正文。
   if (!overlay_input && active_focus_ && active_focus_->focus_visible() &&
       (focus_area_ == FocusArea::SearchView || focus_area_ == FocusArea::ProblemsFilter ||
@@ -1038,6 +1040,13 @@ void Workspace::key(const KeyEvent& raw_ev) {
     default:
       break;
   }
+  if (ref_popup_.active()) {
+    ref_popup_.key(ev);
+    return;
+  }
+  if (diff_peek_.active() && diff_peek_.key(ev)) {
+    return;
+  }
   if (picker_.active()) {
     picker_.key(ev);
     return;
@@ -1446,7 +1455,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     term_list_open_ = false;
   }
   const bool modal = prompt_.active() || ctx_.active() || picker_.active() ||
-                     dialog_.active() || menu_.open() || md_.visible();
+                     ref_popup_.active() || dialog_.active() || menu_.open() || md_.visible();
   {
     const double smin = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
     const double smax =
@@ -1506,6 +1515,13 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (ctx_.active()) {
     ctx_.mouse_down(x, y);
     return;
+  }
+  if (ref_popup_.active()) {
+    ref_popup_.mouse_down(x, y, double_click);
+    return;
+  }
+  if (diff_peek_.active()) {
+    if (diff_peek_.mouse_down(x, y)) return;
   }
   if (picker_.active()) {
     picker_.mouse_down(x, y, shift);
@@ -1918,9 +1934,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       t->view->scrollbar_drag_to(scroll_y, ed_scroll_grab_);
       return;
     }
-    // 行号列：按 VS Code 习惯点一下就切换该行断点
+    // 行号列：点击 Git diff 提示条先打开内联 Hunk Diff 预览；其余行号列点一下切换该行断点
     const double lx = local_x(x);
     const double ly = local_y(y);
+    int git_row = -1;
+    if (t->view->git_mark_at(lx, ly, git_row)) {
+      open_gutter_diff_peek(git_row, editor_top_ + ly);
+      return;
+    }
     // 最左边 22px 是折叠箭头列，交给 EditorView::click 处理；其余行号列才是断点或 Blame。
     if (lx > 22 && lx < t->view->gutter_width()) {
       if (t->view->blame_visible() && t->view->blame_width() > 0 &&
@@ -1957,7 +1978,74 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       last_click_count_ = 1;
     }
     if (alt) t->view->block_begin();
-    if (ctrl) goto_definition();
+    if (ctrl) {
+      def_from_click_ = true;
+      def_click_path_ = absolute_path(t->doc->path());
+      def_click_row_ = t->view->cursor_row();
+      const core::LspPosition lp = document_position();
+      def_click_col_ = lp.character;
+      size_t wb = 0, we = 0;
+      if (t->view->word_span_at(t->view->caret(), wb, we))
+        def_click_symbol_ = t->doc->text().substr(wb, we - wb);
+      else
+        def_click_symbol_.clear();
+      goto_definition();
+    }
+  }
+}
+
+
+void Workspace::set_nav_mod(bool down) {
+  if (nav_mod_ == down) return;
+  nav_mod_ = down;
+  if (last_x_ >= 0 && last_y_ >= 0) {
+    update_nav_hover(last_x_, last_y_);
+    if (move_redraw_) full_repaint_ = true;
+  } else if (!nav_mod_) {
+    for (Tab& t : tabs_) t.view->clear_nav_link();
+  }
+}
+
+
+void Workspace::update_nav_hover(double x, double y) {
+  const bool blocked = prompt_.active() || ctx_.active() || picker_.active() ||
+                       ref_popup_.active() || diff_peek_.active() || find_.active() ||
+                       dialog_.active() || menu_.open() || md_.visible() || zen_;
+  Tab* active_t = active();
+  if (blocked || !nav_mod_ || !active_t || active_t->is_virtual() || active_t->is_image() ||
+      x < editor_x_ || x >= content_right_ || y < editor_top_ || y >= work_bottom() - bottom_h_) {
+    for (Tab& tb : tabs_) {
+      if (tb.view->has_nav_link()) {
+        tb.view->clear_nav_link();
+        move_redraw_ = true;
+      }
+    }
+    return;
+  }
+  Tab* target = pane_tab_at(x, y);
+  if (!target || target->is_virtual() || target->is_image()) return;
+  const double ox = split_on() && !split_h_ && target != active_t ? split_x_ + 1 : editor_x_;
+  const double oy = split_on() && split_h_ && target != active_t ? split_y_ + 1 : editor_top_;
+  const double lx = x - ox;
+  const double ly = y - oy;
+  size_t begin = 0;
+  size_t end = 0;
+  size_t off = 0;
+  if (lx >= target->view->gutter_width() && ly >= 0 && ly < target->view->body_height() &&
+      !target->view->on_scrollbar(lx, ly) && !target->view->on_minimap(lx, ly) &&
+      target->view->offset_at_point(lx, ly, off)) {
+    target->view->word_span_at(off, begin, end);
+  }
+  for (Tab& tb : tabs_) {
+    if (&tb == target) {
+      if (tb.view->has_nav_link() != (end > begin)) move_redraw_ = true;
+      const bool prev = tb.view->has_nav_link();
+      tb.view->set_nav_link(begin, end);
+      if (prev || end > begin) move_redraw_ = true;
+    } else if (tb.view->has_nav_link()) {
+      tb.view->clear_nav_link();
+      move_redraw_ = true;
+    }
   }
 }
 
@@ -1972,8 +2060,9 @@ void Workspace::mouse_move(double x, double y) {
   const bool any_drag = side_drag_ || panel_drag_ || split_drag_ || ed_scroll_drag_ ||
                         tab_drag_ >= 0 || term_select_ >= 0 || dragging_ ||
                         !tree_drag_path_.empty();
-  const bool any_overlay = prompt_.active() || picker_.active() || find_.active() ||
-                           dialog_.active() || menu_.open() || ctx_.active() || tabs_.empty() ||
+  const bool any_overlay = prompt_.active() || picker_.active() || ref_popup_.active() ||
+                           diff_peek_.active() || find_.active() || dialog_.active() ||
+                           menu_.open() || ctx_.active() || tabs_.empty() ||
                            (search_view_.visible() && search_view_.focus()) ||
                            (problems_view_.visible() && problems_view_.filter_focus());
   move_redraw_ = false;
@@ -1982,7 +2071,8 @@ void Workspace::mouse_move(double x, double y) {
   if (cur == 0 && side_drag_) cur = 1;
   if (cur == 0 && panel_drag_) cur = 2;
   if (cur == 0 && split_drag_) cur = split_h_ ? 2 : 1;
-  // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
+  bool git_hot_changed = false;
+  // 编辑区正文用 I 形文本光标；悬停在 Git diff 槽或 Cmd/Ctrl 可跳符号时切手型指针。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < work_bottom() - bottom_h_) {
     if (Tab* t = pane_tab_at(x, y); t && t->content) {
@@ -1993,16 +2083,36 @@ void Workspace::mouse_move(double x, double y) {
                                  ? split_y_ + 1
                                  : editor_top_);
       if (!t->is_virtual() && !t->is_image()) {
-        if (ly >= 0 && ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
-            !t->view->on_minimap(lx, ly)) {
-          cur = t->content->hover_cursor(lx, ly);
+        int git_row = -1;
+        if (!diff_peek_.active() && !ref_popup_.active() &&
+            t->view->git_mark_at(lx, ly, git_row)) {
+          if (t->view->hot_git_row() != git_row) {
+            t->view->set_hot_git_row(git_row);
+            git_hot_changed = true;
+          }
+          cur = 4;
+        } else {
+          if (t->view->hot_git_row() != -1) {
+            t->view->set_hot_git_row(-1);
+            git_hot_changed = true;
+          }
+          if (ly >= 0 && ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
+              !t->view->on_minimap(lx, ly)) {
+            cur = t->content->hover_cursor(lx, ly);
+          }
         }
       } else {
         cur = t->content->hover_cursor(lx, ly);
       }
     }
+  } else if (Tab* t = active(); t && t->view->hot_git_row() != -1) {
+    t->view->set_hot_git_row(-1);
+    git_hot_changed = true;
   }
+  update_nav_hover(x, y);
+  if (Tab* t = active(); t && t->view->has_nav_link() && cur == 3) cur = 4;
   if (prompt_.active()) cur = prompt_.hit_input(x, y) ? 3 : 0;
+  if (ref_popup_.active() || diff_peek_.active()) cur = 0;
   if (cur != last_cursor_) {
     last_cursor_ = cur;
     if (on_cursor) on_cursor(cur);
@@ -2017,6 +2127,13 @@ void Workspace::mouse_move(double x, double y) {
     prompt_.mouse_move(x, y);
     move_redraw_ = true;
     return;
+  }
+  if (ref_popup_.active()) {
+    move_redraw_ = ref_popup_.mouse_move(x, y);
+    return;
+  }
+  if (diff_peek_.active()) {
+    if (diff_peek_.mouse_move(x, y)) move_redraw_ = true;
   }
   if (picker_.active()) {
     move_redraw_ = picker_.mouse_move(x, y);
@@ -2202,8 +2319,9 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->drag(local_x(x), local_y(y));
     }
-  move_redraw_ = any_drag || any_overlay || prev_hover || any_diff_visible ||
-                 cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
+  move_redraw_ = move_redraw_ || git_hot_changed || any_drag || any_overlay || prev_hover ||
+                 any_diff_visible || cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
+                 cur == 4 || prev_cur == 4 ||
                  hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
                  hot_activity_ != prev_hot_act ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
@@ -2443,8 +2561,8 @@ void Workspace::mouse_up(double x, double y) {
 void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool shift) {
   last_x_ = x;
   last_y_ = y;
-  if (prompt_.active() || picker_.active() || dialog_.active() ||
-      menu_.open() || ctx_.active() || md_.visible()) {
+  if (prompt_.active() || picker_.active() || ref_popup_.active() || diff_peek_.active() ||
+      dialog_.active() || menu_.open() || ctx_.active() || md_.visible()) {
     full_repaint_ = true;
     scroll(rows, horizontal, shift);
     return;
@@ -2461,7 +2579,8 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
 void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (rows == 0) return;
   const bool in_editor_body =
-      !picker_.active() && !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
+      !picker_.active() && !ref_popup_.active() && !diff_peek_.active() &&
+      !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
       !prompt_.active() && !dialog_.active() && !(!zen_ && menu_.open()) && !ctx_.active() &&
       !md_.visible() &&
       !(!zen_ && term().visible() && !panel_body().empty() && inside(panel_body(), last_x_, last_y_));
@@ -2503,6 +2622,20 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     return static_cast<double>(whole);
   };
 
+  if (ref_popup_.active()) {
+    if (!horizontal) {
+      full_repaint_ = true;
+      ref_popup_.scroll(rows);
+    }
+    return;
+  }
+  if (diff_peek_.active()) {
+    if (!horizontal) {
+      full_repaint_ = true;
+      diff_peek_.scroll(rows);
+    }
+    return;
+  }
   if (picker_.active()) {
     if (horizontal && !shift) return;
     full_repaint_ = true;

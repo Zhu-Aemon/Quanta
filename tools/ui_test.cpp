@@ -13,6 +13,7 @@
 #include "core/json.h"
 #include "core/vfs.h"
 #include "ui/clipboard.h"
+#include "ui/diff_peek.h"
 #include "ui/diff_view.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
@@ -23,6 +24,7 @@
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "ui/problems.h"
+#include "ui/ref_popup.h"
 #include "ui/rebase_view.h"
 #include "ui/remote_panel.h"
 #include "ui/scm.h"
@@ -3849,6 +3851,105 @@ void test_remote_panel_interactions() {
   (void)removed_folder;
 }
 
+void test_ref_popup_diff_peek_and_gutter() {
+  // 1) RefPopup：列表、单击切换预览不跳转、双击直接跳转并关闭
+  ui::RefPopup ref;
+  ref.set_metrics(8, 16, 20, 14);
+  ref.place({0, 30, 1100, 720});
+  std::vector<ui::RefPopup::Item> refs;
+  for (int i = 0; i < 3; ++i) {
+    ui::RefPopup::Item it;
+    it.path = "/tmp/a.cpp";
+    it.rel_path = "src/a.cpp";
+    it.line = 10 + i * 5;
+    it.col = 4;
+    it.preview_line = "  release_unused_memory();";
+    it.context_start_line = it.line - 1;
+    it.context_lines = {"void f() {", "  release_unused_memory();", "}"};
+    it.lang = core::Lang::Cpp;
+    refs.push_back(std::move(it));
+  }
+  int jumped_line = -1;
+  ref.open("release_unused_memory", std::move(refs),
+           [&](const ui::RefPopup::Item& chosen) { jumped_line = chosen.line; });
+  RecordingPainter p;
+  ui::Theme theme = ui::resolve_theme("Quanta Light");
+  ref.draw(p, theme);
+  double rx = 0, ry = 0;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == ":16") {
+      rx = p.text_xs[i] - 10.0;
+      ry = p.text_ys[i] - 6.0;
+      break;
+    }
+  }
+  check(rx > 0 && ref.mouse_down(rx, ry, false) && ref.active() && jumped_line == -1,
+        "RefPopup 单击第 2 条仅切换预览而不直接关闭跳转");
+  check(ref.mouse_down(rx, ry, true) && !ref.active() && jumped_line == 15,
+        "RefPopup 双击调用条目直接跳转并关闭");
+
+  // 2) DiffPeek：Hunk 展示、还原此块与完整对比回调
+  ui::DiffPeek peek;
+  peek.set_metrics(8, 16, 20, 14);
+  peek.place({60, 80, 960, 620});
+  core::GitDiffHunk hk;
+  hk.old_start = 10;
+  hk.old_count = 1;
+  hk.new_start = 10;
+  hk.new_count = 2;
+  hk.lines = {"-int x = 1;", "+int x = 2;", "+int y = 3;"};
+  bool reverted = false;
+  bool opened_full = false;
+  ui::DiffPeek::Actions pact;
+  pact.on_revert_hunk = [&](const core::GitDiffHunk&) { reverted = true; };
+  pact.on_open_full_diff = [&] { opened_full = true; };
+  peek.open("a.cpp", core::Lang::Cpp, {hk}, 0, 160.0, pact);
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  peek.draw(p, theme);
+  double rev_x = 0, rev_y = 0, full_x = 0, full_y = 0;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == "还原此块") {
+      rev_x = p.text_xs[i] + 4.0;
+      rev_y = p.text_ys[i] - 6.0;
+    } else if (p.texts[i] == "完整对比") {
+      full_x = p.text_xs[i] + 4.0;
+      full_y = p.text_ys[i] - 6.0;
+    }
+  }
+  check(rev_x > 0 && peek.mouse_down(rev_x, rev_y) && reverted && !peek.active(),
+        "DiffPeek 点击“还原此块”触发局部还原并关闭");
+  peek.open("a.cpp", core::Lang::Cpp, {hk}, 0, 160.0, pact);
+  check(full_x > 0 && peek.mouse_down(full_x, full_y) && opened_full && !peek.active(),
+        "DiffPeek 点击“完整对比”触发打开完整 DiffView");
+
+  // 3) EditorView Git diff 提示条位置与 Cmd/Ctrl 悬停下划线
+  core::Document doc;
+  doc.insert(0, "void release_unused_memory() {\n  release_unused_memory();\n}\n");
+  ui::EditorView view(doc, theme);
+  view.set_metrics(9, 18, 20, 15);
+  view.resize(800, 300);
+  view.set_git_marks({{1, '+'}});
+  const double bx = view.git_bar_x();
+  check(bx >= 6.0 && bx + 6.0 < view.gutter_width(),
+        "EditorView Git diff 提示条离开最左边缘并紧贴行号左侧");
+  int hit_row = -1;
+  check(view.git_mark_at(bx + 1.0, 20.0 + 10.0, hit_row) && hit_row == 1,
+        "EditorView git_mark_at 准确命中 Git diff 提示条");
+  view.set_hot_git_row(1);
+  view.set_nav_link(5, 26);
+  p.fills.clear();
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  view.draw(p, false);
+  const bool has_underline = std::any_of(p.fills.begin(), p.fills.end(), [](const ui::Rect& r) {
+    return r.h > 0.8 && r.h < 2.0 && r.w > 100.0;
+  });
+  check(has_underline, "EditorView Cmd/Ctrl 悬停时在目标标识符下方画出下划线");
+}
+
 }  // namespace
 
 int main() {
@@ -3933,6 +4034,7 @@ int main() {
   test_prompt_auth_mode();
   test_file_dialog_mock_vfs();
   test_remote_panel_interactions();
+  test_ref_popup_diff_peek_and_gutter();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

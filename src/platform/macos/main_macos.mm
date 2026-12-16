@@ -425,9 +425,21 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 - (void)mouseMoved:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
   const NSPoint p = [self viewPoint:event];
+  const NSEventModifierFlags flags = [event modifierFlags];
+  g_app->ws->set_nav_mod((flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
+  if (g_app->ws->take_move_redraw()) {
+    g_app->dirty = true;
+    render_frame(*g_app);
+  }
+}
+
+- (void)flagsChanged:(NSEvent*)event {
+  if (!g_app || !g_app->ws) return;
+  const NSEventModifierFlags flags = [event modifierFlags];
+  g_app->ws->set_nav_mod((flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
   if (g_app->ws->take_move_redraw()) {
     g_app->dirty = true;
     render_frame(*g_app);
@@ -813,6 +825,8 @@ int main(int argc, char** argv) {
         [[NSCursor resizeUpDownCursor] set];
       else if (kind == 3)
         [[NSCursor IBeamCursor] set];
+      else if (kind == 4)
+        [[NSCursor pointingHandCursor] set];
       else
         [[NSCursor arrowCursor] set];
     };

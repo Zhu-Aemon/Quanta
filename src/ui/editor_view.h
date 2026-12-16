@@ -303,6 +303,24 @@ class EditorView {
     git_marks_ = std::move(marks);
     scroll_cache_valid_ = false;
   }
+  double git_bar_x() const;
+  bool git_mark_at(double lx, double ly, int& out_row) const;
+  void set_hot_git_row(int row) {
+    if (hot_git_row_ == row) return;
+    hot_git_row_ = row;
+    scroll_cache_valid_ = false;
+  }
+  int hot_git_row() const { return hot_git_row_; }
+  /// Cmd/Ctrl 悬停可跳转符号的下划线高亮范围。
+  void set_nav_link(size_t begin, size_t end) {
+    if (nav_link_begin_ == begin && nav_link_end_ == end) return;
+    nav_link_begin_ = begin;
+    nav_link_end_ = end;
+    scroll_cache_valid_ = false;
+  }
+  void clear_nav_link() { set_nav_link(0, 0); }
+  bool has_nav_link() const { return nav_link_end_ > nav_link_begin_; }
+  bool word_span_at(size_t off, size_t& begin, size_t& end) const;
   /// Git Blame 边栏数据（1:1 按行索引）。
   void set_blame_lines(std::vector<core::GitBlameLine> lines) {
     blame_lines_ = std::move(lines);
@@ -521,6 +539,9 @@ class EditorView {
   mutable bool cached_preedit_ = false;
   mutable size_t cached_marks_count_ = 0;
   mutable size_t cached_git_count_ = 0;
+  mutable int cached_hot_git_row_ = -1;
+  mutable size_t cached_nav_begin_ = 0;
+  mutable size_t cached_nav_end_ = 0;
   mutable size_t cached_finds_count_ = 0;
   mutable size_t cached_find_cur_ = static_cast<size_t>(-1);
   mutable size_t cached_bps_ = 0;
@@ -559,6 +580,9 @@ class EditorView {
 
   std::vector<Mark> marks_;
   std::map<int, char> git_marks_;
+  int hot_git_row_ = -1;
+  size_t nav_link_begin_ = 0;
+  size_t nav_link_end_ = 0;
   std::vector<core::GitBlameLine> blame_lines_;
   bool blame_visible_ = false;
   double blame_w_ = 0.0;
