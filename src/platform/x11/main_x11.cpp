@@ -940,7 +940,7 @@ int main(int argc, char** argv) {
     if (rfd >= 0) fds[nfds++] = {rfd, POLLIN, 0};
     const int dfd = app.svc.dap.fd();
     if (dfd >= 0) fds[nfds++] = {dfd, POLLIN, 0};
-    for (const int lfd : {app.svc.lsp_cpp.fd(), app.svc.lsp_py.fd()})
+    for (const int lfd : {app.svc.lsp_cpp.fd(), app.svc.lsp_py.fd(), app.svc.py_complete.fd()})
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};

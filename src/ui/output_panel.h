@@ -27,6 +27,14 @@ class OutputPanel {
   double height() const { return visible_ ? kHeight : 0; }
   void draw(Painter& p, const Theme& t, int exit_code);
   void scroll(double rows);
+  /// 输出文字支持拖选与复制（Ctrl+C / 编辑菜单「复制」）。
+  bool selecting() const { return selecting_; }
+  bool has_selection() const;
+  std::string selected_text() const;
+  void clear_selection();
+  void mouse_down(double x, double y, bool shift);
+  void mouse_move(double x, double y);
+  void mouse_up();
   const std::string& title() const { return title_; }
   void set_title(std::string tab_title) { title_ = std::move(tab_title); }
 
@@ -35,6 +43,19 @@ class OutputPanel {
 
  private:
   void clamp_scroll();
+  struct TextPos {
+    int line = -1;
+    size_t off = 0;
+  };
+  struct LayoutLine {
+    int line = -1;
+    double x = 0;
+    double y = 0;
+    std::vector<size_t> offsets;
+    std::vector<double> xs;
+  };
+  TextPos pos_at(double x, double y) const;
+  void selection_bounds(int& l1, size_t& o1, int& l2, size_t& o2) const;
 
   /// 一行输出：text 已剥掉 ANSI 转义；tone 是 0..7 的 ANSI 基本色
   struct Line {
@@ -55,6 +76,10 @@ class OutputPanel {
   double adv_wide_ = 16;
   double lh_ = 20;
   double asc_ = 14;
+  std::vector<LayoutLine> layout_;
+  TextPos sel_anchor_;
+  TextPos sel_focus_;
+  bool selecting_ = false;
 
  public:
   void set_exit(int code) { exit_code_ = code; }

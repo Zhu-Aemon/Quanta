@@ -175,7 +175,8 @@ class LspClient {
   std::function<void(int id, std::vector<LspCallItem> items)> on_supertypes;
   std::function<void(int id, std::vector<LspCallItem> items)> on_subtypes;
   /// 服务器反过来要求客户端应用编辑（clangd 的 applyTweak 走这条路）。
-  std::function<bool(Json edit)> on_apply_edit;
+  /// failure 非空时回填给服务器的 failureReason。
+  std::function<bool(Json edit, std::string* failure)> on_apply_edit;
   std::function<void(const std::string& message)> on_log;
 
  private:

@@ -54,10 +54,14 @@ set(QUANTA_CORE_SOURCES
   src/core/header_switch.cpp
   src/core/diff.cpp
   src/core/git_model.cpp
+  src/core/ipython_bridge.cpp
+  src/core/python_complete.cpp
+  src/core/launch_config.cpp
 )
 
 set(QUANTA_UI_WIDGET_SOURCES
   src/ui/themes/themes.cpp
+  src/ui/themes/spyder.cpp
   src/ui/themes/quanta_light.cpp
   src/ui/themes/quanta_dark.cpp
   src/ui/themes/monokai.cpp
@@ -81,6 +85,7 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/problems.cpp
   src/ui/ports.cpp
   src/ui/debug_panel.cpp
+  src/ui/data_panel.cpp
   src/ui/diff_view.cpp
   src/ui/snippets.cpp
   src/ui/emmet.cpp

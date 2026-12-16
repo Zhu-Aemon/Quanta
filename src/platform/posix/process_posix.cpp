@@ -88,7 +88,12 @@ void ProcessHost::start(const std::string& command) {
     ::close(s.pipe_[1]);
     ::close(s.in_[0]);
     ::setpgid(0, 0);  // 独立进程组，杀掉时连带子进程
-    ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+    // stdout/stderr 接的是管道：C/C++ 标准库默认块缓冲，printf 等会等缓冲区满或进程退出才刷。
+    // 用 stdbuf 把子进程及后代改成无缓冲，让输出面板实时看到打印；没有 stdbuf 的系统退回原行为。
+    if (::execlp("stdbuf", "stdbuf", "-o0", "-e0", "/bin/sh", "-c", command.c_str(),
+                 static_cast<char*>(nullptr)) != 0) {
+      ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+    }
     ::_exit(127);
   }
   s.pid = pid;

@@ -16,6 +16,10 @@ struct MenuEntry {
   std::function<void()> run;
   bool separator = false;
   bool enabled = true;
+  /// 分组标题：只读展示，不可点击/悬停/键盘选择；label 为空时按分隔线绘制。
+  bool header = false;
+  /// 仅命令面板可见：不出现在下拉里（不占高度/不可交互），但保留在 menus() 中。
+  bool palette_only = false;
 };
 
 struct Menu {

@@ -123,7 +123,9 @@ bool HostServices::has_activity(const ui::Workspace& ws) const {
   for (const auto& kv : shells) {
     if (kv.second && kv.second->has_output()) return true;
   }
-  if (lsp_cpp_transport.has_output() || lsp_py_transport.has_output()) return true;
+  if (lsp_cpp_transport.has_output() || lsp_py_transport.has_output() ||
+      py_complete_transport.has_output())
+    return true;
   return false;
 }
 
@@ -185,6 +187,8 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   ws.set_process_host(&svc.proc);
   svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
   svc.lsp_py.attach(&svc.lsp_py_transport);
+  svc.py_complete.attach(&svc.py_complete_transport);
+  ws.set_python_completer(&svc.py_complete);
   svc.dap.attach(std::make_unique<Subprocess>());
   svc.dap.on_log = [&ws](const std::string& text) { ws.debug_log(text); };
   svc.dap.on_ready = [&ws] { ws.debug_on_ready(); };
@@ -201,7 +205,9 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   svc.dap.on_continued = [&ws] { ws.debug_on_continued(); };
   svc.dap.on_terminated = [&ws] { ws.debug_on_terminated(); };
   svc.dap.on_disconnect = [&ws] { ws.debug_on_adapter_exit(); };
-  svc.dap.on_output = [&ws](const std::string& text) { ws.debug_output(text); };
+  svc.dap.on_output_category = [&ws](const std::string& text, const std::string& category) {
+    ws.debug_output(text, category);
+  };
   ws.set_dap_client(&svc.dap);
   // Python attach：连到 debugpy.listen 暴露的 DAP 端口；失败时退回子进程适配器。
   ws.set_dap_attach(
@@ -242,6 +248,7 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   }
 
   const int tabs = ws.term_tab_count();
+  const int ipy_id = ws.ipython_shell_id();
   for (auto it = svc.shells.begin(); it != svc.shells.end();) {
     bool alive = false;
     for (int i = 0; i < tabs; ++i) {
@@ -250,6 +257,7 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
         break;
       }
     }
+    if (ipy_id > 0 && it->first == ipy_id) alive = true;
     if (!alive) {
       it->second->stop();
       it = svc.shells.erase(it);
@@ -291,6 +299,54 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
         dirty = true;
         non_term_dirty = true;
       }
+    } else if (ws.term_running(i)) {
+      // shell 在两次 tick 之间自己退出（IPython exit() 后 exec 顶替的 shell 结束）：
+      // 必须把 UI 侧 running 也置 false，下一次发送才能发现并重启控制台。
+      ws.term_set_running(i, false);
+      dirty = true;
+      non_term_dirty = true;
+    }
+  }
+  // 右侧 IPython 控制台：独立 shell id，与底部终端共用同一套 PTY 泵。
+  if (ipy_id > 0) {
+    std::unique_ptr<Shell>& slot = svc.shells[ipy_id];
+    if (!slot) slot = std::make_unique<Shell>();
+    Shell& sh = *slot;
+    std::string dir;
+    if (ws.ipython_wants_kill() && sh.running()) {
+      sh.stop();
+      ws.ipython_set_running(false);
+      dirty = true;
+      non_term_dirty = true;
+    }
+    if (ws.ipython_wants_start(dir)) {
+      sh.start(dir, ws.ipython_cols(), ws.ipython_rows());
+      ws.ipython_set_running(sh.running());
+      dirty = true;
+      non_term_dirty = true;
+    }
+    if (sh.running()) {
+      int cols = 0, rows = 0;
+      if (ws.ipython_take_resize(cols, rows)) sh.resize(cols, rows);
+      const std::string out = sh.read();
+      if (!out.empty()) {
+        ws.ipython_feed(out);
+        if (ws.ipython_panel_visible()) {
+          dirty = true;
+          non_term_dirty = true;
+        }
+      }
+      std::string in;
+      if (ws.ipython_take_input(in)) sh.write(in);
+      if (!sh.running()) {
+        ws.ipython_set_running(false);
+        dirty = true;
+        non_term_dirty = true;
+      }
+    } else if (ws.ipython_running()) {
+      ws.ipython_set_running(false);
+      dirty = true;
+      non_term_dirty = true;
     }
   }
 
@@ -298,8 +354,13 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   if (ws.repl_active()) non_term_dirty = true;
   svc.lsp_cpp.pump();
   svc.lsp_py.pump();
+  svc.py_complete.pump();
   svc.dap.pump();
   if (ws.lsp_tick()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.data_tick()) {
     dirty = true;
     non_term_dirty = true;
   }

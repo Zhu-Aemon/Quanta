@@ -772,27 +772,41 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     const bool pure_ascii =
         std::all_of(s, s + bytes, [](unsigned char ch) { return ch < 0x80; });
     if (pure_ascii) {
+      // Allo 只有 Regular 一个字重；UI 粗体用横向 0.75px 二次绘制模拟，文件树里
+      // 当前构建目标的 CMakeLists.txt 才能明显比其它文件更粗更黑。
+      const bool fake_bold = (style & 1) != 0;
+      const double bold_dx = 0.75;
       if (glyph_sink_->prefers_glyph_array()) {
         cairo_glyph_t* raw = nullptr;
         int count = 0;
         cairo_scaled_font_text_to_glyphs(scaled, x, std::round(baseline), s,
                                          static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
                                          nullptr);
-        if (raw && count > 0) glyph_sink_->draw_glyphs(cr_, scaled, raw, count, color, batching_);
+        if (raw && count > 0) {
+          glyph_sink_->draw_glyphs(cr_, scaled, raw, count, color, batching_);
+          if (fake_bold) {
+            for (int g = 0; g < count; ++g) raw[g].x += bold_dx;
+            glyph_sink_->draw_glyphs(cr_, scaled, raw, count, color, batching_);
+          }
+        }
         if (raw) cairo_glyph_free(raw);
         return;
       }
       // 纯 ASCII UI 比例字体走 show_text 保留字偶距；含 ↑/↓/● 等符号时走逐码点回退避免豆腐块。
-      cairo_new_path(cr_);
-      cairo_move_to(cr_, x, std::round(baseline));
-      if (bytes < 256) {
-        char buf[256];
-        std::copy_n(s, bytes, buf);
-        buf[bytes] = '\0';
-        cairo_show_text(cr_, buf);
-      } else {
-        cairo_show_text(cr_, std::string(s, bytes).c_str());
-      }
+      const auto show_ascii = [&](double at_x) {
+        cairo_new_path(cr_);
+        cairo_move_to(cr_, at_x, std::round(baseline));
+        if (bytes < 256) {
+          char buf[256];
+          std::copy_n(s, bytes, buf);
+          buf[bytes] = '\0';
+          cairo_show_text(cr_, buf);
+        } else {
+          cairo_show_text(cr_, std::string(s, bytes).c_str());
+        }
+      };
+      show_ascii(x);
+      if (fake_bold) show_ascii(x + bold_dx);
       return;
     }
   }

@@ -61,7 +61,14 @@ void Workspace::editor_key(const KeyEvent& ev) {
     if (!ev.text.empty()) new_blank();
     return;
   }
+  if (t->is_virtual()) return;
   EditorView& v = *t->view;
+  // IPython 执行默认快捷键：Python 文件里 Shift+Enter 发送当前行/选区到 IPython（同 Spyder/Jupyter）。
+  if (ev.key == Key::Enter && ev.shift && !ev.ctrl && !ev.alt && !ev.super &&
+      v.lang() == core::Lang::Python) {
+    send_to_repl();
+    return;
+  }
   if (ev.alt && (ev.code == 'z' || ev.code == 'Z')) {
     toggle_word_wrap();
     return;
@@ -189,8 +196,16 @@ void Workspace::editor_key(const KeyEvent& ev) {
 
 
 void Workspace::copy_selection(bool cut) {
+  if (!cut && output_focused_ && panel_.has_selection()) {
+    const std::string sel = panel_.selected_text();
+    if (!sel.empty() && clipboard_) {
+      clipboard_->set(sel);
+      notify("已复制输出选区");
+    }
+    return;
+  }
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   std::string sel = t->view->all_selection_text();
   if (sel.empty()) {
     // 没有选区时按 VS Code 的规矩操作整行：连换行一起复制/剪切
@@ -216,7 +231,7 @@ void Workspace::copy_selection(bool cut) {
 
 void Workspace::paste_clipboard() {
   Tab* t = active();
-  if (!t || !clipboard_) return;
+  if (!t || t->is_virtual() || !clipboard_) return;
   // 剪贴板里是图片：先落盘成 assets/paste-时间戳.png，再往正文里插链接
   const std::string png = clipboard_->get_image();
   if (!png.empty()) {
@@ -264,6 +279,56 @@ void Workspace::right_click(double x, double y) {
   if (dialog_.active() || prompt_.active() || picker_.active() ||
       (any_settings_visible() && inside(settings_.area(), x, y)) || menu_.open() || md_.visible())
     return;
+  // 左侧「运行和调试」断点列表右键：删除单个断点 / 批量删除断点。
+  if (!zen_ && sidebar_open_) {
+    const double side_min =
+        sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
+    const double side_max =
+        sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
+    if (y >= menu_h() && y < work_bottom() && x >= side_min && x < side_max &&
+        debug_panel_.visible()) {
+      const int bp_index = debug_panel_.breakpoint_at(x, y);
+      std::vector<ContextMenu::Item> items;
+      if (bp_index >= 0 && bp_index < static_cast<int>(bp_rows_.size())) {
+        const BreakpointRow row = bp_rows_[static_cast<size_t>(bp_index)];
+        items.push_back({"删除断点", [this, row] { delete_breakpoint(row.path, row.line); }});
+      }
+      if (!breakpoints_.empty())
+        items.push_back({"删除所有断点", [this] { delete_all_breakpoints(); }});
+      if (!items.empty()) {
+        ctx_.open(x, y, std::move(items));
+        return;
+      }
+    }
+  }
+  // 右侧 IPython 面板右键：复制/粘贴/清屏/重启/关闭。
+  if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
+      inside(ipython_dock_rect_, x, y)) {
+    const bool in_console =
+        !ipython_console_rect_.empty() && inside(ipython_console_rect_, x, y);
+    if (in_console) set_focus(FocusArea::Ipython);
+    std::vector<ContextMenu::Item> items;
+    if (in_console && ipython_term_) {
+      if (ipython_term_->has_selection()) {
+        items.push_back({"复制", [this] {
+                           if (!ipython_term_) return;
+                           const std::string sel = ipython_term_->selection_text();
+                           if (!sel.empty() && clipboard_) clipboard_->set(sel);
+                         }});
+      }
+      items.push_back({"粘贴", [this] {
+                         if (ipython_term_ && clipboard_)
+                           ipython_term_->send_paste(clipboard_->get());
+                       }});
+      items.push_back({"清空控制台", [this] { clear_ipython(); }});
+      items.push_back({"", {}, true});
+    }
+    items.push_back({"重启 IPython（清空变量）", [this] { restart_ipython(); }});
+    items.push_back({"", {}, true});
+    items.push_back({"关闭面板", [this] { close_ipython_panel(); }});
+    ctx_.open(x, y, std::move(items));
+    return;
+  }
   // 右侧终端列表或底部标签条右键：关闭终端 / 关闭其它 / 新建 / 分割 / 关闭面板
   auto open_term_ctx = [&](int idx, bool on_term) {
     std::vector<ContextMenu::Item> items;
@@ -302,8 +367,28 @@ void Workspace::right_click(double x, double y) {
     open_term_ctx(on_term ? which : term_active_, on_term);
     return;
   }
-  // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
+  // 输出面板右键：复制选区 / 清空输出；拖选后 Ctrl+C 也能复制。
   const Rect pbody_rc = panel_body();
+  if (panel_.visible() && !pbody_rc.empty() && inside(pbody_rc, x, y) && !term().visible() &&
+      !problems_view_.visible() && !debug_out_.visible() && !ports_view_.visible()) {
+    set_focus(FocusArea::Editor);
+    output_focused_ = true;
+    std::vector<ContextMenu::Item> items;
+    if (panel_.has_selection()) {
+      items.push_back({"复制", [this] {
+                         const std::string sel = panel_.selected_text();
+                         if (!sel.empty() && clipboard_) {
+                           clipboard_->set(sel);
+                           notify("已复制输出选区");
+                         }
+                       }});
+      items.push_back({"", nullptr, true});
+    }
+    items.push_back({"清空输出", [this] { panel_.clear(); }});
+    ctx_.open(x, y, std::move(items));
+    return;
+  }
+  // 终端右键：粘贴 / 清屏 / 新建 / 拆分 / 关闭
   if (term().visible() && !pbody_rc.empty() && x >= pbody_rc.x && y >= pbody_rc.y &&
       y < pbody_rc.bottom()) {
     if (term_split_on()) term_focus_right_ = x >= term().area().right();
@@ -410,9 +495,24 @@ void Workspace::right_click(double x, double y) {
       focus_right_ = split_on() && (split_h_ ? y >= split_y_ : x >= split_x_);
       if (t->content && t->content->right_click(x, y)) return;
       if (t->is_virtual()) return;
-      t->view->click(x - editor_x_, local_y(y), false);
+      // 已有选区时右键保留选区（右键菜单的复制/在 IPython 中运行选中代码都依赖它）；
+      // 没有选区才把光标落到点击位置。
+      const bool had_selection = t->view->has_selection();
+      if (!had_selection) t->view->click(x - editor_x_, local_y(y), false);
       lsp_dirty_ = true;
       std::vector<ContextMenu::Item> items;
+      const std::string ext = lower_ext(t->doc->path());
+      if (ext == ".py" || ext == ".ipy") {
+        const bool selection_run = had_selection && !t->view->selection_text().empty();
+        items.push_back({selection_run ? "在 IPython 中运行选中代码" : "在 IPython 中运行当前文件",
+                         [this, selection_run] {
+                           if (selection_run)
+                             send_to_repl();
+                           else
+                             run_file_in_ipython();
+                         }});
+        items.push_back({"", {}, true});
+      }
       items.push_back({"剪切", [this] { copy_selection(true); }});
       items.push_back({"复制", [this] { copy_selection(false); }});
       items.push_back({"粘贴", [this] { paste_clipboard(); }});
@@ -463,6 +563,13 @@ void Workspace::right_click(double x, double y) {
   const std::filesystem::path target = to_path(path);
   const std::string dir = from_path(is_dir ? target : target.parent_path());
   std::vector<ContextMenu::Item> items;
+  if (!is_dir && target.filename().string() == "CMakeLists.txt") {
+    items.push_back({"构建该项目", [this, path] { build_cmake_project(path, false); }});
+    items.push_back({"清理并重新构建", [this, path] { build_cmake_project(path, true); }});
+    items.push_back({"设为当前 C++ 构建目标", [this, path] { select_cmake_target(path); }});
+    items.push_back({"新增 C++ 配置…", [this, path] { add_cpp_launch_config(path); }});
+    items.push_back({"", {}, true});
+  }
   items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
   items.push_back({"重命名", [this, path] { prompt_rename(path); }});
@@ -505,7 +612,7 @@ void Workspace::right_click(double x, double y) {
 
 void Workspace::toggle_block_comment() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   std::string open, close;
   if (block_comment_pair(t->doc->path(), open, close)) {
     t->view->comment_block(open, close);
@@ -519,7 +626,7 @@ void Workspace::toggle_block_comment() {
 
 void Workspace::toggle_comment() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   if (const char* prefix = line_comment_prefix(t->doc->path())) {
     t->view->toggle_comment(prefix);
   } else {
@@ -565,7 +672,8 @@ void Workspace::key(const KeyEvent& raw_ev) {
   // 侧栏搜索/问题筛选/SCM 提交框统一经 active_focus_ 路由，拦截编辑键防止泄漏到正文。
   if (!overlay_input && active_focus_ && active_focus_->focus_visible() &&
       (focus_area_ == FocusArea::SearchView || focus_area_ == FocusArea::ProblemsFilter ||
-       focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::ProblemsList)) {
+       focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::ProblemsList ||
+       focus_area_ == FocusArea::DebugConsole)) {
     if (active_focus_->handle_key(ev)) return;
   }
   last_edit_ = std::chrono::steady_clock::now();
@@ -587,7 +695,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
     toggle_git_blame();
     return;
   }
-  // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
+  // Alt+F/E/S/G/V/R/D/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
   if (!zen_ && !native_menu_ && ev.alt && !ev.ctrl && !ev.shift && ev.code != 0 &&
       !find_.active() && !settings_tab_active() && !dialog_.active() && !picker_.active()) {
     int menu_index = -1;
@@ -598,9 +706,10 @@ void Workspace::key(const KeyEvent& raw_ev) {
       case 'g': menu_index = 3; break;
       case 'v': menu_index = 4; break;
       case 'r': menu_index = 5; break;
-      case 't': menu_index = 6; break;
-      case 'c': menu_index = 7; break;
-      case 'h': menu_index = 8; break;
+      case 'd': menu_index = 6; break;
+      case 't': menu_index = 7; break;
+      case 'c': menu_index = 8; break;
+      case 'h': menu_index = 9; break;
       default: break;
     }
     if (menu_index >= 0) {
@@ -752,9 +861,82 @@ void Workspace::key(const KeyEvent& raw_ev) {
       }
     }
   }
+  if (ipython_focused() && ipython_panel_open_ && ipython_term_ && !picker_.active() &&
+      !find_.active() && !prompt_.active() && !ctx_.active() && !dialog_.active() &&
+      !menu_.open()) {
+    if (ipython_completion_key(ev)) {
+      key_eaten_ = true;
+      return;
+    }
+    // Esc 从右侧控制台回到编辑器；不把编辑区快捷键泄漏给后台文档。
+    if (ev.key == Key::Escape) {
+      if (ipython_term_->search_open()) ipython_term_->close_search();
+      set_focus(FocusArea::Editor);
+      key_eaten_ = true;
+      return;
+    }
+    if (ev.ctrl && ev.code == '`') {
+      if (ev.shift)
+        term_new_tab();
+      else
+        toggle_terminal();
+      key_eaten_ = true;
+      return;
+    }
+    if (ev.ctrl && ev.shift && (ev.code == 'x' || ev.code == 'X')) {
+      toggle_ipython_panel();
+      key_eaten_ = true;
+      return;
+    }
+    if (ev.ctrl && ev.shift && (ev.code == 'v' || ev.code == 'V')) {
+      if (clipboard_) ipython_term_->send_paste(clipboard_->get());
+      key_eaten_ = true;
+      return;
+    }
+    if (ev.ctrl && ev.shift && (ev.code == 'c' || ev.code == 'C')) {
+      const std::string sel = ipython_term_->selection_text();
+      if (!sel.empty() && clipboard_) clipboard_->set(sel);
+      key_eaten_ = true;
+      return;
+    }
+    if (ev.ctrl && (ev.code == 'f' || ev.code == 'F')) {
+      if (ipython_term_->search_open())
+        ipython_term_->close_search();
+      else
+        ipython_term_->open_search();
+      key_eaten_ = true;
+      return;
+    }
+    if (ipython_term_->search_open()) {
+      KeyEvent sev = ev;
+      if (sev.super) sev.ctrl = true;
+      if (ipython_term_->search_key(sev)) {
+        key_eaten_ = true;
+        return;
+      }
+    }
+    // Shift+Enter 执行当前 IPython 输入（Enter 仍保持终端默认发送行为）。
+    if (ev.key == Key::Enter && ev.shift && !ev.ctrl && !ev.alt) {
+      KeyEvent submit;
+      submit.key = Key::Enter;
+      close_ipython_completion();
+      ipython_term_->key(submit);
+      key_eaten_ = true;
+      return;
+    }
+    const bool keep_global_f = ev.key == Key::F1 || ev.key == Key::F6;
+    const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
+    if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
+      ipython_term_->key(ev);
+      if (ev.key == Key::Backspace) schedule_ipython_completion();
+      if (ev.key == Key::Enter) close_ipython_completion();
+      if (ev.key != Key::Unknown || ev.ctrl || ev.alt) key_eaten_ = true;
+      return;
+    }
+  }
   if (ev.ctrl && ev.shift && !ev.alt && ev.code == '\\' && !picker_.active() &&
       !settings_tab_active()) {
-    if (Tab* t = active()) t->view->jump_to_matching_bracket();
+    if (Tab* t = active(); t && !t->is_virtual()) t->view->jump_to_matching_bracket();
     return;
   }
   if (ev.ctrl && ev.shift && !ev.alt && (ev.code == 'h' || ev.code == 'H') && !picker_.active() &&
@@ -770,7 +952,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
   // Shift+Alt+I：选区每行末尾各加一个光标（VS Code 默认）
   if (ev.alt && ev.shift && !ev.ctrl && (ev.code == 'i' || ev.code == 'I') && !picker_.active() &&
       !find_.active() && !settings_tab_active() && !dialog_.active() && !term_focused()) {
-    if (Tab* t = active()) t->view->add_cursor_to_line_ends();
+    if (Tab* t = active(); t && !t->is_virtual()) t->view->add_cursor_to_line_ends();
     return;
   }
   if (ev.ctrl && ev.alt && ev.key == Key::Enter && !find_.active()) {
@@ -794,15 +976,15 @@ void Workspace::key(const KeyEvent& raw_ev) {
       return;
     }
     if (chord && ev.ctrl && ev.code == '0') {
-      if (Tab* t = active()) t->view->fold_all();
+      if (Tab* t = active(); t && !t->is_virtual()) t->view->fold_all();
       return;
     }
     if (chord && ev.ctrl && ev.code >= '1' && ev.code <= '9') {
-      if (Tab* t = active()) t->view->fold_to_level(ev.code - '0');
+      if (Tab* t = active(); t && !t->is_virtual()) t->view->fold_to_level(ev.code - '0');
       return;
     }
     if (chord && ev.ctrl && ev.code == 'c') {
-      if (Tab* t = active()) {
+      if (Tab* t = active(); t && !t->is_virtual()) {
         if (const char* prefix = line_comment_prefix(t->doc->path())) t->view->comment_lines(prefix, 1);
       }
       return;
@@ -827,13 +1009,13 @@ void Workspace::key(const KeyEvent& raw_ev) {
       return;
     }
     if (chord && ev.ctrl && ev.code == 'u') {
-      if (Tab* t = active()) {
+      if (Tab* t = active(); t && !t->is_virtual()) {
         if (const char* prefix = line_comment_prefix(t->doc->path())) t->view->comment_lines(prefix, -1);
       }
       return;
     }
     if (chord && ev.ctrl && ev.code == 'j') {
-      if (Tab* t = active()) t->view->unfold_all();
+      if (Tab* t = active(); t && !t->is_virtual()) t->view->unfold_all();
       return;
     }
     if (chord && ev.ctrl && (ev.code == 'f' || ev.code == 'F')) {
@@ -857,7 +1039,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
       return;
     }
     if (chord && ev.ctrl && (ev.code == 'x' || ev.code == 'X')) {
-      if (Tab* t = active()) t->view->trim_trailing_whitespace();
+      if (Tab* t = active(); t && !t->is_virtual()) t->view->trim_trailing_whitespace();
       return;
     }
     if (ev.ctrl && ev.alt && (ev.code == 'h' || ev.code == 'H')) {
@@ -908,7 +1090,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
       tree_copy(false);
       return;
     }
-    if (ev.code == 'x' || ev.code == 'X') {
+    if (!ev.shift && (ev.code == 'x' || ev.code == 'X')) {
       tree_copy(true);
       return;
     }
@@ -1149,7 +1331,14 @@ void Workspace::key(const KeyEvent& raw_ev) {
         }
         copy_selection(false);
         return;
-      case 'x': copy_selection(true); return;
+      case 'x':
+        if (ev.shift) {
+          toggle_ipython_panel();
+          if (sidebar_focused()) set_focus(FocusArea::Editor);
+          return;
+        }
+        copy_selection(true);
+        return;
       case 'v':
         if (ev.shift) toggle_markdown_preview();
         else paste_clipboard();
@@ -1178,11 +1367,11 @@ void Workspace::key(const KeyEvent& raw_ev) {
         return;
       case 'k':
         if (ev.shift) {
-          if (Tab* t = active()) t->view->delete_lines();
+          if (Tab* t = active(); t && !t->is_virtual()) t->view->delete_lines();
         }
         return;
       case 'l':
-        if (Tab* t = active()) {
+        if (Tab* t = active(); t && !t->is_virtual()) {
           if (ev.shift) t->view->select_all_occurrences();
           else t->view->select_current_line();
         }
@@ -1217,7 +1406,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
           workspace_symbols();
         return;
       case 'z':
-        if (Tab* t = active()) {
+        if (Tab* t = active(); t && !t->is_virtual()) {
           if (ev.shift)
             t->view->redo();
           else
@@ -1225,10 +1414,10 @@ void Workspace::key(const KeyEvent& raw_ev) {
         }
         return;
       case 'y':
-        if (Tab* t = active()) t->view->redo();
+        if (Tab* t = active(); t && !t->is_virtual()) t->view->redo();
         return;
       case 'a':
-        if (Tab* t = active()) t->view->select_all();
+        if (Tab* t = active(); t && !t->is_virtual()) t->view->select_all();
         return;
       default: return;
     }
@@ -1290,7 +1479,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
       close_tabs({split_on() && focus_right_ ? split_tab_ : active_});
       return;
     }
-    if (Tab* t = active()) t->view->clear_multi();
+    if (Tab* t = active(); t && !t->is_virtual()) t->view->clear_multi();
     return;
   }
   if (menu_.open()) {
@@ -1310,6 +1499,8 @@ void Workspace::key(const KeyEvent& raw_ev) {
       }
       return;
     }
+    // 虚拟标签（设置/差异/GitLog/变量预览）未消费的键不能落到隐藏的编辑器文档上。
+    if (t->is_virtual()) return;
   }
   if (completion_key(ev)) return;
   editor_key(ev);
@@ -1375,6 +1566,9 @@ int Workspace::drag_edge_at(double x, double y) const {
                        : (x >= editor_x_ - 6 && x <= editor_x_ + 2 && editor_x_ > 0);
     if (on_side) return 1;
   }
+  if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
+      std::abs(x - ipython_dock_rect_.x) <= 6 && y >= menu_h() && y < work_bottom())
+    return 1;
   if (!panel_max_ && !panel_box().empty()) {
     // 判宽一点：手抖偏两三像素也抓得住，状态栏最后几像素归它
     const bool on_panel = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 6 && y >= editor_top_
@@ -1400,6 +1594,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
                            bool double_click) {
   full_repaint_ = true;
   chord_k_ = false;  // 鼠标操作打断 Ctrl+K 组合
+  output_focused_ = false;
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
   if (term_list_open_) {
     for (const auto& [row_box, idx] : term_list_hits_) {
@@ -1445,6 +1640,12 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         return;
       }
     }
+  }
+  // 右侧 IPython dock 左边界：按住拖动改宽度（clamp 在拖动处处理）。
+  if (!modal && !zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
+      std::abs(x - ipython_dock_rect_.x) <= 6 && y >= editor_top_ && y < work_bottom()) {
+    ipython_drag_ = true;
+    return;
   }
   // 弹层未遮挡时才允许拖动分屏、侧栏和面板的分割线。
   if (!modal && split_on()) {
@@ -1502,6 +1703,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     menu_.mouse_down(x, y);
     return;
   }
+  if (!debug_toolbar_rect_.empty() && inside(debug_toolbar_rect_, x, y)) {
+    for (const auto& [rect, id] : debug_toolbar_hits_)
+      if (inside(rect, x, y)) {
+        on_debug_toolbar_click(id);
+        return;
+      }
+    return;
+  }
   const Rect ptab = panel_box();
   if (!bottom_hits_.empty() && !ptab.empty() && y >= ptab.y && y < ptab.y + bottom_tab_h() &&
       x >= ptab.x && x < ptab.right()) {
@@ -1510,6 +1719,65 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       activate_bottom(hit.which);
       return;
     }
+  }
+  // 右侧 IPython dock：标题栏按钮 / 数据面板命中 / 控制台点击。
+  if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
+      inside(ipython_dock_rect_, x, y)) {
+    if (ipy_comp_active_ && !ipy_comp_rect_.empty() && inside(ipy_comp_rect_, x, y)) {
+      for (const auto& [rect, index] : ipy_comp_hits_) {
+        if (!inside(rect, x, y)) continue;
+        ipy_comp_selected_ = index;
+        accept_ipython_completion();
+        return;
+      }
+      return;
+    }
+    if (ipy_comp_active_ || ipy_comp_pending_ || ipy_comp_waiting_)
+      close_ipython_completion();
+    if (!ipython_console_header_rect_.empty() &&
+        inside(ipython_console_header_rect_, x, y)) {
+      if (inside(ipython_data_toggle_btn_, x, y)) {
+        set_focus(FocusArea::Ipython);
+        toggle_ipython_data_panel();
+      } else if (inside(ipython_restart_btn_, x, y)) {
+        set_focus(FocusArea::Ipython);
+        restart_ipython();
+      } else if (inside(ipython_clear_btn_, x, y)) {
+        set_focus(FocusArea::Ipython);
+        clear_ipython();
+      } else if (inside(ipython_close_btn_, x, y)) {
+        close_ipython_panel();
+      } else {
+        set_focus(FocusArea::Ipython);
+      }
+      lsp_dirty_ = true;
+      return;
+    }
+    if (!data_dock_rect_.empty() && inside(data_dock_rect_, x, y) && data_panel_.visible()) {
+      if (inside(ipython_data_close_btn_, x, y)) {
+        set_focus(FocusArea::Ipython);
+        toggle_ipython_data_panel();
+        return;
+      }
+      const DataPanelHit hit = data_panel_.mouse_down(x, y);
+      if (hit.kind == DataPanelHit::Kind::Variable) {
+        open_data_variable(hit.index);
+      } else if (hit.kind == DataPanelHit::Kind::Figure) {
+        open_data_figure(hit.index);
+      } else {
+        set_focus(FocusArea::Editor);
+      }
+      return;
+    }
+    if (ipython_term_ && !ipython_console_body_rect_.empty() &&
+        inside(ipython_console_body_rect_, x, y)) {
+      set_focus(FocusArea::Ipython);
+      ipython_term_->mouse_down_ex(x, y, shift, ctrl, alt, 1);
+      ipython_selecting_ = true;
+      lsp_dirty_ = true;
+      return;
+    }
+    return;
   }
   const Rect pbody_hit = panel_body();
   if (problems_view_.visible() && !inside(pbody_hit, x, y) &&
@@ -1579,10 +1847,53 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     open_problem(prob);
     return;
   }
+  if (panel_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
+    set_focus(FocusArea::Editor);
+    output_focused_ = true;
+    panel_.mouse_down(x, y, shift);
+    return;
+  }
+  if (debug_out_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
+    set_focus(FocusArea::DebugConsole);
+    return;
+  }
   // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
   if (win_status_h() > 0 && y >= work_bottom() && y < h_) {
     if (!status_git_rect_.empty() && inside(status_git_rect_, x, y)) {
       show_branch_picker();
+      return;
+    }
+    if (!status_git_graph_rect_.empty() && inside(status_git_graph_rect_, x, y)) {
+      open_git_log();
+      return;
+    }
+    const auto cmake_hit = [&](const Rect& rect) { return !rect.empty() && inside(rect, x, y); };
+    if (cmake_hit(status_cmake_project_rect_)) {
+      open_cmake_project_menu(status_cmake_project_rect_);
+      return;
+    }
+    if (cmake_hit(status_cmake_build_rect_)) {
+      open_cmake_build_menu(status_cmake_build_rect_);
+      return;
+    }
+    if (cmake_hit(status_cmake_debug_rect_)) {
+      open_cmake_debug_menu(status_cmake_debug_rect_);
+      return;
+    }
+    if (cmake_hit(status_cmake_type_rect_)) {
+      open_cmake_type_menu(status_cmake_type_rect_);
+      return;
+    }
+    if (cmake_hit(status_cmake_action_build_rect_)) {
+      build_project();
+      return;
+    }
+    if (cmake_hit(status_cmake_action_debug_rect_)) {
+      debug_start_or_continue();
+      return;
+    }
+    if (cmake_hit(status_python_rect_)) {
+      open_python_interpreter_menu(status_python_rect_);
       return;
     }
   }
@@ -1688,10 +1999,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (!zen_ && y >= menu_h() && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
     if (hit == 4) {
-      toggle_terminal();
+      toggle_ipython_panel();
       return;
     }
     if (hit == 5) {
+      toggle_terminal();
+      return;
+    }
+    if (hit == 6) {
       if (settings_tab_active())
         close_settings_tab();
       else
@@ -1738,12 +2053,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         bool& flag = exc == 0 ? exc_uncaught_ : exc_caught_;
         flag = !flag;
         debug_panel_.set_exception_flags(exc_uncaught_, exc_caught_);
-        if (dap_ && debug_active_) {
-          std::vector<std::string> filters;
-          if (exc_uncaught_) filters.push_back("uncaught");
-          if (exc_caught_) filters.push_back("caught");
-          dap_->set_exception_breakpoints(filters);
-        }
+        if (dap_ && debug_active_) dispatch_exception_breakpoints();
         lsp_dirty_ = true;
         return;
       }
@@ -1928,10 +2238,11 @@ void Workspace::mouse_move(double x, double y) {
   const int prev_hot_tab = hot_tab_;
   const int prev_hot_crumb = hot_breadcrumb_;
   const int prev_hot_act = hot_activity_;
+  const int prev_hot_cmake = hot_status_cmake_;
   const bool prev_hover = !hover_text_.empty() || sig_box_ || peek_show_;
   const bool any_drag = side_drag_ || panel_drag_ || split_drag_ || ed_scroll_drag_ ||
                         tab_drag_ >= 0 || term_select_ >= 0 || dragging_ ||
-                        !tree_drag_path_.empty();
+                        panel_.selecting() || !tree_drag_path_.empty();
   const bool any_overlay = prompt_.active() || picker_.active() || find_.active() ||
                            dialog_.active() || menu_.open() || ctx_.active() || tabs_.empty() ||
                            (search_view_.visible() && search_view_.focus()) ||
@@ -1942,6 +2253,7 @@ void Workspace::mouse_move(double x, double y) {
   if (cur == 0 && side_drag_) cur = 1;
   if (cur == 0 && panel_drag_) cur = 2;
   if (cur == 0 && split_drag_) cur = split_h_ ? 2 : 1;
+  if (cur == 0 && ipython_drag_) cur = 1;
   // 编辑区正文用 I 形文本光标，别让整块区域看起来像不能输入。
   if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
       y < work_bottom() - bottom_h_) {
@@ -1973,6 +2285,46 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  if (ipython_drag_) {
+    ipython_panel_w_ = std::clamp(static_cast<double>(w_) - x, 280.0, ipython_dock_max_width());
+    layout_views();
+    move_redraw_ = true;
+    return;
+  }
+  if (ipython_selecting_ && ipython_term_) ipython_term_->mouse_move(x, y);
+  if (panel_.selecting()) {
+    panel_.mouse_move(x, y);
+    move_redraw_ = true;
+    return;
+  }
+  hot_ipython_btn_ = 0;
+  if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty()) {
+    if (inside(ipython_data_toggle_btn_, x, y))
+      hot_ipython_btn_ = 4;
+    else if (inside(ipython_restart_btn_, x, y))
+      hot_ipython_btn_ = 1;
+    else if (inside(ipython_clear_btn_, x, y))
+      hot_ipython_btn_ = 2;
+    else if (inside(ipython_close_btn_, x, y))
+      hot_ipython_btn_ = 3;
+    else if (!ipython_data_close_btn_.empty() && inside(ipython_data_close_btn_, x, y))
+      hot_ipython_btn_ = 5;
+  }
+  hot_debug_toolbar_ = -1;
+  for (const auto& [rect, id] : debug_toolbar_hits_)
+    if (inside(rect, x, y)) {
+      hot_debug_toolbar_ = id;
+      break;
+    }
+  // 顶部菜单展开时先处理标题悬停切换：欢迎页/搜索框等早退分支会提前 return，
+  // 不能因此把用户“打开一个菜单后横扫到下一个菜单”的操作吞掉。
+  if (menu_.open()) {
+    menu_.mouse_move(x, y);
+    clear_panel_hover();
+    hot_activity_ = -1;
+    move_redraw_ = true;
+    return;
+  }
   if (prompt_.active()) {
     prompt_.mouse_move(x, y);
     move_redraw_ = true;
@@ -2120,6 +2472,7 @@ void Workspace::mouse_move(double x, double y) {
   }
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
+  data_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
   problems_view_.mouse_move(x, y);
   hot_bottom_hit_ = -1;
@@ -2161,13 +2514,26 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->drag(local_x(x), local_y(y));
     }
+  hot_status_cmake_ = 0;
+  if (!status_cmake_project_rect_.empty() && inside(status_cmake_project_rect_, x, y))
+    hot_status_cmake_ = 1;
+  else if (!status_cmake_build_rect_.empty() && inside(status_cmake_build_rect_, x, y))
+    hot_status_cmake_ = 2;
+  else if (!status_cmake_debug_rect_.empty() && inside(status_cmake_debug_rect_, x, y))
+    hot_status_cmake_ = 3;
+  else if (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y))
+    hot_status_cmake_ = 4;
   move_redraw_ = any_drag || any_overlay || prev_hover || any_diff_visible ||
                  cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
                  hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
-                 hot_activity_ != prev_hot_act ||
+                 hot_activity_ != prev_hot_act || hot_status_cmake_ != prev_hot_cmake ||
                  y < editor_top_ || x < editor_x_ || x >= content_right_ ||
                  y >= work_bottom() - bottom_h_ || split_on() ||
-                 inside(status_git_rect_, x, y);
+                 inside(status_git_rect_, x, y) ||
+                 (!status_cmake_project_rect_.empty() && inside(status_cmake_project_rect_, x, y)) ||
+                 (!status_cmake_build_rect_.empty() && inside(status_cmake_build_rect_, x, y)) ||
+                 (!status_cmake_debug_rect_.empty() && inside(status_cmake_debug_rect_, x, y)) ||
+                 (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y));
   }();
   if (move_redraw_) full_repaint_ = true;
 }
@@ -2278,6 +2644,9 @@ void Workspace::cancel_drags() {
   side_drag_ = false;
   split_drag_ = false;
   panel_drag_ = false;
+  ipython_drag_ = false;
+  ipython_selecting_ = false;
+  if (ipython_term_) ipython_term_->mouse_up();
   ed_scroll_drag_ = false;
   for (Tab& tb : tabs_) {
     if (tb.content) tb.content->mouse_up();
@@ -2316,6 +2685,14 @@ void Workspace::mouse_up(double x, double y) {
     problems_view_.filter_mouse_up();
     return;
   }
+  if (ipython_selecting_ && ipython_term_) {
+    ipython_term_->mouse_up();
+    ipython_selecting_ = false;
+  }
+  if (panel_.selecting()) {
+    panel_.mouse_up();
+    return;
+  }
   sidebar_.mouse_up();
   for (Tab& tb : tabs_) {
     if (tb.content) tb.content->mouse_up();
@@ -2347,6 +2724,11 @@ void Workspace::mouse_up(double x, double y) {
   }
   if (split_drag_) {
     split_drag_ = false;
+    return;
+  }
+  if (ipython_drag_) {
+    ipython_drag_ = false;
+    layout_views();
     return;
   }
   if (panel_drag_) {
@@ -2503,6 +2885,22 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     if (md_.in_scratch(last_x_, last_y_)) md_.scroll(static_cast<int>(rows * lh_));
     return;
   }
+  if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
+      inside(ipython_dock_rect_, last_x_, last_y_)) {
+    full_repaint_ = true;
+    if (!data_dock_rect_.empty() && inside(data_dock_rect_, last_x_, last_y_)) {
+      if (horizontal && !shift) return;
+      data_panel_.scroll(rows);
+      return;
+    }
+    if (ipython_term_ && !ipython_console_body_rect_.empty() &&
+        inside(ipython_console_body_rect_, last_x_, last_y_)) {
+      if (horizontal && !shift) return;
+      const double dr = discrete_rows();
+      if (dr != 0) ipython_term_->scroll(last_x_, last_y_, dr, shift);
+    }
+    return;
+  }
   const Rect pbody_sc = panel_body();
   if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
     // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
@@ -2513,6 +2911,14 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     for (auto& tm : terms_) {
       if (tm->visible() && tm->scroll(last_x_, last_y_, dr, shift)) return;
     }
+    return;
+  }
+  if (!zen_ && debug_out_.visible() && !pbody_sc.empty() &&
+      inside(pbody_sc, last_x_, last_y_)) {
+    if (horizontal && !shift) return;
+    full_repaint_ = true;
+    const double dr = discrete_rows();
+    if (dr != 0) debug_out_.scroll(dr);
     return;
   }
   const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
@@ -2587,12 +2993,16 @@ void Workspace::clear_panel_hover() {
   if (search_view_.visible()) search_view_.mouse_move(-1, -1);
   scm_.mouse_move(-1, -1);
   debug_panel_.mouse_move(-1, -1);
+  data_panel_.mouse_move(-1, -1);
   outline_.mouse_move(-1, -1);
   problems_view_.mouse_move(-1, -1);
   hot_tab_ = -1;
   hot_breadcrumb_ = -1;
   hot_bottom_hit_ = -1;
   hot_term_row_ = -1;
+  hot_ipython_btn_ = 0;
+  hot_debug_toolbar_ = -1;
+  if (ipython_term_) ipython_term_->mouse_move(-1, -1);
 }
 
 bool Workspace::dispatch_panel_scroll(bool in_side, double rows, bool horizontal, bool shift) {
@@ -2791,6 +3201,35 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
           },
           nullptr);
       break;
+    case FocusArea::Ipython:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] {
+            return ipython_term_ && ipython_panel_open_ && !zen_ && ipython_term_->visible();
+          },
+          [this] {
+            if (ipython_term_) ipython_term_->set_focused(false);
+          },
+          nullptr,
+          [this](std::string_view s) {
+            if (!ipython_term_) return false;
+            if (ipython_term_->search_open()) {
+              ipython_term_->search_text(s);
+            } else {
+              ipython_term_->text(s);
+              if (!s.empty()) schedule_ipython_completion();
+            }
+            return true;
+          },
+          [this](int& x, int& y, int& h) {
+            if (!ipython_term_) return false;
+            const Rect cr = ipython_term_->cursor_rect();
+            if (cr.empty()) return false;
+            x = static_cast<int>(std::lround(cr.x));
+            y = static_cast<int>(std::lround(cr.bottom()));
+            h = static_cast<int>(std::lround(cr.h));
+            return true;
+          });
+      break;
     case FocusArea::ProblemsFilter:
       focus_targets_[idx] = std::make_unique<FnFocusTarget>(
           [this] { return problems_view_.visible() && problems_view_.filter_focus(); },
@@ -2843,6 +3282,91 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
             return gt && gt->content && caret_from(*gt->content, x, y, h);
           });
       break;
+    case FocusArea::DebugConsole:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] { return debug_out_.visible() && !zen_; }, nullptr,
+          [this](const KeyEvent& ev) {
+            if (ev.key >= Key::F1 && ev.key <= Key::F12 && !ev.ctrl && !ev.alt && !ev.shift)
+              return false;  // F5/F10/F11 等全局调试键仍可用
+            if (ev.key == Key::Escape) {
+              set_focus(FocusArea::Editor);
+              return true;
+            }
+            if (ev.key == Key::Enter) {
+              submit_debug_command();
+              return true;
+            }
+            if (ev.key == Key::Backspace) {
+              if (!debug_input_.empty()) {
+                size_t cut = debug_input_.size() - 1;
+                while (cut > 0 && (static_cast<unsigned char>(debug_input_[cut]) & 0xC0) == 0x80)
+                  --cut;
+                debug_input_.erase(cut);
+                lsp_dirty_ = true;
+              }
+              return true;
+            }
+            if (ev.key == Key::Up) {
+              if (!debug_input_history_.empty()) {
+                if (debug_input_hist_ < 0)
+                  debug_input_hist_ = static_cast<int>(debug_input_history_.size()) - 1;
+                else
+                  debug_input_hist_ = std::max(0, debug_input_hist_ - 1);
+                debug_input_ = debug_input_history_[static_cast<size_t>(debug_input_hist_)];
+                lsp_dirty_ = true;
+              }
+              return true;
+            }
+            if (ev.key == Key::Down) {
+              if (debug_input_hist_ >= 0) {
+                if (debug_input_hist_ + 1 >= static_cast<int>(debug_input_history_.size())) {
+                  debug_input_hist_ = -1;
+                  debug_input_.clear();
+                } else {
+                  ++debug_input_hist_;
+                  debug_input_ = debug_input_history_[static_cast<size_t>(debug_input_hist_)];
+                }
+                lsp_dirty_ = true;
+              }
+              return true;
+            }
+            if (ev.ctrl || ev.super) {
+              const char sc =
+                  ev.code >= 'A' && ev.code <= 'Z' ? static_cast<char>(ev.code - 'A' + 'a')
+                                                   : ev.code;
+              if (sc == 'v' && clipboard_) {
+                std::string pasted = clipboard_->get();
+                pasted.erase(std::remove(pasted.begin(), pasted.end(), '\r'), pasted.end());
+                for (char& ch : pasted)
+                  if (ch == '\n') ch = ' ';
+                debug_input_ += pasted;
+                lsp_dirty_ = true;
+              } else if (sc == 'u') {
+                debug_input_.clear();
+                lsp_dirty_ = true;
+              } else if (sc == 'a') {
+                debug_input_.clear();
+                lsp_dirty_ = true;
+              }
+              return true;
+            }
+            if (ev.alt) return false;
+            // 普通字符由 text() 送入；这里吃掉按键避免泄漏到编辑器。
+            return true;
+          },
+          [this](std::string_view s) {
+            debug_input_ += std::string(s);
+            lsp_dirty_ = true;
+            return true;
+          },
+          [this](int& x, int& y, int& h) {
+            if (debug_input_caret_.empty()) return false;
+            x = static_cast<int>(std::lround(debug_input_caret_.x));
+            y = static_cast<int>(std::lround(debug_input_caret_.bottom()));
+            h = static_cast<int>(std::lround(debug_input_caret_.h));
+            return true;
+          });
+      break;
     case FocusArea::Editor:
       break;
   }
@@ -2850,8 +3374,12 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
 }
 
 void Workspace::set_focus(FocusArea target) {
+  output_focused_ = false;
   if (active_focus_ && target != focus_area_) active_focus_->on_focus_lost();
   focus_area_ = target;
+  if (target != FocusArea::Ipython &&
+      (ipy_comp_active_ || ipy_comp_pending_ || ipy_comp_waiting_))
+    close_ipython_completion();
   active_focus_ = focus_target_for(target);
   sidebar_.set_focused(target == FocusArea::Sidebar);
   // 若有绕过 set_focus 直接聚焦的遗留状态，切换时兜底同步一次清理。
@@ -2873,15 +3401,17 @@ void Workspace::focus_cycle(int dir) {
   std::vector<int> order{0};
   if (sidebar_.visible()) order.push_back(1);
   if (term().visible()) order.push_back(2);
-  const int cur = term_focused() ? 2 : (sidebar_focused() ? 1 : 0);
+  if (ipython_panel_open_ && ipython_term_ && ipython_term_->visible()) order.push_back(3);
+  const int cur = ipython_focused() ? 3 : (term_focused() ? 2 : (sidebar_focused() ? 1 : 0));
   size_t idx = 0;
   for (size_t i = 0; i < order.size(); ++i) {
     if (order[i] == cur) idx = i;
   }
   const size_t step = dir > 0 ? 1 : order.size() - 1;
   const int next = order[(idx + step) % order.size()];
-  set_focus(next == 2 ? FocusArea::Terminal
-                      : (next == 1 ? FocusArea::Sidebar : FocusArea::Editor));
+  set_focus(next == 3 ? FocusArea::Ipython
+                      : (next == 2 ? FocusArea::Terminal
+                                   : (next == 1 ? FocusArea::Sidebar : FocusArea::Editor)));
   if (next == 1) sidebar_.focus_row();
   lsp_dirty_ = true;
 }

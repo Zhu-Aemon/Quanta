@@ -11,7 +11,9 @@
 #include <utility>
 
 #include "core/file.h"
+#include "core/json.h"
 #include "core/languages/language.h"
+#include "core/launch_config.h"
 #include "core/time.h"
 #include "core/version.h"
 #include "ui/themes/themes.h"
@@ -215,6 +217,13 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
 void Workspace::init_commands() {
   commands_ = {
       {"run.buildProject", [this] { build_project(); }},
+      {"run.addConfig", [this] { add_build_launch_config(); }},
+      {"run.addCppConfig", [this] { add_cpp_launch_config(); }},
+      {"run.addPythonConfig", [this] { add_python_launch_config(); }},
+      {"run.selectCppTarget", [this] { select_cpp_build_target(); }},
+      {"run.fileInIpython", [this] { run_file_in_ipython(); }},
+      {"run.restartIpython", [this] { restart_ipython(); }},
+      {"run.clearIpython", [this] { clear_ipython(); }},
       {"run.rebuildProject", [this] { rebuild_project(); }},
       {"debug.selectConfiguration", [this] { choose_debug_configuration(); }},
       {"debug.attachPython", [this] {
@@ -248,6 +257,8 @@ void Workspace::init_commands() {
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
+      {"view.ipython", [this] { toggle_ipython_panel(); }},
+      {"view.data", [this] { toggle_ipython_panel(); }},
       {"git.log", [this] { open_git_log(); }},
       {"git.branches", [this] { show_branch_picker(); }},
       {"git.stash", [this] { show_stash_manager(); }},
@@ -337,23 +348,23 @@ void Workspace::build_menus() {
   edit.entries.push_back({"转到行…", "Ctrl+G", [this] { show_goto_line(); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"撤销", "Ctrl+Z", [this] {
-                            if (Tab* t = active()) t->view->undo();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->undo();
                           }});
   edit.entries.push_back({"重做", "Ctrl+Shift+Z", [this] {
-                            if (Tab* t = active()) t->view->redo();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->redo();
                           }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
   edit.entries.push_back({"格式化选区", "Ctrl+K Ctrl+F", [this] { format_selection(); }});
   edit.entries.push_back({"转换为大写", "", [this] {
-                            if (Tab* t = active()) {
+                            if (Tab* t = active(); t && !t->is_virtual()) {
                               t->view->transform_selection(true);
                               lsp_dirty_ = true;
                             }
                           }});
   edit.entries.push_back({"转换为小写", "", [this] {
-                            if (Tab* t = active()) {
+                            if (Tab* t = active(); t && !t->is_virtual()) {
                               t->view->transform_selection(false);
                               lsp_dirty_ = true;
                             }
@@ -367,82 +378,82 @@ void Workspace::build_menus() {
   edit.entries.push_back({"粘贴", "Ctrl+V", [this] { paste_clipboard(); }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"全选", "Ctrl+A", [this] {
-                            if (Tab* t = active()) t->view->select_all();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->select_all();
                           }});
   edit.entries.push_back({"", "", {}, true});
   // 行操作：这些键早就在了，补进菜单和命令面板才找得到
   edit.entries.push_back({"删除行", "Ctrl+Shift+K", [this] {
-                            if (Tab* t = active()) t->view->delete_lines();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->delete_lines();
                           }});
   edit.entries.push_back({"删除前一个词", "Ctrl+Backspace", [this] {
-                            if (Tab* t = active()) t->view->delete_word_backward();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->delete_word_backward();
                           }});
   edit.entries.push_back({"删除后一个词", "Ctrl+Delete", [this] {
-                            if (Tab* t = active()) t->view->delete_word_forward();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->delete_word_forward();
                           }});
   edit.entries.push_back({"上移行", "Alt+↑", [this] {
-                            if (Tab* t = active()) t->view->move_lines(-1);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->move_lines(-1);
                           }});
   edit.entries.push_back({"下移行", "Alt+↓", [this] {
-                            if (Tab* t = active()) t->view->move_lines(1);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->move_lines(1);
                           }});
   edit.entries.push_back({"向上复制行", "Shift+Alt+↑", [this] {
-                            if (Tab* t = active()) t->view->duplicate_lines(-1);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->duplicate_lines(-1);
                           }});
   edit.entries.push_back({"向下复制行", "Shift+Alt+↓", [this] {
-                            if (Tab* t = active()) t->view->duplicate_lines(1);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->duplicate_lines(1);
                           }});
   edit.entries.push_back({"增加缩进", "Ctrl+]", [this] {
-                            if (Tab* t = active()) t->view->indent_lines(1);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->indent_lines(1);
                           }});
   edit.entries.push_back({"减少缩进", "Ctrl+[", [this] {
-                            if (Tab* t = active()) t->view->indent_lines(-1);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->indent_lines(-1);
                           }});
   edit.entries.push_back({"切换行注释", "Ctrl+/", [this] { toggle_comment(); }});
   edit.entries.push_back({"切换块注释", "Shift+Alt+A", [this] { toggle_block_comment(); }});
   edit.entries.push_back({"删除尾随空白", "Ctrl+K Ctrl+X", [this] {
-                            if (Tab* t = active()) t->view->trim_trailing_whitespace();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->trim_trailing_whitespace();
                           }});
   edit.entries.push_back({"", "", {}, true});
   edit.entries.push_back({"排序行（升序）", "", [this] {
-                            if (Tab* t = active()) t->view->sort_lines(true);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->sort_lines(true);
                           }});
   edit.entries.push_back({"排序行（降序）", "", [this] {
-                            if (Tab* t = active()) t->view->sort_lines(false);
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->sort_lines(false);
                           }});
   edit.entries.push_back({"转置字符", "", [this] {
-                            if (Tab* t = active()) t->view->transpose_chars();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->transpose_chars();
                           }});
 
   Menu select{"选择", {}};
   select.entries.push_back({"全选", "Ctrl+A", [this] {
-                              if (Tab* t = active()) t->view->select_all();
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->select_all();
                             }});
   select.entries.push_back({"扩展选区", "Shift+Alt+→", [this] {
-                              if (Tab* t = active()) t->view->expand_selection(1);
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->expand_selection(1);
                             }});
   select.entries.push_back({"缩小选区", "Shift+Alt+←", [this] {
-                              if (Tab* t = active()) t->view->expand_selection(-1);
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->expand_selection(-1);
                             }});
   select.entries.push_back({"", "", {}, true});
   select.entries.push_back({"选择当前行", "Ctrl+L", [this] {
-                              if (Tab* t = active()) t->view->select_current_line();
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->select_current_line();
                             }});
   select.entries.push_back({"选择光标所在单词", "", [this] {
-                              if (Tab* t = active()) t->view->select_word_at_cursor();
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->select_word_at_cursor();
                             }});
   select.entries.push_back({"选择所有出现", "Ctrl+Shift+L", [this] {
-                              if (Tab* t = active()) t->view->select_all_occurrences();
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->select_all_occurrences();
                             }});
   select.entries.push_back({"加入下一个出现", "Ctrl+D", [this] {
-                              if (Tab* t = active()) t->view->select_next_occurrence();
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->select_next_occurrence();
                             }});
   select.entries.push_back({"", "", {}, true});
   select.entries.push_back({"添加上方光标", "Ctrl+Alt+↑", [this] {
-                              if (Tab* t = active()) t->view->add_cursor(-1);
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->add_cursor(-1);
                             }});
   select.entries.push_back({"添加下方光标", "Ctrl+Alt+↓", [this] {
-                              if (Tab* t = active()) t->view->add_cursor(1);
+                              if (Tab* t = active(); t && !t->is_virtual()) t->view->add_cursor(1);
                             }});
 
   Menu go{"转到", {}};
@@ -459,7 +470,7 @@ void Workspace::build_menus() {
   go.entries.push_back({"调用层级", "Shift+Alt+H", [this] { show_call_hierarchy(); }});
   go.entries.push_back({"类型层级", "Shift+Alt+T", [this] { show_type_hierarchy(); }});
   go.entries.push_back({"跳到配对括号", "Ctrl+Shift+\\", [this] {
-                          if (Tab* t = active()) t->view->goto_matching_bracket();
+                          if (Tab* t = active(); t && !t->is_virtual()) t->view->goto_matching_bracket();
                         }});
   go.entries.push_back({"", "", {}, true});
   go.entries.push_back({"后退", "Ctrl+Alt+-", [this] { cursor_undo(); }});
@@ -474,6 +485,10 @@ void Workspace::build_menus() {
 
   view.entries.push_back({"侧边栏", "Ctrl+B", [this] { toggle_sidebar(); }});
   view.entries.push_back({"端口", "Ctrl+Alt+O", [this] { toggle_ports(); }});
+  view.entries.push_back({"IPython 面板", "Ctrl+Shift+X", [this] { toggle_ipython_panel(); }});
+  view.entries.push_back({"输出面板", "Ctrl+Shift+U", [this] { toggle_panel(); }});
+  view.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
+  view.entries.push_back({"重新启动语言服务器", "", [this] { restart_language_server(); }});
   view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
   view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
   view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
@@ -481,10 +496,10 @@ void Workspace::build_menus() {
   view.entries.push_back({"面板停靠右侧", "Ctrl+Alt+P", [this] { toggle_panel_right(); }});
   view.entries.push_back({"侧边栏停靠右侧", "Ctrl+Alt+S", [this] { toggle_sidebar_right(); }});
   view.entries.push_back({"折叠全部", "Ctrl+K Ctrl+0", [this] {
-                           if (Tab* t = active()) t->view->fold_all();
+                           if (Tab* t = active(); t && !t->is_virtual()) t->view->fold_all();
                          }});
   view.entries.push_back({"展开全部", "Ctrl+K Ctrl+J", [this] {
-                           if (Tab* t = active()) t->view->unfold_all();
+                           if (Tab* t = active(); t && !t->is_virtual()) t->view->unfold_all();
                          }});
   view.entries.push_back({"聚焦资源管理器", "Ctrl+Shift+E", [this] {
                            sidebar_open_ = true;
@@ -511,7 +526,7 @@ void Workspace::build_menus() {
                             layout_views();
                           }});
   view.entries.push_back({"切换空白字符显示", "", [this] {
-                            if (Tab* t = active()) t->view->toggle_render_whitespace();
+                            if (Tab* t = active(); t && !t->is_virtual()) t->view->toggle_render_whitespace();
                           }});
   view.entries.push_back({"自动换行 (Word Wrap)", "Alt+Z", [this] { toggle_word_wrap(); }});
   view.entries.push_back({"缩略图", "", [this] { toggle_minimap(); }});
@@ -530,39 +545,74 @@ void Workspace::build_menus() {
   }
 
   Menu run{"运行", {}};
-  run.entries.push_back({"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
-  run.entries.push_back({"选择调试配置…", "", [this] { choose_debug_configuration(); }});
-  run.entries.push_back({"附加到 Python 调试端口…", "", [this] {
-                           prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
-                                        [this](const std::string& text) {
-                                          if (!text.empty()) debug_attach_python(text);
-                                        });
-                         }});
+  run.entries.push_back(
+      {"添加构建/运行配置…", "", [this] { add_build_launch_config(); }});
   run.entries.push_back({"", "", {}, true});
-  run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }});
+  run.entries.push_back({"C++", "", {}, false, true, true});
+  run.entries.push_back({"新增 C++ 配置…", "", [this] { add_cpp_launch_config(); }});
+  run.entries.push_back({"选择 C++ 构建目标…", "", [this] { select_cpp_build_target(); }});
+  run.entries.push_back({"运行 C++ 程序", "", [this] { run_cpp_program(); }});
   run.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
   run.entries.push_back({"清理并重新构建", "Ctrl+F7", [this] { rebuild_project(); }});
-  run.entries.push_back({"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }});
-  run.entries.push_back({"发送到 IPython", "Ctrl+Alt+Enter", [this] { send_to_repl(); }});
+  run.entries.push_back({"", "", {}, true});
+  run.entries.push_back({"Python", "", {}, false, true, true});
+  run.entries.push_back({"新增 Python 配置…", "", [this] { add_python_launch_config(); }});
   run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
-  run.entries.push_back({"", "", {}, true});
-  run.entries.push_back({"求值表达式…", "", [this] { evaluate_expression(); }});
-  run.entries.push_back({"添加监视…", "", [this] { add_watch(); }});
-  run.entries.push_back({"清除所有监视", "", [this] { clear_watches(); }});
-  run.entries.push_back({"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
-  run.entries.push_back({"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
-  run.entries.push_back({"重新启动调试", "Ctrl+Shift+F5", [this] { debug_restart(); }});
-  run.entries.push_back({"停止", "", [this] {
-                            if (debug_active_)
-                              debug_stop();
-                            else
-                              stop_process();
-                          }});
-  run.entries.push_back({"重新启动语言服务器", "", [this] { restart_language_server(); }});
-  run.entries.push_back({"Python 交互（REPL）", "", [this] { toggle_repl(); }});
-  run.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
-  run.entries.push_back({"", "", {}, true});
-  run.entries.push_back({"输出面板", "Ctrl+Shift+U", [this] { toggle_panel(); }});
+  run.entries.push_back(
+      {"在 IPython 中运行当前文件", "", [this] { run_file_in_ipython(); }});
+  run.entries.push_back({"发送到 IPython", "Shift+Enter", [this] { send_to_repl(); }});
+  run.entries.push_back({"重启 IPython（清空变量）", "", [this] { restart_ipython(); }});
+  run.entries.push_back({"IPython 面板", "Ctrl+Shift+X", [this] { toggle_ipython_panel(); }});
+  // 仅命令面板可见：保留快捷键入口，不把「运行」下拉撑长。
+  run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }, false,
+                         true, false, true});
+  run.entries.push_back(
+      {"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }, false, true, false, true});
+  run.entries.push_back({"停止运行/构建", "", [this] {
+                           if (debug_active_)
+                             debug_stop();
+                           else
+                             stop_process();
+                         },
+                         false, true, false, true});
+  run.entries.push_back(
+      {"清空 IPython 控制台", "", [this] { clear_ipython(); }, false, true, false, true});
+  run.entries.push_back(
+      {"Python 交互（REPL）", "", [this] { toggle_repl(); }, false, true, false, true});
+
+  Menu menu_debug{"调试", {}};
+  menu_debug.entries.push_back(
+      {"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
+  menu_debug.entries.push_back(
+      {"单步跳过 / 下一步", "F10", [this] { debug_step_over(); }});
+  menu_debug.entries.push_back(
+      {"单步进入 / 进入函数", "F11", [this] { debug_step_in(); }});
+  menu_debug.entries.push_back(
+      {"单步跳出 / 跳出函数", "Shift+F11", [this] { debug_step_out(); }});
+  menu_debug.entries.push_back(
+      {"选择调试配置…", "", [this] { choose_debug_configuration(); }});
+  menu_debug.entries.push_back(
+      {"重新启动调试", "Ctrl+Shift+F5", [this] { debug_restart(); }});
+  menu_debug.entries.push_back({"停止调试", "", [this] {
+                                  if (debug_active_) debug_stop();
+                                }});
+  menu_debug.entries.push_back({"附加到 Python 调试端口…", "", [this] {
+                                  prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
+                                               [this](const std::string& text) {
+                                                 if (!text.empty()) debug_attach_python(text);
+                                               });
+                                }});
+  menu_debug.entries.push_back({"", "", {}, true});
+  menu_debug.entries.push_back({"求值表达式…", "", [this] { evaluate_expression(); }});
+  menu_debug.entries.push_back(
+      {"打开调试控制台", "Ctrl+Shift+Y", [this] { open_debug_console(); }});
+  menu_debug.entries.push_back({"添加监视…", "", [this] { add_watch(); }});
+  menu_debug.entries.push_back({"清除所有监视", "", [this] { clear_watches(); }});
+  menu_debug.entries.push_back({"", "", {}, true});
+  menu_debug.entries.push_back(
+      {"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
+  menu_debug.entries.push_back(
+      {"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
 
   Menu menu_term{"终端", {}};
   menu_term.entries.push_back({"新建终端", "Ctrl+Shift+`", [this] { term_new_tab(); }});
@@ -600,6 +650,7 @@ void Workspace::build_menus() {
   menu_.add(std::move(go));
   menu_.add(std::move(view));
   menu_.add(std::move(run));
+  menu_.add(std::move(menu_debug));
   menu_.add(std::move(menu_term));
   menu_.add(std::move(menu_scm));
   menu_.add(std::move(help));
@@ -690,6 +741,7 @@ void Workspace::ensure_root(const std::string& hint) {
   if (root_dir_.empty()) root_dir_ = ".";
   sidebar_.set_root(hint);
   root_set_ = true;
+  auto_single_file_root_ = true;
   load_settings();
   layout_views();
   scm_refresh();
@@ -1190,6 +1242,11 @@ const Workspace::Tab* Workspace::active() const {
   return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
 }
 
+std::string Workspace::active_document_text() const {
+  const Tab* t = active();
+  return t && t->doc ? t->doc->text() : std::string();
+}
+
 
 int Workspace::find_settings_tab() const {
   for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -1282,6 +1339,143 @@ void Workspace::open_diff_tab(std::string key, std::string title, const std::str
 }
 
 
+void Workspace::toggle_data_panel() {
+  toggle_ipython_panel();
+}
+
+
+bool Workspace::data_tick() {
+  constexpr std::uintmax_t kMaxSnapshotBytes = 512 * 1024;
+  const auto set_oversize = [&]() {
+    if (data_tick_oversize_) return false;
+    data_tick_oversize_ = true;
+    data_tick_content_.clear();
+    data_tick_content_valid_ = false;
+    core::IpythonDataSnapshot snap;
+    snap.valid = false;
+    snap.error = "snapshot 文件过大（超过 512KB），已忽略";
+    data_panel_.set_snapshot(std::move(snap));
+    return true;
+  };
+  if (ipython_bridge_dir_.empty()) {
+    const bool changed =
+        data_panel_.has_data() || !data_panel_.snapshot().error.empty() ||
+        data_tick_content_valid_ || data_tick_oversize_ || !data_tick_dir_.empty();
+    if (changed) {
+      data_panel_.clear();
+      data_tick_dir_.clear();
+      data_tick_content_.clear();
+      data_tick_content_valid_ = false;
+      data_tick_oversize_ = false;
+    }
+    return changed;
+  }
+  bool changed = false;
+  if (data_tick_dir_ != ipython_bridge_dir_) {
+    // 新桥接目录（新工作区或重启会话）不能沿用旧目录里的变量与图。
+    data_panel_.clear();
+    data_tick_dir_ = ipython_bridge_dir_;
+    data_tick_content_.clear();
+    data_tick_content_valid_ = false;
+    data_tick_oversize_ = false;
+    changed = true;
+  }
+  const std::string path = data_tick_dir_ + "/snapshot.json";
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(io_path(path), ec);
+  if (ec) {
+    if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
+        !data_panel_.snapshot().error.empty()) {
+      data_panel_.clear();
+      data_tick_content_.clear();
+      data_tick_content_valid_ = false;
+      data_tick_oversize_ = false;
+      changed = true;
+    }
+    return changed;
+  }
+  if (size > kMaxSnapshotBytes) {
+    if (set_oversize()) changed = true;
+    return changed;
+  }
+  // mtime/size 都可能被粗粒度文件系统或同长度改写骗过：每次读原文做字节比对，
+  // 内容没变就不解析也不刷面板。
+  std::string content = core::read_all(path);
+  if (content.size() > kMaxSnapshotBytes) {
+    if (set_oversize()) changed = true;
+    return changed;
+  }
+  data_tick_oversize_ = false;
+  if (data_tick_content_valid_ && content == data_tick_content_) return changed;
+  data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
+  data_tick_content_ = std::move(content);
+  data_tick_content_valid_ = true;
+  // 已打开的变量预览标签跟着快照更新内容，但不切标签也不抢焦点。
+  for (Tab& tab : tabs_) {
+    DataPreviewTabContent* preview = tab.content ? tab.content->as_data_preview() : nullptr;
+    if (!preview) continue;
+    for (const core::IpythonVariable& variable : data_panel_.snapshot().variables) {
+      if (preview->key() == "ipython-var:" + variable.name) {
+        preview->set_variable(variable);
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+
+void Workspace::open_data_variable(int index) {
+  const core::IpythonDataSnapshot& snap = data_panel_.snapshot();
+  if (index < 0 || index >= static_cast<int>(snap.variables.size())) return;
+  const core::IpythonVariable& variable = snap.variables[static_cast<size_t>(index)];
+  const std::string key = "ipython-var:" + variable.name;
+  int idx = -1;
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (tabs_[i].content && tabs_[i].content->kind() == TabKind::DataPreview &&
+        tabs_[i].content->key() == key) {
+      idx = static_cast<int>(i);
+      break;
+    }
+  }
+  if (idx >= 0) {
+    if (split_on() && split_tab_ == idx) {
+      focus_right_ = true;
+    } else {
+      active_ = idx;
+      focus_right_ = false;
+    }
+    if (DataPreviewTabContent* preview = tabs_[static_cast<size_t>(idx)].content->as_data_preview())
+      preview->set_variable(variable);
+  } else {
+    add_tab(core::Document{}, false);
+    idx = static_cast<int>(tabs_.size()) - 1;
+    tabs_[static_cast<size_t>(idx)].content = make_data_preview_tab_content(variable);
+    if (split_on() && focus_right_) split_tab_ = idx;
+  }
+  set_focus(FocusArea::Editor);
+  layout_views();
+}
+
+
+void Workspace::open_data_figure(int index) {
+  const core::IpythonDataSnapshot& snap = data_panel_.snapshot();
+  if (index < 0 || index >= static_cast<int>(snap.figures.size())) return;
+  if (ipython_bridge_dir_.empty()) {
+    notify("图文件已不存在，可能已被新的图顶掉");
+    return;
+  }
+  const std::string path =
+      ipython_bridge_dir_ + "/" + snap.figures[static_cast<size_t>(index)].file;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(io_path(path), ec)) {
+    notify("图文件已不存在，可能已被新的图顶掉");
+    return;
+  }
+  open_or_focus(path);
+}
+
+
 Workspace::Tab* Workspace::pane_tab_at(double x, double y, int* index_out) {
   if (tabs_.empty()) return nullptr;
   int idx = active_;
@@ -1314,12 +1508,14 @@ void Workspace::toggle_split() {
 
 
 void Workspace::toggle_sidebar_right() {
+  if (!sidebar_right_ && ipython_panel_open_) close_ipython_panel();
   sidebar_right_ = !sidebar_right_;
   layout_views();
 }
 
 
 void Workspace::toggle_panel_right() {
+  if (!panel_right_ && ipython_panel_open_) close_ipython_panel();
   panel_right_ = !panel_right_;
   if (panel_right_) panel_max_ = false;
   layout_views();
@@ -1441,6 +1637,15 @@ void Workspace::open_path(const std::string& path, bool preview) {
     add_tab(std::move(bin_doc), preview);
     notify("二进制文件，编辑器里打不开：" + std::filesystem::path(path).filename().string());
   } else if (std::filesystem::exists(path)) {
+    // 只有 Quanta 自己的 .quanta/launch.json 在打开时自动格式化并回写；
+    // 其它 JSON / 旧 .vscode/launch.json 一律不自动改，用户需要时手动格式化。
+    if (core::is_quanta_launch_config_path(absolute_path(path))) {
+      const std::string text = core::read_all(absolute_path(path));
+      std::string format_error;
+      const std::string formatted = core::format_json_text(text, &format_error);
+      if (format_error.empty() && !formatted.empty() && formatted != text)
+        core::write_all(absolute_path(path), formatted);
+    }
     add_tab(core::Document::open(path), preview);
   } else {
     // 和 VS Code 一样：打开一个还不存在的路径就当新建，保存时才落盘
@@ -1629,7 +1834,25 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
         t.doc->splice(0, before.size(), after);
       }
     }
-    if (settings_.format_on_save() && formatter_ && !t.doc->path().empty()) {
+    const std::string target_path = path.empty() ? t.doc->path() : path;
+    if (!target_path.empty() && core::is_quanta_launch_config_path(absolute_path(target_path))) {
+      const std::string before = t.doc->text();
+      std::string format_error;
+      const std::string after = core::format_json_text(before, &format_error);
+      if (!format_error.empty()) {
+        panel_.set_visible(true);
+        panel_.append("launch.json 未自动格式化：" + format_error + "\n");
+        layout_views();
+      } else if (!after.empty() && after != before) {
+        if (t.view) t.view->prepare_edit();
+        t.doc->splice(0, before.size(), after);
+        if (t.view) t.view->sync_to_document();
+      }
+    }
+    const std::string save_ext = lower_ext(target_path);
+    const bool is_json = save_ext == ".json" || save_ext == ".jsonc";
+    // 其它 JSON 文件不参与 format_on_save 自动格式化，只能手动格式化。
+    if (settings_.format_on_save() && formatter_ && !t.doc->path().empty() && !is_json) {
       const std::string before = t.doc->text();
       const std::string after = formatter_(absolute_path(t.doc->path()), before, 0, 0);
       if (!after.empty() && after != before) {
@@ -1643,6 +1866,14 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
       t.doc->save_as(path);
     // 当前磁盘版本已被用户明确覆盖；下一次外部修改必须重新提醒。
     disk_warned_.erase(absolute_path(t.doc->path()));
+    const std::string saved = absolute_path(t.doc->path());
+    const std::string legacy = from_path(to_path(workspace_launch_root()) / ".vscode" / "launch.json");
+    if (core::is_quanta_launch_config_path(saved) || same_path(saved, legacy)) {
+      cmake_bar_dirty_ = true;
+      refresh_cmake_bar(true);
+      invalidate_python_bar();
+      refresh_python_bar();
+    }
     return true;
   } catch (const std::exception& e) {
     const std::string message = "保存失败 " + t.doc->name() + ": " + e.what();
@@ -1847,8 +2078,45 @@ void Workspace::apply_open_folder(const std::string& path) {
   closed_paths_.clear();
   pending_open_folder_.clear();
   extra_roots_.clear();
+  active_cmake_lists_.clear();
+  active_build_dir_.clear();
+  active_cpp_config_.clear();
+  if (python_completer_) python_completer_->stop();
+  cmake_bar_ = CmakeBarState{};
+  cmake_bar_stamp_.clear();
+  cmake_bar_root_.clear();
+  cmake_bar_dirty_ = true;
+  hot_status_cmake_ = 0;
+  python_bar_text_.clear();
+  python_bar_stamp_.clear();
+  python_bar_root_.clear();
+  python_bar_dirty_ = true;
   root_dir_ = absolute_path(path);  // 统一绝对路径，避免相对/绝对两种写法产生重复根
   root_set_ = true;
+  auto_single_file_root_ = false;
+  // 旧工作区的 IPython 桥接快照不能带到新项目；下一次启动 REPL 会重新安装新桥。
+  if (!ipython_bridge_dir_.empty()) {
+    std::error_code bridge_ec;
+    std::filesystem::remove(io_path(ipython_bridge_dir_ + "/snapshot.json"), bridge_ec);
+    ipython_bridge_dir_.clear();
+  }
+  data_panel_.clear();
+  data_tick_dir_.clear();
+  data_tick_content_.clear();
+  data_tick_content_valid_ = false;
+  data_tick_oversize_ = false;
+  // 旧工作区的专用 IPython 控制台会话与 shell 不能串到新项目：停 shell、清屏、换新 id。
+  if (ipython_term_) {
+    std::string discarded;
+    ipython_term_->take_input(discarded);
+    ipython_term_->clear();
+    ipython_term_->set_running(false);
+  }
+  if (ipython_focused()) set_focus(FocusArea::Editor);
+  ipython_shell_id_ = 0;
+  ipython_pending_ = false;
+  ipython_kill_ = false;
+  ipython_selecting_ = false;
   // 切换工作区文件夹后，隐藏状态的旧终端槽位重置到新工作区，避免复用旧启动目录。
   for (size_t i = 0; i < terms_.size(); ++i) {
     if (i < term_start_dirs_.size()) term_start_dirs_[i].clear();
@@ -2139,7 +2407,7 @@ void Workspace::cursor_undo() {
   cursor_stack_.pop_back();
   if (!spot.path.empty()) open_or_focus(spot.path);
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   t->view->goto_position(std::clamp(spot.row, 0, t->doc->line_count() - 1), spot.col);
   lsp_dirty_ = true;
 }
@@ -2160,7 +2428,7 @@ void Workspace::cursor_redo() {
   cursor_fwd_.pop_back();
   if (!spot.path.empty()) open_or_focus(spot.path);
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   t->view->goto_position(std::clamp(spot.row, 0, t->doc->line_count() - 1), spot.col);
   lsp_dirty_ = true;
 }

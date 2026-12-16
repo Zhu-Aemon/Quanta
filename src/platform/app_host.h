@@ -8,6 +8,7 @@
 
 #include "core/dap_client.h"
 #include "core/lsp_client.h"
+#include "core/python_complete.h"
 #include "platform/process.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
@@ -44,6 +45,8 @@ struct HostServices {
   Subprocess lsp_py_transport;
   core::LspClient lsp_cpp;
   core::LspClient lsp_py;
+  Subprocess py_complete_transport;
+  core::PythonCompleter py_complete;
   core::DapClient dap;
   std::unordered_map<int, std::unique_ptr<Shell>> shells;
   // 目录监听：有变化就尽早刷新，轮询仍保留作为兜底（POSIX 侧暂无实现）。

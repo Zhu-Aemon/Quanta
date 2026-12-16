@@ -19,6 +19,7 @@
 #include "ui/git_log_view.h"
 #include "ui/menu_bar.h"
 #include "ui/outline.h"
+#include "ui/output_panel.h"
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "ui/problems.h"
@@ -238,6 +239,78 @@ void test_menu_bar_navigation_and_scrolling() {
   menu.draw(painter, ui::Theme{}, 800, 100);
   menu.mouse_down(80, 48);
   check(other == 1 && !menu.open(), "顶部菜单悬停切换后执行新菜单命令");
+}
+
+void test_menu_bar_headers_and_palette_only() {
+  ui::MenuBar menu;
+  int header_runs = 0;
+  int normal_runs = 0;
+  int palette_runs = 0;
+  int second_runs = 0;
+  ui::Menu file{"File", {}};
+  file.entries.push_back({"Group", "", [&] { ++header_runs; }, false, true, true});
+  file.entries.push_back({"Normal", "", [&] { ++normal_runs; }});
+  file.entries.push_back({"Hidden", "", [&] { ++palette_runs; }, false, true, false, true});
+  file.entries.push_back({"", "", {}, true});
+  file.entries.push_back({"Second", "", [&] { ++second_runs; }});
+  file.entries.push_back({"TailHidden", "", [&] { ++palette_runs; }, false, true, false, true});
+  menu.add(std::move(file));
+
+  ui::Theme theme{};
+  theme.text_primary = ui::Color{1, 0, 0, 1};
+  theme.text_tertiary = ui::Color{0, 0, 1, 1};
+
+  RecordingPainter painter;
+  menu.open_index(0);
+  menu.draw(painter, theme, 800, 400);
+  bool saw_header = false, saw_normal = false, saw_hidden = false, saw_second = false;
+  bool header_tertiary = false, normal_primary = false;
+  for (size_t i = 0; i < painter.texts.size(); ++i) {
+    if (painter.texts[i] == "Group") {
+      saw_header = true;
+      header_tertiary = painter.text_colors[i].b == 1.0 && painter.text_colors[i].r == 0.0;
+    }
+    if (painter.texts[i] == "Normal") {
+      saw_normal = true;
+      normal_primary = painter.text_colors[i].r == 1.0 && painter.text_colors[i].b == 0.0;
+    }
+    if (painter.texts[i] == "Hidden" || painter.texts[i] == "TailHidden") saw_hidden = true;
+    if (painter.texts[i] == "Second") saw_second = true;
+  }
+  check(saw_header && header_tertiary, "分组标题按下拉小号标题绘制并使用 tertiary 色");
+  check(saw_normal && normal_primary && saw_second, "普通条目照常绘制");
+  check(!saw_hidden, "palette_only 条目不出现在下拉里");
+
+  // header(30) + normal(28) + separator(10) + second(28) + 上下内边距(16) = 112；
+  // popup 从 y=32 开始到 y=144 结束；若 palette_only 占高度会拖到 y=172。
+  check(menu.hit(20, 140) && !menu.hit(20, 150), "palette_only 不计入下拉内容高度");
+  menu.mouse_down(20, 55);
+  check(menu.open() && header_runs == 0, "点击分组标题不执行也不关闭菜单");
+  menu.mouse_down(20, 120);
+  check(!menu.open() && second_runs == 1 && palette_runs == 0,
+        "palette_only 不占行，点击落到后续普通项");
+
+  menu.open_index(0);
+  menu.draw(painter, theme, 800, 400);
+  menu.key(key(ui::Key::Down));
+  menu.key(key(ui::Key::Enter));
+  check(normal_runs == 1 && palette_runs == 0 && header_runs == 0 && !menu.open(),
+        "键盘向下跳过 header 与 palette_only 执行首个普通项");
+
+  menu.open_index(0);
+  menu.draw(painter, theme, 800, 400);
+  menu.key(key(ui::Key::Down));
+  menu.key(key(ui::Key::Down));
+  menu.key(key(ui::Key::Enter));
+  check(second_runs == 2 && palette_runs == 0 && !menu.open(),
+        "键盘向下跳过 palette_only 与分隔线选择下一普通项");
+
+  menu.open_index(0);
+  menu.draw(painter, theme, 800, 400);
+  menu.key(key(ui::Key::Up));
+  menu.key(key(ui::Key::Enter));
+  check(second_runs == 3 && palette_runs == 0 && !menu.open(),
+        "键盘向上循环跳过尾部 palette_only");
 }
 
 void test_prompt_utf8_backspace() {
@@ -3303,6 +3376,53 @@ void test_scroll_model_and_panel_smooth_scroll() {
         "侧栏亚行滚动后点击坐标与视觉位置保持一致");
 }
 
+void test_output_panel_selection() {
+  ui::OutputPanel panel;
+  panel.set_visible(true);
+  panel.set_show_header(false);
+  panel.set_metrics(8, 16, 20, 15);
+  panel.resize(ui::Rect{0, 0, 400, 200});
+  panel.append("alpha beta\ngamma delta\n");
+  const ui::Theme& theme = ui::resolve_theme("Spyder");
+  RecordingPainter p;
+  panel.draw(p, theme, -1);
+  // 第一行从 x=14 起，测试 Painter 每字节 8px；拖选 alpha bet（前 9 字节）。
+  panel.mouse_down(14, 10, false);
+  panel.mouse_move(14 + 9 * 8, 10);
+  check(panel.has_selection() && panel.selected_text() == "alpha bet",
+        "输出面板支持鼠标拖选部分文本");
+  // 反向跨行拖选：从第二行末尾拖回第一行开头。
+  panel.mouse_down(14 + 11 * 8, 30, false);
+  panel.mouse_move(14, 10);
+  panel.mouse_up();
+  check(!panel.selecting() && panel.selected_text() == "alpha beta\ngamma delta",
+        "输出面板支持反向跨行拖选");
+  panel.mouse_down(14, 10, false);
+  panel.mouse_move(14, 10);
+  panel.mouse_up();
+  check(!panel.has_selection() && panel.selected_text().empty(),
+        "输出面板单击不产生选区");
+  panel.clear();
+  check(!panel.has_selection(), "清空输出会清理选区");
+}
+
+void test_spyder_default_theme() {
+  const auto& list = ui::all_themes();
+  check(!list.empty() && std::string(list.front().name) == "Spyder",
+        "内置主题列表首位是 Spyder");
+  check(std::string(ui::default_theme_name()) == "Spyder",
+        "默认主题为 Spyder");
+  const ui::Theme& t = ui::resolve_theme("Spyder");
+  check(t.name == std::string("Spyder") && ui::is_light_theme(t) &&
+            std::abs(t.window.r - 0xFD / 255.0) < 1e-6 &&
+            t.syntax_keyword.b == 1.0f && t.syntax_keyword.r == 0.0f &&
+            t.syntax_string.g > 0.6f,
+        "Spyder 主题颜色（奶油底、蓝关键字、绿字符串）生效且为亮色");
+  check(ui::find_theme("Quanta Light") != nullptr && ui::find_theme("Monokai") != nullptr &&
+            ui::find_theme("Solarized Dark") != nullptr,
+        "Spyder 之后仍保留 Quanta Light / Monokai / Solarized 等主题");
+}
+
 void test_terminal_powerline_and_shade_colors() {
   ui::Terminal term;
   term.set_visible(true);
@@ -3620,6 +3740,7 @@ int main() {
   test_hover_separator_cannot_submit();
   test_small_menu_scroll_and_selection();
   test_menu_bar_navigation_and_scrolling();
+  test_menu_bar_headers_and_palette_only();
   test_prompt_utf8_backspace();
   test_prompt_cursor_and_delete();
   test_prompt_selection_and_hit_testing();
@@ -3687,6 +3808,8 @@ int main() {
   test_editor_precise_fractional_scroll();
   test_editor_minimap_long_file_scroll();
   test_scroll_model_and_panel_smooth_scroll();
+  test_spyder_default_theme();
+  test_output_panel_selection();
   test_terminal_powerline_and_shade_colors();
   test_picker_and_find_high_dpi();
   test_picker_scroll_not_hijacked_by_mouse_move();

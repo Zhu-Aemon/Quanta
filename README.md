@@ -43,29 +43,125 @@
 
 - 多标签页、上下 / 左右分屏、标签拖拽、会话恢复（重开即回到上次的光标位置）
 - 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / HTML / XML / CSS / Markdown / Shell / CMake
-- 括号匹配与彩虹括号、代码折叠、缩进参考线、空白字符显示、自动换行
+- 括号匹配与彩虹括号、代码折叠（默认关闭，避免默认显示折叠箭头误触；可在视图菜单开启）、缩进参考线、空白字符显示、自动换行
 - 多光标（`Ctrl+D` 选择所有出现、上下加光标）、列选区、矩形粘贴
 - 查找替换（正则 / 全词 / 大小写 / 保留大小写）、项目内搜索替换（侧栏带包含 / 排除文件过滤，叠加 `search.exclude` 规则）、快速打开（`Ctrl+P`）
 - 行操作：删除 / 上下移动 / 复制、排序、大小写转换、注释切换（行 / 块）、修剪尾随空白
 - 撤销重做、光标历史前进后退、自动保存、文件历史、与磁盘比较（内置 diff 视图）
+- 内置 JSON 格式化（`Ctrl+Shift+I`；解析后 2 空格缩进输出，不依赖外部工具）；只有
+  `.quanta/launch.json` 会在打开 / 保存 / 生成时自动格式化，其它 JSON 文件只手动格式化、不会自动改写
 - Emmet 展开、代码片段、Markdown 预览
 
 ### 语言智能（LSP）
 
-- 接入 `clangd`（C/C++）与 `pylsp`（Python）：补全、悬停文档、定义 / 声明 / 类型定义 / 实现跳转、重命名符号、代码操作、诊断
+- 接入 `clangd`（C/C++）与 `pylsp`（Python）：补全、悬停文档、定义 / 声明 / 类型定义 / 实现跳转、重命名符号、代码操作、诊断；
+  Python 编辑器自动补全优先使用项目解释器内嵌的 **Jedi 辅助进程**（与 IPython 补全同源，即使项目解释器的 pylsp 插件坏了/没装也能补全，
+  支持局部变量、`value.` 属性以及 `import pandas as pd; pd.` 等项目依赖；辅助进程缺 Jedi 或启动失败时回退 pylsp；
+  输入标识符和 `.` 时触发，手动 `Ctrl+Space` 同样生效）
 - 调用层级（`Shift+Alt+H`）：查一个函数被谁调用、又调用了谁，选中直接跳到调用点
 - 类型层级（`Shift+Alt+T`）：查一个类型继承了谁、又被谁继承，选中跳到类型定义
 - 诊断汇总进「问题」面板，`F8` / `Shift+F8` 在问题间跳转；大纲视图（`Ctrl+Shift+O`）按符号导航
-- 面包屑、语义高亮、内联错误波浪线
+- 面包屑、语法高亮 + LSP 实时诊断波浪线（错误 / 警告内联标记）
+- 缺 `clangd` / `pylsp` 时给出安装或解释器配置提示并退避重试，不静默失败也不影响本地编辑
 
 ### 调试与运行（DAP）
 
-- Python：`debugpy`；C/C++：`gdb --interpreter=dap`
-- 断点（`F9`）、单步（`F10` / `F11`）、继续（`F5`）、监视表达式、调用栈、变量树、调试控制台
-- 编译当前文件（一键调 `g++`）、运行当前文件、运行任务、端口面板
-- 项目构建：`F7` 按工作区的 `CMakeLists.txt` / `Makefile` 构建整个工程（`Ctrl+F7` 清理重建），
-  编译错误直接进问题面板；`Alt+O` 在同名头文件/源文件之间切换
-- **Python 交互（REPL）** 与 **发送到 IPython**：选中代码直接进 IPython，适合边看行情边试因子
+- Python：`debugpy`；C/C++：`gdb --interpreter=dap`。启动前预检项目解释器是否装有 `debugpy`、
+  默认 `gdb` 是否可用，语言服务侧同样预检 `clangd` / `pylsp`；缺失时在面板 / 通知里给出安装命令、
+  安装方式或解释器配置提示并退避，不静默失败也不启动注定失败的进程
+- 断点（`F9`）、条件断点 / 日志点、单步跳过 / 进入 / 跳出（`F10` / `F11` / `Shift+F11`）、继续（`F5`）、监视表达式、调用栈、
+  变量树（左侧运行和调试栏）、调试控制台；`setBreakpoints` 返回 `verified: false` 时把适配器给出的原因写进底部「调试」页
+- 底部面板分为 **终端 / 输出 / 调试 / 问题 / 端口**：**输出**只显示程序屏幕输出（stdout/stderr，运行当前文件 / 运行 C++ 程序 /
+  调试程序的输出）；**调试**页专门接收停住原因、栈顶、变量/求值、异常断点与 `[dap]` 日志，并提供命令输入行：
+  输入表达式或 gdb 指令回车（如 `info locals`、`bt`）通过 DAP `evaluate(context=repl)` 求值并显示结果，支持历史 `↑/↓`、
+  `Esc` 回编辑器；`Ctrl+Shift+Y` 或调试菜单 **打开调试控制台** 可聚焦输入行；
+  左侧「运行和调试」的断点列表支持右键「删除断点」/「删除所有断点」
+- 默认 gdb DAP 在 POSIX 下自动追加 `set exec-wrapper stdbuf -o0 -e0`，调试时被调程序的无缓冲输出也实时进入「输出」；
+  单步/暂停时如果正在看「输出」页会保持当前页不跳回「调试」
+- 异常断点：调试菜单可切换未捕获 / 已捕获异常断点，按适配器 `initialize` 声明的过滤器能力映射
+  （`debugpy` 用 `uncaught` / `raised`，`gdb` 用 `throw` / `catch` 近似）；适配器未声明过滤器时明确提示，不发送非法 filter
+- 调用栈支持切换帧：切帧后清空上一帧的变量 / 监视 / 求值上下文并重新请求，编辑器跳到对应源码行
+- 顶部菜单分为「运行」（C++ / Python 两组）与「调试」：运行菜单只放构建、配置、运行、IPython 入口，
+  调试控制（继续 / 下一步 / 进入函数 / 跳出函数 / 监视 / 求值 / 异常断点 / attach）集中在「调试」菜单；`Alt+D` 打开调试菜单。
+  调试中编辑器右上角显示浮动调试工具栏（继续 / 下一步 / 进入函数 / 跳出函数 / 重启 / 停止）。
+  编译当前文件（`Ctrl+Alt+B`）、运行任务（`Ctrl+Shift+B`）等仍保留在命令面板与快捷键中
+- 运行菜单提供 **添加构建/运行配置…**、**新增 C++ 配置…**、**新增 Python 配置…**、**选择 C++ 构建目标…**：
+  自动生成 / 更新 `.quanta/launch.json`（Quanta 自己的配置，不写 VS Code 的 `.vscode/launch.json`），
+  同一个文件里同时包含 C++（`cppdbg`）与 Python（`debugpy`）配置；旧工程若只有 `.vscode/launch.json`
+  仍可兼容读取，首次生成/更新时会把内容迁移到 `.quanta/launch.json` 且不改动旧文件；
+  重复添加按 CMakeLists / buildDirectory / target 或 Python program 去重并保留已有配置与自定义字段。
+  生成的 C++ 配置含 `program: "${command:cmake.launchTargetPath}"`、`cwd: "${workspaceFolder}"`、
+  `cmakeLists`、`buildDirectory`、`target`、`buildTarget`、`buildType`、`MIMode: "gdb"`、`setupCommands`；Python 配置含 `program`、`cwd`、`args`、`env`、`stopOnEntry`、`justMyCode`
+  运行菜单 C++ 分组提供 **运行 C++ 程序**：优先运行当前 `launch.json` C++ 配置的 `program` / `args` / `env` / `cwd`
+  （已构建的可执行文件；缺失时提示先 F7 构建），没有 C++ 配置时回退为编译并运行当前 C++ 源文件
+- `launch.json`：`program` / `envFile` / `env` / `environment` 数组 / `cwd` / `preLaunchTask` / `stopOnEntry`（兼容 `stopAtEntry`）/
+  `justMyCode`（配置项优先于顶层）均可配置；相对 `program` 按 `cwd`（否则工作区根）解析为绝对路径，
+  `cwd` 缺省为打开的工作区根。`${command:cmake.launchTargetPath}` 由 `buildDirectory` + `target` 推导目标可执行文件；
+  `${command:cmake.getLaunchTargetDirectory}` 在 Quanta 中按打开的工作区目录解析（主运行目录）。
+  `buildTarget` 为 `"ALL"` 或某个 CMake target（`F7` 构建整个工程或指定子目标）；`buildType` 为 `"Debug"` /
+  `"Release"` / `"RelWithDebInfo"` / `"MinSizeRel"`：与已有 `CMakeCache.txt` 类型一致时只增量构建，不一致时自动重配为该类型。
+  调试引擎由配置的 `type` 决定（`cppdbg` / `debugpy`），因此活动文件是 `.cpp` 时也可调试选中的 Python 配置，反之亦然；
+  显式 `program` 由项目构建 / preLaunchTask 产出，不再被单文件 `g++` 覆盖，头文件在显式 `program` 下也可 `F5`；
+  支持「选择调试配置…」与 Python attach（`debugpy.listen` host:port / `request: attach`）
+- 内置 JSON 格式化只自动作用于 `.quanta/launch.json`，打开与保存时都会整理为可读格式；含注释的 JSONC
+  不会自动改写（避免丢注释），其它 `.json` 文件即使开启 `format_on_save` 也不会自动格式化
+- 编译当前文件（`Ctrl+Alt+B`，一键调 `g++`）、运行当前文件（`Ctrl+F5`）、端口面板；
+  `-fdiagnostics-color=always` 的 ANSI 彩色诊断在解析时剥离转义后也能进入问题面板（输出面板保留原始文本）；
+  程序输出实时流式显示（POSIX 下用 `stdbuf -o0 -e0` 把子进程及后代 stdout/stderr 改为无缓冲，`printf`/`std::cout`
+  不用等进程退出就能在「输出」看到；Windows 管道仍可能受 CRT 块缓冲影响）；「输出」文字支持鼠标拖选，
+  `Ctrl+C` 或右键「复制」复制选区；调试运行的 C++/Python 程序有 stdout/stderr 时结束后保留「输出」页展示结果
+- 项目构建：`F7` 构建 / `Ctrl+F7` 清理重建；多 CMake 工程时按「选择 C++ 构建目标…」、`launch.json` 中 cpp 配置的
+  `cmakeLists` / `buildDirectory` 或文件树右键指定的 CMakeLists 构建（“指哪构建哪”），没有配置时回退工作区根
+  `CMakeLists.txt` / `Makefile`；文件树右键 `CMakeLists.txt` 提供「构建该项目」「清理并重新构建」「设为当前 C++ 构建目标」
+  「新增 C++ 配置…」；
+  已配置的 `build/CMakeCache.txt` 沿用原配置（保留用户选定的 Release 等 `CMAKE_BUILD_TYPE`），只在首次配置时写 `Debug`。
+  编译错误进问题面板；`Alt+O` 在同名头文件 / 源文件之间切换
+- **底部 CMake 状态栏（类似 VS Code CMake Tools）**：打开带 CMake 工程或 cpp 配置的工作区时，最底部状态栏在
+  git 段之后显示可点击项：`CMake: <工程>`（选择 CMakeLists/配置）、`构建: <ALL|target>`（构建目标）、
+  `调试: <target>`（调试可执行目标）、`类型: <Debug|Release|...>`（构建类型），以及 `生成` 和 `▶` 动作按钮
+  （分别执行构建、启动调试）；当前/默认构建工程的 `CMakeLists.txt` 在文件树中加粗黑体，多工程切换后加粗跟随所选工程。
+  点击选择后立即写回
+  `.quanta/launch.json` 对应字段并刷新状态栏；`F7`/`Ctrl+F7` 按所选工程、target、buildType 构建（`buildType`
+  与 cache 不一致时自动重新配置，`target` 非 ALL 时加 `--target`），`F5` 按所选调试 target 的 program 启动。
+  直接编辑/保存 `.quanta/launch.json` 里的 `cmakeLists` / `target` / `buildTarget` / `buildType` 后，状态栏同步反映；
+  Python-only 或没有 CMake 工程时不显示这些段。
+- **状态栏 Git 分支与 Git Graph / 右下角 Python 解释器**：左侧显示当前分支、同步/改动计数与 `Git Graph`（点击打开提交图谱），
+  点击分支名打开分支管理（切换、新建、合并、变基、重命名、删除、标签等）。右下角显示当前生效的 Python 默认解释器路径，
+  点击可选择候选（`.venv` / 设置 / PATH / `pythonInterpreter`）或输入路径、恢复自动发现；选择会写回
+  `.quanta/launch.json` 顶层 `pythonInterpreter`（优先级高于 `.vscode/settings.json` 的 `python.defaultInterpreterPath`、
+  `.venv` 与 PATH 的 `python3`），之后的新 Python 运行/调试/LSP/IPython 均使用该解释器（已在运行的 IPython 需重启生效）；
+  手工编辑保存 `pythonInterpreter` 后状态栏同步刷新。
+- **发送到 IPython** 与右侧 IPython 控制台：选中代码直接进 IPython，适合边看行情边试因子；详见下一节
+
+### IPython 与数据分析
+
+- **项目解释器与启动**：IPython 优先使用项目解释器（`.quanta/launch.json` 顶层 `pythonInterpreter`，
+  否则 `.vscode/settings.json` 的 `python.defaultInterpreterPath`，再否则自动发现 `.venv` / PATH `python3`）运行 `-m IPython`，并带 `--no-banner` 启动；
+  项目解释器没有 IPython 时提示并回退系统 `ipython` / `ipython3`，都没有则退回项目解释器 `-i`
+- **Spyder 式右侧 IPython 面板**：默认隐藏；活动栏第 5 个图标、**视图 → IPython 面板**、`Ctrl+Shift+X` 或运行菜单
+  **IPython 面板** 打开。右侧 dock 上半部是变量 / 图面板（列出变量名 / 类型 / 形状 / 摘要与 matplotlib 图），
+  下半部是专用 IPython 控制台（独立于底部终端，标签栏有重启 / 清空 / 关闭按钮，支持右键菜单、滚轮、焦点隔离与 `F6` 切换）。
+  点击变量打开只读预览标签（DataFrame 等带 `head` / `to_string` 的对象显示最多前 30 行只读表格），点击图打开 PNG 预览。
+  上半部变量/图面板右上角 `×` 可关闭隐藏，隐藏后控制台占满整个 dock；控制台标题栏的「数据」按钮可重新显示变量面板；
+  宽度可用左侧分隔线拖拽（最小 280，最大给编辑器留至少 200px、上限 1100px，可远超旧 600 限制）；与底部面板 / 侧栏的右侧停靠互斥
+- **显隐与后台运行**：关闭 / 隐藏右侧 IPython 面板只隐藏视图，**不杀 IPython 进程**，后台继续运行并接收输出，直到整个 Quanta 退出才回收；
+  再次打开复用同一会话（变量保留）；控制台退出后再次发送 / 运行会自动在同一控制台重启并丢弃旧输入；
+  面板标题栏「重启」会清屏、清空变量/图并重装数据桥接，「清空」只清屏不清变量
+- **发送与运行**：Python 编辑器里默认 `Shift+Enter` 把当前行 / 选区发送到右侧 IPython 控制台（`Ctrl+Alt+Enter` 仍保留）；
+  Python 编辑器右键菜单：无选区时「在 IPython 中运行当前文件」（`%run -i`），圈选代码时「在 IPython 中运行选中代码」
+  （`exec(选区)`，并保留选区）；
+  右侧控制台里 `Shift+Enter` 执行当前输入；运行菜单 **在 IPython 中运行当前文件**
+  先保存脏文档，再用 `%run -i` 在控制台里运行并留在同一会话继续查变量（不抢编辑器焦点）
+- **右侧 IPython 面板布局**：面板从菜单栏下方一直顶到底，关闭顶部「IPython 数据」变量区后控制台标题立即贴顶；
+  状态栏右下角的 `Python: <解释器路径>` 始终贴窗口最右，`UTF-8 / LF / Python` 等编辑器状态也右对齐到它左侧，
+  不被右侧面板挤到中间；活动栏使用蓝黄双色 Python 标志。
+- **IPython 控制台补全**：在右侧 IPython 控制台输入时停顿约 180ms 自动弹出候选列表（查询运行中的 IPython 命名空间，
+  变量/属性/内置名可用；`Tab` 请求或接受当前候选、`↑/↓` 选择、`Esc` 关闭候选、鼠标可点选），接受时用退格替换当前前缀；
+  桥接启动脚本通过工作区缓存目录的请求/响应文件提供后台补全（不影响普通 IPython 会话）。
+- **数据桥接**：IPython 启动脚本在每次 cell 结束时（`post_run_cell`）写一次变量与图快照；matplotlib 强制
+  `Agg` 后端并内联保存 PNG（`MPLCONFIGDIR` 指向 Quanta 缓存目录，最多保留最近 10 张，每次 cell 结束保存后关闭
+  figure）。桥接变量是 cell 级只读快照，不是 Jupyter kernel：不支持变量改值、执行中实时刷新或多会话内核；
+  多窗口共用同一工作区桥目录，后写者覆盖；跨 cell 复用同一 figure（如 `plt.gcf()`）会受关闭 figure 影响
 
 ### 工作区
 
@@ -78,7 +174,7 @@
 
 ### 外观
 
-- 5 套内置主题：**Quanta Light**（默认）/ Quanta Dark / Monokai / Solarized Light / Solarized Dark
+- 6 套内置主题：**Spyder**（默认，迁移自 VS Code 的 spyder-theme-light 配色）/ Quanta Light / Quanta Dark / Monokai / Solarized Light / Solarized Dark
 - 主题、语言、快捷键全部是可扩展的独立模块（见下文）
 - 禅模式、可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧
 - 亚行平滑滚动与保留帧脏区重绘（X11 走客户端光栅缓冲 + `XPutImage`，macOS 走 4 槽 IOSurface 零拷贝）
@@ -87,13 +183,13 @@
   界面图标用自带的 Bootstrap Icons 子集字体
 
 <div align="center">
-  <img src="assets/screenshot-light.png" width="880" alt="Quanta 亮色主题">
+  <img src="assets/screenshot-monokai.png" width="880" alt="Quanta Monokai 主题">
   <br>
-  <sub>Quanta Light（默认）</sub>
+  <sub>Monokai（默认主题截图）</sub>
   <br><br>
-  <img src="assets/screenshot-dark.png" width="880" alt="Quanta Monokai 主题">
+  <img src="assets/screenshot-spyder.png" width="880" alt="Spyder 主题">
   <br>
-  <sub>Monokai</sub>
+  <sub>Spyder（应用默认主题）</sub>
 </div>
 
 ## 快速开始
@@ -190,6 +286,10 @@ open build/Quanta.app
 | 开始调试 / 继续 | `F5` | 切换断点 | `F9` |
 | 单步跳过 / 进入 | `F10` / `F11` | 下一个问题 | `F8` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` | 禅模式 | `Ctrl+K Z` |
+| IPython 面板（变量 / 控制台） | `Ctrl+Shift+X` | 发送到 IPython | `Shift+Enter`（兼容 `Ctrl+Alt+Enter`） |
+| 在 IPython 中运行当前文件 | 运行菜单 | 编译当前文件 | `Ctrl+Alt+B` |
+| 构建项目 / 清理并重新构建 | `F7` / `Ctrl+F7` | 添加构建/运行配置 | 运行菜单 |
+| 打开调试菜单 / 选择调试配置 | `Alt+D` / 调试菜单 | 运行当前文件 | `Ctrl+F5` |
 
 ## 配置
 
@@ -199,6 +299,7 @@ open build/Quanta.app
 | --- | --- |
 | `<工作区>/.quanta/settings.json` | 当前工作区的编辑器设置（保存时自动写回） |
 | `<工作区>/.quanta/` | 会话、搜索历史等运行期状态 |
+| `<工作区>/.quanta/launch.json` | C++ / Python 运行与调试配置（可由运行菜单自动生成/更新；兼容读取旧 `.vscode/launch.json`） |
 | `~/.config/quanta/state.json` | 跨工作区记忆：上次工作区、最近工作区、最近文件 |
 | `~/.config/quanta/keybindings.json` | 自定义快捷键（全局，不在项目里） |
 
@@ -206,7 +307,7 @@ open build/Quanta.app
 
 ```json
 {
-  "theme": "Quanta Light",
+  "theme": "Spyder",
   "line_numbers": true,
   "indent": 4,
   "font_size": 15,
@@ -241,7 +342,7 @@ open build/Quanta.app
 
 ## 主题
 
-内置：`Quanta Light`（默认）、`Quanta Dark`、`Monokai`、`Solarized Light`、`Solarized Dark`。
+内置：`Spyder`（默认，VS Code spyder-theme-light 配色迁移）、`Quanta Light`、`Quanta Dark`、`Monokai`、`Solarized Light`、`Solarized Dark`。
 切换方式：命令面板搜 `主题`，或状态栏 / 视图菜单里的主题选择器。
 
 ### 加一套主题
@@ -351,9 +452,27 @@ cmake --build build -j"$(nproc)"
 ./build/quanta_workspace_test   # 窗口骨架回归：替换、撤销、保存失败、终端、调试
 ```
 
+`quanta_workspace_test` 会按本机工具自动跑真实回归；可用环境变量指定工具 / 解释器（未设置或工具缺失时对应用例 SKIP）：
+
+```bash
+# 真实工具 / 数据环境示例（按本机路径调整）
+QUANTA_TEST_PYTHON="$(command -v python3)" \
+QUANTA_TEST_CXX_DAP=1 \
+QUANTA_TEST_PYLSP=pylsp \
+QUANTA_TEST_DATA_PYTHON="/opt/anaconda3/bin/python" \
+./build/quanta_workspace_test
+```
+
+- `QUANTA_TEST_PYTHON`：带 `debugpy` 的 Python 解释器（Python 调试 / attach）
+- `QUANTA_TEST_CXX_DAP=1`：允许 C++ DAP 实机回归（macOS 非交互会话需要；Linux 仍要求 PATH 有 `gdb`）
+- `QUANTA_TEST_PYLSP`：真实 Python LSP 回归使用的 `pylsp` 命令（未设置时默认尝试 PATH 上的 `pylsp`）
+- `QUANTA_TEST_DATA_PYTHON`：带 IPython（可选 pandas / matplotlib）的解释器，用于真实 IPython 数据桥接回归；未设置时回退 `QUANTA_TEST_PYTHON` / 系统 Python / `ipython3`
+
 `quanta_workspace_test` 走各平台自己的 `platform/` 实现（Linux 用 posix/x11，Windows 用 win32，macOS 复用 posix + cocoa），
 所以三个平台都要各跑一遍。Linux 另有 `quanta_posix_test`（目录监听）、Windows 另有
-`quanta_platform_test.exe`（进程、端口、编码、原生对话框）。
+`quanta_platform_test.exe`（进程、端口、编码、原生对话框）。Linux CI 现在会在 `xvfb-run -a` 下构建并运行
+`quanta_workspace_test`（日志写入 `workspace-test.log`；gdb / clangd / clang-format / python3-pylsp /
+python3-ipython / python3-debugpy / python3-venv 等可选包逐个安装，缺包时 warning，对应集成用例 SKIP）。
 
 详见 [AGENTS.md](AGENTS.md)（给后续贡献者 / AI 的工程约定与扩展指南）。当前阶段的后续任务与验收标准见 [NEXT_STEPS.md](NEXT_STEPS.md)。
 
@@ -361,6 +480,12 @@ cmake --build build -j"$(nproc)"
 
 三端（Linux / Windows / macOS）已经跑通，不追大而全、不做插件生态；按「修 bug、磨流畅度、顺手」慢慢推：
 
+- [x] IPython 数据面板：变量摘要 / DataFrame 只读表格预览 / matplotlib 图列表与 PNG 预览
+- [x] Spyder 式右侧 IPython 面板：变量/图上 + 控制台，关闭后台继续运行、可重启/清空
+- [x] 运行/调试菜单分类、`.quanta/launch.json` 一键生成 C+++Python 配置、多 CMakeLists 指定构建与按配置调试、CMakeLists 文件树右键
+- [x] 内置 JSON 格式化（仅 `.quanta/launch.json` 自动格式化，其它 JSON 手动）
+- [x] `launch.json` 显式 `program`（含相对路径、头文件 F5）/ 异常断点映射 / 调用栈切帧上下文
+- [x] `WorkspaceEdit` 未打开文件落盘与已打开标签路径等价匹配
 - [ ] 编辑器分组的拖拽重排、并排比较
 - [ ] IPython 输出里的 `In [n]:` 着色
 - [ ] compound 调试配置、C/C++ attach

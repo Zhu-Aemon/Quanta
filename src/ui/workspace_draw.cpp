@@ -13,6 +13,30 @@
 namespace ui {
 using namespace ws_detail;
 
+namespace {
+
+/// 活动栏 Python 图标：按官方蓝黄双色蛇形简化绘制（24×24 设计框），
+/// 图标字体只能画单色，直接用圆角矩形叠出辨识度更高的 Python/ IPython 标志。
+void draw_python_logo(Painter& p, double cx, double cy, double size, double alpha) {
+  const double s = size / 24.0;
+  const double l = cx - 12.0 * s;
+  const double t = cy - 12.0 * s;
+  const auto box = [&](double x, double y, double w, double h) {
+    return Rect{l + x * s, t + y * s, w * s, h * s};
+  };
+  const Color blue = Color::hex(0x3776AB).with_alpha(alpha);
+  const Color yellow = Color::hex(0xFFD43B).with_alpha(alpha);
+  p.fill_rounded(box(6.0, 1.8, 10.0, 7.2), 3.1 * s, blue);
+  p.fill_rounded(box(2.4, 6.0, 10.6, 8.0), 3.4 * s, blue);
+  p.fill_rounded(box(11.0, 9.4, 10.6, 8.0), 3.4 * s, yellow);
+  p.fill_rounded(box(8.0, 14.2, 10.0, 7.2), 3.1 * s, yellow);
+  const Color eye = Color::hex(0xFFFFFF).with_alpha(0.94 * alpha);
+  p.fill_rounded(box(8.1, 4.0, 2.7, 2.7), 1.35 * s, eye);
+  p.fill_rounded(box(14.2, 16.2, 2.7, 2.7), 1.35 * s, eye);
+}
+
+}  // namespace
+
 
 void Workspace::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
   adv_ = advance;
@@ -103,15 +127,15 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
   p.fill(Rect{left, top, width, bottom_tab_h()}, t.panel);
   p.fill(Rect{left, top + bottom_tab_h() - 1, width, 1}, t.hairline);
 
-  // 类 VS Code 底部标签栏：左侧固定 终端 / 输出 / 问题 / 端口 四个面板标签，
+  // 类 VS Code 底部标签栏：左侧固定 终端 / 输出 / 调试 / 问题 / 端口 五个面板标签，
   // 多个终端不再横向挤在主标签栏里，而是由右侧列表与工具栏管理。
   const int term_tabs = term_tab_count();
-  const std::string labels[4] = {"终端", "输出", "问题", "端口"};
-  const bool on[4] = {term().visible(), panel_.visible(), problems_view_.visible(),
-                      ports_view_.visible()};
-  const int keys[4] = {term_active_, 1000, 1001, 1002};
+  const std::string labels[5] = {"终端", "输出", "调试", "问题", "端口"};
+  const bool on[5] = {term().visible(), panel_.visible(), debug_out_.visible(),
+                      problems_view_.visible(), ports_view_.visible()};
+  const int keys[5] = {term_active_, 1000, 1008, 1001, 1002};
   double x = left + 8;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
     const double tw = p.text_width(labels[i]) + 24;
     const Rect pill{x + 2, top + 4, tw - 4, bottom_tab_h() - 8};
     if (on[i]) {
@@ -216,21 +240,98 @@ void Workspace::layout_views() {
   const double side_w_now =
       (!zen_ && sidebar_open_) ? std::clamp(side_w_, Sidebar::kMinWidth, Sidebar::kMaxWidth) : 0.0;
   const double side_left = sidebar_right_ ? act_x - side_w_now : act_x + act_w;
-  content_right_ = (sidebar_right_ && !zen_) ? side_left : static_cast<double>(w_);
   editor_x_ = sidebar_right_ ? 0.0 : act_w + side_w_now;
+  const double base_content_right =
+      (sidebar_right_ && !zen_) ? side_left : static_cast<double>(w_);
+  // 右侧 IPython dock 与“面板/侧边栏停靠右侧”互斥；窄窗口优先保证编辑区至少 80px。
+  double dock_w = 0.0;
+  if (!zen_ && ipython_panel_open_) {
+    const double wanted = std::clamp(ipython_panel_w_, 280.0, ipython_dock_max_width());
+    const double room = std::max(0.0, base_content_right - editor_x_ - 80.0);
+    dock_w = std::min(wanted, room);
+    if (dock_w < 1.0) dock_w = 0.0;
+  }
+  content_right_ = base_content_right - dock_w;
   const double st_h = win_status_h();
   const double wb = static_cast<double>(h_) - st_h;
+  // 右侧 dock 从菜单栏下方一直顶到底（不跟着编辑器的标签栏/面包屑下移），
+  // 关闭顶部变量区后 IPython 控制台标题也立即贴到最上方。
+  const double dock_top = zen_ ? 0.0 : menu_h();
+  const double dock_h = std::max(0.0, wb - dock_top);
+  ipython_dock_rect_ =
+      dock_w > 0.0
+          ? Rect{base_content_right - dock_w, dock_top, dock_w, dock_h}
+          : Rect{};
+  if (!ipython_dock_rect_.empty()) {
+    const double top_h =
+        ipython_data_visible_ ? std::floor(ipython_dock_rect_.h * 0.42) : 0.0;
+    data_dock_rect_ = ipython_data_visible_
+                          ? Rect{ipython_dock_rect_.x, ipython_dock_rect_.y,
+                                 ipython_dock_rect_.w, top_h}
+                          : Rect{};
+    ipython_console_rect_ = Rect{ipython_dock_rect_.x, ipython_dock_rect_.y + top_h,
+                                 ipython_dock_rect_.w,
+                                 std::max(0.0, ipython_dock_rect_.h - top_h)};
+    const double header_h = std::min(bottom_tab_h(), ipython_console_rect_.h);
+    ipython_console_header_rect_ = Rect{ipython_console_rect_.x, ipython_console_rect_.y,
+                                        ipython_console_rect_.w, header_h};
+    ipython_console_body_rect_ =
+        Rect{ipython_console_rect_.x, ipython_console_rect_.y + header_h,
+             ipython_console_rect_.w, std::max(0.0, ipython_console_rect_.h - header_h)};
+    const double bh = std::max(18.0, header_h - 8.0);
+    const double by = ipython_console_header_rect_.y + (header_h - bh) * 0.5;
+    const double close_w = 26.0;
+    const double text_w = std::max(34.0, lh_ * 2.2);
+    double bx = ipython_console_header_rect_.right() - 4.0 - close_w;
+    ipython_close_btn_ = Rect{bx, by, close_w, bh};
+    bx -= 2.0 + text_w;
+    ipython_clear_btn_ = Rect{bx, by, text_w, bh};
+    bx -= 2.0 + text_w;
+    ipython_restart_btn_ = Rect{bx, by, text_w, bh};
+    bx -= 2.0 + text_w;
+    ipython_data_toggle_btn_ = Rect{bx, by, text_w, bh};
+    if (!data_dock_rect_.empty()) {
+      const double data_hh =
+          lh_ <= 21 ? DataPanel::kHeaderH : std::round(lh_ + 16.0);
+      const double cb = 22.0;
+      ipython_data_close_btn_ =
+          Rect{data_dock_rect_.right() - cb - 4.0,
+               data_dock_rect_.y + std::max(0.0, (data_hh - cb) * 0.5), cb, cb};
+    } else {
+      ipython_data_close_btn_ = Rect{};
+    }
+  } else {
+    data_dock_rect_ = Rect{};
+    ipython_console_rect_ = Rect{};
+    ipython_console_header_rect_ = Rect{};
+    ipython_console_body_rect_ = Rect{};
+    ipython_data_toggle_btn_ = Rect{};
+    ipython_data_close_btn_ = Rect{};
+    ipython_restart_btn_ = Rect{};
+    ipython_clear_btn_ = Rect{};
+    ipython_close_btn_ = Rect{};
+  }
+  data_panel_.set_visible(!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
+                          ipython_data_visible_);
+  if (ipython_term_) {
+    ipython_term_->set_show_header(false);
+    ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
+    const bool term_show =
+        !zen_ && ipython_panel_open_ && !ipython_console_body_rect_.empty();
+    ipython_term_->set_visible(term_show);
+    if (term_show) ipython_term_->resize(ipython_console_body_rect_);
+  }
   double panel_h =
       (zen_ || panel_right_)
           ? 0.0
           : (panel_max_ ? std::max(0.0, wb - editor_top_)
                         : std::max({panel_.height(), term().height(), problems_view_.height(),
-                                    ports_view_.height()}));
+                                    ports_view_.height(), debug_out_.height()}));
   // 面板是否真的露出来了：右置时只有可见才占编辑区宽度
   panel_visible_ = false;
   for (auto& tm : terms_) panel_visible_ = panel_visible_ || tm->visible();
   panel_visible_ = panel_visible_ || panel_.visible() || problems_view_.visible() ||
-                   ports_view_.visible();
+                   ports_view_.visible() || debug_out_.visible();
   const int editor_w =
       std::max(80, static_cast<int>(content_right_) - static_cast<int>(editor_x_) -
                        (panel_right_ && panel_visible_ ? static_cast<int>(panel_w_) : 0));
@@ -247,6 +348,7 @@ void Workspace::layout_views() {
   // 有了标签栏，面板自己的标题条就是重复信息
   const bool own_header = panel_h <= 0 && !panel_right_;
   panel_.set_show_header(own_header);
+  debug_out_.set_show_header(own_header);
   for (auto& tm : terms_) tm->set_show_header(own_header);
   problems_view_.set_show_header(own_header);
   ports_view_.set_show_header(own_header);
@@ -257,6 +359,14 @@ void Workspace::layout_views() {
                    : Rect{editor_x_, body_y, content_right_ - editor_x_, body_h};
   panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   panel_.resize(pbody);
+  debug_out_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  {
+    const double input_h = lh_ <= 21 ? 28.0 : std::round(lh_ + 10.0);
+    const double out_h = std::max(0.0, pbody.h - input_h);
+    debug_out_.resize(Rect{pbody.x, pbody.y, pbody.w, out_h});
+    debug_input_rect_ =
+        pbody.h > input_h ? Rect{pbody.x, pbody.y + out_h, pbody.w, input_h} : Rect{};
+  }
   const bool show_term_list = term().visible() && term_tab_count() > 1 && pbody.w >= 360;
   const Rect term_body =
       show_term_list ? Rect{pbody.x, pbody.y, std::max(120.0, pbody.w - kTermListW), pbody.h}
@@ -289,6 +399,8 @@ void Workspace::layout_views() {
   layout_side(search_view_);
   layout_side(scm_);
   layout_side(debug_panel_);
+  data_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  data_panel_.resize(data_dock_rect_);
   layout_side(outline_);
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
@@ -355,6 +467,110 @@ void Workspace::draw_repl_input(Painter& p) {
   p.text(tx, top + 18, shown, theme_->text_primary);
   const double cx = tx + p.text_width(shown);
   p.fill({cx + 1, top + 6, 1.5, lh_ - 4}, theme_->accent);
+}
+
+void Workspace::draw_debug_console_input(Painter& p) {
+  if (!debug_out_.visible() || debug_input_rect_.empty()) return;
+  const Theme& t = *theme_;
+  UiFontScope ui_font(p);
+  const Rect r = debug_input_rect_;
+  p.fill(r, t.panel);
+  p.fill(Rect{r.x, r.y, r.w, 1}, t.hairline);
+  p.save();
+  p.clip(r);
+  const std::string shown = "> " + debug_input_;
+  const double baseline = r.y + (r.h - lh_) / 2.0 + asc_;
+  const double tx = r.x + 12.0;
+  p.text(tx, baseline, shown, t.text_primary);
+  debug_input_caret_ = Rect{tx + p.text_width(shown) + 1.0, r.y + (r.h - lh_) / 2.0 + 2.0,
+                            1.5, std::max(8.0, lh_ - 4.0)};
+  if (debug_console_focused()) p.fill(debug_input_caret_, t.accent);
+  p.restore();
+}
+
+
+void Workspace::draw_ipython_completion(Painter& p) {
+  ipy_comp_rect_ = Rect{};
+  ipy_comp_hits_.clear();
+  if (zen_ || !ipy_comp_active_ || ipy_comp_items_.empty() || ipython_dock_rect_.empty()) return;
+  UiFontScope ui_font(p);
+  const int visible = std::min<int>(8, static_cast<int>(ipy_comp_items_.size()));
+  double width = 180.0;
+  for (int i = 0; i < visible; ++i)
+    width = std::max(width, p.text_width(ipy_comp_items_[static_cast<size_t>(i)]) + 24.0);
+  width = std::min(width, std::max(120.0, ipython_dock_rect_.w - 16.0));
+  width = std::min(width, 420.0);
+  const double row_h = 22.0;
+  const double height = visible * row_h + 8.0;
+  const Rect& dock = ipython_dock_rect_;
+  Rect anchor;
+  if (ipython_term_) anchor = ipython_term_->cursor_rect();
+  double x = anchor.empty() ? dock.x + 12.0 : anchor.x;
+  double y = anchor.empty() ? work_bottom() - height - 16.0 : anchor.bottom() + 2.0;
+  if (y + height > work_bottom() - 4.0)
+    y = anchor.empty() ? work_bottom() - height - 16.0 : anchor.y - height - 2.0;
+  x = std::clamp(x, dock.x + 4.0, std::max(dock.x + 4.0, dock.right() - width - 4.0));
+  y = std::clamp(y, menu_h() + 4.0,
+                 std::max(menu_h() + 4.0, work_bottom() - height - 4.0));
+  ipy_comp_rect_ = Rect{x, y, width, height};
+  draw_soft_shadow(p, ipy_comp_rect_, 7.0);
+  p.fill_rounded(ipy_comp_rect_, 6.0, theme_->elevated);
+  p.frame_rounded(ipy_comp_rect_, 6.0, theme_->border, 1.0);
+  int first = 0;
+  if (ipy_comp_selected_ >= visible) first = ipy_comp_selected_ - visible + 1;
+  p.save();
+  p.clip(ipy_comp_rect_);
+  for (int i = 0; i < visible; ++i) {
+    const int index = first + i;
+    const Rect row{x + 4.0, y + 4.0 + i * row_h, width - 8.0, row_h - 2.0};
+    ipy_comp_hits_.push_back({row, index});
+    if (index == ipy_comp_selected_) p.fill_rounded(row, 4.0, theme_->selection);
+    p.text(row.x + 6.0, row.y + (row.h - lh_) / 2.0 + asc_,
+           ipy_comp_items_[static_cast<size_t>(index)],
+           index == ipy_comp_selected_ ? theme_->text_primary : theme_->text_secondary);
+  }
+  p.restore();
+}
+
+
+void Workspace::draw_ipython_dock(Painter& p) {
+  if (zen_ || !ipython_panel_open_ || ipython_dock_rect_.empty()) return;
+  const Theme& t = *theme_;
+  p.fill(ipython_dock_rect_, t.panel);
+  data_panel_.draw(p, t);
+  if (!ipython_data_close_btn_.empty()) {
+    UiFontScope ui_font(p);
+    const Rect& cb = ipython_data_close_btn_;
+    if (hot_ipython_btn_ == 5) p.fill_rounded(cb, 4, ui_hover(t));
+    p.text(cb.x + (cb.w - p.text_width("×")) / 2,
+           cb.y + (cb.h - p.line_height()) / 2 + p.ascent(), "×",
+           hot_ipython_btn_ == 5 ? t.text_primary : t.text_tertiary);
+  }
+  if (data_dock_rect_.bottom() > ipython_dock_rect_.y) {
+    p.fill(Rect{ipython_dock_rect_.x, data_dock_rect_.bottom() - 1, ipython_dock_rect_.w, 1},
+           t.border);
+  }
+  const Rect& hdr = ipython_console_header_rect_;
+  if (!hdr.empty()) {
+    p.fill(hdr, t.sidebar);
+    p.fill(Rect{hdr.x, hdr.bottom() - 1, hdr.w, 1}, t.border);
+    UiFontScope ui_font(p);
+    p.text(hdr.x + 12, hdr.y + (hdr.h - p.line_height()) / 2 + p.ascent(), "IPython",
+           t.text_primary);
+    const auto draw_btn = [&](const Rect& r, int id, std::string_view label) {
+      if (r.empty()) return;
+      if (hot_ipython_btn_ == id) p.fill_rounded(r, 4, ui_hover(t));
+      const double tw = p.text_width(label);
+      p.text(r.x + (r.w - tw) / 2, r.y + (r.h - p.line_height()) / 2 + p.ascent(), label,
+             hot_ipython_btn_ == id ? t.text_primary : t.text_secondary);
+    };
+    draw_btn(ipython_data_toggle_btn_, 4, "数据");
+    draw_btn(ipython_restart_btn_, 1, "重启");
+    draw_btn(ipython_clear_btn_, 2, "清空");
+    draw_btn(ipython_close_btn_, 3, "×");
+  }
+  if (ipython_term_ && ipython_term_->visible()) ipython_term_->draw(p, t);
+  p.fill(Rect{ipython_dock_rect_.x, ipython_dock_rect_.y, 1, ipython_dock_rect_.h}, t.border);
 }
 
 
@@ -435,7 +651,11 @@ void Workspace::draw(Painter& p) {
     }
   }
   if (!zen_ && !activity_hidden_) draw_activity(p);
-  sidebar_.draw(p, *theme_, active_path);
+  // 当前构建工程的 CMakeLists.txt 在文件树里加粗；多工程时跟随状态栏选中的项目。
+  refresh_cmake_bar();
+  const std::string emphasized_cmake =
+      (!zen_ && cmake_bar_.visible) ? cmake_bar_.cmake_lists : std::string();
+  sidebar_.draw(p, *theme_, active_path, emphasized_cmake);
   const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   search_view_.draw(p, *theme_);
   scm_.set_log_active(act && act->is_git_log());
@@ -498,9 +718,16 @@ void Workspace::draw(Painter& p) {
       term_list_hits_.clear();
       panel_.draw(p, *theme_, last_exit_);
     }
+    if (debug_out_.visible()) {
+      debug_out_.draw(p, *theme_, 0);
+      draw_debug_console_input(p);
+    }
     draw_repl_input(p);
     draw_bottom_tabs(p, *theme_);
+    draw_ipython_dock(p);
+    draw_ipython_completion(p);
   }
+  draw_debug_toolbar(p);
   draw_status_bar(p);
   find_.draw(p, *theme_);
   draw_completion(p);
@@ -617,6 +844,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.panel_visible = panel_visible_;
   s.bottom_tab = (term().visible() ? 1 : 0) | (panel_.visible() ? 2 : 0) |
                  (problems_view_.visible() ? 4 : 0) | (ports_view_.visible() ? 8 : 0);
+  s.ipython_open = ipython_panel_open_;
   s.term_visible = term().visible();
   if (const Tab* t = active()) {
     s.has_tab = true;
@@ -631,6 +859,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.hot_tab = hot_tab_;
   s.hot_breadcrumb = hot_breadcrumb_;
   s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
+  s.hot_status_cmake = hot_status_cmake_ != 0;
   s.hot_activity = hot_activity_;
   s.hot_bottom = hot_bottom_hit_;
   {
@@ -639,7 +868,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   }
   s.overlays_open =
       menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
-      dialog_.active() || md_.visible() || comp_.active ||
+      dialog_.active() || md_.visible() || comp_.active || ipy_comp_active_ ||
       !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
       git_op_ready_ || git_diff_ready_ || git_log_ready_ || !s.hot_scm_tip.empty();
   return s;
@@ -994,11 +1223,11 @@ void Workspace::draw_activity(Painter& p) {
   p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, menu_h(), 1, std::max(0.0, wb - menu_h())},
          t.border);
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
-  static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
+  static const char* kGlyphs[5] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc", "\uf75c"};
   constexpr double kIconSize = 22;
-  const bool on[4] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
-                      debug_panel_.visible()};
-  for (int i = 0; i < 4; ++i) {
+  const bool on[5] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
+                      debug_panel_.visible(), ipython_panel_open_ && !zen_};
+  for (int i = 0; i < 5; ++i) {
     const double y = menu_h() + 8 + i * 46;
     activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
     const Rect& b = activity_boxes_[i];
@@ -1008,8 +1237,13 @@ void Workspace::draw_activity(Painter& p) {
       p.fill(Rect{b.x, b.y, b.w, b.h}, ui_active_row(t));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
-    p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
-           b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
+    if (i == 4) {
+      const double alpha = (on[i] || i == hot_activity_) ? 1.0 : 0.86;
+      draw_python_logo(p, b.x + b.w * 0.5, b.y + b.h * 0.5, kIconSize + 2.0, alpha);
+    } else {
+      p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
+             b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
+    }
     if (i == 2 && scm_.change_count() > 0) {
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
@@ -1024,40 +1258,41 @@ void Workspace::draw_activity(Painter& p) {
   // 底部终端快捷按钮 + 设置齿轮（贴在全局状态栏上方）
   const double act_bottom = work_bottom();
   const bool term_on = term().visible();
-  activity_boxes_[4] = Rect{ax, act_bottom - 94, kActivityW, 46};
-  const Rect& tb = activity_boxes_[4];
-  if (hot_activity_ == 4) p.fill(tb, ui_hover(t));
+  activity_boxes_[5] = Rect{ax, act_bottom - 94, kActivityW, 46};
+  const Rect& tb = activity_boxes_[5];
+  if (hot_activity_ == 5) p.fill(tb, ui_hover(t));
   if (term_on) {
     p.fill(Rect{sidebar_right_ ? tb.x + tb.w - 2 : tb.x, tb.y + 8, 2, tb.h - 16}, t.accent);
     p.fill(tb, ui_active_row(t));
   }
   const Color tf =
-      term_on ? t.text_primary : (hot_activity_ == 4 ? t.text_secondary : t.text_tertiary);
+      term_on ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
   p.icon(tb.x + (tb.w - p.icon_width("\uf5c3", kIconSize)) / 2,
          tb.y + tb.h / 2 + kIconSize * 0.53, "\uf5c3", kIconSize, tf);
 
   // 底部齿轮：设置
-  activity_boxes_[5] = Rect{ax, act_bottom - 48, kActivityW, 46};
-  const Rect& g = activity_boxes_[5];
-  if (hot_activity_ == 5) p.fill(g, ui_hover(t));
+  activity_boxes_[6] = Rect{ax, act_bottom - 48, kActivityW, 46};
+  const Rect& g = activity_boxes_[6];
+  if (hot_activity_ == 6) p.fill(g, ui_hover(t));
   const bool gear_on = settings_tab_active();
   if (gear_on) {
     p.fill(Rect{sidebar_right_ ? g.x + g.w - 2 : g.x, g.y + 8, 2, g.h - 16}, t.accent);
     p.fill(g, ui_active_row(t));
   }
   const Color gf =
-      gear_on ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
+      gear_on ? t.text_primary : (hot_activity_ == 6 ? t.text_secondary : t.text_tertiary);
   p.icon(g.x + (g.w - p.icon_width("\uf3e5", kIconSize)) / 2, g.y + g.h / 2 + kIconSize * 0.53,
          "\uf3e5", kIconSize, gf);
 }
 
 
 void Workspace::draw_activity_tip(Painter& p) {
-  if (tip_activity_ < 0 || tip_activity_ >= 6) return;
+  if (tip_activity_ < 0 || tip_activity_ >= 7) return;
   UiFontScope ui_font(p);
-  static const char* kTips[6] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
+  static const char* kTips[7] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
                                  "源代码管理   Ctrl+Shift+G", "运行和调试   Ctrl+Shift+D",
-                                 "终端   Ctrl+`",             "设置   Ctrl+,"};
+                                 "IPython 面板   Ctrl+Shift+X", "终端   Ctrl+`",
+                                 "设置   Ctrl+,"};
   const Rect& b = activity_boxes_[tip_activity_];
   const double tw = p.text_width(kTips[tip_activity_]);
   const double th = p.line_height() + 12;
@@ -1172,7 +1407,7 @@ void Workspace::draw_toasts(Painter& p) {
 int Workspace::activity_hit(double x, double y) const {
   const double ax = activity_left();
   if (activity_hidden_ || x < ax || x > ax + kActivityW) return -1;
-  for (int i = 0; i < 6; ++i)
+  for (int i = 0; i < 7; ++i)
     if (inside(activity_boxes_[i], x, y)) return i;
   return -1;
 }
@@ -1389,15 +1624,81 @@ void Workspace::draw_completion(Painter& p) {
 }
 
 
+void Workspace::draw_debug_toolbar(Painter& p) {
+  debug_toolbar_rect_ = Rect{};
+  debug_toolbar_hits_.clear();
+  if (zen_ || !debug_active_) return;
+  struct Button {
+    const char* label;
+    int id;
+    bool enabled;
+  };
+  const Button buttons[] = {
+      {"继续", 0, debug_paused_},     {"下一步", 1, debug_paused_},
+      {"进入函数", 2, debug_paused_}, {"跳出函数", 3, debug_paused_},
+      {"重启", 4, true},              {"停止", 5, true},
+  };
+  UiFontScope ui_font(p);
+  const double bh = std::max(26.0, lh_ + 8.0);
+  const double pad = 6.0;
+  const double gap = 4.0;
+  double total = pad * 2.0;
+  double widths[6] = {};
+  for (size_t i = 0; i < 6; ++i) {
+    widths[i] = std::max(34.0, p.text_width(buttons[i].label) + 14.0);
+    total += widths[i] + (i ? gap : 0.0);
+  }
+  const double avail = std::max(120.0, content_right_ - editor_x_ - 16.0);
+  if (total > avail) total = avail;
+  const double x = std::max(editor_x_ + 8.0, content_right_ - total - 14.0);
+  const double y = editor_top_ + 8.0;
+  const double h = bh + 10.0;
+  debug_toolbar_rect_ = Rect{x, y, total, h};
+  draw_soft_shadow(p, debug_toolbar_rect_, 8);
+  p.fill_rounded(debug_toolbar_rect_, 8, theme_->elevated);
+  p.frame_rounded(debug_toolbar_rect_, 8, theme_->border, 1.0);
+  p.save();
+  p.clip(debug_toolbar_rect_);
+  double bx = x + pad;
+  const double by = y + 5.0;
+  for (size_t i = 0; i < 6; ++i) {
+    Rect r{bx, by, widths[i], bh};
+    if (bx + widths[i] <= debug_toolbar_rect_.right() + 0.5) {
+      debug_toolbar_hits_.push_back({r, buttons[i].id});
+      if (buttons[i].enabled && hot_debug_toolbar_ == buttons[i].id)
+        p.fill_rounded(r, 5, ui_hover(*theme_));
+      const Color fg = !buttons[i].enabled
+                           ? theme_->text_tertiary.with_alpha(0.45)
+                           : (hot_debug_toolbar_ == buttons[i].id ? theme_->text_primary
+                                                                  : theme_->text_secondary);
+      const double tw = p.text_width(buttons[i].label);
+      p.text(r.x + (r.w - tw) / 2.0, r.y + (r.h - p.line_height()) / 2.0 + p.ascent(),
+             buttons[i].label, fg);
+    }
+    bx += widths[i] + gap;
+  }
+  p.restore();
+}
+
+
 void Workspace::draw_status_bar(Painter& p) {
   status_git_rect_ = Rect{};
+  status_git_graph_rect_ = Rect{};
+  status_cmake_project_rect_ = Rect{};
+  status_cmake_build_rect_ = Rect{};
+  status_cmake_debug_rect_ = Rect{};
+  status_cmake_type_rect_ = Rect{};
+  status_cmake_action_build_rect_ = Rect{};
+  status_cmake_action_debug_rect_ = Rect{};
+  status_python_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
   const double status_y = work_bottom();
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
 
-  double ed_left = editor_x_;
+  // 状态栏信息从窗口左边起排（VS Code 风格），sidebar 打开时也能利用整条底栏。
+  double ed_left = 8.0;
   if (!scm_.branch().empty()) {
     UiFontScope ui_font(p);
     const core::GitStatus& st = scm_.status();
@@ -1421,23 +1722,152 @@ void Workspace::draw_status_bar(Painter& p) {
     p.text(12.0, base, "\uf69d", fg);
     p.text(12.0 + iw + 5.0, base, git_lbl, st.conflicted_count > 0 ? fg : theme_->text_secondary);
     p.restore();
-    ed_left = std::max(editor_x_, status_git_rect_.right() + 6.0);
+    // Git Graph 快捷入口：紧挨分支，点开提交图谱标签页。
+    const std::string graph_lbl = "Git Graph";
+    const double graph_w = p.text_width(graph_lbl) + 10.0;
+    const double graph_x = status_git_rect_.right() + 6.0;
+    if (graph_x + graph_w <= editor_x_ + content_w() - 40.0) {
+      status_git_graph_rect_ = Rect{graph_x, status_y + 2.0, graph_w, st_h - 4.0};
+      if (inside(status_git_graph_rect_, last_x_, last_y_))
+        p.fill_rounded(status_git_graph_rect_, 4.0, ui_hover(*theme_));
+      p.text(graph_x + 5.0, status_y + (st_h - lh_) / 2.0 + asc_, graph_lbl,
+             theme_->text_secondary);
+    }
+    ed_left = status_git_graph_rect_.empty() ? status_git_rect_.right() + 8.0
+                                             : status_git_graph_rect_.right() + 10.0;
   }
-
+  // 右下角显示 Python 默认解释器（点击切换并同步 .quanta/launch.json）。
+  refresh_python_bar();
+  const double content_right = editor_x_ + content_w();
+  const double baseline = status_y + (st_h - lh_) / 2.0 + asc_;
+  double py_w = 0.0;
+  std::string py_text = python_bar_text_;
+  {
+    UiFontScope ui_font(p);
+    const double max_py_w = std::min(360.0, std::max(120.0, static_cast<double>(w_) * 0.28));
+    const std::string prefix = "Python: ";
+    if (p.text_width(py_text) > max_py_w) {
+      // 宽度不够时保留 `Python: ` 前缀，从路径头部省略，保证文件名/末端目录可见。
+      std::string path_part =
+          py_text.rfind(prefix, 0) == 0 ? py_text.substr(prefix.size()) : py_text;
+      const double avail =
+          std::max(0.0, max_py_w - p.text_width(prefix) - p.text_width("…"));
+      size_t begin = path_part.size();
+      while (begin > 0) {
+        const size_t prev = begin - 1;
+        size_t cp = prev;
+        while (cp > 0 && (static_cast<unsigned char>(path_part[cp]) & 0xC0) == 0x80) --cp;
+        if (p.text_width("…" + path_part.substr(cp)) > avail) break;
+        begin = cp;
+      }
+      py_text = prefix + "…" + path_part.substr(begin);
+    }
+    py_w = p.text_width(py_text) + 8.0;
+  }
+  // 状态栏横跨整个窗口：语言/编码/行尾等编辑器状态也贴到 Python 段左侧，
+  // 不再按 content_right（会被右侧 IPython dock 截断）排在中间。
+  const double status_right = static_cast<double>(w_);
+  const double python_reserve = py_w > 0.0 ? py_w + 18.0 : 0.0;
+  ed_left = draw_cmake_status_bar(p, ed_left, status_y, st_h, python_reserve);
+  const double editor_right = std::max(ed_left, status_right - python_reserve);
+  bool drew_extra = false;
   if (Tab* t = active(); t && t->content) {
     const std::string extra = t->content->status_info();
     if (!extra.empty()) {
       UiFontScope ui_font(p);
       t->content->place(tab_pane_rect(*t));
       p.text(ed_left + 10.0, status_y + (st_h - lh_) / 2.0 + asc_, extra, theme_->text_secondary);
-      return;
+      drew_extra = true;
     }
   }
-  if (Tab* t = active(); t && t->view && !t->is_virtual()) {
-    t->view->draw_status_bar(p, ed_left, status_y,
-                             std::max(0.0, editor_x_ + content_w() - ed_left), st_h);
+  if (!drew_extra) {
+    Tab* t = active();
+    if (t && t->view && !t->is_virtual()) {
+      t->view->draw_status_bar(p, ed_left, status_y, std::max(0.0, editor_right - ed_left), st_h);
+    }
+  }
+  if (py_w > 0.0) {
+    UiFontScope ui_font(p);
+    // 解释器状态始终贴窗口最右下角；IPython 右侧 dock 打开时不能被挤到中间。
+    status_python_rect_ =
+        Rect{std::max(ed_left, static_cast<double>(w_) - 12.0 - py_w), status_y + 2.0, py_w,
+             st_h - 4.0};
+    p.save();
+    p.clip(status_python_rect_);
+    if (inside(status_python_rect_, last_x_, last_y_))
+      p.fill_rounded(status_python_rect_, 4.0, ui_hover(*theme_));
+    p.text(status_python_rect_.x + 4.0, baseline, py_text, theme_->text_secondary);
+    p.restore();
   }
   draw_lsp_status(p);
+}
+
+
+double Workspace::draw_cmake_status_bar(Painter& p, double ed_left, double status_y, double st_h,
+                                        double extra_right_reserve) {
+  refresh_cmake_bar();
+  if (!cmake_bar_.visible || st_h <= 0) return ed_left;
+  UiFontScope ui_font(p);
+  // 底栏各段之间留约半个字符的呼吸感，避免 CMake/构建/调试/生成/▶ 贴得太紧。
+  const double gap = 8.0;
+  const double pad = 4.0;
+  const std::string build = cmake_bar_.build_target.empty() ? "ALL" : cmake_bar_.build_target;
+  const std::string debug = cmake_bar_.target.empty() ? "未指定" : cmake_bar_.target;
+  const std::string texts[6] = {
+      "CMake: " + cmake_bar_.project_label,
+      "构建: " + build,
+      "调试: " + debug,
+      "类型: " + cmake_bar_.build_type,
+      "生成",
+      "▶",
+  };
+  Rect* rects[6] = {&status_cmake_project_rect_, &status_cmake_build_rect_,
+                    &status_cmake_debug_rect_, &status_cmake_type_rect_,
+                    &status_cmake_action_build_rect_, &status_cmake_action_debug_rect_};
+  // 给右侧 Ln/Col、Spaces 与编码/行尾/语言留出位置；窄窗口下只画能放下的段。
+  double reserve = 0.0;
+  if (Tab* t = active(); t && t->view && !t->is_virtual()) {
+    const std::string ln_guess = "Ln " + std::to_string(t->view->cursor_row() + 1) + ", Col 999";
+    std::string enc = t->doc->encoding();
+    if (enc == "UTF-8" && t->doc->has_utf8_bom()) enc = "UTF-8 BOM";
+    const std::string eol = t->doc->eol() == "\r\n" ? "CRLF" : "LF";
+    const std::string lang = core::language_name(core::lang_of(t->doc->path()));
+    const std::string right_guess = enc + "    " + eol + "    " + lang;
+    reserve = 12.0 + p.text_width(ln_guess) + p.text_width("    ") +
+              p.text_width("Spaces: 8") + 28.0 + p.text_width(right_guess) + 14.0;
+  }
+  const double content_right = static_cast<double>(w_);
+  const double max_right =
+      std::max(ed_left, content_right - reserve - extra_right_reserve - 4.0);
+  double x = ed_left;
+  const double baseline = status_y + (st_h - lh_) / 2.0 + asc_;
+  for (size_t i = 0; i < 6; ++i) {
+    const double tw = p.text_width(texts[i]);
+    const double want = tw + pad * 2.0;
+    Rect rect;
+    if (i == 0) {
+      const double avail = max_right - x;
+      if (avail < 36.0) break;
+      rect = Rect{x, status_y + 2.0, std::min(want, avail), st_h - 4.0};
+    } else {
+      if (x + want > max_right) break;
+      rect = Rect{x, status_y + 2.0, want, st_h - 4.0};
+    }
+    *rects[i] = rect;
+    p.save();
+    p.clip(rect);
+    if (inside(rect, last_x_, last_y_)) p.fill_rounded(rect, 4.0, ui_hover(*theme_));
+    p.text(rect.x + pad, baseline, texts[i], theme_->text_secondary);
+    p.restore();
+    x = rect.right() + gap;
+  }
+  if (status_cmake_action_debug_rect_.w > 0) return status_cmake_action_debug_rect_.right() + gap;
+  if (status_cmake_action_build_rect_.w > 0) return status_cmake_action_build_rect_.right() + gap;
+  if (status_cmake_type_rect_.w > 0) return status_cmake_type_rect_.right() + gap;
+  if (status_cmake_debug_rect_.w > 0) return status_cmake_debug_rect_.right() + gap;
+  if (status_cmake_build_rect_.w > 0) return status_cmake_build_rect_.right() + gap;
+  if (status_cmake_project_rect_.w > 0) return status_cmake_project_rect_.right() + gap;
+  return ed_left;
 }
 
 
@@ -1465,11 +1895,12 @@ void Workspace::draw_lsp_status(Painter& p) {
   const double left_end =
       std::max(t->view->status_ln_rect().right(), t->view->status_indent_rect().right());
   double x = left_end > 0 ? left_end + 20.0 : editor_x_ + 20.0;
-  double max_x = editor_x_ + content_w() - 14.0;
+  double max_x = static_cast<double>(w_) - 14.0;
   for (const Rect& r : {t->view->status_encoding_rect(), t->view->status_eol_rect(),
                         t->view->status_lang_rect()}) {
     if (r.w > 0) max_x = std::min(max_x, r.x - 14.0);
   }
+  if (status_python_rect_.w > 0) max_x = std::min(max_x, status_python_rect_.x - 12.0);
   if (x >= max_x) return;
 
   const double status_y = work_bottom();

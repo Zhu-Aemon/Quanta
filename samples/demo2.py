@@ -35,3 +35,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+import pandas as pd
+df = pd.DataFrame({"a":[1,2,3,4]})
