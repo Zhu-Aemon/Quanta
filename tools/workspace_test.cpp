@@ -1132,7 +1132,7 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
 void test_compile_problems_ansi(const fs::path& root) {
   const fs::path source = root / "problem-ansi.cpp";
   write_file(source, "int main() { return 0; }\n");
-  const std::string abs = core::from_path(fs::absolute(core::to_path(source)).lexically_normal());
+  const std::string abs = core::from_path(fs::absolute(source).lexically_normal());
   {
     OutputProcessHost process;
     process.output =
@@ -7883,9 +7883,9 @@ void test_workspace_frame_switch_scripted(const fs::path& root) {
   write_file(inner_source, inner_text);
   write_file(outer_source, outer_text);
   const std::string inner_path =
-      core::from_path(fs::absolute(core::to_path(inner_source)).lexically_normal());
+      core::from_path(fs::absolute(inner_source).lexically_normal());
   const std::string outer_path =
-      core::from_path(fs::absolute(core::to_path(outer_source)).lexically_normal());
+      core::from_path(fs::absolute(outer_source).lexically_normal());
 
   auto transport = std::make_unique<ScriptedTransport>();
   ScriptedTransport* scripted = transport.get();
@@ -10704,7 +10704,7 @@ void test_debug_respects_launch_config_language(const fs::path& root) {
                 (*args->array_items())[0].str() == "--x" &&
                 (*args->array_items())[1].is_string() &&
                 (*args->array_items())[1].str() ==
-                    core::from_path(core::to_path(project).filename());
+                    core::from_path(project.filename());
     if (env && env->object_items()) {
       for (const auto& [name, value] : *env->object_items())
         if (name == "FOO" && value.is_string() && value.str() == "bar") env_ok = true;
@@ -12823,7 +12823,7 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   write_file(project / ".vscode" / "settings.json", settings.dump());
   const std::string quoted_python = core::shell::quote(fake_python_utf8);
   const std::string abs_script =
-      core::from_path(fs::absolute(core::to_path(script)).lexically_normal());
+      core::from_path(fs::absolute(script).lexically_normal());
   const auto magic_quoted = [](const std::string& path) {
     std::string out;
     for (char c : path) {
