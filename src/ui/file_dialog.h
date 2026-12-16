@@ -28,6 +28,10 @@ class FileDialog {
   void open(FileMode mode, const std::filesystem::path& start, const std::string& name);
   void open_utf8(FileMode mode, const std::string& start, const std::string& name);
   bool active() const { return active_; }
+  bool hit_input(double x, double y) const {
+    return active_ && input_.w > 0 && x >= input_.x && x <= input_.right() && y >= input_.y &&
+           y <= input_.bottom();
+  }
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
 
   void draw(Painter& p, const Theme& t, int win_w, int win_h);

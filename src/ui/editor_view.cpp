@@ -1040,13 +1040,16 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     bool preedit_visible = false;
     double preedit_x = 0;
     double preedit_w = 0;
-    // 配对括号不在同一行时，用一条竖线把开括号连到闭括号（VS Code 的 bracketPairGuides）
+    // 配对括号不在同一行时，用一条竖线连接块左边界（std::min(b1_x, b2_x)），绝不从行尾 '{' 垂直穿插代码块正文。
     if (b1_seg >= top_i && b2_seg > b1_seg && b2_seg < top_i + shown) {
-      const double gy1 =
-          top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
-      const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
-      if (gy2 > gy1) {
-        p.fill({b1_x + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.4));
+      const double min_bx = std::min(b1_x, b2_x);
+      if (min_bx >= content_x + adv_ * 0.5) {
+        const double gy1 =
+            top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
+        const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+        if (gy2 > gy1) {
+          p.fill({min_bx + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.35));
+        }
       }
     }
     for (int i = 0; i < shown; ++i) {

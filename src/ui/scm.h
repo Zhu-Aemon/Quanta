@@ -93,6 +93,10 @@ class Scm {
   bool mouse_down(double x, double y);
   bool right_click(double x, double y);
 
+  bool hit_input(double x, double y) const {
+    return commit_input_rc_.w > 0 && x >= commit_input_rc_.x && x <= commit_input_rc_.right() &&
+           y >= commit_input_rc_.y && y <= commit_input_rc_.bottom();
+  }
   /// 兼容旧测试与调用点的辅助判定。
   bool branch_hit(double x, double y) const {
     return !status_.branch.empty() && x >= branch_rect_.x && x < branch_rect_.right() &&

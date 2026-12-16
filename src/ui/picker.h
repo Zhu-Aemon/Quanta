@@ -58,6 +58,7 @@ class Picker {
   void mouse_down(double x, double y, bool shift = false);
   bool mouse_move(double x, double y);
   void mouse_up();
+  bool hit_input(double x, double y) const;
 
  private:
   void refilter();

@@ -3948,6 +3948,24 @@ void test_ref_popup_diff_peek_and_gutter() {
     return r.h > 0.8 && r.h < 2.0 && r.w > 100.0;
   });
   check(has_underline, "EditorView Cmd/Ctrl 悬停时在目标标识符下方画出下划线");
+
+  // 4) 行尾 '{' 到第 0 列 '}' 的函数块不能从行尾 '{' 处垂直拉一条竖线穿插代码正文
+  core::Document guide_doc;
+  guide_doc.insert(0,
+                   "void lock_root(const fs::path& root) {\n"
+                   "  throw std::runtime_error(std::format(\"cannot open\"));\n"
+                   "}\n");
+  ui::EditorView guide_view(guide_doc, theme);
+  guide_view.set_metrics(9, 18, 20, 15);
+  guide_view.resize(800, 300);
+  guide_view.goto_position(0, 37);  // 光标落在行尾 '{' 上
+  p.fills.clear();
+  guide_view.draw(p, false);
+  const bool sliced_middle = std::any_of(p.fills.begin(), p.fills.end(), [&](const ui::Rect& r) {
+    return r.w == 1.0 && r.h > 18.0 && r.h < 200.0 &&
+           r.x > guide_view.gutter_width() + 20.0 && r.x < 600.0;
+  });
+  check(!sliced_middle, "EditorView 括号配对竖线不再从行尾 { 垂直贯穿代码块正文");
 }
 
 }  // namespace

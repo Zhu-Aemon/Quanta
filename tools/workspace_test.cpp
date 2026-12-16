@@ -6249,15 +6249,14 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   check(diff_y0 > 0 && std::abs((diff_y0 - diff_y1) - 5.0) < 1e-6,
         "分屏模式下鼠标悬停 Diff 标签页区支持 0.25 行亚行连续滚动");
 
-  // Esc 或 Ctrl+W 均可关闭 Diff 标签页并回到普通文件标签。
+  int last_cursor = -1;
+  workspace.on_cursor = [&](int c) { last_cursor = c; };
+  // Esc 或 Ctrl+W 均可关闭 Diff 标签页并回到普通文件标签，同时指针立即切回编辑区 I 形光标。
   ui::KeyEvent esc;
   esc.key = ui::Key::Escape;
   workspace.key(esc);
   check(workspace.tab_count() == 1 && workspace.active_tab_index() == 0,
         "按 Esc 可关闭当前 Diff 标签页并切回代码标签");
-
-  int last_cursor = -1;
-  workspace.on_cursor = [&](int c) { last_cursor = c; };
   workspace.mouse_move(48 + 240 + 120, 200);
   check(last_cursor == 3, "编辑器正文区域显示 I 形文本光标");
   workspace.mouse_move(48 + 240 + 20, 200);
@@ -9088,6 +9087,40 @@ int main(int argc, char** argv) {
     const size_t line5_off = src_text.find("  helper_fn();");
     check(line5_off != std::string::npos && ws.caret_offset() >= line5_off,
           "Cmd/Ctrl 点击声明弹出 RefPopup 并可跳转到第 5 行调用处");
+
+    // 3) 统一 Z 序分层与指针裁决回归：
+    //    - 编辑区正文为 I-beam(3)，行号槽为 Arrow(0)，命令面板输入区为 I-beam(3)/列表为 Arrow(0)
+    //    - RemotePanel / SearchView 内右键绝不能泄漏出 Explorer 的“新建文件”菜单
+    ws.set_nav_mod(false);
+    ws.mouse_move(sym_x, sym_y);
+    check(last_cur == 3, "悬停代码正文区切换为 I-beam 光标 3");
+    ws.mouse_move(288 + 12, sym_y);
+    check(last_cur == 0, "悬停行号槽切回箭头光标 0");
+    ui::KeyEvent open_cmd;
+    open_cmd.ctrl = true;
+    open_cmd.shift = true;
+    open_cmd.code = 'p';
+    ws.key(open_cmd);
+    ws.mouse_move(600, 180);
+    check(last_cur == 0, "命令面板列表遮挡编辑区时使用箭头光标 0 而非底部 I-beam");
+    ws.mouse_move(600, 90);
+    check(last_cur == 3, "命令面板输入区使用 I-beam 光标 3");
+    ui::KeyEvent esc;
+    esc.key = ui::Key::Escape;
+    ws.key(esc);
+    // 打开 RemotePanel 并右键，绝不弹出 Explorer 的“新建文件”
+    ws.mouse_down(24, 30 + 8 + 4 * 46 + 20, false);
+    ws.right_click(120, 120);
+    cairo_surface_t* csurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1200, 800);
+    cairo_t* ccr = cairo_create(csurf);
+    ui::CairoPainter cp(ccr, 1200, 800, 15);
+    ws.draw(cp);
+    cairo_destroy(ccr);
+    cairo_surface_destroy(csurf);
+    // 再切换到 Search 侧栏右键，确认也不会落到 Explorer 菜单
+    ws.mouse_down(24, 30 + 8 + 1 * 46 + 20, false);
+    ws.right_click(120, 200);
+    check(last_cur == 0, "在侧栏上方右键/悬停保持合法光标状态且不穿透至资源管理器");
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

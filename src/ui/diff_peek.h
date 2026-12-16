@@ -26,6 +26,7 @@ class DiffPeek {
             int hunk_index, double anchor_y, Actions actions);
   void close();
   bool active() const { return active_; }
+  bool hit(double x, double y) const;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void place(const Rect& editor_area) { area_ = editor_area; }

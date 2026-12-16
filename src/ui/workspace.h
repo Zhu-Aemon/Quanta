@@ -378,6 +378,30 @@ class Workspace {
     ProblemsList,
     GitLogFilter,
   };
+  enum class UiLayer {
+    MenuBar,
+    ContextMenu,
+    Prompt,
+    FileDialog,
+    RefPopup,
+    Picker,
+    Completion,
+    FindBar,
+    DiffPeek,
+    Splitter,
+    ActivityBar,
+    Sidebar,
+    BottomPanel,
+    StatusBar,
+    TabBar,
+    Breadcrumbs,
+    MarkdownPreview,
+    Welcome,
+    EditorPane,
+  };
+  UiLayer hit_layer_at(double x, double y) const;
+  int resolve_cursor(double x, double y) const;
+  void sync_cursor();
   void set_focus(FocusArea target);
   FocusArea focus_area() const { return focus_area_; }
   bool term_focused() const { return focus_area_ == FocusArea::Terminal; }

@@ -255,6 +255,10 @@ void Workspace::paste_clipboard() {
 
 
 void Workspace::right_click(double x, double y) {
+  struct ScopeCursorSync {
+    Workspace& ws;
+    ~ScopeCursorSync() { ws.sync_cursor(); }
+  } cursor_sync{*this};
   full_repaint_ = true;
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
   // 右键隔离按当前可见区为准：切走设置标签页时不再拦截正常文件编辑的快捷键/右键。
@@ -379,7 +383,8 @@ void Workspace::right_click(double x, double y) {
       if (!tabs_[i].is_virtual() && !tabs_[i].doc->path().empty()) {
         items.push_back({"在文件树中定位", [this, idx] {
                            if (idx < static_cast<int>(tabs_.size())) {
-                             sidebar_.set_visible(true);
+                             sidebar_open_ = true;
+                             side_tab_ = SideTab::Explorer;
                              layout_views();
                              const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
                              sidebar_.reveal(absolute_path(p));
@@ -438,47 +443,58 @@ void Workspace::right_click(double x, double y) {
       return;
     }
   }
-  const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
-  const double side_x = sidebar_right_ ? content_right_ : act_w;
-  if (scm_.visible() && x >= side_x && x < side_x + side_w_ &&
-      y >= menu_h() && y < work_bottom()) {
-    scm_.right_click(x, y);
+  const UiLayer layer = hit_layer_at(x, y);
+  if (layer == UiLayer::ActivityBar || layer == UiLayer::StatusBar ||
+      layer == UiLayer::Breadcrumbs || layer == UiLayer::Welcome ||
+      layer == UiLayer::FindBar || layer == UiLayer::Completion ||
+      layer == UiLayer::MarkdownPreview || layer == UiLayer::MenuBar ||
+      layer == UiLayer::ContextMenu) {
     return;
   }
-  if (remote_panel_.visible() && x >= side_x && x < side_x + side_w_ &&
-      y >= menu_h() && y < work_bottom()) {
-    bool is_conn = false;
-    const std::string host = remote_panel_.host_at(x, y, &is_conn);
-    std::vector<ContextMenu::Item> ritems;
-    if (!host.empty()) {
-      if (is_conn) {
-        ritems.push_back({"打开远端目录…", [this, host] {
-                            if (remote_panel_.actions().on_browse_folder)
-                              remote_panel_.actions().on_browse_folder(host);
+  if (layer == UiLayer::Sidebar) {
+    switch (side_tab_) {
+      case SideTab::Scm:
+        scm_.right_click(x, y);
+        return;
+      case SideTab::Remote: {
+        bool is_conn = false;
+        const std::string host = remote_panel_.host_at(x, y, &is_conn);
+        std::vector<ContextMenu::Item> ritems;
+        if (!host.empty()) {
+          if (is_conn) {
+            ritems.push_back({"打开远端目录…", [this, host] {
+                                if (remote_panel_.actions().on_browse_folder)
+                                  remote_panel_.actions().on_browse_folder(host);
+                              }});
+            ritems.push_back({"断开 SSH", [this] {
+                                if (remote_panel_.actions().on_disconnect)
+                                  remote_panel_.actions().on_disconnect();
+                              }});
+          } else {
+            ritems.push_back({"连接到 " + host, [this, host] {
+                                if (remote_panel_.actions().on_connect_host)
+                                  remote_panel_.actions().on_connect_host(host, "");
+                              }});
+          }
+          ritems.push_back({"", nullptr, true});
+        } else {
+          ritems.push_back({"+ 连接新 SSH 主机…", [this] {
+                              if (remote_panel_.actions().on_add_host)
+                                remote_panel_.actions().on_add_host();
+                            }});
+        }
+        ritems.push_back({"刷新主机列表", [this] {
+                            if (remote_panel_.actions().on_refresh)
+                              remote_panel_.actions().on_refresh();
                           }});
-        ritems.push_back({"断开 SSH", [this] {
-                            if (remote_panel_.actions().on_disconnect)
-                              remote_panel_.actions().on_disconnect();
-                          }});
-      } else {
-        ritems.push_back({"连接到 " + host, [this, host] {
-                            if (remote_panel_.actions().on_connect_host)
-                              remote_panel_.actions().on_connect_host(host, "");
-                          }});
+        ctx_.open(x, y, std::move(ritems));
+        return;
       }
-      ritems.push_back({"", nullptr, true});
-    } else {
-      ritems.push_back({"+ 连接新 SSH 主机…", [this] {
-                          if (remote_panel_.actions().on_add_host)
-                            remote_panel_.actions().on_add_host();
-                        }});
+      case SideTab::Explorer:
+        break;
+      default:
+        return;
     }
-    ritems.push_back({"刷新主机列表", [this] {
-                        if (remote_panel_.actions().on_refresh)
-                          remote_panel_.actions().on_refresh();
-                      }});
-    ctx_.open(x, y, std::move(ritems));
-    return;
   }
   if (!sidebar_.visible()) return;
   std::string path;
@@ -562,6 +578,10 @@ void Workspace::toggle_comment() {
 
 
 void Workspace::key(const KeyEvent& raw_ev) {
+  struct ScopeCursorSync {
+    Workspace& ws;
+    ~ScopeCursorSync() { ws.sync_cursor(); }
+  } cursor_sync{*this};
   key_eaten_ = false;
   KeyEvent ev = raw_ev;
   if (ev.super && (!term_focused() || !term().visible() || picker_.active() || find_.active() ||
@@ -1437,6 +1457,10 @@ int Workspace::drag_edge_at(double x, double y) const {
 
 void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
                            bool double_click) {
+  struct ScopeCursorSync {
+    Workspace& ws;
+    ~ScopeCursorSync() { ws.sync_cursor(); }
+  } cursor_sync{*this};
   full_repaint_ = true;
   chord_k_ = false;  // 鼠标操作打断 Ctrl+K 组合
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
@@ -2000,9 +2024,135 @@ void Workspace::set_nav_mod(bool down) {
   nav_mod_ = down;
   if (last_x_ >= 0 && last_y_ >= 0) {
     update_nav_hover(last_x_, last_y_);
+    sync_cursor();
     if (move_redraw_) full_repaint_ = true;
   } else if (!nav_mod_) {
     for (Tab& t : tabs_) t.view->clear_nav_link();
+  }
+}
+
+
+Workspace::UiLayer Workspace::hit_layer_at(double x, double y) const {
+  if (!zen_ && !native_menu_ && (menu_.open() || (y >= 0 && y < menu_h()))) return UiLayer::MenuBar;
+  if (ctx_.active()) return UiLayer::ContextMenu;
+  if (prompt_.active()) return UiLayer::Prompt;
+  if (dialog_.active()) return UiLayer::FileDialog;
+  if (ref_popup_.active()) return UiLayer::RefPopup;
+  if (picker_.active()) return UiLayer::Picker;
+  if (find_.active() && find_.hit(x, y)) return UiLayer::FindBar;
+  if (diff_peek_.active() && diff_peek_.hit(x, y)) return UiLayer::DiffPeek;
+  if (drag_edge_at(x, y) != 0 || side_drag_ || panel_drag_ || split_drag_)
+    return UiLayer::Splitter;
+  if (!zen_ && !activity_hidden_ && x >= activity_left() && x < activity_left() + kActivityW &&
+      y >= menu_h() && y < work_bottom()) {
+    return UiLayer::ActivityBar;
+  }
+  const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
+  const double side_max =
+      sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
+  if (!zen_ && sidebar_open_ && y >= menu_h() && y < work_bottom() && x >= side_min &&
+      x < side_max) {
+    return UiLayer::Sidebar;
+  }
+  if (!zen_ && win_status_h() > 0 && y >= work_bottom() && y < h_) return UiLayer::StatusBar;
+  const Rect pbox = panel_box();
+  if (!zen_ && panel_visible_ && !pbox.empty() && x >= pbox.x && x < pbox.right() &&
+      y >= pbox.y && y < pbox.bottom()) {
+    return UiLayer::BottomPanel;
+  }
+  if (!zen_ && y >= menu_h() && y < menu_h() + tab_h() && x >= editor_x_ && x < content_right_)
+    return UiLayer::TabBar;
+  if (!zen_ && breadcrumb_h() > 0 && y >= menu_h() + tab_h() && y < editor_top_ &&
+      x >= editor_x_ && x < content_right_) {
+    return UiLayer::Breadcrumbs;
+  }
+  if (!zen_ && md_.visible() && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
+      y < work_bottom() - bottom_h_) {
+    return UiLayer::MarkdownPreview;
+  }
+  if (tabs_.empty()) return UiLayer::Welcome;
+  return UiLayer::EditorPane;
+}
+
+
+int Workspace::resolve_cursor(double x, double y) const {
+  if (side_drag_) return 1;
+  if (panel_drag_) return 2;
+  if (split_drag_) return split_h_ ? 2 : 1;
+  const UiLayer layer = hit_layer_at(x, y);
+  switch (layer) {
+    case UiLayer::Splitter:
+      return drag_edge_at(x, y);
+    case UiLayer::Prompt:
+      return prompt_.hit_input(x, y) ? 3 : 0;
+    case UiLayer::FileDialog:
+      return dialog_.hit_input(x, y) ? 3 : 0;
+    case UiLayer::Picker:
+      return picker_.hit_input(x, y) ? 3 : 0;
+    case UiLayer::FindBar:
+      return find_.hit_input(x, y) ? 3 : 0;
+    case UiLayer::Sidebar:
+      if (side_tab_ == SideTab::Search) return search_view_.hit_input(x, y) ? 3 : 0;
+      if (side_tab_ == SideTab::Scm) return scm_.hit_input(x, y) ? 3 : 0;
+      return 0;
+    case UiLayer::BottomPanel: {
+      if (problems_view_.visible()) return inside(problems_view_.filter_rect(), x, y) ? 3 : 0;
+      const Rect pbody = panel_body();
+      if (term().visible() && !pbody.empty() && inside(pbody, x, y)) {
+        for (const auto& [rb, _] : term_list_hits_) {
+          if (inside(rb, x, y)) return 0;
+        }
+        return 3;
+      }
+      return 0;
+    }
+    case UiLayer::EditorPane: {
+      if (zen_ || x < editor_x_ || x >= content_right_ || y < editor_top_ ||
+          y >= work_bottom() - bottom_h_) {
+        return 0;
+      }
+      const Tab* t = nullptr;
+      if (split_on()) {
+        const bool right = split_h_ ? y >= split_y_ : x >= split_x_;
+        const int idx = right ? split_tab_ : active_;
+        if (idx >= 0 && idx < static_cast<int>(tabs_.size())) t = &tabs_[static_cast<size_t>(idx)];
+      } else if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+        t = &tabs_[static_cast<size_t>(active_)];
+      }
+      if (!t || !t->content) return 0;
+      const Tab* act = active_ >= 0 && active_ < static_cast<int>(tabs_.size())
+                           ? &tabs_[static_cast<size_t>(active_)]
+                           : nullptr;
+      const double lx = x - (split_on() && !split_h_ && t != act ? split_x_ + 1 : editor_x_);
+      const double ly = y - (split_on() && split_h_ && t != act ? split_y_ + 1 : editor_top_);
+      if (!t->is_virtual() && !t->is_image()) {
+        int git_row = -1;
+        if (t->view->git_mark_at(lx, ly, git_row)) return 4;
+        if (t->view->has_nav_link() && lx >= t->view->gutter_width() && ly >= 0 &&
+            ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
+            !t->view->on_minimap(lx, ly)) {
+          return 4;
+        }
+        if (ly >= 0 && ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
+            !t->view->on_minimap(lx, ly)) {
+          return t->content->hover_cursor(lx, ly);
+        }
+        return 0;
+      }
+      return t->content->hover_cursor(lx, ly);
+    }
+    default:
+      return 0;
+  }
+}
+
+
+void Workspace::sync_cursor() {
+  if (last_x_ < 0 || last_y_ < 0) return;
+  const int cur = resolve_cursor(last_x_, last_y_);
+  if (cur != last_cursor_) {
+    last_cursor_ = cur;
+    if (on_cursor) on_cursor(cur);
   }
 }
 
@@ -2066,43 +2216,27 @@ void Workspace::mouse_move(double x, double y) {
                            (search_view_.visible() && search_view_.focus()) ||
                            (problems_view_.visible() && problems_view_.filter_focus());
   move_redraw_ = false;
-  // 悬停在分界线上把指针换成双向箭头；已经开始拖了就保持住，别因为手抖跳回箭头
-  int cur = drag_edge_at(x, y);
-  if (cur == 0 && side_drag_) cur = 1;
-  if (cur == 0 && panel_drag_) cur = 2;
-  if (cur == 0 && split_drag_) cur = split_h_ ? 2 : 1;
   bool git_hot_changed = false;
-  // 编辑区正文用 I 形文本光标；悬停在 Git diff 槽或 Cmd/Ctrl 可跳符号时切手型指针。
-  if (cur == 0 && !zen_ && x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
-      y < work_bottom() - bottom_h_) {
-    if (Tab* t = pane_tab_at(x, y); t && t->content) {
+  const UiLayer hit_layer = hit_layer_at(x, y);
+  // 只有当 EditorPane 位于最顶层且不被任何浮层/面板遮挡时，才更新行号槽 Git diff 悬停与 Cmd/Ctrl 下划线
+  if (hit_layer == UiLayer::EditorPane && !zen_ && x >= editor_x_ && x < content_right_ &&
+      y >= editor_top_ && y < work_bottom() - bottom_h_) {
+    if (Tab* t = pane_tab_at(x, y); t && t->content && !t->is_virtual() && !t->is_image()) {
       const double lx = x - (split_on() && !split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_x_ + 1
                                  : editor_x_);
       const double ly = y - (split_on() && split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_y_ + 1
                                  : editor_top_);
-      if (!t->is_virtual() && !t->is_image()) {
-        int git_row = -1;
-        if (!diff_peek_.active() && !ref_popup_.active() &&
-            t->view->git_mark_at(lx, ly, git_row)) {
-          if (t->view->hot_git_row() != git_row) {
-            t->view->set_hot_git_row(git_row);
-            git_hot_changed = true;
-          }
-          cur = 4;
-        } else {
-          if (t->view->hot_git_row() != -1) {
-            t->view->set_hot_git_row(-1);
-            git_hot_changed = true;
-          }
-          if (ly >= 0 && ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
-              !t->view->on_minimap(lx, ly)) {
-            cur = t->content->hover_cursor(lx, ly);
-          }
+      int git_row = -1;
+      if (t->view->git_mark_at(lx, ly, git_row)) {
+        if (t->view->hot_git_row() != git_row) {
+          t->view->set_hot_git_row(git_row);
+          git_hot_changed = true;
         }
-      } else {
-        cur = t->content->hover_cursor(lx, ly);
+      } else if (t->view->hot_git_row() != -1) {
+        t->view->set_hot_git_row(-1);
+        git_hot_changed = true;
       }
     }
   } else if (Tab* t = active(); t && t->view->hot_git_row() != -1) {
@@ -2110,9 +2244,8 @@ void Workspace::mouse_move(double x, double y) {
     git_hot_changed = true;
   }
   update_nav_hover(x, y);
-  if (Tab* t = active(); t && t->view->has_nav_link() && cur == 3) cur = 4;
-  if (prompt_.active()) cur = prompt_.hit_input(x, y) ? 3 : 0;
-  if (ref_popup_.active() || diff_peek_.active()) cur = 0;
+  // 基于统一的 Z 序分层裁决指针形状，保证弹窗/输入框/代码区指针永不串位
+  const int cur = resolve_cursor(x, y);
   if (cur != last_cursor_) {
     last_cursor_ = cur;
     if (on_cursor) on_cursor(cur);

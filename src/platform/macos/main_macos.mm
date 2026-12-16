@@ -92,6 +92,18 @@ char code_from_event(NSEvent* event) {
   return 0;
 }
 
+void apply_macos_cursor(int kind) {
+  if (kind == 1)
+    [[NSCursor resizeLeftRightCursor] set];
+  else if (kind == 2)
+    [[NSCursor resizeUpDownCursor] set];
+  else if (kind == 3)
+    [[NSCursor IBeamCursor] set];
+  else if (kind == 4)
+    [[NSCursor pointingHandCursor] set];
+  else
+    [[NSCursor arrowCursor] set];
+}
 }  // namespace
 
 @interface QuantaView : NSView <NSTextInputClient>
@@ -390,10 +402,35 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   }
   tracking_area_ = [[NSTrackingArea alloc]
       initWithRect:self.bounds
-           options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+           options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                   NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow |
+                   NSTrackingInVisibleRect
              owner:self
           userInfo:nil];
   [self addTrackingArea:tracking_area_];
+}
+
+- (void)cursorUpdate:(NSEvent*)event {
+  (void)event;
+  if (!g_app) return;
+  apply_macos_cursor(g_app->last_cursor);
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+  if (!g_app || !g_app->ws) return;
+  const NSPoint p = [self viewPoint:event];
+  const NSEventModifierFlags flags = [event modifierFlags];
+  g_app->last_cursor = -1;
+  g_app->ws->set_nav_mod((flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
+  g_app->ws->mouse_move(p.x, p.y);
+  apply_macos_cursor(g_app->last_cursor);
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  (void)event;
+  if (!g_app) return;
+  g_app->last_cursor = -1;
+  [[NSCursor arrowCursor] set];
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -819,16 +856,7 @@ int main(int argc, char** argv) {
     app.ws->on_cursor = [&app](int kind) {
       if (kind == app.last_cursor) return;
       app.last_cursor = kind;
-      if (kind == 1)
-        [[NSCursor resizeLeftRightCursor] set];
-      else if (kind == 2)
-        [[NSCursor resizeUpDownCursor] set];
-      else if (kind == 3)
-        [[NSCursor IBeamCursor] set];
-      else if (kind == 4)
-        [[NSCursor pointingHandCursor] set];
-      else
-        [[NSCursor arrowCursor] set];
+      apply_macos_cursor(kind);
     };
 
     sync_title(app);

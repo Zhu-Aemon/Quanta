@@ -258,6 +258,12 @@ bool DiffPeek::scroll(double rows) {
   return scroll_.pos != prev;
 }
 
+bool DiffPeek::hit(double x, double y) const {
+  if (!active_) return false;
+  const Rect b = box();
+  return x >= b.x && x <= b.right() && y >= b.y && y <= b.bottom();
+}
+
 bool DiffPeek::mouse_down(double x, double y) {
   if (!active_) return false;
   const Rect b = box();

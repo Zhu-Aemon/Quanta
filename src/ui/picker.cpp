@@ -525,6 +525,13 @@ bool Picker::mouse_move(double x, double y) {
   return true;
 }
 
+bool Picker::hit_input(double x, double y) const {
+  if (!active_) return false;
+  const Rect b = box();
+  const double qx = b.x + 12 + measure(title_) + 10;
+  return x >= qx && x <= b.right() && y >= b.y && y <= b.y + input_h();
+}
+
 void Picker::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
   const Rect b = box();

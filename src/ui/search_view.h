@@ -65,6 +65,10 @@ class SearchView {
   }
 
   void draw(Painter& p, const Theme& t);
+  bool hit_input(double x, double y) const {
+    Field f{};
+    return visible_ && field_at(x, y, f);
+  }
   /// 结果下标；输入框 -2；选项变化 -3；没命中 -1。
   int mouse_down(double x, double y, bool shift = false);
   void mouse_move(double x, double y);
