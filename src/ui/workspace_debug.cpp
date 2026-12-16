@@ -149,15 +149,22 @@ std::string config_cmake_lists_path(const std::string& root, const std::string& 
 }
 
 std::string path_change_stamp(const std::string& path) {
-  std::error_code ec;
-  const auto st = std::filesystem::status(io_path(path), ec);
-  if (ec || !std::filesystem::is_regular_file(st)) return "-";
-  const auto size = std::filesystem::file_size(io_path(path), ec);
-  if (ec) return "?";
-  const auto mtime = std::filesystem::last_write_time(io_path(path), ec);
-  if (ec) return "?";
-  return std::to_string(size) + ":" +
-         std::to_string(static_cast<long long>(mtime.time_since_epoch().count()));
+  // 用小文件内容哈希做变更戳：Windows/部分文件系统的 mtime 粒度较粗，
+  // 同长度快速改写时仅看 size:mtime 会漏掉变化，导致状态栏不刷新。
+  std::ifstream in(io_path(path), std::ios::binary);
+  if (!in) return "-";
+  const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  uint64_t hash = 1469598103934665603ull;
+  for (const unsigned char c : data) {
+    hash ^= c;
+    hash *= 1099511628211ull;
+  }
+  return std::to_string(data.size()) + ":" + std::to_string(hash);
+}
+
+std::string generic_path_label(const std::filesystem::path& path) {
+  const std::u8string u8 = path.generic_u8string();
+  return std::string(u8.begin(), u8.end());
 }
 
 std::string dir_change_stamp(const std::string& path) {
@@ -171,8 +178,7 @@ std::string cmake_project_label(const std::string& root, const std::string& cmak
   if (cmake_lists.empty()) return ".";
   const std::filesystem::path rel =
       to_path(cmake_lists).parent_path().lexically_relative(to_path(root));
-  const std::u8string generic = rel.generic_u8string();
-  std::string text(generic.begin(), generic.end());
+  std::string text = generic_path_label(rel);
   if (text.empty() || text == ".") {
     const std::string base = from_path(to_path(root).filename());
     return base.empty() ? "." : base;
@@ -2706,7 +2712,7 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
     items.push_back({label, [this, canonical] {
                        add_cpp_launch_config(canonical);
                        invalidate_cmake_bar();
@@ -2978,7 +2984,7 @@ void Workspace::choose_cmake_lists_then(const std::string& action,
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
     items.push_back({label, canonical, [canonical, on_chosen] { on_chosen(canonical); }});
   }
   picker_.open("选择 CMakeLists.txt（" + action + "）", std::move(items));
@@ -3086,7 +3092,7 @@ void Workspace::add_python_launch_config() {
       std::error_code ec;
       const std::filesystem::path rel =
           std::filesystem::relative(to_path(file), to_path(root), ec);
-      const std::string label = ec || rel.empty() ? file : from_path(rel);
+      const std::string label = ec || rel.empty() ? file : generic_path_label(rel);
       items.push_back({label, file, [finish, file] { finish(file); }});
     }
     picker_.open("选择要调试的 Python 文件", std::move(items));
@@ -3136,7 +3142,7 @@ void Workspace::select_cpp_build_target() {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
     const std::string build = from_path(to_path(canonical).parent_path() / "build");
     items.push_back({label, canonical, [this, canonical, build] {
                        active_cmake_lists_ = canonical;
