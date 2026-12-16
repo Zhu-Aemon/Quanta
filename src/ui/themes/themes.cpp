@@ -5,8 +5,9 @@
 namespace ui {
 
 const std::vector<ThemeEntry>& all_themes() {
-  // 顺序就是菜单顺序：第一个是默认主题，所以它得是亮色。
+  // 顺序就是菜单顺序：第一个是默认主题（Spyder 亮色），其余是备选。
   static const std::vector<ThemeEntry> table{
+      {"Spyder", &spyder},
       {"Quanta Light", &quanta_light},
       {"Quanta Dark", &quanta_dark},
       {"Monokai", &monokai},

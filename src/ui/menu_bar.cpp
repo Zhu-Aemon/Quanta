@@ -55,6 +55,14 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   const double entry_h = lh <= 21.0 ? std::max(kMinEntryH, lh + 8.0) : std::round(lh + 4.0);
   const double sep_h = lh <= 21.0 ? std::max(10.0, std::round(lh * 0.45))
                                     : std::max(8.0, std::round(lh * 0.30));
+  const double header_h = std::round(lh + 10.0);
+  auto hidden = [](const MenuEntry& e) { return e.palette_only; };
+  auto is_rule = [](const MenuEntry& e) { return e.separator || (e.header && e.label.empty()); };
+  auto step_of = [&](const MenuEntry& e) {
+    if (is_rule(e)) return sep_h;
+    if (e.header) return header_h;
+    return entry_h;
+  };
 
   p.fill(Rect{0, 0, width, height_}, t.panel);
   p.fill(Rect{0, height_ - 1, width, 1}, t.hairline);
@@ -79,13 +87,14 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
 
   double w = kMinPopupW;
   for (const MenuEntry& e : m.entries) {
-    if (e.separator) continue;
+    if (hidden(e) || is_rule(e)) continue;
     double ew = pad_x * 3 + p.text_width(e.label);
     if (!e.accel.empty()) ew += p.text_width(e.accel) + pad_x * 2;
     w = std::max(w, ew);
   }
   double content_h = kPopupPad * 2;
-  for (const MenuEntry& e : m.entries) content_h += e.separator ? sep_h : entry_h;
+  for (const MenuEntry& e : m.entries)
+    if (!hidden(e)) content_h += step_of(e);
   content_h_ = content_h;
   const double py = height_ + 2;
   // 窗口矮时菜单收在窗口内，先固定页高 h，再按 h 从末尾反推最大起始索引，保证末页占满不裁切。
@@ -97,19 +106,27 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   double page_h = kPopupPad * 2;
   int page_shown = 0;
   for (int i = 0; i < static_cast<int>(m.entries.size()); ++i) {
-    const double step = m.entries[static_cast<size_t>(i)].separator ? sep_h : entry_h;
+    const MenuEntry& e = m.entries[static_cast<size_t>(i)];
+    if (hidden(e)) continue;
+    const double step = step_of(e);
     if (page_shown > 0 && page_h + step > available) break;
     page_h += step;
     ++page_shown;
   }
   const double h = std::min(content_h, page_h);
-  const int last = static_cast<int>(m.entries.size()) - 1;
+  int last = static_cast<int>(m.entries.size()) - 1;
+  while (last >= 0 && hidden(m.entries[static_cast<size_t>(last)])) --last;
   int max_first = 0;
   if (need_scroll && last >= 0) {
     double tail_h = kPopupPad * 2;
     int k = last;
     while (k >= 0) {
-      const double step = m.entries[static_cast<size_t>(k)].separator ? sep_h : entry_h;
+      const MenuEntry& e = m.entries[static_cast<size_t>(k)];
+      if (hidden(e)) {
+        --k;
+        continue;
+      }
+      const double step = step_of(e);
       if (k < last && tail_h + step > h + 0.5) break;
       tail_h += step;
       max_first = k;
@@ -135,10 +152,17 @@ void MenuBar::draw(Painter& p, const Theme& t, double width, double height) {
   double y = py + kPopupPad;
   for (int i = first_; i < static_cast<int>(m.entries.size()); ++i) {
     const MenuEntry& e = m.entries[static_cast<size_t>(i)];
-    if (y + (e.separator ? sep_h : entry_h) > content_bottom + 0.5) break;
-    if (e.separator) {
-      p.fill(Rect{px + 14, y + sep_h / 2, w - 28, 1}, t.hairline);
-      y += sep_h;
+    if (hidden(e)) continue;
+    const double step = step_of(e);
+    if (y + step > content_bottom + 0.5) break;
+    if (is_rule(e)) {
+      p.fill(Rect{px + 14, y + step / 2, w - 28, 1}, t.hairline);
+      y += step;
+      continue;
+    }
+    if (e.header) {
+      p.text(px + kPadX, baseline_in(y, header_h, lh, asc), e.label, t.text_tertiary);
+      y += header_h;
       continue;
     }
     const Rect r{px + 6, y + 1, w - (need_scroll ? 18.0 : 12.0), entry_h - 2};
@@ -199,7 +223,7 @@ void MenuBar::mouse_down(double x, double y) {
     return;
   }
   const MenuEntry& e = menus_[static_cast<size_t>(open_)].entries[static_cast<size_t>(i)];
-  if (!e.enabled || !e.run) return;
+  if (e.header || e.palette_only || !e.enabled || !e.run) return;
   close();
   e.run();
 }
@@ -230,7 +254,7 @@ void MenuBar::key(const KeyEvent& ev) {
     for (int step = 0; step < n; ++step) {
       idx = (idx + (ev.key == Key::Down ? 1 : -1) + n) % n;
       const MenuEntry& e = m.entries[static_cast<size_t>(idx)];
-      if (!e.separator && e.enabled) break;
+      if (!e.separator && !e.header && !e.palette_only && e.enabled) break;
     }
     hot_entry_ = idx;
     // 让键盘选中的条目落在已经画出来的那一页里；分页范围由上一帧 draw 记录。
@@ -247,6 +271,7 @@ void MenuBar::key(const KeyEvent& ev) {
     const Menu& m = menus_[static_cast<size_t>(open_)];
     if (hot_entry_ >= static_cast<int>(m.entries.size())) return;
     const MenuEntry& e = m.entries[static_cast<size_t>(hot_entry_)];
+    if (e.separator || e.header || e.palette_only) return;
     const bool run = e.enabled && static_cast<bool>(e.run);
     close();
     if (run) e.run();

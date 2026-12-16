@@ -80,6 +80,13 @@ void DebugPanel::scroll(double rows) {
   scroll_.scroll_by(rows, total_rows(), vis_rows);
 }
 
+int DebugPanel::breakpoint_at(double x, double y) const {
+  if (!visible_) return -1;
+  const int idx = row_at(y);
+  if (idx >= 1 && idx < head_rows()) return idx - 1;
+  return -1;
+}
+
 int DebugPanel::mouse_down(double x, double y) {
   (void)x;
   if (!visible_) return -1;

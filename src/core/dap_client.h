@@ -34,6 +34,13 @@ struct DapVar {
   std::string type;
 };
 
+/// initialize 响应里异常断点过滤器的声明。
+struct DapExceptionFilter {
+  std::string id;
+  std::string label;
+  bool is_default = false;
+};
+
 /// 极简 DAP 客户端：initialize/launch/断点/继续/单步/栈与变量。
 /// 与 LspClient 一样单线程，由事件循环在 fd 可读时调 pump()。
 class DapClient {
@@ -54,12 +61,27 @@ class DapClient {
   void launch(const std::string& program, const std::string& cwd,
               const std::string& stop_on_entry = "false",
               const std::vector<std::string>& args = {},
-              const std::vector<std::pair<std::string, std::string>>& env = {});
+              const std::vector<std::pair<std::string, std::string>>& env = {},
+              bool just_my_code = true);
   void set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points);
-  /// filters 取 "uncaught" / "caught"，空表示都不在异常处停下。
+  /// filters 必须是适配器声明的过滤器 id，空表示不在异常处停下。
   void set_exception_breakpoints(const std::vector<std::string>& filters);
-  /// 在当前栈顶帧里求值，结果通过 on_evaluate 回来。
-  void evaluate(const std::string& expression);
+  /// 适配器声明的异常断点过滤器；未声明时为空。
+  const std::vector<DapExceptionFilter>& exception_filters() const {
+    return exception_filters_;
+  }
+  bool supports_exception_filter(const std::string& id) const {
+    for (const DapExceptionFilter& filter : exception_filters_)
+      if (filter.id == id) return true;
+    return false;
+  }
+  /// initialize 响应是否已经回来；没回来时不能断言适配器不支持异常过滤器。
+  bool exception_filters_known() const { return exception_filters_known_; }
+  /// 在当前选中帧里求值，结果通过 on_evaluate 回来。
+  /// context 默认 "watch"；调试控制台传 "repl"（gdb 也接受 bt / info locals 等 CLI 命令）。
+  void evaluate(const std::string& expression, const std::string& context = "watch");
+  /// 切换当前选中帧并请求它的作用域；旧帧在途响应按代次丢弃。
+  void select_frame(int frame_id);
   void configuration_done();
   void continue_();
   void next();
@@ -71,6 +93,8 @@ class DapClient {
   std::function<void(const std::string& path, int line, const std::string& reason)> on_stopped;
   std::function<void()> on_continued;
   std::function<void(const std::string& text)> on_output;
+  /// 带 category 的 output 事件（stdout/stderr/console/important...）；设置后优先于 on_output。
+  std::function<void(const std::string& text, const std::string& category)> on_output_category;
   std::function<void()> on_terminated;
   /// 适配器进程自己没了（崩溃或被外部杀掉），且没有 terminated 事件；只报一次。
   std::function<void()> on_disconnect;
@@ -93,12 +117,15 @@ class DapClient {
   std::map<int, std::string> requests_;  // seq -> command
   std::map<int, unsigned> request_epochs_;  // 求值/栈/作用域/变量请求 -> 栈帧代次
   unsigned evaluation_epoch_ = 0;
+  std::vector<DapExceptionFilter> exception_filters_;
+  bool exception_filters_known_ = false;
   std::string buffer_;
   std::string pending_program_;
   std::string pending_cwd_;
   std::string pending_stop_on_entry_ = "false";
   std::vector<std::string> pending_args_;
   std::vector<std::pair<std::string, std::string>> pending_env_;
+  bool pending_just_my_code_ = true;
   int bp_pending_ = 0;      // 还没回的 setBreakpoints 请求数
   bool config_queued_ = false;
   bool config_delayed_ = false;
@@ -110,8 +137,8 @@ class DapClient {
   std::string attach_host_;
   int attach_port_ = 0;
   int next_seq_ = 1;
-  int top_frame_ = 0;
-  bool has_top_frame_ = false;
+  int selected_frame_ = 0;
+  bool has_selected_frame_ = false;
   int thread_id_ = 1;
   bool terminated_ = false;
   bool disconnect_reported_ = true;

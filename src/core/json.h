@@ -29,6 +29,8 @@ class Json {
   static Json parse(std::string_view text, std::string* error = nullptr);
 
   std::string dump() const;
+  /// 带缩进与换行的易读格式，给用户直接编辑的配置文件（launch.json 等）用。
+  std::string dump_pretty(int indent = 2) const;
 
   bool is_null() const { return std::holds_alternative<std::nullptr_t>(value_); }
   bool is_bool() const { return std::holds_alternative<bool>(value_); }
@@ -63,5 +65,9 @@ class Json {
 
   std::variant<std::nullptr_t, bool, double, std::string, Array, Object> value_;
 };
+
+/// 内置 JSON 格式化：解析后按 2 空格缩进输出并补末尾换行。
+/// 含注释的 JSONC 会拒绝格式化（避免静默丢失用户注释）；解析失败返回空串并写 error。
+std::string format_json_text(std::string_view text, std::string* error = nullptr);
 
 }  // namespace core

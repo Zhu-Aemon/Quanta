@@ -56,6 +56,7 @@ static std::string expand_cached_groups(const std::string& with,
 
 
 void Workspace::show_find(bool replace) {
+  if (const Tab* active_tab = active(); active_tab && active_tab->is_virtual()) return;
   std::string seed;
   find_scope_valid_ = false;
   if (const Tab* t = active()) {
@@ -863,7 +864,7 @@ void Workspace::goto_line_text(const std::string& text) {
   }
   if (at != text.size()) return;
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   remember_cursor();
   const int line = std::min(row - 1, t->doc->line_count() - 1);
   t->view->goto_character(line, column > 0 ? static_cast<size_t>(column - 1) : 0);
@@ -891,7 +892,7 @@ std::vector<Picker::Item> Workspace::command_items() {
   std::vector<Picker::Item> items;
   for (const Menu& menu : menu_.menus()) {
     for (const MenuEntry& e : menu.entries) {
-      if (e.separator || !e.run) continue;
+      if (e.separator || e.header || !e.run) continue;
       const std::string title = menu.title + "：" + e.label;
       const std::function<void()> run = e.run;
       items.push_back(Picker::Item{title, e.accel, [this, title, run] {
@@ -970,7 +971,7 @@ void Workspace::find_action(FindAction a) {
 
 void Workspace::refresh_find(bool move_caret) {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   find_hits_.clear();
   find_lens_.clear();
   find_texts_.clear();
@@ -1058,7 +1059,7 @@ void Workspace::refresh_find(bool move_caret) {
 /// 再按光标位置挑「后面第一个 / 前面最后一个」，到头就绕回另一端。
 void Workspace::find_repeat(int direction) {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   if (find_.query().empty()) {
     show_find(false);
     return;
@@ -1096,7 +1097,7 @@ void Workspace::find_repeat(int direction) {
 
 void Workspace::find_step(int direction) {
   Tab* t = active();
-  if (!t || find_.query().empty()) return;
+  if (!t || t->is_virtual() || find_.query().empty()) return;
   // 文档在查找期间被编辑/撤销过：先重算命中，旧偏移已经不能用来选词了。
   if (find_version_ != t->doc->version()) refresh_find(false);
   if (find_hits_.empty()) {
@@ -1117,7 +1118,8 @@ void Workspace::find_step(int direction) {
 
 void Workspace::replace_current() {
   Tab* t = active();
-  if (!t || find_.query().empty()) {
+  if (!t || t->is_virtual()) return;
+  if (find_.query().empty()) {
     find_step(1);
     return;
   }
@@ -1165,7 +1167,7 @@ void Workspace::replace_current() {
 
 void Workspace::replace_all_find() {
   Tab* t = active();
-  if (!t || find_.query().empty()) return;
+  if (!t || t->is_virtual() || find_.query().empty()) return;
   refresh_find(false);
   if (find_hits_.empty()) return;
   if (find_truncated_) {
@@ -1198,7 +1200,7 @@ void Workspace::replace_all_find() {
 
 void Workspace::compare_with_saved() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   const std::string path = ws_abs(t->doc->path());
   std::string disk;
   if (!ws_read_file(path, disk)) {

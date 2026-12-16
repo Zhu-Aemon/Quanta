@@ -10,11 +10,16 @@
 #include <vector>
 
 #include "core/file.h"
+#include "core/json.h"
 #include "core/paths.h"
 #include "core/shell.h"
 #include "core/text.h"
 #include "core/vfs.h"
 #include "ui/workspace.h"
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace ui::ws_detail {
 
@@ -188,31 +193,59 @@ inline std::string lower_ext(const std::string& path) {
   return ext;
 }
 
-inline std::string python_launcher(const std::string& root, core::Vfs* vfs = nullptr) {
+inline std::string python_expand_value(const std::string& folder, std::string value,
+                                       core::Vfs* vfs = nullptr) {
+  value.erase(0, value.find_first_not_of(" \t\r\n"));
+  if (value.empty()) return {};
+  value.erase(value.find_last_not_of(" \t\r\n") + 1);
+  for (size_t at = value.find("${workspaceFolder}"); at != std::string::npos;
+       at = value.find("${workspaceFolder}"))
+    value.replace(at, std::string("${workspaceFolder}").size(), folder);
+  if (value.empty()) return {};
+  if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos)
+    return value;  // 允许直接写 PATH 中的解释器名。
   core::Vfs& v = vfs ? *vfs : core::local_vfs();
-  const std::string folder = v.normalize_path(root.empty() ? v.home_dir() : root);
+  if (v.is_remote()) return v.normalize_path(value, folder);
+  if (!to_path(value).is_absolute()) value = from_path(to_path(folder) / to_path(value));
+  return from_path(to_path(value).lexically_normal());
+}
+
+/// `.quanta/launch.json` 顶层 pythonInterpreter 覆盖（最高优先级）。
+inline std::string python_launch_interpreter(const std::string& folder,
+                                             core::Vfs* vfs = nullptr) {
+  core::Vfs& v = vfs ? *vfs : core::local_vfs();
   std::string text;
-  if (v.read_file(v.join_path(folder, ".vscode/settings.json"), text)) {
-    std::string err;
-    const core::Json settings = core::Json::parse(text, &err);
-    const core::Json* configured = settings.find("python.defaultInterpreterPath");
-    if (err.empty() && configured && configured->is_string() && !configured->str().empty()) {
-      std::string value = configured->str();
-      for (size_t at = value.find("${workspaceFolder}"); at != std::string::npos;
-           at = value.find("${workspaceFolder}"))
-        value.replace(at, std::string("${workspaceFolder}").size(), folder);
-      if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos)
-        return value;  // 允许直接写 PATH 中的解释器名。
-      value = v.normalize_path(value, folder);
-      return quote(value);
-    }
-  }
+  if (!v.read_file(v.join_path(folder, ".quanta/launch.json"), text)) return {};
+  std::string err;
+  const core::Json doc = core::Json::parse(text, &err);
+  if (!err.empty() || !doc.is_object()) return {};
+  const core::Json* configured = doc.find("pythonInterpreter");
+  if (!configured || !configured->is_string()) return {};
+  return python_expand_value(folder, configured->str(), &v);
+}
+
+inline std::string python_settings_interpreter(const std::string& folder,
+                                               core::Vfs* vfs = nullptr) {
+  core::Vfs& v = vfs ? *vfs : core::local_vfs();
+  std::string text;
+  if (!v.read_file(v.join_path(folder, ".vscode/settings.json"), text)) return {};
+  std::string err;
+  const core::Json settings = core::Json::parse(text, &err);
+  if (!err.empty() || !settings.is_object()) return {};
+  const core::Json* configured = settings.find("python.defaultInterpreterPath");
+  if (!configured || !configured->is_string()) return {};
+  return python_expand_value(folder, configured->str(), &v);
+}
+
+inline std::string python_venv_interpreter(const std::string& folder,
+                                           core::Vfs* vfs = nullptr) {
+  core::Vfs& v = vfs ? *vfs : core::local_vfs();
   if (v.is_remote()) {
     for (const char* rel : {".venv/bin/python", ".venv/bin/python3"}) {
       const std::string cand = v.join_path(folder, rel);
-      if (v.stat(cand).is_regular) return quote(cand);
+      if (v.stat(cand).is_regular) return cand;
     }
-    return "python3";
+    return {};
   }
 #ifdef _WIN32
   const std::vector<std::filesystem::path> candidates = {
@@ -226,9 +259,109 @@ inline std::string python_launcher(const std::string& root, core::Vfs* vfs = nul
 #endif
   for (const auto& candidate : candidates) {
     std::error_code ec;
-    if (std::filesystem::is_regular_file(candidate, ec) && !ec) return quote(from_path(candidate));
+    if (std::filesystem::is_regular_file(candidate, ec) && !ec) return from_path(candidate);
   }
-  return std::string(core::shell::kPython);
+  return {};
+}
+
+inline std::string python_find_in_path(const std::string& name) {
+  if (name.empty()) return {};
+  const char* raw_path = std::getenv("PATH");
+  if (!raw_path || !*raw_path) return {};
+#ifdef _WIN32
+  constexpr char kSep = ';';
+#else
+  constexpr char kSep = ':';
+#endif
+  std::string path = raw_path;
+  size_t pos = 0;
+  while (pos <= path.size()) {
+    size_t end = path.find(kSep, pos);
+    if (end == std::string::npos) end = path.size();
+    std::string dir = path.substr(pos, end - pos);
+    if (!dir.empty()) {
+      std::vector<std::string> names{name};
+#ifdef _WIN32
+      if (lower_ext(name).empty()) {
+        names.push_back(name + ".exe");
+        names.push_back(name + ".bat");
+        names.push_back(name + ".cmd");
+      }
+#endif
+      for (const std::string& candidate_name : names) {
+        const std::filesystem::path candidate = to_path(dir) / to_path(candidate_name);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+#ifndef _WIN32
+          // 只接受带可执行位的候选，避免把同名目录/文档当解释器。
+          if (::access(candidate.c_str(), X_OK) != 0) continue;
+#endif
+          return from_path(candidate);
+        }
+      }
+    }
+    if (end == path.size()) break;
+    pos = end + 1;
+  }
+  return {};
+}
+
+/// 生效的 Python 解释器（未加引号）：launch.json pythonInterpreter > settings > .venv > PATH python3。
+inline std::string python_interpreter_value(const std::string& root, core::Vfs* vfs = nullptr) {
+  core::Vfs& v = vfs ? *vfs : core::local_vfs();
+  const std::string folder =
+      v.is_remote()
+          ? v.normalize_path(root.empty() ? v.home_dir() : root)
+          : from_path(
+                std::filesystem::absolute(to_path(root.empty() ? "." : root)).lexically_normal());
+  if (std::string value = python_launch_interpreter(folder, &v); !value.empty()) return value;
+  if (std::string value = python_settings_interpreter(folder, &v); !value.empty()) return value;
+  if (std::string value = python_venv_interpreter(folder, &v); !value.empty()) return value;
+  return std::string(v.is_remote() ? "python3" : core::shell::kPython);
+}
+
+inline std::string python_launcher(const std::string& root, core::Vfs* vfs = nullptr) {
+  const std::string value = python_interpreter_value(root, vfs);
+  if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos) return value;
+  return quote(value);
+}
+
+/// 状态栏显示用：PATH 中的裸命令名尽量解析成绝对路径，方便用户看清实际解释器。
+inline std::string python_interpreter_display(const std::string& root, core::Vfs* vfs = nullptr) {
+  const std::string value = python_interpreter_value(root, vfs);
+  if (!(vfs && vfs->is_remote()) && value.find('/') == std::string::npos &&
+      value.find('\\') == std::string::npos) {
+    const std::string found = python_find_in_path(value);
+    if (!found.empty()) return found;
+  }
+  return value;
+}
+
+inline std::vector<std::string> python_interpreter_suggestions(const std::string& root,
+                                                             core::Vfs* vfs = nullptr) {
+  core::Vfs& v = vfs ? *vfs : core::local_vfs();
+  const std::string folder =
+      v.is_remote()
+          ? v.normalize_path(root.empty() ? v.home_dir() : root)
+          : from_path(
+                std::filesystem::absolute(to_path(root.empty() ? "." : root)).lexically_normal());
+  std::vector<std::string> out;
+  auto add = [&](const std::string& item) {
+    if (item.empty()) return;
+    if (std::find(out.begin(), out.end(), item) == out.end()) out.push_back(item);
+  };
+  add(python_interpreter_display(folder, &v));
+  add(python_launch_interpreter(folder, &v));
+  add(python_settings_interpreter(folder, &v));
+  add(python_venv_interpreter(folder, &v));
+  if (v.is_remote()) {
+    add("python3");
+    add("python");
+  } else {
+    add(python_find_in_path(std::string(core::shell::kPython)));
+    if (std::string(core::shell::kPython) != "python") add(python_find_in_path("python"));
+  }
+  return out;
 }
 
 }  // namespace ui::ws_detail

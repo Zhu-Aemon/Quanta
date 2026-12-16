@@ -697,6 +697,48 @@ bool Terminal::scroll(double x, double y, double delta_lines, bool shift) {
   return true;
 }
 
+bool Terminal::prompt_input(std::string& code) const {
+  code.clear();
+  if (vt_.alt_screen()) return false;
+  const std::string screen = vt_.screen_text(false);
+  if (screen.empty()) return false;
+  std::vector<std::string> lines;
+  size_t pos = 0;
+  while (pos <= screen.size()) {
+    size_t eol = screen.find('\n', pos);
+    if (eol == std::string::npos) eol = screen.size();
+    lines.push_back(screen.substr(pos, eol - pos));
+    if (eol == screen.size()) break;
+    pos = eol + 1;
+  }
+  int start_row = static_cast<int>(lines.size()) - 1;
+  if (cursor_vp_valid_ && cursor_vp_y_ >= 0 && cursor_vp_y_ < static_cast<int>(lines.size()))
+    start_row = cursor_vp_y_;
+  for (int row = start_row; row >= 0; --row) {
+    std::string line = lines[static_cast<size_t>(row)];
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    const size_t in = line.rfind("In [");
+    if (in != std::string::npos) {
+      const size_t close = line.find("]:", in);
+      if (close != std::string::npos) {
+        size_t begin = close + 2;
+        if (begin < line.size() && line[begin] == ' ') ++begin;
+        code = line.substr(std::min(begin, line.size()));
+        return true;
+      }
+    }
+    const size_t cont = line.find("...:");
+    if (cont != std::string::npos &&
+        line.find_first_not_of(" \t") == cont) {
+      size_t begin = cont + 4;
+      if (begin < line.size() && line[begin] == ' ') ++begin;
+      code = line.substr(std::min(begin, line.size()));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Terminal::link_at(double x, double y, std::string& path_out, int& line_out,
                        int& col_out) const {
   path_out.clear();
@@ -1099,6 +1141,9 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
 
   // Pass 3：绘制终端光标并更新 IME 定位矩形（增量帧仅当光标行刚重绘过才补绘，防半透明叠加）。
   if (cur.viewport_valid) {
+    cursor_vp_valid_ = true;
+    cursor_vp_x_ = static_cast<int>(cur.x);
+    cursor_vp_y_ = static_cast<int>(cur.y);
     const double cx = x0 + cur.x * adv_;
     const double cy = y0 + cur.y * lh_;
     const double cw = adv_;
@@ -1119,6 +1164,9 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
       }
     }
   } else {
+    cursor_vp_valid_ = false;
+    cursor_vp_x_ = -1;
+    cursor_vp_y_ = -1;
     last_cursor_rect_ = Rect{x0, y0, adv_, lh_};
   }
 

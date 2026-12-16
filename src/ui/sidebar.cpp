@@ -22,6 +22,18 @@ bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
 }
 
+std::string sidebar_path_key(const std::string& path) {
+  if (path.empty()) return {};
+  std::error_code ec;
+  std::filesystem::path p = core::to_path(path);
+  if (p.is_relative()) p = std::filesystem::absolute(p, ec);
+  std::string out = core::from_path(p.lexically_normal());
+#ifdef _WIN32
+  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+  return out;
+}
+
 }  // namespace
 
 core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
@@ -686,10 +698,12 @@ void Sidebar::reload() {
   if (hot_row_ >= static_cast<int>(rows_.size())) hot_row_ = -1;
 }
 
-void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
+void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
+                   const std::string& emphasized_path) {
   if (!visible_) return;
   UiFontScope ui_font(p);
   if (dirty_) rebuild();
+  const std::string emphasized_key = sidebar_path_key(emphasized_path);
 
   p.fill(area_, t.sidebar);
 
@@ -778,8 +792,11 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path) {
       }
       p.save();
       p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
-      p.text(name_x, baseline, row.node->name,
-             is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
+      if (!emphasized_key.empty() && sidebar_path_key(row.node->path) == emphasized_key)
+        p.text_styled(name_x, baseline, row.node->name, t.text_primary, true, false);
+      else
+        p.text(name_x, baseline, row.node->name,
+               is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
       p.restore();
       if (mark != marks_.end()) {
         const Color color = mark->second == 'M' ? t.syntax_type

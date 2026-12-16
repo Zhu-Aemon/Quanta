@@ -1,6 +1,7 @@
 // 核心文档自测：编码、重载、行尾、保存失败保护与本地历史。
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -18,10 +19,15 @@
 #include "core/git_model.h"
 #include "core/fs_tree.h"
 #include "core/highlight.h"
+#include "core/ipython_bridge.h"
+#include "core/launch_config.h"
 #include "core/languages/builtin.h"
 #include "core/lsp_client.h"
+#include "core/paths.h"
+#include "core/python_complete.h"
 #include "core/remote_mux.h"
 #include "core/search.h"
+#include "core/shell.h"
 #include "core/text.h"
 #include "core/vfs.h"
 #include "core/vt_terminal.h"
@@ -506,7 +512,8 @@ void test_emoji_graphemes() {
 
 class FakeTransport final : public core::LspTransport {
  public:
-  bool start(const std::string&, const std::string&) override {
+  bool start(const std::string& command, const std::string&) override {
+    last_command = command;
     alive_ = start_result;
     return start_result;
   }
@@ -518,6 +525,7 @@ class FakeTransport final : public core::LspTransport {
 
   std::string outgoing;
   std::string incoming;
+  std::string last_command;
   bool alive_ = false;
   bool start_result = true;
 };
@@ -641,6 +649,77 @@ void test_dap_evaluation_epoch() {
   evaluation_response(9, "old-step-out");
   client.pump();
   check(values.size() == 1, "单步、进入和跳出前的求值响应均被隔离");
+  raw->alive_ = false;
+}
+
+void test_python_completer_protocol() {
+  FakeTransport raw;
+  core::PythonCompleter completer;
+  completer.attach(&raw);
+  check(completer.start("python3", "."), "PythonCompleter 启动辅助进程");
+  check(raw.last_command.find("-u -c") != std::string::npos &&
+            raw.last_command.find("jedi") != std::string::npos,
+        "PythonCompleter 启动命令使用项目解释器 -u -c 内嵌 Jedi 脚本");
+  std::vector<core::PythonCompletion> got;
+  int got_id = -1;
+  completer.on_completion = [&](int id, std::vector<core::PythonCompletion> items) {
+    got_id = id;
+    got = std::move(items);
+  };
+  raw.outgoing.clear();
+  const int id = completer.complete("value.ap", "/tmp/main.py", 1, 8);
+  std::string err;
+  const core::Json req = core::Json::parse(raw.outgoing, &err);
+  const core::Json* code = req.find("code");
+  const core::Json* row = req.find("row");
+  const core::Json* col = req.find("col");
+  check(id > 0 && err.empty() && code && code->is_string() && code->str() == "value.ap" &&
+            row && row->is_number() && static_cast<int>(row->number()) == 1 && col &&
+            col->is_number() && static_cast<int>(col->number()) == 8,
+        "PythonCompleter 请求携带代码/文件/行/列");
+  raw.incoming =
+      "{\"id\":1,\"items\":[{\"label\":\"append\",\"insert\":\"append\","
+      "\"detail\":\"function\"}]}\n";
+  completer.pump();
+  check(got_id == id && got.size() == 1 && got[0].label == "append" &&
+            got[0].insert_text == "append" && got[0].detail == "function",
+        "PythonCompleter 解析辅助进程返回的补全候选");
+  const int id2 = completer.complete("value.", "/tmp/main.py", 1, 6);
+  raw.incoming = "{\"fatal\":\"No module named jedi\"}\n";
+  got.clear();
+  got_id = -1;
+  completer.pump();
+  check(id2 > 0 && completer.unavailable() && got_id == id2 && got.empty(),
+        "PythonCompleter 辅助进程缺 Jedi 时标记不可用并结束等待");
+  raw.alive_ = false;
+}
+
+void test_dap_debug_console_context_and_output_category() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::DapClient client;
+  client.attach(std::move(transport));
+  std::vector<std::pair<std::string, std::string>> events;
+  client.on_output = [&](const std::string& text) { events.push_back({text, "legacy"}); };
+  client.on_output_category = [&](const std::string& text, const std::string& category) {
+    events.push_back({text, category});
+  };
+  check(client.start("mock", "."), "DAP 调试控制台测试启动");
+  client.evaluate("info locals", "repl");
+  check(raw->outgoing.find("\"command\":\"evaluate\"") != std::string::npos &&
+            raw->outgoing.find("\"context\":\"repl\"") != std::string::npos &&
+            raw->outgoing.find("info locals") != std::string::npos,
+        "DapClient::evaluate 可指定 repl 上下文发送 gdb 控制台命令");
+  auto push_event = [&](const std::string& body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  };
+  push_event(R"({"type":"event","event":"output","body":{"category":"stdout","output":"out\n"}})");
+  push_event(
+      R"({"type":"event","event":"output","body":{"category":"console","output":"dbg\n"}})");
+  client.pump();
+  check(events.size() == 2 && events[0].first == "out\n" && events[0].second == "stdout" &&
+            events[1].first == "dbg\n" && events[1].second == "console",
+        "DAP output 事件按 category 回调且设置分类回调后不重复走旧回调");
   raw->alive_ = false;
 }
 
@@ -954,6 +1033,40 @@ void test_cmake_language() {
         "内置补全词表覆盖命令与常用变量");
 }
 
+void test_plain_highlight() {
+  check(core::lang_of("notes.txt") == core::Lang::Plain, ".txt 识别为 Plain Text");
+  const std::string text = "v268 费率 1.25% = 0.0125 : 14:50 → × ≤ 入场：EMA(10)\n";
+  std::vector<core::Span> spans;
+  core::highlight(text, core::Lang::Plain, spans);
+  const auto has_span = [&](const std::string& raw, core::Tok tok) {
+    const size_t pos = text.find(raw);
+    if (pos == std::string::npos) return false;
+    for (const core::Span& s : spans)
+      if (s.begin == pos && s.end == pos + raw.size() && s.tok == tok) return true;
+    return false;
+  };
+  check(has_span("1.25", core::Tok::Number) && has_span("0.0125", core::Tok::Number) &&
+            has_span("14", core::Tok::Number) && has_span("50", core::Tok::Number),
+        "Plain Text 的小数和时间数字能着色");
+  check(has_span("=", core::Tok::Type) && has_span(":", core::Tok::Type) &&
+            has_span("→", core::Tok::Type) && has_span("×", core::Tok::Type) &&
+            has_span("≤", core::Tok::Type) && has_span("：", core::Tok::Type),
+        "Plain Text 常见符号能着色");
+  const size_t vpos = text.find("268");
+  bool in_span = false;
+  for (const core::Span& s : spans)
+    if (s.begin <= vpos && vpos < s.end) in_span = true;
+  check(!in_span, "Plain Text 标识符 v268 里的数字不单独着色");
+  std::vector<core::Span> incremental;
+  int line_count = 0;
+  core::highlight_from(text, core::Lang::Plain, 0, core::HighlightState{}, incremental,
+                       [&](size_t, const core::HighlightState&) {
+                         ++line_count;
+                         return true;
+                       });
+  check(line_count == 1 && incremental == spans, "Plain Text 增量扫描与全量扫描一致");
+}
+
 void test_project_build_plan(const fs::path& dir) {
   check(core::plan_project_build("", true).error.find("工作区") != std::string::npos,
         "没有工作区时构建方案明确报错");
@@ -984,11 +1097,18 @@ void test_project_build_plan(const fs::path& dir) {
   fs::create_directories(cmake / "build");
   write_bytes(cmake / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n");
   const core::ProjectBuild configured = core::plan_project_build(core::from_path(cmake), true);
-  check(configured.command.find("-G Ninja") == std::string::npos,
-        "已有 CMakeCache.txt 时不覆盖用户选过的生成器");
+  check(configured.command.find("-G Ninja") == std::string::npos &&
+            configured.command.find("cmake -S ") == std::string::npos &&
+            configured.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos &&
+            configured.command.find("--clean-first") == std::string::npos &&
+            configured.command.find("cmake --build ") != std::string::npos &&
+            configured.command.find("--parallel") != std::string::npos,
+        "已有 CMakeCache.txt 时普通构建只做增量构建，不重新 configure 覆盖用户缓存");
   const core::ProjectBuild rebuild = core::plan_project_rebuild(core::from_path(cmake), true);
-  check(rebuild.command.find("--clean-first") != std::string::npos,
-        "重新构建通过 --clean-first 清理而不删除用户的构建目录");
+  check(rebuild.command.find("--clean-first") != std::string::npos &&
+            rebuild.command.find("cmake -S ") == std::string::npos &&
+            rebuild.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos,
+        "已配置工程的重新构建只加 --clean-first，不重新 configure");
 
   const fs::path make = dir / "build-make";
   fs::create_directories(make);
@@ -1001,6 +1121,50 @@ void test_project_build_plan(const fs::path& dir) {
   const core::ProjectBuild make_rebuild = core::plan_project_rebuild(core::from_path(make), true);
   check(make_rebuild.command.find(" clean && ") != std::string::npos,
         "Make 工程的重新构建先 clean 再编译");
+}
+
+void test_configured_cmake_build_real(const fs::path& dir) {
+#ifdef _WIN32
+  const int have_cmake = std::system("cmake --version >NUL 2>&1");
+#else
+  const int have_cmake = std::system("cmake --version >/dev/null 2>&1");
+#endif
+  if (have_cmake != 0) {
+    std::printf("SKIP 未安装 cmake，跳过真实 CMake 构建回归\n");
+    return;
+  }
+  const fs::path project = dir / "real-cmake";
+  fs::create_directories(project);
+  write_bytes(project / "CMakeLists.txt",
+              "cmake_minimum_required(VERSION 3.16)\n"
+              "project(quanta_cmake_cache CXX)\n"
+              "add_executable(app main.cpp)\n");
+  write_bytes(project / "main.cpp", "int main() { return 0; }\n");
+  const fs::path build = project / "build";
+  const std::string configure = "cmake -S " + core::shell::quote(core::from_path(project)) +
+                                " -B " + core::shell::quote(core::from_path(build)) +
+                                " -DCMAKE_BUILD_TYPE=Release";
+  const int configure_rc = std::system(configure.c_str());
+  if (configure_rc != 0) {
+    check(false, "真实 CMake Release 构建目录配置成功");
+    return;
+  }
+  const std::string cache_before = read_bytes(build / "CMakeCache.txt");
+  check(cache_before.find("CMAKE_BUILD_TYPE:STRING=Release") != std::string::npos,
+        "真实 CMake 预先配置为 Release；普通构建计划不再包含 Debug");
+
+  const core::ProjectBuild plan = core::plan_project_build(core::from_path(project), true);
+  check(plan.kind == core::ProjectBuild::Kind::CMake &&
+            plan.command.find("cmake -S ") == std::string::npos &&
+            plan.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos &&
+            plan.command.find("cmake --build ") != std::string::npos,
+        "已配置工程生成的构建命令只调用 cmake --build");
+  const int build_rc = std::system(plan.command.c_str());
+  check(build_rc == 0, "按 plan_project_build 命令实际构建成功");
+  const std::string cache_after = read_bytes(build / "CMakeCache.txt");
+  check(cache_after.find("CMAKE_BUILD_TYPE:STRING=Release") != std::string::npos &&
+            cache_after.find("CMAKE_BUILD_TYPE:STRING=Debug") == std::string::npos,
+        "执行构建后既有 Release 缓存保持不变");
 }
 
 void test_header_switch(const fs::path& dir) {
@@ -1883,6 +2047,642 @@ void test_remote_mux_framing() {
   check(!dec.feed(bad_len, {}), "MuxDecoder 拒绝超上限帧头");
 }
 
+void test_ipython_bridge_data(const fs::path& dir) {
+  {
+    const std::string good =
+        R"SNAP({"version":1,"vars":[{"name":"alpha","type":"int","shape":"","summary":"42","preview":""},)SNAP"
+        R"SNAP({"name":"df","type":"DataFrame","shape":"(3, 2)","summary":"a b","preview":"a b\n0 1 4"}],)SNAP"
+        R"SNAP("figures":[{"file":"figures/fig_0001.png"}],"error":""})SNAP";
+    std::string err = "stale";
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(good, &err);
+    check(snap.valid && err.empty() && snap.error.empty() && snap.variables.size() == 2 &&
+              snap.variables[0].name == "alpha" && snap.variables[0].type == "int" &&
+              snap.variables[0].summary == "42" && snap.variables[1].name == "df" &&
+              snap.variables[1].shape == "(3, 2)" &&
+              snap.variables[1].preview.find("0 1 4") != std::string::npos &&
+              snap.figures.size() == 1 && snap.figures[0].file == "figures/fig_0001.png",
+          "parse_ipython_data_snapshot 解析正常快照");
+  }
+  {
+    std::string err;
+    const core::IpythonDataSnapshot snap =
+        core::parse_ipython_data_snapshot("{\"version\":1,", &err);
+    check(!snap.valid && !snap.error.empty() && !err.empty(),
+          "parse_ipython_data_snapshot 拒绝畸形 JSON");
+  }
+  {
+    std::string err;
+    const core::IpythonDataSnapshot snap =
+        core::parse_ipython_data_snapshot(R"({"version":1,"vars":"bad","figures":[]})", &err);
+    check(!snap.valid && snap.error.find("vars") != std::string::npos && !err.empty(),
+          "parse_ipython_data_snapshot 拒绝 vars 字段类型错误");
+    const core::IpythonDataSnapshot bad_name = core::parse_ipython_data_snapshot(
+        R"({"version":1,"vars":[{"name":123,"type":"int"}],"figures":[]})", &err);
+    check(!bad_name.valid && bad_name.error.find("name") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝变量 name 非字符串");
+    const core::IpythonDataSnapshot bad_preview = core::parse_ipython_data_snapshot(
+        R"({"version":1,"vars":[{"name":"a","type":"int","preview":5}],"figures":[]})", &err);
+    check(!bad_preview.valid && bad_preview.error.find("preview") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝 preview 非字符串");
+    const core::IpythonDataSnapshot bad_fig = core::parse_ipython_data_snapshot(
+        R"({"version":1,"vars":[],"figures":[{"file":7}]})", &err);
+    check(!bad_fig.valid && bad_fig.error.find("file") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝图路径非字符串");
+    const core::IpythonDataSnapshot unsafe_fig = core::parse_ipython_data_snapshot(
+        R"({"version":1,"vars":[],"figures":[{"file":"../secret.png"}]})", &err);
+    check(!unsafe_fig.valid && unsafe_fig.error.find("相对路径") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝跳出桥目录的图路径");
+  }
+  {
+    std::string vars;
+    for (int i = 0; i < 201; ++i) {
+      if (!vars.empty()) vars += ",";
+      vars += "{\"name\":\"v" + std::to_string(i) + "\",\"type\":\"int\"}";
+    }
+    std::string err;
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(
+        "{\"version\":1,\"vars\":[" + vars + "],\"figures\":[]}", &err);
+    check(!snap.valid && snap.error.find("变量数量") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝超过 200 个变量");
+    std::string figs;
+    for (int i = 0; i < 21; ++i) {
+      if (!figs.empty()) figs += ",";
+      figs += "{\"file\":\"figures/fig_" + std::to_string(i) + ".png\"}";
+    }
+    const core::IpythonDataSnapshot too_many_figs = core::parse_ipython_data_snapshot(
+        "{\"version\":1,\"vars\":[],\"figures\":[" + figs + "]}", &err);
+    check(!too_many_figs.valid && too_many_figs.error.find("图片数量") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝超过 20 张图");
+  }
+  {
+    const std::string preview(70000, 'x');
+    const std::string json =
+        "{\"version\":1,\"vars\":[{\"name\":\"big\",\"type\":\"str\",\"preview\":\"" + preview +
+        "\"}],\"figures\":[]}";
+    std::string err;
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(json, &err);
+    check(snap.valid && snap.variables.size() == 1 && !snap.variables[0].preview.empty() &&
+              snap.variables[0].preview.size() <= 65536 &&
+              snap.variables[0].preview.size() < preview.size(),
+          "parse_ipython_data_snapshot 截断超长 preview");
+    const std::string huge = "{\"version\":1,\"vars\":[],\"figures\":[],\"error\":\"" +
+                             std::string(600 * 1024, 'y') + "\"}";
+    const core::IpythonDataSnapshot rejected = core::parse_ipython_data_snapshot(huge, &err);
+    check(!rejected.valid && rejected.error.find("过大") != std::string::npos,
+          "parse_ipython_data_snapshot 拒绝超大 payload");
+  }
+  {
+    std::string err;
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(
+        R"({"version":1,"vars":[],"figures":[],"error":"bridge boom"})", &err);
+    check(snap.valid && err.empty() && snap.error == "bridge boom",
+          "parse_ipython_data_snapshot 保留 error 字段");
+  }
+}
+
+void test_ipython_bridge_install(const fs::path& dir) {
+  const fs::path cache = dir / "cache";
+  const char* old_xdg = std::getenv("XDG_CACHE_HOME");
+  const char* old_local = std::getenv("LOCALAPPDATA");
+  const std::string saved_xdg = old_xdg ? old_xdg : "";
+  const std::string saved_local = old_local ? old_local : "";
+  const auto set_env = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    ::setenv(name, value.c_str(), 1);
+#endif
+  };
+  set_env("XDG_CACHE_HOME", core::from_path(cache));
+  set_env("LOCALAPPDATA", core::from_path(cache));
+
+  const fs::path workspace = dir / "ipython-bridge-project";
+  const fs::path ipython_dir = dir / "ipython-home";
+  fs::create_directories(workspace);
+  write_bytes(workspace / "keep.txt", "keep");
+  const std::string workspace_utf8 = core::from_path(workspace);
+  const std::string bridge = core::ipython_bridge_dir(workspace_utf8);
+  const fs::path old_snapshot = core::to_path(bridge) / "snapshot.json";
+  const fs::path old_figures = core::to_path(bridge) / "figures";
+  fs::create_directories(old_figures);
+  write_bytes(old_snapshot, R"({"version":1,"vars":[],"figures":[],"error":""})");
+  write_bytes(old_figures / "fig_0001.png", "old");
+
+  std::string bridge_out;
+  std::string err;
+  const bool ok = core::install_ipython_bridge(workspace_utf8, core::from_path(ipython_dir),
+                                               bridge_out, &err);
+  check(ok && err.empty() && bridge_out == bridge,
+        "install_ipython_bridge 成功并返回规范化桥目录");
+  const fs::path script = ipython_dir / "profile_default" / "startup" / "00_quanta_bridge.py";
+  const std::string script_text = read_bytes(script);
+  check(fs::is_directory(core::to_path(bridge) / "figures") && fs::exists(script) &&
+            script_text.find("QUANTA_BRIDGE_DIR") != std::string::npos &&
+            script_text.find("post_run_cell") != std::string::npos &&
+            script_text.find("snapshot.json") != std::string::npos &&
+            script_text.find("exec(compile(") != std::string::npos &&
+            script_text.find("_quanta_bridge") != std::string::npos,
+        "install_ipython_bridge 写出启动脚本并创建 figures 目录");
+  check(!fs::exists(old_snapshot) && fs::is_directory(old_figures) &&
+            fs::is_empty(old_figures),
+        "install_ipython_bridge 清掉旧 snapshot 与旧 figures");
+  check(fs::is_directory(core::to_path(core::cache_dir() + "/matplotlib")),
+        "install_ipython_bridge 创建 matplotlib 配置目录");
+  check(read_bytes(workspace / "keep.txt") == "keep",
+        "install_ipython_bridge 不碰用户项目目录");
+
+  const fs::path not_dir = dir / "not-a-dir";
+  write_bytes(not_dir, "x");
+  std::string bad_out = "stale";
+  std::string bad_err;
+  const bool bad = core::install_ipython_bridge(workspace_utf8, core::from_path(not_dir),
+                                                bad_out, &bad_err);
+  check(!bad && bad_out.empty() && !bad_err.empty(),
+        "install_ipython_bridge 在 IPYTHONDIR 不可创建时失败并返回错误");
+
+  set_env("XDG_CACHE_HOME", saved_xdg);
+  set_env("LOCALAPPDATA", saved_local);
+}
+
+void test_launch_config_load_resolve(const fs::path& dir) {
+  const fs::path ws = dir / "launch-config-ws";
+  fs::create_directories(ws / ".vscode");
+  fs::create_directories(ws / "sub");
+  write_bytes(ws / "sub" / "CMakeLists.txt", "add_executable(demo demo.cpp)\n");
+  write_bytes(ws / "app.py", "print('app')\n");
+  write_bytes(ws / ".vscode" / "launch.json", R"JSONC(
+{
+  // JSONC 注释与尾随逗号
+  "version": "0.2.0",
+  "justMyCode": false,
+  "configurations": [
+    {
+      "name": "C++: demo (Debug)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${command:cmake.launchTargetPath}",
+      "cwd": "${command:cmake.getLaunchTargetDirectory}",
+      "args": ["--flag", "${workspaceFolder}"],
+      "stopAtEntry": true,
+      "environment": [
+        {"name": "A", "value": "1"},
+        {"name": "B", "value": "2"}
+      ],
+      "env": {"B": "override", "C": "${workspaceFolder}/c"},
+      "MIMode": "gdb",
+      "setupCommands": [{"text": "-enable-pretty-printing"}],
+      "cmakeLists": "${workspaceFolder}/sub/CMakeLists.txt",
+      "buildDirectory": "${workspaceFolder}/out/demo",
+      "target": "demo",
+    },
+    {
+      "name": "Python: app.py",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "args": ["--py"],
+      "justMyCode": true,
+    },
+    {
+      "name": "Legacy",
+      "program": "${workspaceFolder}/legacy.cpp"
+    }
+  ]
+}
+)JSONC");
+  const std::string root = core::from_path(ws);
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  check(doc.exists && doc.from_legacy && doc.ok && doc.configs.size() == 3 &&
+            doc.path == core::from_path(ws / ".vscode" / "launch.json"),
+        "launch.json 带注释解析出 3 条配置（旧 .vscode 路径兼容读取）");
+  const core::LaunchConfig& cpp = doc.configs[0];
+  check(cpp.is_cpp() && !cpp.is_python() && cpp.stop_on_entry && !cpp.just_my_code &&
+            cpp.has_setup_commands && cpp.env.size() == 3 && cpp.env[0].second == "1" &&
+            cpp.env[1].second == "override" && cpp.env[2].first == "C",
+        "launch.json 解析 stopAtEntry/顶层 justMyCode 继承/environment 与 env 合并");
+  check(doc.configs[1].is_python() && doc.configs[1].just_my_code &&
+            doc.configs[2].type.empty(),
+        "launch.json 解析 Python 配置与无 type 旧配置");
+
+  core::ResolvedLaunch resolved;
+  std::string err;
+  core::LaunchResolveOptions opts;
+  opts.workspace_root = root;
+  opts.selected_name = "C++: demo (Debug)";
+  const bool cpp_ok = core::resolve_launch_config(doc, opts, resolved, &err);
+  const std::string expected_program =
+      core::from_path(fs::path(ws) / "out" / "demo" / core::shell::exe_name("demo"));
+  check(cpp_ok && resolved.cpp && !resolved.python && resolved.program == expected_program &&
+            resolved.cwd == root && resolved.cmake_lists == core::from_path(ws / "sub" / "CMakeLists.txt") &&
+            resolved.build_directory == core::from_path(ws / "out" / "demo") &&
+            resolved.config.args.size() == 2 && resolved.config.args[1] == root &&
+            resolved.config.env[2].second == root + "/c",
+        "resolve C++ 配置：target/BuildDirectory 推导 program，默认 cwd 为工作区根并展开变量");
+
+  opts.selected_name = "Python: app.py";
+  check(core::resolve_launch_config(doc, opts, resolved, &err) && resolved.python &&
+            !resolved.cpp && resolved.program == core::from_path(ws / "app.py") &&
+            resolved.cwd == root && resolved.config.args.size() == 1 &&
+            resolved.config.args[0] == "--py",
+        "resolve Python 配置：program 与缺省 cwd=工作区根");
+
+  opts.selected_name.clear();
+  opts.active_file = core::from_path(ws / "app.py");
+  check(core::resolve_launch_config(doc, opts, resolved, &err) && resolved.python &&
+            resolved.config.name == "Python: app.py",
+        "未显式选择时 Python 文件匹配第一条 Python 配置");
+  opts.active_file = core::from_path(ws / "main.cpp");
+  check(core::resolve_launch_config(doc, opts, resolved, &err) && resolved.cpp &&
+            resolved.config.name == "C++: demo (Debug)",
+        "未显式选择时 C++ 文件匹配第一条 C++ 配置");
+
+  opts.active_file.clear();
+  opts.selected_name = "missing";
+  check(!core::resolve_launch_config(doc, opts, resolved, &err) &&
+            err.find("找不到调试配置") != std::string::npos,
+        "指定不存在的调试配置明确报错而不是静默换配置");
+
+  // MIMode 非 gdb 与缺 program 都必须明确报错；无 target 时唯一 add_executable 可自动采用。
+  const fs::path ws2 = dir / "launch-config-edge";
+  fs::create_directories(ws2 / ".vscode");
+  fs::create_directories(ws2 / "proj");
+  write_bytes(ws2 / "proj" / "CMakeLists.txt", "add_executable(only main.cpp)\n");
+  write_bytes(ws2 / ".vscode" / "launch.json", R"({
+    "configurations": [
+      {"name": "bad-mode", "type": "cppdbg", "program": "${workspaceFolder}/a", "MIMode": "msvc"},
+      {"name": "no-prog", "type": "debugpy"},
+      {"name": "auto-target", "type": "cppdbg", "program": "${command:cmake.launchTargetPath}",
+       "cmakeLists": "${workspaceFolder}/proj/CMakeLists.txt"}
+    ]
+  })");
+  const std::string root2 = core::from_path(ws2);
+  const core::LaunchLoadResult doc2 = core::load_launch_config(root2);
+  core::LaunchResolveOptions o2;
+  o2.workspace_root = root2;
+  o2.selected_name = "bad-mode";
+  check(!core::resolve_launch_config(doc2, o2, resolved, &err) &&
+            err.find("MIMode") != std::string::npos,
+        "launch.json 非 gdb 的 MIMode 明确报错");
+  o2.selected_name = "no-prog";
+  check(!core::resolve_launch_config(doc2, o2, resolved, &err) &&
+            err.find("program") != std::string::npos,
+        "launch.json 缺 program/target 明确报错");
+  o2.selected_name = "auto-target";
+  const bool auto_ok = core::resolve_launch_config(doc2, o2, resolved, &err);
+  check(auto_ok && resolved.config.target == "only" &&
+            resolved.target_path ==
+                core::from_path(ws2 / "proj" / "build" / core::shell::exe_name("only")),
+        "CMakeLists 唯一可执行目标可自动补 target 并解析 launchTargetPath");
+
+  // 相对 program 按 cwd 解析。
+  const fs::path ws3 = dir / "launch-config-relative";
+  fs::create_directories(ws3 / ".vscode");
+  write_bytes(ws3 / ".vscode" / "launch.json", R"({
+    "configurations": [{
+      "name": "rel", "type": "debugpy", "program": "src/tool.py", "cwd": "run"
+    }]
+  })");
+  core::LaunchLoadResult doc3 = core::load_launch_config(core::from_path(ws3));
+  core::LaunchResolveOptions o3;
+  o3.workspace_root = core::from_path(ws3);
+  check(core::resolve_launch_config(doc3, o3, resolved, &err) &&
+            resolved.cwd == core::from_path(ws3 / "run") &&
+            resolved.program == core::from_path(ws3 / "run" / "src" / "tool.py"),
+        "相对 program/cwd 均按工作区根与 cwd 解析为绝对路径");
+
+  const fs::path missing = dir / "launch-config-missing";
+  fs::create_directories(missing);
+  const core::LaunchLoadResult none = core::load_launch_config(core::from_path(missing));
+  check(!none.exists && none.ok && none.configs.empty(),
+        "未配置 launch.json 时 load 返回 exists=false 且不报错");
+
+  // 同时存在时 .quanta/launch.json 优先，旧 .vscode/launch.json 不再覆盖它。
+  fs::create_directories(ws / ".quanta");
+  write_bytes(ws / ".quanta" / "launch.json", R"({
+    "configurations": [{"name": "quanta-primary", "type": "debugpy", "program": "${workspaceFolder}/app.py"}]
+  })");
+  const core::LaunchLoadResult primary = core::load_launch_config(root);
+  check(primary.exists && primary.ok && !primary.from_legacy && primary.configs.size() == 1 &&
+            primary.path == core::from_path(ws / ".quanta" / "launch.json") &&
+            primary.configs[0].name == "quanta-primary",
+        "同时存在 .quanta 与 .vscode 配置时优先 .quanta/launch.json");
+}
+
+void test_cmake_discovery_and_build_plan(const fs::path& dir) {
+  const fs::path ws = dir / "cmake-discovery";
+  fs::create_directories(ws / "sub");
+  fs::create_directories(ws / "build");
+  fs::create_directories(ws / ".git");
+  fs::create_directories(ws / "out");
+  fs::create_directories(ws / ".hidden");
+  write_bytes(ws / "CMakeLists.txt",
+              "add_executable(demo main.cpp)\n"
+              "# add_executable(ghost ghost.cpp)\n"
+              "add_executable(alias ALIAS demo)\n"
+              "add_executable(imported IMPORTED demo)\n"
+              "add_executable(tool WIN32 tool.cpp)\n"
+              "add_executable(${VAR} var.cpp)\n"
+              "add_subdirectory(sub)\n");
+  write_bytes(ws / "sub" / "CMakeLists.txt", "add_executable(subtool sub.cpp)\n");
+  write_bytes(ws / "build" / "CMakeLists.txt", "add_executable(buildtool b.cpp)\n");
+  write_bytes(ws / ".git" / "CMakeLists.txt", "add_executable(gittool g.cpp)\n");
+  write_bytes(ws / "out" / "CMakeLists.txt", "add_executable(outtool o.cpp)\n");
+  write_bytes(ws / ".hidden" / "CMakeLists.txt", "add_executable(hiddentool h.cpp)\n");
+  const std::vector<std::string> targets =
+      core::discover_cmake_executables(core::from_path(ws / "CMakeLists.txt"));
+  check(targets.size() == 3 && targets[0] == "demo" && targets[1] == "tool" &&
+            targets[2] == "subtool",
+        "add_executable 探测支持 WIN32/add_subdirectory 并跳过 ALIAS/IMPORTED/变量/注释");
+  const std::vector<std::string> projects = core::find_cmake_projects(core::from_path(ws));
+  check(projects.size() == 2 && projects[0] == core::from_path(ws / "CMakeLists.txt") &&
+            projects[1] == core::from_path(ws / "sub" / "CMakeLists.txt"),
+        "find_cmake_projects 根优先并跳过 build/.git/out/隐藏目录");
+
+  const fs::path proj = dir / "cmake-custom-build";
+  fs::create_directories(proj / "src");
+  write_bytes(proj / "src" / "CMakeLists.txt", "add_executable(app main.cpp)\n");
+  const std::string lists = core::from_path(proj / "src" / "CMakeLists.txt");
+  const std::string build_dir = core::from_path(proj / "custom-build");
+  core::CmakeContext ctx = core::resolve_cmake_context(lists, build_dir);
+  check(ctx.cmake_lists == lists && ctx.source_dir == core::from_path(proj / "src") &&
+            ctx.build_directory == build_dir,
+        "resolve_cmake_context 处理指定构建目录");
+  core::ProjectBuild plan = core::plan_cmake_build(ctx, true, false);
+  check(plan.error.empty() && plan.command.find("cmake -S " + core::shell::quote(ctx.source_dir)) !=
+                                  std::string::npos &&
+            plan.command.find("-B " + core::shell::quote(build_dir)) != std::string::npos &&
+            plan.command.find("-G Ninja") != std::string::npos &&
+            plan.command.find("cmake --build") != std::string::npos,
+        "plan_cmake_build 未配置时用指定 CMakeLists/构建目录并可选 Ninja");
+  fs::create_directories(proj / "custom-build");
+  write_bytes(proj / "custom-build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Ninja\n");
+  core::ProjectBuild built = core::plan_project_build_at(lists, build_dir, true, false);
+  check(built.error.empty() &&
+            built.command == "cmake --build " + core::shell::quote(build_dir) + " --parallel",
+        "plan_project_build_at 已配置时只增量构建指定目录");
+  core::ProjectBuild clean = core::plan_project_build_at(lists, build_dir, true, true);
+  check(clean.error.empty() &&
+            clean.command == "cmake --build " + core::shell::quote(build_dir) +
+                                 " --clean-first --parallel",
+        "plan_project_build_at clean 使用 --clean-first 且不重配");
+  core::ProjectBuild missing =
+      core::plan_project_build_at(core::from_path(proj / "missing" / "CMakeLists.txt"), "", true,
+                                  false);
+  check(!missing.error.empty(), "缺失 CMakeLists 时构建计划明确报错");
+
+  // buildType / buildTarget：指定类型时配置命令带类型、构建命令带 target/config；
+  // cache 类型一致则只增量构建，不一致才重配。
+  const fs::path rel_build = proj / "rel-build";
+  core::ProjectBuild rel_plan =
+      core::plan_project_build_at(lists, core::from_path(rel_build), true, false, "Release", "app");
+  check(rel_plan.error.empty() &&
+            rel_plan.command.find("-DCMAKE_BUILD_TYPE=Release") != std::string::npos &&
+            rel_plan.command.find("--target 'app'") != std::string::npos &&
+            rel_plan.command.find("--config 'Release'") != std::string::npos &&
+            rel_plan.command.find("cmake --build") != std::string::npos,
+        "plan_project_build_at 支持 buildType=Release 与指定 target");
+  fs::create_directories(rel_build);
+  write_bytes(rel_build / "CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Debug\n");
+  check(core::read_cmake_cache_build_type(core::from_path(rel_build)) == "Debug",
+        "read_cmake_cache_build_type 读取已有缓存类型");
+  core::ProjectBuild rel_re =
+      core::plan_project_build_at(lists, core::from_path(rel_build), true, false, "Release", "app");
+  check(rel_re.command.find("cmake -S ") != std::string::npos &&
+            rel_re.command.find("-DCMAKE_BUILD_TYPE=Release") != std::string::npos,
+        "buildType 与 cache 不一致时重新配置为所选类型");
+  write_bytes(rel_build / "CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Release\n");
+  core::ProjectBuild rel_same =
+      core::plan_project_build_at(lists, core::from_path(rel_build), true, true, "Release", "app");
+  check(rel_same.command.find("cmake -S ") == std::string::npos &&
+            rel_same.command.find("--clean-first") != std::string::npos &&
+            rel_same.command.find("--target 'app'") != std::string::npos &&
+            rel_same.command.find("--config 'Release'") != std::string::npos,
+        "buildType 与 cache 一致时不重配，clean 构建带 --clean-first 与 target/config");
+}
+
+void test_launch_config_upsert(const fs::path& dir) {
+  const fs::path ws = dir / "launch-upsert";
+  fs::create_directories(ws / "samples");
+  write_bytes(ws / "samples" / "CMakeLists.txt", "add_executable(demo demo.cpp)\n");
+  write_bytes(ws / "samples" / "demo.cpp", "int main() { return 0; }\n");
+  write_bytes(ws / "samples" / "demo.py", "alpha = 42\n");
+  write_bytes(ws / "samples" / "demo2.py", "beta = 7\n");
+  const std::string root = core::from_path(ws);
+
+  core::LaunchAddRequest req;
+  req.add_cpp = true;
+  req.ensure_other = true;
+  req.cmake_lists = core::from_path(ws / "samples" / "CMakeLists.txt");
+  req.active_file = core::from_path(ws / "samples" / "demo.cpp");
+  std::string written, error, warning;
+  std::vector<std::string> names;
+  const bool ok = core::upsert_launch_config(root, req, &written, &names, &error, &warning);
+  const fs::path launch = ws / ".quanta" / "launch.json";
+  const std::string text = read_bytes(launch);
+  check(ok && error.empty() && written == core::from_path(launch) && names.size() == 2 &&
+            text.find("\n  ") != std::string::npos && text.find("\"version\": \"0.2.0\"") != std::string::npos &&
+            !fs::exists(ws / ".vscode" / "launch.json"),
+        "upsert 空工程生成带 C++ 与配套 Python 配置的可读 JSON");
+  core::LaunchLoadResult loaded = core::load_launch_config(root);
+  check(loaded.ok && loaded.configs.size() == 2 && loaded.configs[0].is_cpp() &&
+            loaded.configs[0].target == "demo" &&
+            loaded.configs[0].build_type == "Debug" &&
+            loaded.configs[0].build_target == "ALL" &&
+            loaded.configs[0].cmake_lists == "${workspaceFolder}/samples/CMakeLists.txt" &&
+            loaded.configs[0].build_directory == "${workspaceFolder}/samples/build" &&
+            loaded.configs[0].program == "${command:cmake.launchTargetPath}" &&
+            loaded.configs[1].is_python() &&
+            loaded.configs[1].program == "${workspaceFolder}/samples/demo.py" &&
+            loaded.configs[1].cwd == "${workspaceFolder}",
+        "upsert 写入的 C++/Python 模板字段完整且可重新解析");
+  core::ResolvedLaunch resolved;
+  core::LaunchResolveOptions o;
+  o.workspace_root = root;
+  o.selected_name = loaded.configs[0].name;
+  check(core::resolve_launch_config(loaded, o, resolved, &error) &&
+            resolved.program ==
+                core::from_path(ws / "samples" / "build" / core::shell::exe_name("demo")) &&
+            resolved.cwd == root,
+        "生成配置解析出的 program 落在 samples/build，cwd 为工作区根");
+
+  // 保留用户附加字段、顶层键与 idempotent 更新。
+  std::string edited = text;
+  const size_t cpp_pos = edited.find("\"type\": \"cppdbg\"");
+  if (cpp_pos != std::string::npos)
+    edited.insert(cpp_pos, "\"preLaunchTask\": \"build-demo\",\n      ");
+  const size_t py_pos = edited.find("\"type\": \"debugpy\"");
+  if (py_pos != std::string::npos)
+    edited.insert(py_pos, "\"pythonExtra\": true,\n      ");
+  const size_t top_pos = edited.find("\"version\"");
+  if (top_pos != std::string::npos) edited.insert(top_pos, "\"compounds\": [],\n  ");
+  write_bytes(launch, edited);
+  names.clear();
+  check(core::upsert_launch_config(root, req, &written, &names, &error, &warning) &&
+            names.size() == 1 && loaded.configs.size() == 2,
+        "重复 upsert 同身份配置原位更新并幂等");
+  loaded = core::load_launch_config(root);
+  const std::string after = read_bytes(launch);
+  check(loaded.ok && loaded.configs.size() == 2 &&
+            loaded.configs[0].pre_launch_task == "build-demo" &&
+            after.find("\"pythonExtra\": true") != std::string::npos &&
+            after.find("\"compounds\": []") != std::string::npos,
+        "upsert 保留其它配置中的 preLaunchTask、用户附加字段和顶层键");
+
+  // 状态栏 patch：改 buildType/buildTarget/target，保留附加字段并同步 program/name。
+  core::LaunchConfigPatch patch;
+  patch.update_build_type = true;
+  patch.build_type = "Release";
+  patch.update_build_target = true;
+  patch.build_target = "demo";
+  patch.update_target = true;
+  patch.target = "other";
+  std::string patched_name;
+  check(core::update_launch_config(root, "C++: demo (Debug)", patch, &error, &patched_name) &&
+            patched_name == "C++: other (Debug)" && error.empty(),
+        "update_launch_config 修改 C++ 配置并让自动命名跟随 target");
+  loaded = core::load_launch_config(root);
+  const core::LaunchConfig* patched = nullptr;
+  for (const auto& cfg : loaded.configs)
+    if (cfg.name == patched_name) patched = &cfg;
+  check(patched && patched->build_type == "Release" && patched->build_target == "demo" &&
+            patched->target == "other" &&
+            patched->program == "${command:cmake.launchTargetPath}" &&
+            patched->pre_launch_task == "build-demo" &&
+            read_bytes(launch).find("preLaunchTask") != std::string::npos,
+        "update_launch_config 只改受管字段并保留 preLaunchTask/未知字段");
+  core::LaunchConfigPatch bad_patch;
+  bad_patch.update_build_type = true;
+  bad_patch.build_type = "";
+  check(!core::update_launch_config(root, patched_name, bad_patch, &error) &&
+            error.find("buildType") != std::string::npos,
+        "update_launch_config 拒绝空 buildType");
+
+  core::LaunchAddRequest py;
+  py.add_python = true;
+  py.ensure_other = false;
+  py.python_program = core::from_path(ws / "samples" / "demo2.py");
+  names.clear();
+  check(core::upsert_launch_config(root, py, &written, &names, &error) && names.size() == 1 &&
+            names[0] == "Python: demo2.py",
+        "新增不同 program 的 Python 配置追加并生成不冲突名称");
+  loaded = core::load_launch_config(root);
+  check(loaded.configs.size() == 3, "C++ 与两个 Python 配置共存于同一 launch.json");
+
+  // 多目标不自动猜；指定 target 后可写。
+  const fs::path multi = dir / "launch-multi";
+  fs::create_directories(multi);
+  write_bytes(multi / "CMakeLists.txt",
+              "add_executable(a a.cpp)\nadd_executable(b b.cpp)\n");
+  core::LaunchAddRequest mreq;
+  mreq.add_cpp = true;
+  mreq.ensure_other = false;
+  mreq.cmake_lists = core::from_path(multi / "CMakeLists.txt");
+  check(!core::upsert_launch_config(core::from_path(multi), mreq, nullptr, nullptr, &error) &&
+            error.find("多个可执行目标") != std::string::npos,
+        "CMakeLists 多个目标且未指定 target 时拒绝自动猜测");
+  mreq.target = "b";
+  check(core::upsert_launch_config(core::from_path(multi), mreq, &written, &names, &error) &&
+            names.size() == 1,
+        "指定 target 后可为多目标 CMake 工程写入配置");
+
+  // 旧 .vscode/launch.json 存在时迁移到 .quanta 且不改旧文件。
+  const fs::path legacy = dir / "launch-legacy";
+  fs::create_directories(legacy / ".vscode");
+  write_bytes(legacy / "CMakeLists.txt", "add_executable(legacyapp main.cpp)\n");
+  const std::string legacy_text = R"({"configurations":[{"name":"keep-me","type":"debugpy","program":"${workspaceFolder}/a.py"}]})";
+  write_bytes(legacy / ".vscode" / "launch.json", legacy_text);
+  core::LaunchAddRequest lreq;
+  lreq.add_cpp = true;
+  lreq.ensure_other = false;
+  lreq.cmake_lists = core::from_path(legacy / "CMakeLists.txt");
+  check(core::upsert_launch_config(core::from_path(legacy), lreq, &written, &names, &error) &&
+            written == core::from_path(legacy / ".quanta" / "launch.json") &&
+            read_bytes(legacy / ".vscode" / "launch.json") == legacy_text,
+        "upsert 将旧 .vscode 配置迁移写入 .quanta/launch.json 且不改旧文件");
+  const core::LaunchLoadResult migrated = core::load_launch_config(core::from_path(legacy));
+  check(migrated.ok && !migrated.from_legacy && migrated.configs.size() == 2 &&
+            migrated.configs[0].name == "keep-me" && migrated.configs[1].is_cpp(),
+        "迁移后的 .quanta/launch.json 保留旧配置并追加新 C++ 配置");
+
+  // 仅 Python 且工作区根有唯一目标 CMakeLists 时同时补 C++ 配置。
+  const fs::path both = dir / "launch-both";
+  fs::create_directories(both);
+  write_bytes(both / "CMakeLists.txt", "add_executable(rootapp main.cpp)\n");
+  write_bytes(both / "main.py", "print(1)\n");
+  core::LaunchAddRequest preq;
+  preq.add_python = true;
+  preq.ensure_other = true;
+  preq.python_program = core::from_path(both / "main.py");
+  check(core::upsert_launch_config(core::from_path(both), preq, &written, &names, &error) &&
+            names.size() == 2,
+        "仅新增 Python 配置时自动补上工作区根 CMake 的 C++ 配置");
+
+  // 空 .vscode/launch.json 占位不阻断迁移到 .quanta，也不改旧文件。
+  const fs::path empty_legacy = dir / "launch-empty-legacy";
+  fs::create_directories(empty_legacy / ".vscode");
+  write_bytes(empty_legacy / ".vscode" / "launch.json", "");
+  write_bytes(empty_legacy / "CMakeLists.txt", "add_executable(emptyapp main.cpp)\n");
+  core::LaunchAddRequest ereq;
+  ereq.add_cpp = true;
+  ereq.ensure_other = false;
+  ereq.cmake_lists = core::from_path(empty_legacy / "CMakeLists.txt");
+  check(core::upsert_launch_config(core::from_path(empty_legacy), ereq, &written, &names, &error) &&
+            written == core::from_path(empty_legacy / ".quanta" / "launch.json") &&
+            read_bytes(empty_legacy / ".vscode" / "launch.json").empty(),
+        "空 .vscode/launch.json 占位不阻断写入 .quanta 且不改旧文件");
+
+  // Python 默认解释器顶层字段：设置/清除保留配置，空工作区可创建，畸形文件拒绝。
+  check(core::set_python_interpreter(core::from_path(both), "/opt/py/bin/python3", &error) &&
+            error.empty(),
+        "set_python_interpreter 写入顶层 pythonInterpreter");
+  core::LaunchLoadResult py_doc = core::load_launch_config(core::from_path(both));
+  check(py_doc.ok && py_doc.python_interpreter == "/opt/py/bin/python3" &&
+            py_doc.configs.size() == 2,
+        "pythonInterpreter 可解析且保留 C++/Python 配置");
+  check(core::set_python_interpreter(core::from_path(both), "", &error) &&
+            core::load_launch_config(core::from_path(both)).python_interpreter.empty() &&
+            core::load_launch_config(core::from_path(both)).configs.size() == 2,
+        "set_python_interpreter 空串清除覆盖并保留配置");
+  const fs::path py_ws = dir / "launch-python-only";
+  fs::create_directories(py_ws);
+  check(core::set_python_interpreter(core::from_path(py_ws), "/venv/bin/python", &error) &&
+            core::load_launch_config(core::from_path(py_ws)).python_interpreter == "/venv/bin/python",
+        "无 launch.json 时设置解释器会创建 .quanta/launch.json");
+
+  // 畸形 launch.json 拒绝写入，原文件不变。
+  const fs::path bad = dir / "launch-bad";
+  fs::create_directories(bad / ".vscode");
+  write_bytes(bad / ".vscode" / "launch.json", "{not-json");
+  core::LaunchAddRequest breq;
+  breq.add_cpp = true;
+  breq.ensure_other = false;
+  breq.cmake_lists = core::from_path(bad / "CMakeLists.txt");
+  write_bytes(bad / "CMakeLists.txt", "add_executable(x x.cpp)\n");
+  check(!core::upsert_launch_config(core::from_path(bad), breq, nullptr, nullptr, &error) &&
+            read_bytes(bad / ".vscode" / "launch.json") == "{not-json" &&
+            error.find("解析失败") != std::string::npos,
+        "畸形 launch.json 拒绝写入且不破坏原文件");
+
+  // 内置 JSON 格式化：规范缩进、拒绝注释/畸形 JSON，不改变空内容。
+  std::string fmt_err;
+  const std::string compact = R"({"b":[1,2],"a":{"x":true}})";
+  const std::string pretty = core::format_json_text(compact, &fmt_err);
+  check(fmt_err.empty() && pretty == "{\n  \"b\": [\n    1,\n    2\n  ],\n  \"a\": {\n    \"x\": true\n  }\n}\n",
+        "format_json_text 输出 2 空格缩进并保留键顺序与末尾换行");
+  check(core::format_json_text(pretty, &fmt_err) == pretty && fmt_err.empty(),
+        "format_json_text 对已格式化文本幂等");
+  fmt_err.clear();
+  check(core::format_json_text("{bad", &fmt_err).empty() && !fmt_err.empty(),
+        "format_json_text 对畸形 JSON 返回错误");
+  fmt_err.clear();
+  check(core::format_json_text("{\n  // keep\n  \"a\": 1\n}", &fmt_err).empty() &&
+            fmt_err.find("注释") != std::string::npos,
+        "format_json_text 拒绝含注释 JSONC 避免静默丢注释");
+  std::string empty_err;
+  check(core::format_json_text("  \n", &empty_err) == "  \n" && empty_err.empty(),
+        "format_json_text 对空白内容保持原样");
+}
+
 }  // namespace
 
 int main() {
@@ -1909,7 +2709,9 @@ int main() {
   test_search_files(temp.path);
   test_search_excludes(temp.path);
   test_cmake_language();
+  test_plain_highlight();
   test_project_build_plan(temp.path);
+  test_configured_cmake_build_real(temp.path);
   test_header_switch(temp.path);
   test_line_diff();
   test_incremental_line_index();
@@ -1920,6 +2722,8 @@ int main() {
   test_dap_configuration_order();
   test_dap_restart_discards_old_events();
   test_dap_evaluation_epoch();
+  test_dap_debug_console_context_and_output_category();
+  test_python_completer_protocol();
   test_dap_frame_request_epochs();
   test_dap_adapter_exit();
   test_dap_continue_clears_frames();
@@ -1939,6 +2743,11 @@ int main() {
   test_git_model();
   test_vfs_and_posix_paths(temp.path);
   test_remote_mux_framing();
+  test_ipython_bridge_data(temp.path);
+  test_ipython_bridge_install(temp.path);
+  test_launch_config_load_resolve(temp.path);
+  test_cmake_discovery_and_build_plan(temp.path);
+  test_launch_config_upsert(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

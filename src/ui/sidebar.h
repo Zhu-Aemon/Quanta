@@ -28,7 +28,9 @@ class Sidebar {
   const std::vector<std::string>& roots() const { return roots_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
-  void draw(Painter& p, const Theme& t, const std::string& active_path);
+  /// emphasized_path：当前构建工程的 CMakeLists.txt 等，在文件树里用加粗主色显示。
+  void draw(Painter& p, const Theme& t, const std::string& active_path,
+            const std::string& emphasized_path = {});
   /// 返回 true 表示事件被侧边栏吃掉；双击文件时把路径写进 out。
   /// ctrl/shift 是有修饰键的点击：只改多选，不展开目录、不打开文件。
   /// dbl 为真才算打开——单击只选中，和 VS Code 一致。

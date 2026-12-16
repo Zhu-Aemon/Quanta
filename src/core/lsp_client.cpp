@@ -624,10 +624,12 @@ void LspClient::handle(const Json& msg) {
       if (method->str() == "workspace/applyEdit") {
         const Json* params = msg.find("params");
         const Json* edit = params ? params->find("edit") : nullptr;
-        const bool applied = edit && on_apply_edit && on_apply_edit(*edit);
+        std::string failure;
+        const bool applied = edit && on_apply_edit && on_apply_edit(*edit, &failure);
         Json ok = Json::object();
         ok.set("applied", Json(applied));
-        if (!applied) ok.set("failureReason", Json("没有可应用到当前工作区的编辑"));
+        if (!applied)
+          ok.set("failureReason", Json(failure.empty() ? "没有可应用到当前工作区的编辑" : failure));
         Json reply = Json::object();
         reply.set("jsonrpc", Json("2.0"));
         reply.set("id", Json(id->number()));

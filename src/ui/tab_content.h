@@ -17,13 +17,14 @@ class Document;
 namespace ui {
 
 class DiffView;
+class DataPreviewTabContent;
 class EditorView;
 class GitLogView;
 class ImageTabContent;
 class RebaseView;
 class Settings;
 
-enum class TabKind { Editor, Image, Settings, Diff, GitLog, Rebase };
+enum class TabKind { Editor, Image, Settings, Diff, GitLog, Rebase, DataPreview };
 
 /// 标签页主内容区的统一多态协议：
 /// Workspace 的绘制、标签栏标题/图标、面包屑、分屏、滚轮、键鼠输入与焦点管理都经此接口分发，
@@ -81,6 +82,8 @@ class TabContent {
   virtual const RebaseView* as_rebase() const { return nullptr; }
   virtual ImageTabContent* as_image() { return nullptr; }
   virtual const ImageTabContent* as_image() const { return nullptr; }
+  virtual DataPreviewTabContent* as_data_preview() { return nullptr; }
+  virtual const DataPreviewTabContent* as_data_preview() const { return nullptr; }
 };
 
 std::unique_ptr<TabContent> make_editor_tab_content(core::Document& doc, EditorView& view);

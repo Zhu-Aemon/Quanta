@@ -40,6 +40,13 @@ jobs:
             libcairo2-dev libx11-dev libxext-dev libglib2.0-dev libjpeg-dev libwebp-dev \
             xvfb xdotool
 
+      - name: 安装可选测试工具
+        run: |
+          for pkg in gdb clangd clang-format python3-pylsp python3-ipython python3-debugpy python3-venv; do
+            sudo apt-get install -y --no-install-recommends "$pkg" || \
+              echo "::warning::可选测试依赖安装失败，依赖它的用例将 SKIP：$pkg"
+          done
+
       - name: 缓存并安装 libghostty-vt
         id: ghostty-vt-linux
         uses: actions/cache@v4
@@ -109,6 +116,38 @@ jobs:
           ./build-tests/quanta_core_test
           ./build-tests/quanta_ui_test
           ./build-tests/quanta_posix_test
+
+      - name: 工作区真实回归（Xvfb）
+        timeout-minutes: 15
+        run: |
+          cmake --build build-tests --target quanta_workspace_test -j"$(nproc)"
+          if python3 -c "import debugpy" >/dev/null 2>&1; then
+            export QUANTA_TEST_PYTHON="$(command -v python3)"
+            echo "debugpy 解释器: $QUANTA_TEST_PYTHON"
+          else
+            echo "::warning::python3-debugpy 不可用，Python 调试集成用例将 SKIP"
+          fi
+          if command -v pylsp >/dev/null 2>&1; then
+            export QUANTA_TEST_PYLSP=pylsp
+          else
+            echo "::warning::未找到 pylsp，Python LSP 集成用例将 SKIP"
+          fi
+          export QUANTA_TEST_CXX_DAP=1
+          set +e
+          xvfb-run -a ./build-tests/quanta_workspace_test 2>&1 | tee workspace-test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            echo "工作区自测失败，输出尾部："
+            tail -60 workspace-test.log
+            grep -E '^FAIL|FAILURES' workspace-test.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            last_pass=$(grep '^PASS' workspace-test.log | tail -1 || true)
+            if [ -n "$last_pass" ]; then
+              echo "::error::最后完成用例：$last_pass"
+            fi
+          fi
+          exit "$code"
 
       - name: 保存渲染结果
         if: always()

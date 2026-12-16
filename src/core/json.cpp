@@ -340,6 +340,53 @@ void dump_value(const Json& v, std::string& out, int depth = 0) {
   }
 }
 
+void dump_value_pretty(const Json& v, std::string& out, int depth, int indent) {
+  if (depth > 128) {
+    out += "null";
+    return;
+  }
+  const auto newline = [&](int d) {
+    out.push_back('\n');
+    out.append(static_cast<size_t>(std::max(0, d) * std::max(0, indent)), ' ');
+  };
+  if (v.is_array()) {
+    if (v.size() == 0) {
+      out += "[]";
+      return;
+    }
+    out.push_back('[');
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (i) out.push_back(',');
+      newline(depth + 1);
+      dump_value_pretty(v[i], out, depth + 1, indent);
+    }
+    newline(depth);
+    out.push_back(']');
+    return;
+  }
+  if (v.is_object()) {
+    const Json::Object* o = v.object_items();
+    if (!o || o->empty()) {
+      out += "{}";
+      return;
+    }
+    out.push_back('{');
+    bool first = true;
+    for (const auto& kv : *o) {
+      if (!first) out.push_back(',');
+      first = false;
+      newline(depth + 1);
+      dump_string(kv.first, out);
+      out += ": ";
+      dump_value_pretty(kv.second, out, depth + 1, indent);
+    }
+    newline(depth);
+    out.push_back('}');
+    return;
+  }
+  dump_value(v, out, depth);
+}
+
 }  // namespace
 
 Json Json::parse(std::string_view text, std::string* error) {
@@ -363,6 +410,49 @@ std::string Json::dump() const {
   std::string out;
   dump_value(*this, out);
   return out;
+}
+
+std::string Json::dump_pretty(int indent) const {
+  std::string out;
+  dump_value_pretty(*this, out, 0, indent);
+  return out;
+}
+
+std::string format_json_text(std::string_view text, std::string* error) {
+  if (error) error->clear();
+  const auto first = text.find_first_not_of(" \t\r\n");
+  if (first == std::string_view::npos) return std::string(text);
+  // 注释在 JSON 解析后不会被保留；自动格式化不能悄悄吞掉用户写的注释。
+  bool in_string = false;
+  bool escaped = false;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (c == '\\') {
+        escaped = true;
+      } else if (c == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (c == '"') {
+      in_string = true;
+      continue;
+    }
+    if (c == '/' && i + 1 < text.size() && (text[i + 1] == '/' || text[i + 1] == '*')) {
+      if (error) *error = "含注释的 JSONC 暂不自动格式化，避免丢失注释";
+      return {};
+    }
+  }
+  std::string parse_error;
+  const Json root = Json::parse(text, &parse_error);
+  if (!parse_error.empty()) {
+    if (error) *error = parse_error;
+    return {};
+  }
+  return root.dump_pretty(2) + "\n";
 }
 
 bool Json::boolean() const {

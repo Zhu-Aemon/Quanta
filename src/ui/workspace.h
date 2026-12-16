@@ -21,6 +21,7 @@
 #include "core/document.h"
 #include "core/git_model.h"
 #include "core/lsp_client.h"
+#include "core/python_complete.h"
 #include "core/search.h"
 #include "core/vfs.h"
 #include "ui/clipboard.h"
@@ -44,6 +45,7 @@
 #include "core/dap_client.h"
 #include "ui/output_panel.h"
 #include "ui/debug_panel.h"
+#include "ui/data_panel.h"
 #include "ui/diff_view.h"
 #include "ui/scm.h"
 #include "ui/outline.h"
@@ -148,6 +150,7 @@ class Workspace {
     problems_view_.set_clipboard(clipboard);
     search_view_.set_clipboard(clipboard);
     for (auto& terminal : terms_) terminal->set_clipboard(clipboard);
+    if (ipython_term_) ipython_term_->set_clipboard(clipboard);
   }
   void set_process_host(ProcessHost* host) { proc_ = host; }
   /// 注入文件系统抽象（本地默认 LocalVfs，远端 SSH 模式为 RemoteVfs）。
@@ -185,6 +188,44 @@ class Workspace {
   /// 交互式解释器（REPL）宿主，可空。
   void set_repl_host(ProcessHost* host) { repl_ = host; }
   void toggle_repl();
+  /// 右侧 IPython 面板（Spyder 式 dock：上半变量/图，下半专用 IPython 控制台）。
+  void toggle_ipython_panel();
+  void restart_ipython();
+  void clear_ipython();
+  void close_ipython_panel();
+  bool ipython_panel_visible() const { return ipython_panel_open_; }
+  bool ipython_completion_active() const { return ipy_comp_active_; }
+  /// 专用 IPython 控制台的平台泵接口；shell id 与底部终端 terms_ 完全独立。
+  int ipython_shell_id() const { return ipython_shell_id_; }
+  bool ipython_wants_start(std::string& dir);
+  void ipython_feed(std::string_view bytes);
+  bool ipython_take_input(std::string& out);
+  bool ipython_take_resize(int& cols, int& rows);
+  int ipython_cols() const;
+  int ipython_rows() const;
+  void ipython_set_running(bool v);
+  bool ipython_running() const;
+  bool ipython_wants_kill();
+  Rect ipython_dock_rect() const { return ipython_dock_rect_; }
+  Rect ipython_data_rect() const { return data_dock_rect_; }
+  Rect ipython_console_rect() const { return ipython_console_body_rect_; }
+  bool panel_docked_right() const { return panel_right_; }
+  bool sidebar_docked_right() const { return sidebar_right_; }
+  /// 当前 IPython 会话的桥接缓存目录（供数据面板轮询 snapshot.json）；安装失败时为空。
+  const std::string& ipython_bridge_dir() const { return ipython_bridge_dir_; }
+  bool ipython_bridge_active() const { return !ipython_bridge_dir_.empty(); }
+  /// 读取桥接快照（仅文件 mtime/size 变化时解析）；返回界面是否需要重绘。
+  bool data_tick();
+  const core::IpythonDataSnapshot& ipython_data_snapshot() const {
+    return data_panel_.snapshot();
+  }
+  /// 打开变量只读预览标签（同名复用）或 matplotlib 图预览标签。
+  void open_data_variable(int index);
+  void open_data_figure(int index);
+  /// Ctrl+Alt+Enter：把当前行/选区发送到 IPython 控制台。
+  void send_to_repl();
+  /// 在 IPython 中运行当前文件（%run -i），运行后留在控制台继续查变量。
+  void run_file_in_ipython();
   void set_dap_client(core::DapClient* dap) { dap_ = dap; }
   /// 由入口注入 TCP 传输（UI 层不能直接 include platform）。
   void set_dap_attach(
@@ -196,6 +237,8 @@ class Workspace {
   void toggle_breakpoint();
   /// 指定行（1 起）切换断点，行号列点击和 F9 共用。
   void toggle_breakpoint_at(int line);
+  void delete_breakpoint(const std::string& path, int line);
+  void delete_all_breakpoints();
   /// Shift+F9：给当前行设置条件断点。
   void set_condition_breakpoint();
   void set_logpoint();
@@ -213,6 +256,7 @@ class Workspace {
   void debug_step_out();
   void debug_stop();
   bool debug_active() const { return debug_active_; }
+  bool code_folds_enabled() const { return folds_on_; }
   void debug_restart();
   /// 附加到已经运行 debugpy.listen 的 Python 进程（host:port）。
   void debug_attach_python(const std::string& endpoint);
@@ -227,6 +271,13 @@ class Workspace {
   std::string from_shadow_path(const std::string& path) const;
   void debug_on_variables(const std::vector<core::DapVar>& vars);
   void debug_show_value(const std::string& value);
+  /// 当前帧的变量与监视结果（与调试面板同源）；回归测试直接断言。
+  const std::vector<core::DapVar>& debug_variables() const { return vars_; }
+  std::string debug_watch_value(const std::string& expr) const {
+    const auto it = watch_vals_.find(expr);
+    return it == watch_vals_.end() ? std::string() : it->second;
+  }
+  int debug_row() const { return debug_row_; }
   /// 添加一条监视表达式（调试中立即求值），并清空/刷新监视区。
   void add_watch();
   void clear_watches();
@@ -237,7 +288,7 @@ class Workspace {
   void debug_on_terminated();
   /// 适配器进程异常退出（崩溃或被杀）：复位调试界面并提示可以重启，不假装还在调试。
   void debug_on_adapter_exit();
-  void debug_output(const std::string& text);
+  void debug_output(const std::string& text, const std::string& category = {});
   void debug_log(const std::string& text);
   bool debugging() const { return debug_active_; }
   /// 当前标签的光标字节偏移；没有标签返回 0。状态栏/回归测试用。
@@ -251,6 +302,8 @@ class Workspace {
   int repl_fd() const { return repl_ ? repl_->fd() : -1; }
   /// 语言服务器由平台层创建并注入（UI 层不碰进程）。可为空。
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
+  /// 注入项目解释器的 Jedi 补全辅助进程（Python 编辑器补全优先走它，失败回退 pylsp）。
+  void set_python_completer(core::PythonCompleter* completer);
   /// 平台层提供的一次性命令执行器（用于 git）。
   void set_git_runner(std::function<std::string(const std::string&)> runner);
   /// 端口扫描器：平台层查本机监听端口，UI 只画。没有注入时面板显示为空。
@@ -297,6 +350,8 @@ class Workspace {
   void toggle_ports();
   void refresh_problems();
   void open_problem(int index);
+  /// 当前所有编译/LSP 诊断（按路径、行、列排序）；回归测试也直接断言。
+  std::vector<Problems::Row> problem_rows();
   /// 重扫本机监听端口（/proc/net/tcp）。
   void refresh_ports();
   /// 侧栏“时间线”：当前文件的本地快照 + git 提交。
@@ -316,6 +371,10 @@ class Workspace {
   std::vector<std::string> workspace_roots() const;
   /// Ctrl+Shift+D：运行和调试视图。
   void toggle_debug_panel();
+  /// 打开/收起 IPython 数据视图（活动栏图标、菜单、命令与快捷键共用）。
+  void toggle_data_panel();
+  /// 编辑区正文实际可用宽度（右侧 dock/侧栏会让出宽度）；回归测试断言用。
+  double editor_content_width() const { return content_w(); }
   void scm_refresh();
   size_t scm_change_count() const { return scm_.change_count(); }
   /// 把后台读到的 git 状态搬进面板（UI 线程）；有更新时返回 true 触发重绘。
@@ -330,10 +389,27 @@ class Workspace {
 
   /// 编译当前文件；run=true 时编译成功接着跑。
   void run_current(bool compile_only);
+  /// 运行 C++ 程序（优先用 launch.json 中活动 C++ 配置的 program；没有配置时回退单文件编译运行）。
+  void run_cpp_program();
   /// F7：按工作区的 CMakeLists.txt / Makefile 构建整个项目。
   void build_project();
   /// Ctrl+Shift+F7：清理后重新构建项目。
   void rebuild_project();
+  /// 生成/更新 .quanta/launch.json（一次补齐 C++ 与 Python 配置）。
+  void add_build_launch_config();
+  /// 明确新增/更新 C++ 配置；cmake_lists 为空时按活动文件/工作区自动选择。
+  void add_cpp_launch_config(const std::string& cmake_lists = {});
+  /// 新增/更新 Python 配置（活动 .py 优先，其次工作区扫描，最后输入路径）。
+  void add_python_launch_config();
+  /// 选择当前 C++ 构建目标（launch.json 配置 + 工作区里的 CMake 工程）。
+  void select_cpp_build_target();
+  /// 立即以指定 CMakeLists 构建/清理重建，并把它设为活动构建目标。
+  void build_cmake_project(const std::string& cmake_lists, bool clean);
+  /// 设为当前构建目标；launch.json 有匹配 cpp 配置时同步 active_cpp_config_/buildDirectory。
+  void select_cmake_target(const std::string& cmake_lists, const std::string& build_dir = {});
+  const std::string& active_cmake_lists() const { return active_cmake_lists_; }
+  const std::string& active_build_dir() const { return active_build_dir_; }
+  const std::string& active_cpp_config() const { return active_cpp_config_; }
   void stop_process();
   bool process_running() const;
   int process_fd() const;
@@ -348,6 +424,8 @@ class Workspace {
   /// 平台层驱动 shell：每个终端标签一个 shell，按索引驱动。
   int tab_count() const { return static_cast<int>(tabs_.size()); }
   int active_tab_index() const { return active_; }
+  /// 当前活动文档的 UTF-8 文本（虚拟标签或空工作区返回空串）；回归测试用。
+  std::string active_document_text() const;
   int term_tab_count() const { return static_cast<int>(terms_.size()); }
   bool term_wants_start(int idx, std::string& dir);
   void term_feed(int idx, std::string_view bytes);
@@ -363,6 +441,10 @@ class Workspace {
     return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->cols()
                                                              : 100;
   }
+  bool term_running(int idx) const {
+    return idx >= 0 && idx < static_cast<int>(terms_.size()) &&
+           terms_[static_cast<size_t>(idx)]->running();
+  }
   int term_rows(int idx) const {
     return idx >= 0 && idx < static_cast<int>(terms_.size()) ? terms_[static_cast<size_t>(idx)]->rows()
                                                              : 30;
@@ -374,9 +456,11 @@ class Workspace {
     ScmCommit,
     Terminal,
     Repl,
+    Ipython,
     ProblemsFilter,
     ProblemsList,
     GitLogFilter,
+    DebugConsole,
   };
   enum class UiLayer {
     MenuBar,
@@ -391,6 +475,7 @@ class Workspace {
     Splitter,
     ActivityBar,
     Sidebar,
+    IpythonDock,
     BottomPanel,
     StatusBar,
     TabBar,
@@ -407,6 +492,8 @@ class Workspace {
   bool term_focused() const { return focus_area_ == FocusArea::Terminal; }
   bool sidebar_focused() const { return focus_area_ == FocusArea::Sidebar; }
   bool repl_focused() const { return focus_area_ == FocusArea::Repl; }
+  bool ipython_focused() const { return focus_area_ == FocusArea::Ipython; }
+  bool debug_console_focused() const { return focus_area_ == FocusArea::DebugConsole; }
   /// 启用系统原生菜单栏（macOS）：隐藏自绘菜单条、保留命令清单，界面区域向上贴紧标题栏。
   void set_native_menu(bool on);
   bool native_menu() const { return native_menu_; }
@@ -637,6 +724,52 @@ class Workspace {
   void show_commit_diff(const std::string& sha, const std::string& full, const std::string& root);
   void run_task();
   void run_project_build(bool clean);
+  void choose_cmake_lists_then(const std::string& action,
+                               std::function<void(const std::string&)> on_chosen);
+  void write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
+                               const std::string& target, const std::string& active_file);
+  void write_python_launch_config(const std::string& root, const std::string& python_program,
+                                  const std::string& active_file,
+                                  const std::string& cmake_lists);
+  void report_launch_write(bool ok, const std::string& written_path,
+                           const std::vector<std::string>& names, const std::string& error,
+                           const std::string& warning);
+  void sync_active_after_launch_write(const std::string& root,
+                                      const std::vector<std::string>& added_names);
+  std::string canonical_cmake_lists(const std::string& path) const;
+  void apply_cmake_target_context(const std::string& cmake_lists, const std::string& build_dir);
+  std::string workspace_launch_root() const;
+  /// 状态栏 CMake 段落的状态缓存（launch.json stamp 未变时不重新解析）。
+  struct CmakeBarState {
+    bool visible = false;
+    std::string root;
+    std::string cmake_lists;
+    std::string build_dir;
+    std::string config_name;
+    std::string target;
+    std::string build_target;
+    std::string build_type;
+    std::string project_label;
+  };
+  void refresh_cmake_bar(bool force = false);
+  void invalidate_cmake_bar() { cmake_bar_dirty_ = true; }
+  bool ensure_cmake_bar_config();
+  double draw_cmake_status_bar(Painter& p, double ed_left, double status_y, double st_h,
+                               double extra_right_reserve = 0.0);
+  void open_cmake_menu_above(const Rect& anchor, std::vector<ContextMenu::Item> items);
+  void open_cmake_project_menu(const Rect& anchor);
+  void open_cmake_build_menu(const Rect& anchor);
+  void open_cmake_debug_menu(const Rect& anchor);
+  void open_cmake_type_menu(const Rect& anchor);
+  void apply_cmake_build_target(const std::string& build_target);
+  void apply_cmake_debug_target(const std::string& target);
+  void apply_cmake_build_type(const std::string& build_type);
+  void refresh_python_bar();
+  void invalidate_python_bar() { python_bar_dirty_ = true; }
+  void open_python_interpreter_menu(const Rect& anchor);
+  void apply_python_interpreter(const std::string& value);
+  double ipython_dock_max_width() const;
+  std::string active_file_for_tools() const;
   bool start_prelaunch_task(const std::string& name);
   bool start_task_chain(const std::string& name);
   /// 带已解析 inputs 的入口：缺值时会弹 prompt/picker 后再次进入。
@@ -745,9 +878,30 @@ class Workspace {
   void editor_key(const KeyEvent& ev);
   void repl_key(const KeyEvent& ev);
   void repl_submit();
-  void send_to_repl();
-  int ensure_repl_terminal(bool focus_terminal);
+  struct ReplLaunch {
+    std::string command;
+    bool ipython = false;
+  };
+  /// 项目解释器 -m IPython → PATH ipython/ipython3 → 项目解释器 -i，两套 REPL 共用。
+  ReplLaunch repl_launch_command(bool simple_prompt);
+  /// 普通终端标签已退出时标记为下次打开重启（IPython 走右侧专用控制台）。
+  void restart_terminal_if_dead(int idx);
   void draw_repl_input(Painter& p);
+  void ensure_ipython_terminal();
+  void open_ipython_panel(bool focus_console);
+  void start_ipython_console(bool clear_terminal);
+  void queue_ipython_payload(const std::string& payload);
+  void draw_ipython_dock(Painter& p);
+  void schedule_ipython_completion(bool force = false);
+  void close_ipython_completion();
+  bool ipython_completion_key(const KeyEvent& ev);
+  void ipython_completion_tick();
+  void accept_ipython_completion();
+  void draw_ipython_completion(Painter& p);
+  bool ipython_prompt_input(std::string& code) const;
+  void toggle_ipython_data_panel();
+  void draw_debug_toolbar(Painter& p);
+  void on_debug_toolbar_click(int id);
   void sync_side_visibility();
   void layout_views();
   /// 底部区顶部的 终端 / 输出 / 问题 标签栏，占住三个面板各自的标题条。
@@ -792,7 +946,6 @@ class Workspace {
   };
   void collect_problems(const std::string& output);
   void apply_problem_marks();
-  std::vector<Problems::Row> problem_rows();
   void open_problem_row(const Problems::Row& row);
   void goto_problem(int dir);
 
@@ -805,6 +958,7 @@ class Workspace {
   void expire_lsp_pending();
   void lsp_sync_now();
   void on_lsp_completion(int id, std::vector<core::LspCompletion> items);
+  void on_python_completion(int id, std::vector<core::PythonCompletion> items);
   void on_lsp_definition(int id, std::vector<core::LspLocation> locations);
   void on_lsp_references(int id, std::vector<core::LspLocation> locations);
   /// 调用层级：prepare 光标符号 → 选方向 → 列出调用者/被调用者。
@@ -833,12 +987,17 @@ class Workspace {
   void peek_definition();
   /// Ctrl+K Ctrl+I：在光标处主动要一次悬停提示。
   void show_hover_at_cursor();
-  /// 暂停时输入表达式，在当前栈顶帧求值。
+  /// 暂停时输入表达式，在当前选中帧求值。
   void evaluate_expression();
   /// Ctrl+Shift+Y：调试控制台（在调试面板里反复求值表达式）。
   void open_debug_console();
+  void submit_debug_command();
+  void draw_debug_console_input(Painter& p);
+  void show_debug_output();
   /// 结束调试会话并清空栈/变量/内联值；note 非空时写进调试输出。
   void end_debug_session(const std::string& note);
+  /// 按适配器声明的异常断点过滤器发送当前勾选状态；三个入口共用。
+  void dispatch_exception_breakpoints();
   /// F6 / Shift+F6：在编辑器、侧栏、终端之间循环焦点。
   void focus_cycle(int dir);
   void find_references();
@@ -848,11 +1007,12 @@ class Workspace {
   /// 代码操作：Ctrl+. 向语言服务器要 Quick Fix / 重构，选一条应用。
   void show_code_actions();
   void on_lsp_code_actions(int id, core::Json actions);
-  int on_lsp_command_done(int id, core::Json edit);
+  int on_lsp_command_done(int id, core::Json edit, std::string* failure = nullptr);
   /// 执行选中的代码操作：自带 edit 就直接应用，只有命令就交给服务器。
   void run_code_action(const core::Json& action);
-  /// 把一份 WorkspaceEdit 应用到已打开的标签，返回真正改了几个文件。
-  int apply_workspace_edit(const core::Json& edit);
+  /// 把一份 WorkspaceEdit 应用到已打开的标签和未打开的文件，返回真正改了几个文件。
+  /// 未打开文件先按磁盘内容打开为 Document 再原子保存；任何失败都写进 failure（路径+原因）。
+  int apply_workspace_edit(const core::Json& edit, std::string* failure = nullptr);
   bool code_action_pending_ = false;
   int code_action_request_ = -1;
   double code_action_sent_ms_ = 0;
@@ -867,6 +1027,12 @@ class Workspace {
   FindBar find_;
   Sidebar sidebar_;
   OutputPanel panel_;
+  OutputPanel debug_out_;
+  std::string debug_input_;
+  std::vector<std::string> debug_input_history_;
+  int debug_input_hist_ = -1;
+  Rect debug_input_rect_{};
+  Rect debug_input_caret_{};
   Terminal& term() { return *terms_[static_cast<size_t>(term_active_)]; }
   const Terminal& term() const { return *terms_[static_cast<size_t>(term_active_)]; }
   /// 终端左右分屏：right 那一半是 terms_[term_split_]。
@@ -887,7 +1053,7 @@ class Workspace {
   bool status_hidden_ = false;
   bool minimap_on_ = true;  // 右键那列缩略图，全局一个开关
   // 默认开启折叠；超大文件例外，见 add_tab/apply_settings_now 的行数阈值。
-  bool folds_on_ = true;
+  bool folds_on_ = false;  // 代码折叠默认关闭，避免默认显示折叠箭头误触；可在视图菜单开启
   bool activity_hidden_ = false;
   double status_h() const {
     return status_hidden_ ? 0.0
@@ -900,6 +1066,45 @@ class Workspace {
   Scm scm_;
   SearchView search_view_;
   DebugPanel debug_panel_;
+  DataPanel data_panel_;
+  // 右侧 IPython dock：上半 DataPanel，下半专用 Terminal；关闭只隐藏不杀进程。
+  std::unique_ptr<Terminal> ipython_term_;
+  int ipython_shell_id_ = 0;
+  bool ipython_panel_open_ = false;
+  double ipython_panel_w_ = 380;
+  bool ipython_pending_ = false;
+  bool ipython_kill_ = false;
+  bool ipython_drag_ = false;
+  bool ipython_selecting_ = false;
+  bool ipython_data_visible_ = true;
+  int hot_ipython_btn_ = 0;
+  bool ipy_comp_active_ = false;
+  bool ipy_comp_pending_ = false;
+  bool ipy_comp_waiting_ = false;
+  bool ipy_comp_force_ = false;
+  uint64_t ipy_comp_seq_ = 0;
+  double ipy_comp_deadline_ = 0;
+  double ipy_comp_timeout_ = 0;
+  std::string ipy_comp_query_;
+  int ipy_comp_start_ = 0;
+  int ipy_comp_end_ = 0;
+  std::vector<std::string> ipy_comp_items_;
+  int ipy_comp_selected_ = 0;
+  Rect ipy_comp_rect_{};
+  std::vector<std::pair<Rect, int>> ipy_comp_hits_;
+  Rect ipython_dock_rect_{};
+  Rect data_dock_rect_{};
+  Rect ipython_console_rect_{};
+  Rect ipython_console_header_rect_{};
+  Rect ipython_console_body_rect_{};
+  Rect ipython_data_toggle_btn_{};
+  Rect ipython_data_close_btn_{};
+  Rect ipython_restart_btn_{};
+  Rect ipython_clear_btn_{};
+  Rect ipython_close_btn_{};
+  Rect debug_toolbar_rect_{};
+  std::vector<std::pair<Rect, int>> debug_toolbar_hits_;
+  int hot_debug_toolbar_ = -1;
   struct CursorSpot {
     std::string path;
     int row = 0;
@@ -950,7 +1155,7 @@ class Workspace {
   std::function<std::vector<core::PortInfo>()> port_lister_;
   FocusArea focus_area_ = FocusArea::Editor;
   FocusTarget* active_focus_ = nullptr;
-  std::array<std::unique_ptr<FocusTarget>, 9> focus_targets_;
+  std::array<std::unique_ptr<FocusTarget>, 12> focus_targets_;
   FocusTarget* focus_target_for(FocusArea target);
   void clear_panel_hover();
   bool dispatch_panel_scroll(bool in_side, double rows, bool horizontal, bool shift);
@@ -967,7 +1172,7 @@ class Workspace {
   int manual_evals_ = 0;                              // 手动求值的待回结果数
   ProcessHost* proc_ = nullptr;
 
-  // 交互式解释器：底部面板常驻一个 ipython3，输入行画在面板标题栏右侧
+  // 旧 ProcessHost REPL（仅测试注入 set_repl_host 时使用）与调试状态
   core::DapClient* dap_ = nullptr;
   std::function<bool(core::DapClient&, const std::string&, int)> dap_attach_;
   std::function<void(core::DapClient&)> dap_reset_transport_;
@@ -975,6 +1180,7 @@ class Workspace {
   std::map<std::string, std::map<int, std::string>> bp_conditions_;
   std::map<std::string, std::map<int, std::string>> bp_logs_;
   bool debug_active_ = false;
+  bool debug_program_output_ = false;
   bool debug_paused_ = false;
   bool exc_uncaught_ = false;  // 未捕获异常处停下
   bool exc_caught_ = false;    // 已捕获异常处停下
@@ -985,11 +1191,30 @@ class Workspace {
   /// 最近一次编译的真实目录：影子目录里编译出的相对诊断路径要按它还原。
   std::string last_compile_real_dir_;
   std::string debug_source_path_;  // 本次启动的源文件，重启始终回到这里
+  std::string debug_adapter_command_;  // 本次启动的调试适配器命令，异常退出提示里带上
   std::string debug_config_name_;  // 用户显式选择的 launch.json 配置名
   std::string debug_build_dir_;
+  // 当前 C++ 构建目标（UI 侧内存态；切换工作区清空，与 debug_config_name_ 相互独立）。
+  std::string active_cmake_lists_;
+  std::string active_build_dir_;
+  std::string active_cpp_config_;
+  CmakeBarState cmake_bar_;
+  std::string cmake_bar_stamp_;
+  std::string cmake_bar_root_;
+  bool cmake_bar_dirty_ = true;
+  int hot_status_cmake_ = 0;
+  std::string python_bar_text_;
+  std::string python_bar_stamp_;
+  std::string python_bar_root_;
+  bool python_bar_dirty_ = true;
 
   ProcessHost* repl_ = nullptr;
-  int repl_term_id_ = -1;
+  bool repl_ipython_ = false;  // 当前 REPL 是否跑在真实 IPython 上（决定 --simple-prompt / %run）
+  std::string ipython_bridge_dir_;
+  std::string data_tick_dir_;  // 上次轮询的桥接目录，目录变化时丢弃旧快照
+  std::string data_tick_content_;  // 上次读到的 snapshot 原文，用于内容级比对
+  bool data_tick_content_valid_ = false;
+  bool data_tick_oversize_ = false;
   bool repl_on_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
@@ -1027,6 +1252,9 @@ class Workspace {
   std::map<std::string, std::vector<core::LspDiagnostic>> lsp_diagnostics_;
   core::LspClient* lsp_cpp_ = nullptr;
   core::LspClient* lsp_py_ = nullptr;
+  core::PythonCompleter* python_completer_ = nullptr;
+  int py_comp_request_ = -1;
+  std::string py_comp_path_;
   std::string lsp_synced_path_;      // 已同步到服务器的文档
   unsigned lsp_synced_version_ = 0;
   double lsp_change_ms_ = 0;         // 最近一次编辑时刻，用于防抖
@@ -1034,6 +1262,9 @@ class Workspace {
   struct LspStartState {
     double retry_ms = 0;
     bool notified = false;
+    bool started = false;             // 已成功启动，等待确认进程没有立即退出
+    bool fallback_notified = false;   // PATH pylsp 回退提示只报一次
+    std::string command;              // 本次启动命令，快速退出提示里带上
   };
   std::map<core::LspClient*, LspStartState> lsp_start_state_;
   bool lsp_dirty_ = false;
@@ -1167,6 +1398,7 @@ class Workspace {
     bool panel_visible = false;
     int bottom_tab = -1;
     bool term_visible = false;
+    bool ipython_open = false;
     bool has_tab = false;
     bool is_virtual = false;
     unsigned doc_ver = ~0u;
@@ -1178,6 +1410,7 @@ class Workspace {
     int hot_tab = -1;
     int hot_breadcrumb = -1;
     bool hot_status_git = false;
+    bool hot_status_cmake = false;
     int hot_activity = -1;
     int hot_bottom = -1;
     std::string hot_scm_tip;
@@ -1191,6 +1424,7 @@ class Workspace {
   DrawnState current_drawn_state() const;
   bool metrics_ready_ = false;
   bool root_set_ = false;
+  bool auto_single_file_root_ = false;
   Picker picker_;
   RefPopup ref_popup_;
   DiffPeek diff_peek_;
@@ -1262,6 +1496,14 @@ class Workspace {
   bool git_log_pending_ = false;
   std::thread git_log_thread_;
   Rect status_git_rect_;
+  Rect status_git_graph_rect_;
+  Rect status_cmake_project_rect_;
+  Rect status_cmake_build_rect_;
+  Rect status_cmake_debug_rect_;
+  Rect status_cmake_type_rect_;
+  Rect status_cmake_action_build_rect_;
+  Rect status_cmake_action_debug_rect_;
+  Rect status_python_rect_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;
   std::atomic<bool> git_diff_running_{false};
@@ -1312,6 +1554,7 @@ class Workspace {
   Rect split_btn_;        // 标签栏右侧：拆分编辑器
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
   bool dragging_ = false;
+  bool output_focused_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键
@@ -1355,7 +1598,7 @@ class Workspace {
   double lh_ = 20;
   double asc_ = 14;
   double discrete_scroll_accum_ = 0;
-  Rect activity_boxes_[7];
+  Rect activity_boxes_[8];
   size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
   struct Toast {
     std::string text;

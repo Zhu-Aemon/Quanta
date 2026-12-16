@@ -9,6 +9,7 @@
 
 #include "core/dap_client.h"
 #include "core/lsp_client.h"
+#include "core/python_complete.h"
 #include "platform/process.h"
 #include "platform/remote/remote_host.h"
 #include "platform/shell.h"
@@ -53,8 +54,11 @@ struct HostServices {
   Subprocess lsp_py_transport;
   std::unique_ptr<core::LspTransport> lsp_cpp_remote_transport;
   std::unique_ptr<core::LspTransport> lsp_py_remote_transport;
+  std::unique_ptr<core::LspTransport> py_complete_remote_transport;
   core::LspClient lsp_cpp;
   core::LspClient lsp_py;
+  Subprocess py_complete_transport;
+  core::PythonCompleter py_complete;
   core::DapClient dap;
   std::unordered_map<int, std::unique_ptr<IShell>> shells;
   std::function<std::unique_ptr<IShell>()> shell_factory;

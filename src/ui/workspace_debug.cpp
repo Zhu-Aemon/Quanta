@@ -4,11 +4,14 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <utility>
 
 #include "core/build.h"
 #include "core/file.h"
+#include "core/ipython_bridge.h"
 #include "core/languages/language.h"
+#include "core/launch_config.h"
 #include "core/ports.h"
 
 namespace ui {
@@ -114,6 +117,140 @@ std::string python_utf8_env(bool remote) {
   return core::shell::target_env_prefix(remote, "PYTHONIOENCODING", "utf-8");
 }
 
+std::string lower_copy(std::string value) {
+  for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return value;
+}
+
+bool is_python_path(const std::string& path) {
+  const std::string ext = lower_copy(lower_ext(path));
+  return ext == ".py" || ext == ".ipy";
+}
+
+std::string expand_workspace_vars(std::string value, const std::string& root) {
+  const std::string folder = absolute_path(root.empty() ? "." : root);
+  const std::string folder_name = from_path(to_path(folder).filename());
+  const std::pair<const char*, const std::string*> vars[] = {
+      {"${workspaceFolderBasename}", &folder_name},
+      {"${workspaceFolder}", &folder},
+  };
+  for (const auto& [key, replacement] : vars) {
+    const std::string needle(key);
+    for (size_t at = value.find(needle); at != std::string::npos; at = value.find(needle))
+      value.replace(at, needle.size(), *replacement);
+  }
+  return value;
+}
+
+std::string resolve_config_path(const std::string& root, const std::string& raw) {
+  if (raw.empty()) return {};
+  const std::string expanded = expand_workspace_vars(raw, root);
+  std::filesystem::path path = to_path(expanded);
+  if (path.is_relative()) path = to_path(root.empty() ? "." : root) / path;
+  return absolute_path(from_path(path.lexically_normal()));
+}
+
+std::string config_cmake_lists_path(const std::string& root, const std::string& raw) {
+  std::string path = resolve_config_path(root, raw);
+  if (path.empty()) return {};
+  std::error_code ec;
+  if (std::filesystem::is_directory(io_path(path), ec) && !ec)
+    path = from_path(to_path(path) / "CMakeLists.txt");
+  return absolute_path(path);
+}
+
+std::string path_change_stamp(const std::string& path) {
+  std::error_code ec;
+  const auto st = std::filesystem::status(io_path(path), ec);
+  if (ec || !std::filesystem::is_regular_file(st)) return "-";
+  const auto size = std::filesystem::file_size(io_path(path), ec);
+  if (ec) return "?";
+  const auto mtime = std::filesystem::last_write_time(io_path(path), ec);
+  if (ec) return "?";
+  return std::to_string(size) + ":" +
+         std::to_string(static_cast<long long>(mtime.time_since_epoch().count()));
+}
+
+std::string dir_change_stamp(const std::string& path) {
+  std::error_code ec;
+  const auto mtime = std::filesystem::last_write_time(io_path(path), ec);
+  if (ec) return "-";
+  return std::to_string(static_cast<long long>(mtime.time_since_epoch().count()));
+}
+
+std::string cmake_project_label(const std::string& root, const std::string& cmake_lists) {
+  if (cmake_lists.empty()) return ".";
+  const std::filesystem::path rel =
+      to_path(cmake_lists).parent_path().lexically_relative(to_path(root));
+  std::string text = from_path(rel);
+  if (text.empty() || text == ".") {
+    const std::string base = from_path(to_path(root).filename());
+    return base.empty() ? "." : base;
+  }
+  return text;
+}
+
+std::vector<std::pair<std::string, std::string>> parse_env_file(const std::string& path) {
+  std::vector<std::pair<std::string, std::string>> env;
+  if (path.empty()) return env;
+  std::ifstream in(io_path(path));
+  if (!in) return env;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t begin = line.find_first_not_of(" \t");
+    if (begin == std::string::npos || line[begin] == '#') continue;
+    const size_t eq = line.find('=', begin);
+    if (eq == std::string::npos) continue;
+    std::string key = line.substr(begin, eq - begin);
+    const size_t key_end = key.find_last_not_of(" \t");
+    if (key_end == std::string::npos) continue;
+    key.resize(key_end + 1);
+    std::string value = line.substr(eq + 1);
+    const size_t value_begin = value.find_first_not_of(" \t");
+    value = value_begin == std::string::npos ? std::string() : value.substr(value_begin);
+    if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
+        value.back() == value.front())
+      value = value.substr(1, value.size() - 2);
+    env.emplace_back(std::move(key), std::move(value));
+  }
+  return env;
+}
+
+void set_env_entry(std::vector<std::pair<std::string, std::string>>& env,
+                   const std::string& name, const std::string& value) {
+  for (auto& item : env) {
+    if (item.first == name) {
+      item.second = value;
+      return;
+    }
+  }
+  env.emplace_back(name, value);
+}
+
+void collect_python_files(const std::string& dir, int depth, std::vector<std::string>& out) {
+  if (depth > 8 || out.size() >= 200) return;
+  std::error_code ec;
+  std::filesystem::directory_iterator it(io_path(dir),
+                                         std::filesystem::directory_options::skip_permission_denied,
+                                         ec), end;
+  for (; !ec && it != end; it.increment(ec)) {
+    std::error_code entry_ec;
+    const std::string name = from_path(it->path().filename());
+    if (it->is_directory(entry_ec) && !entry_ec) {
+      if (name.empty() || name[0] == '.') continue;
+      const std::string low = lower_copy(name);
+      if (low == "build" || low == "out" || low == "node_modules" || low == "__pycache__" ||
+          low == "venv" || low == "cmakefiles" || low.rfind("build-", 0) == 0 ||
+          low.rfind("build_", 0) == 0 || low.rfind("cmake-build-", 0) == 0)
+        continue;
+      collect_python_files(from_path(it->path()), depth + 1, out);
+    } else if (it->is_regular_file(entry_ec) && !entry_ec && is_python_path(name)) {
+      out.push_back(absolute_path(from_path(it->path())));
+    }
+  }
+}
+
 }  // namespace
 
 
@@ -139,6 +276,18 @@ std::string quote_for_python(const std::string& text) {
   return out;
 }
 }  // namespace
+
+
+void Workspace::restart_terminal_if_dead(int idx) {
+  if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
+  Terminal& tm = *terms_[static_cast<size_t>(idx)];
+  if (tm.running()) return;
+  // 旧 shell 没读走的输入先扔掉，绝不能喂给重启后的 shell。
+  std::string discarded;
+  tm.take_input(discarded);
+  if (idx < static_cast<int>(term_pending_.size()))
+    term_pending_[static_cast<size_t>(idx)] = 1;
+}
 
 
 void Workspace::activate_bottom(int which) {
@@ -174,14 +323,10 @@ void Workspace::activate_bottom(int which) {
       term_focus_right_ = false;
     }
     sync_term_views();
-    if (which < static_cast<int>(term_pending_.size()) &&
-        !terms_[static_cast<size_t>(which)]->running()) {
-      term_pending_[static_cast<size_t>(which)] = 1;
-    }
-    if (term_split_on() && !terms_[static_cast<size_t>(term_split_)]->running()) {
-      term_pending_[static_cast<size_t>(term_split_)] = 1;
-    }
+    restart_terminal_if_dead(which);
+    if (term_split_on()) restart_terminal_if_dead(term_split_);
     panel_.set_visible(false);
+    debug_out_.set_visible(false);
     problems_view_.set_visible(false);
     ports_view_.set_visible(false);
     set_focus(FocusArea::Terminal);
@@ -189,6 +334,8 @@ void Workspace::activate_bottom(int which) {
     const bool already = panel_.visible();
     term().set_visible(false);
     if (term_focused()) set_focus(FocusArea::Editor);
+    if (debug_console_focused()) set_focus(FocusArea::Editor);
+    debug_out_.set_visible(false);
     problems_view_.set_visible(false);
     ports_view_.set_visible(false);
     panel_.set_visible(!already);
@@ -196,100 +343,279 @@ void Workspace::activate_bottom(int which) {
     const bool already = problems_view_.visible();
     term().set_visible(false);
     if (term_focused()) set_focus(FocusArea::Editor);
+    if (debug_console_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
+    debug_out_.set_visible(false);
     ports_view_.set_visible(false);
     problems_view_.set_visible(!already);
     if (!already) refresh_problems();
-  } else {
+  } else if (which == 1002) {
     const bool already = ports_view_.visible();
+    term().set_visible(false);
+    if (term_focused()) set_focus(FocusArea::Editor);
+    if (debug_console_focused()) set_focus(FocusArea::Editor);
+    panel_.set_visible(false);
+    debug_out_.set_visible(false);
+    problems_view_.set_visible(false);
+    ports_view_.set_visible(!already);
+    if (!already) refresh_ports();
+  } else if (which == 1008) {
+    const bool already = debug_out_.visible();
     term().set_visible(false);
     if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     problems_view_.set_visible(false);
-    ports_view_.set_visible(!already);
-    if (!already) refresh_ports();
+    ports_view_.set_visible(false);
+    debug_out_.set_visible(!already);
+    if (!already)
+      set_focus(FocusArea::DebugConsole);
+    else if (debug_console_focused())
+      set_focus(FocusArea::Editor);
   }
   layout_views();
 }
 
 
-int Workspace::ensure_repl_terminal(bool focus_terminal) {
-  int idx = -1;
-  for (size_t i = 0; i < term_ids_.size(); ++i) {
-    if (term_ids_[i] == repl_term_id_) {
-      idx = static_cast<int>(i);
-      break;
-    }
-  }
-  const bool created = idx < 0;
-  if (created) {
-    term_new_tab();
-    idx = term_active_;
-    if (idx >= 0 && idx < static_cast<int>(term_ids_.size())) {
-      repl_term_id_ = term_ids_[static_cast<size_t>(idx)];
-    }
-    if (idx >= 0 && idx < static_cast<int>(terms_.size())) {
-      terms_[static_cast<size_t>(idx)]->feed("\x1b]0;IPython\x07");
-      std::string bin;
-      const std::string ipy_pref = std::string(is_remote() ? "ipython3" : core::shell::kIpython);
-      if (tool_checker && tool_checker(ipy_pref))
-        bin = ipy_pref;
-      else if (tool_checker && tool_checker("ipython"))
-        bin = "ipython";
-      else if (tool_checker && tool_checker("ipython3"))
-        bin = "ipython3";
-      const std::string ipydir = is_remote()
-                                     ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/ipython")
-                                     : core::cache_dir() + "/ipython";
-      const std::string cmd =
-          python_utf8_env(is_remote()) +
-          (!bin.empty()
-               ? core::shell::target_env_prefix(is_remote(), "IPYTHONDIR", ipydir) + bin +
-                     " --no-banner --no-confirm-exit\n"
-               : std::string(is_remote() ? "python3" : core::shell::kPython) + " -i\n");
-      terms_[static_cast<size_t>(idx)]->text(cmd);
-    }
+Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
+  const std::string python = python_launcher(root_dir_, vfs_);
+  std::string bin;
+  bool ipython = false;
+  // 运行/调试/pylsp 都走项目解释器（settings/launch.json/.venv）；IPython 也必须一致，
+  // 否则项目 .venv 里的 pandas 等包在控制台里 import 不到。
+  if (tool_checker && tool_checker(python + " -m IPython")) {
+    bin = python + " -m IPython";
+    ipython = true;
   } else {
-    term_active_ = idx;
-    if (term_split_ == idx) {
-      term_focus_right_ = true;
+    std::vector<std::string> candidates;
+    const std::string ipy_pref = std::string(is_remote() ? "ipython3" : core::shell::kIpython);
+    for (const std::string& candidate : {ipy_pref, std::string("ipython"), std::string("ipython3")}) {
+      if (std::find(candidates.begin(), candidates.end(), candidate) != candidates.end()) continue;
+      candidates.push_back(candidate);
+      if (tool_checker && tool_checker(candidate)) {
+        bin = candidate;
+        ipython = true;
+        break;
+      }
+    }
+    if (ipython) notify("项目解释器未安装 IPython，回退到系统 IPython");
+  }
+  if (!ipython) {
+    // 没有 IPython 时退回纯 Python 交互模式，绝不能附加 --no-banner 之类魔法参数。
+    bin = python + " -i";
+    notify("未找到 IPython，使用项目解释器交互模式");
+  }
+  const std::string ipydir = is_remote()
+                                 ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/ipython")
+                                 : core::cache_dir() + "/ipython";
+  ipython_bridge_dir_.clear();
+  // 纯 Python -i 回退没有 IPython 启动脚本可加载，不安装桥接也不留 bridge 目录给 UI 空等。
+  if (ipython && !is_remote()) {
+    std::string bridge_dir;
+    std::string bridge_error;
+    if (core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error)) {
+      ipython_bridge_dir_ = bridge_dir;
     } else {
-      term_focus_right_ = false;
+      const std::string message = "IPython 数据桥接安装失败：" + bridge_error;
+      std::fprintf(stderr, "%s\n", message.c_str());
+      notify(message);
     }
   }
-  panel_.set_visible(false);
-  problems_view_.set_visible(false);
-  ports_view_.set_visible(false);
-  repl_on_ = false;
-  panel_visible_ = true;
-  if (focus_terminal) {
-    set_focus(FocusArea::Terminal);
-  } else if (term_focused() || repl_focused()) {
+  std::string env = python_utf8_env(is_remote()) +
+                    core::shell::target_env_prefix(is_remote(), "IPYTHONDIR", ipydir);
+  if (ipython) {
+    if (!ipython_bridge_dir_.empty())
+      env += core::shell::target_env_prefix(is_remote(), "QUANTA_BRIDGE_DIR", ipython_bridge_dir_);
+    const std::string mpldir =
+        is_remote() ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/matplotlib")
+                    : core::cache_dir() + "/matplotlib";
+    env += core::shell::target_env_prefix(is_remote(), "MPLCONFIGDIR", mpldir);
+    env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
+  }
+  if (ipython) {
+    bin += simple_prompt ? " --simple-prompt --no-banner --no-confirm-exit"
+                         : " --no-banner --no-confirm-exit";
+  }
+  // 让 IPython 退出时 shell 也一起退出，平台层才能用 running() 可靠检测控制台已结束。
+  return ReplLaunch{core::shell::exec_or_exit(env, bin), ipython};
+}
+
+
+void Workspace::ensure_ipython_terminal() {
+  if (!ipython_term_) {
+    ipython_term_ = std::make_unique<Terminal>();
+    ipython_term_->set_clipboard(clipboard_);
+    ipython_term_->set_show_header(false);
+    ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
+  }
+  if (ipython_shell_id_ <= 0) ipython_shell_id_ = term_next_id_++;
+  layout_views();
+}
+
+
+void Workspace::start_ipython_console(bool clear_terminal) {
+  ensure_ipython_terminal();
+  if (clear_terminal) {
+    // 旧 shell 没读走的输入/旧 payload 必须先丢掉，避免喂给重启后的新 shell。
+    std::string discarded;
+    ipython_term_->take_input(discarded);
+    ipython_term_->clear();
+  }
+  const ReplLaunch launch = repl_launch_command(false);
+  repl_ipython_ = launch.ipython;
+  // 重启会清掉桥接目录里的旧快照，界面上的旧变量和图不能继续留着。
+  data_panel_.clear();
+  data_tick_content_.clear();
+  data_tick_content_valid_ = false;
+  data_tick_oversize_ = false;
+  ipython_term_->feed("\x1b]0;IPython\x07");
+  ipython_term_->text(launch.command + "\n");
+  ipython_term_->set_running(false);
+  ipython_kill_ = true;  // 平台层先停掉可能仍在跑的旧 shell，再启动新会话
+  ipython_pending_ = true;
+  ipython_selecting_ = false;
+  full_repaint_ = true;
+  layout_views();
+}
+
+
+void Workspace::open_ipython_panel(bool focus_console) {
+  // 右侧 dock 与底部面板/侧边栏停靠右侧互斥，避免同一列叠两层。
+  if (panel_right_) panel_right_ = false;
+  if (sidebar_right_) sidebar_right_ = false;
+  ipython_panel_open_ = true;
+  ensure_ipython_terminal();
+  layout_views();
+  if (!ipython_term_->running()) start_ipython_console(true);
+  if (focus_console) {
+    set_focus(FocusArea::Ipython);
+  } else if (focus_area_ == FocusArea::Ipython) {
     set_focus(FocusArea::Editor);
   }
-  sync_term_views();
-  layout_views();
   full_repaint_ = true;
-  return idx;
+  layout_views();
+}
+
+
+void Workspace::queue_ipython_payload(const std::string& payload) {
+  ensure_ipython_terminal();
+  ipython_term_->text(payload + "\n");
+  full_repaint_ = true;
+}
+
+
+void Workspace::toggle_ipython_panel() {
+  if (ipython_panel_open_) {
+    close_ipython_panel();
+    return;
+  }
+  open_ipython_panel(true);
+}
+
+
+void Workspace::close_ipython_panel() {
+  if (!ipython_panel_open_) return;
+  close_ipython_completion();
+  ipython_panel_open_ = false;
+  ipython_selecting_ = false;
+  if (ipython_term_) ipython_term_->set_visible(false);
+  if (ipython_focused()) set_focus(FocusArea::Editor);
+  full_repaint_ = true;
+  layout_views();
+}
+
+
+void Workspace::restart_ipython() {
+  close_ipython_completion();
+  if (!ipython_panel_open_) {
+    if (panel_right_) panel_right_ = false;
+    if (sidebar_right_) sidebar_right_ = false;
+    ipython_panel_open_ = true;
+    ensure_ipython_terminal();
+    layout_views();
+  }
+  start_ipython_console(true);
+}
+
+
+void Workspace::clear_ipython() {
+  if (!ipython_term_) return;
+  close_ipython_completion();
+  ipython_term_->clear();
+  full_repaint_ = true;
+}
+
+void Workspace::toggle_ipython_data_panel() {
+  ipython_data_visible_ = !ipython_data_visible_;
+  full_repaint_ = true;
+  layout_views();
+}
+
+
+bool Workspace::ipython_wants_start(std::string& dir) {
+  if (!ipython_pending_) return false;
+  ipython_pending_ = false;
+  dir = root_dir_.empty() ? "." : root_dir_;
+  return true;
+}
+
+
+void Workspace::ipython_feed(std::string_view bytes) {
+  if (!ipython_term_) return;
+  ipython_term_->feed(bytes);
+  if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())
+    full_repaint_ = true;
+  std::string clip;
+  if (clipboard_ && ipython_term_->take_clipboard_write(clip)) clipboard_->set(clip);
+}
+
+
+bool Workspace::ipython_take_input(std::string& out) {
+  return ipython_term_ && ipython_term_->take_input(out);
+}
+
+
+bool Workspace::ipython_take_resize(int& cols, int& rows) {
+  return ipython_term_ && ipython_term_->take_resize(cols, rows);
+}
+
+
+int Workspace::ipython_cols() const { return ipython_term_ ? ipython_term_->cols() : 80; }
+
+
+int Workspace::ipython_rows() const { return ipython_term_ ? ipython_term_->rows() : 24; }
+
+
+void Workspace::ipython_set_running(bool v) {
+  if (!ipython_term_) return;
+  ipython_term_->set_running(v);
+  full_repaint_ = true;
+}
+
+
+bool Workspace::ipython_running() const { return ipython_term_ && ipython_term_->running(); }
+
+
+bool Workspace::ipython_wants_kill() {
+  const bool want = ipython_kill_;
+  ipython_kill_ = false;
+  return want;
 }
 
 
 void Workspace::toggle_repl() {
   if (!repl_) {
-    ensure_repl_terminal(true);
+    open_ipython_panel(true);
     return;
   }
   if (!repl_->running()) {
-    const std::string ipydir = core::cache_dir() + "/ipython";
     // --simple-prompt 才用纯文本提示符；不确认退出，关窗口时直接杀
-    const std::string cmd = python_utf8_env(false) + core::shell::env_prefix("IPYTHONDIR", ipydir) +
-                            std::string(core::shell::kIpython) +
-                            " --simple-prompt --no-banner --no-confirm-exit";
+    const ReplLaunch launch = repl_launch_command(true);
+    repl_ipython_ = launch.ipython;
     panel_.set_title("Python 交互");
     panel_.clear();
     panel_.set_visible(true);
-    panel_.append("$ " + cmd + "\n\n");
-    repl_->start(cmd);
+    panel_.append("$ " + launch.command + "\n\n");
+    repl_->start(launch.command);
   }
   repl_on_ = true;
   set_focus(FocusArea::Repl);  // 显式打开 REPL 才接管键盘；发送选中代码不会抢焦点
@@ -327,14 +653,13 @@ void Workspace::send_to_repl() {
     text = t->doc->text().substr(begin, end - begin);
   }
   if (text.empty()) return;
+  // 多行交给 exec()，保留缩进和换行；单行原样发送。
+  const std::string payload =
+      text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")" : text;
   if (!repl_) {
-    const int idx = ensure_repl_terminal(false);
-    if (idx < 0 || idx >= static_cast<int>(terms_.size())) return;
-    // 多行交给 exec()，保留缩进和换行，且不切走编辑器焦点。
-    const std::string payload =
-        text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")" : text;
-    terms_[static_cast<size_t>(idx)]->text(payload + "\n");
-    full_repaint_ = true;
+    // 自动展开右侧 dock，但不抢走编辑器焦点。
+    open_ipython_panel(false);
+    queue_ipython_payload(payload);
     return;
   }
   if (!repl_->running()) {
@@ -344,8 +669,55 @@ void Workspace::send_to_repl() {
   // 发送代码是为了继续在编辑器里写，不把键盘焦点切到 REPL。
   if (repl_focused()) set_focus(FocusArea::Editor);
   // 多行交给 exec()，省得往交互式解释器里一行行喂缩进
-  repl_input_ = text.find('\n') != std::string::npos ? "exec(" + quote_for_python(text) + ")"
-                                                      : text;
+  repl_input_ = payload;
+  repl_submit();
+}
+
+
+void Workspace::run_file_in_ipython() {
+  Tab* t = active();
+  if (!t || t->is_virtual() || t->doc->path().empty()) {
+    notify("当前文件没有磁盘路径，无法在 IPython 中运行");
+    return;
+  }
+  const std::string ext = lower_ext(t->doc->path());
+  if (ext != ".py" && ext != ".ipy") {
+    notify("只支持在 IPython 中运行 .py / .ipy 文件");
+    return;
+  }
+  // 运行的是磁盘上的当前内容：先落盘，保存失败绝不继续跑旧代码。
+  if (t->doc->dirty() && !save_document(*t)) return;
+  const std::string path = absolute_path(t->doc->path());
+  const auto payload = [&]() {
+    if (repl_ipython_) return "%run -i " + quote_for_python(path);
+    // 回退到纯 Python -i 时没有 %run 魔法：把脚本 exec 进当前交互命名空间。
+    // 模仿 %run：补 __file__，脚本执行期间把所在目录加入 sys.path。
+    const std::string script_dir = from_path(to_path(path).parent_path());
+    const std::string code =
+        "__file__ = " + quote_for_python(path) + "\n"
+        "import sys\n"
+        "_quanta_dir = " + quote_for_python(script_dir) + "\n"
+        "sys.path.insert(0, _quanta_dir)\n"
+        "try:\n"
+        "    exec(compile(open(__file__, encoding=\"utf-8\").read(), __file__, \"exec\"),"
+        " globals())\n"
+        "finally:\n"
+        "    if _quanta_dir in sys.path:\n"
+        "        sys.path.remove(_quanta_dir)\n";
+    return "exec(" + quote_for_python(code) + ")";
+  };
+  if (!repl_) {
+    // 先确保控制台已启动，repl_ipython_ 才能决定走 %run 还是纯 Python 回退。
+    open_ipython_panel(false);
+    queue_ipython_payload(payload());
+    return;
+  }
+  if (!repl_->running()) {
+    toggle_repl();
+    if (!repl_->running()) return;
+  }
+  if (repl_focused()) set_focus(FocusArea::Editor);
+  repl_input_ = payload();
   repl_submit();
 }
 
@@ -462,14 +834,14 @@ void Workspace::refresh_breakpoints() {
 
 void Workspace::toggle_breakpoint() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   toggle_breakpoint_at(t->view->cursor_row() + 1);
 }
 
 
 void Workspace::toggle_breakpoint_at(int line) {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   const std::string path = absolute_path(t->doc->path());
   std::set<int>& lines = breakpoints_[path];
   if (lines.count(line)) {
@@ -488,9 +860,45 @@ void Workspace::toggle_breakpoint_at(int line) {
 }
 
 
+void Workspace::delete_breakpoint(const std::string& path, int line) {
+  auto it = breakpoints_.find(path);
+  if (it == breakpoints_.end()) return;
+  it->second.erase(line);
+  if (it->second.empty()) breakpoints_.erase(it);
+  const auto cit = bp_conditions_.find(path);
+  if (cit != bp_conditions_.end()) {
+    cit->second.erase(line);
+    if (cit->second.empty()) bp_conditions_.erase(cit);
+  }
+  const auto lits = bp_logs_.find(path);
+  if (lits != bp_logs_.end()) {
+    lits->second.erase(line);
+    if (lits->second.empty()) bp_logs_.erase(lits);
+  }
+  if (debug_active_ && dap_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
+  refresh_breakpoints();
+  lsp_dirty_ = true;
+}
+
+void Workspace::delete_all_breakpoints() {
+  if (breakpoints_.empty()) return;
+  std::vector<std::string> paths;
+  paths.reserve(breakpoints_.size());
+  for (const auto& [path, lines] : breakpoints_) paths.push_back(path);
+  breakpoints_.clear();
+  bp_conditions_.clear();
+  bp_logs_.clear();
+  if (debug_active_ && dap_)
+    for (const std::string& path : paths)
+      dap_->set_breakpoints(to_shadow_path(path), {});
+  refresh_breakpoints();
+  lsp_dirty_ = true;
+}
+
+
 void Workspace::set_condition_breakpoint() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   const std::string path = absolute_path(t->doc->path());
   const int line = t->view->cursor_row() + 1;
   prompt_.open("断点条件", "", [this, path, line](const std::string& cond) {
@@ -512,22 +920,58 @@ void Workspace::toggle_exception_breakpoints(int which) {
   bool& flag = which == 1 ? exc_caught_ : exc_uncaught_;
   flag = !flag;
   debug_panel_.set_exception_flags(exc_uncaught_, exc_caught_);
-  if (dap_ && debug_active_) {
-    std::vector<std::string> filters;
-    if (exc_uncaught_) filters.push_back("uncaught");
-    if (exc_caught_) filters.push_back("caught");
-    dap_->set_exception_breakpoints(filters);
-  }
-  panel_.set_visible(true);
-  panel_.append(std::string(which == 1 ? "已捕获" : "未捕获") + "异常断点：" +
+  if (dap_ && debug_active_) dispatch_exception_breakpoints();
+  show_debug_output();
+  debug_out_.append(std::string(which == 1 ? "已捕获" : "未捕获") + "异常断点：" +
                 (flag ? "开\n" : "关\n"));
   layout_views();
+}
+
+void Workspace::dispatch_exception_breakpoints() {
+  if (!dap_) return;
+  // initialize 响应还没回来，过滤器声明未知；此时不能误报“不支持”。
+  if (!dap_->exception_filters_known()) return;
+  const auto& declared = dap_->exception_filters();
+  if (declared.empty()) {
+    // 不知道过滤器名字时不能猜：发非法 id 会被真实适配器拒绝，异常断点全失效。
+    dap_->set_exception_breakpoints({});
+    if (exc_uncaught_ || exc_caught_) {
+      show_debug_output();
+      debug_out_.append("当前调试适配器未声明异常断点过滤器，无法启用\n");
+      layout_views();
+    }
+    return;
+  }
+  auto pick = [&](std::initializer_list<const char*> ids) -> std::string {
+    for (const char* id : ids)
+      if (dap_->supports_exception_filter(id)) return id;
+    return {};
+  };
+  std::vector<std::string> filters;
+  auto add = [&](const std::string& id) {
+    if (!id.empty() && std::find(filters.begin(), filters.end(), id) == filters.end())
+      filters.push_back(id);
+  };
+  if (exc_uncaught_) {
+    // 未捕获：debugpy 用 uncaught（旧版 userUncaught）；gdb 没有对应项，用 throw 近似。
+    add(pick({"uncaught", "userUncaught", "throw"}));
+  }
+  if (exc_caught_) {
+    // 已捕获：debugpy 用 raised；gdb 的 catch 语义最接近，不回退到 throw/rethrow。
+    add(pick({"raised", "catch"}));
+  }
+  dap_->set_exception_breakpoints(filters);
+  if (filters.empty() && (exc_uncaught_ || exc_caught_)) {
+    show_debug_output();
+    debug_out_.append("当前调试适配器未声明受支持的异常过滤器，无法启用\n");
+    layout_views();
+  }
 }
 
 
 void Workspace::set_logpoint() {
   Tab* t = active();
-  if (!t) return;
+  if (!t || t->is_virtual()) return;
   const std::string path = absolute_path(t->doc->path());
   const int line = t->view->cursor_row() + 1;
   prompt_.open("日志点消息（用 {表达式} 插值）", "", [this, path, line](const std::string& msg) {
@@ -601,18 +1045,19 @@ void Workspace::debug_attach_python(const std::string& endpoint) {
     notify("当前平台没有接 TCP 调试传输");
     return;
   }
-  panel_.set_visible(true);
-  panel_.set_title("调试");
-  panel_.clear();
-  panel_.append("附加到 " + host + ":" + std::to_string(port) + "\n");
+  show_debug_output();
+  debug_out_.set_title("调试");
+  debug_out_.clear();
+  debug_out_.append("附加到 " + host + ":" + std::to_string(port) + "\n");
   if (!dap_attach_(*dap_, host, port)) {
-    panel_.append("连接失败：目标是否已 debugpy.listen？\n");
+    debug_out_.append("连接失败：目标是否已 debugpy.listen？\n");
     if (dap_reset_transport_) dap_reset_transport_(*dap_);
     layout_views();
     return;
   }
   Tab* t = active();
   const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  debug_adapter_command_.clear();
   debug_active_ = true;
   debug_paused_ = false;
   debug_path_ = path;
@@ -629,46 +1074,53 @@ void Workspace::debug_attach_python(const std::string& endpoint) {
 void Workspace::choose_debug_configuration() {
   const Tab* t = active();
   std::string root = root_dir_;
-  if (root.empty() && t && !t->doc->path().empty()) root = ws_parent(ws_abs(t->doc->path()));
+  if (root.empty() && t && !t->is_virtual() && !t->doc->path().empty())
+    root = ws_parent(ws_abs(t->doc->path()));
   if (root.empty()) {
-    notify("没有工作区，无法读取 .vscode/launch.json");
+    notify("没有工作区，无法读取 .quanta/launch.json");
     return;
   }
-  std::string text;
-  if (!ws_read_file(ws_join(root, ".vscode/launch.json"), text)) {
-    notify("没有找到 .vscode/launch.json");
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  if (!doc.exists) {
+    notify("没有找到 .quanta/launch.json（兼容旧 .vscode/launch.json）");
     return;
   }
-  std::string err;
-  const core::Json json = core::Json::parse(text, &err);
-  const core::Json* list = json.find("configurations");
-  if (!err.empty() || !list || !list->array_items() || list->array_items()->empty()) {
+  if (!doc.ok) {
+    notify(doc.error.empty() ? "launch.json 没有可用配置" : doc.error);
+    return;
+  }
+  if (doc.configs.empty()) {
     notify("launch.json 没有可用配置");
     return;
   }
   std::vector<Picker::Item> items;
   int unnamed = 0;
-  for (const core::Json& cfg : *list->array_items()) {
-    if (!cfg.is_object()) continue;
-    const core::Json* name = cfg.find("name");
-    const core::Json* type = cfg.find("type");
-    Picker::Item item;
-    item.label = name && name->is_string() && !name->str().empty()
-                     ? name->str()
-                     : "未命名配置 " + std::to_string(++unnamed);
-    item.detail = type && type->is_string() ? type->str() : "未指定 type";
-    const std::string chosen = item.label;
-    item.run = [this, chosen] {
-      debug_config_name_ = chosen;
-      debug_start_or_continue();
-    };
-    items.push_back(std::move(item));
-  }
-  if (items.empty()) {
-    notify("launch.json 没有可用配置");
-    return;
+  for (const core::LaunchConfig& cfg : doc.configs) {
+    const bool named = !cfg.name.empty();
+    const std::string label = named ? cfg.name : "未命名配置 " + std::to_string(++unnamed);
+    std::string detail = cfg.type.empty() ? "未指定 type" : cfg.type;
+    if (!cfg.program.empty()) detail += " · " + cfg.program;
+    const std::string chosen = named ? cfg.name : std::string();
+    items.push_back({label, detail, [this, chosen] {
+                       debug_config_name_ = chosen;
+                       debug_start_or_continue();
+                     }});
   }
   picker_.open("选择调试配置", std::move(items));
+}
+
+void Workspace::show_debug_output() {
+  debug_out_.set_visible(true);
+  panel_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  bool hid_term = false;
+  for (auto& tm : terms_) {
+    if (tm->visible()) hid_term = true;
+    tm->set_visible(false);
+  }
+  if (hid_term && term_focused()) set_focus(FocusArea::Editor);
+  lsp_dirty_ = true;
 }
 
 void Workspace::debug_start_or_continue() {
@@ -679,201 +1131,282 @@ void Workspace::debug_start_or_continue() {
     }
     return;
   }
+  debug_program_output_ = false;
+  // gdb 的 inferior stdout 接的是管道：C/C++ printf 默认块缓冲到进程退出才刷。
+  // 默认 gdb DAP 追加 exec-wrapper stdbuf 让被调程序无缓冲，调试时也能实时看到输出。
+  const std::string default_gdb_base = std::string(core::shell::kGdb) + " -q --interpreter=dap";
+  const auto gdb_launch_command = [&]() {
+    if (!cpp_dap_command_.empty() && cpp_dap_command_ != default_gdb_base)
+      return cpp_dap_command_;
+#ifndef _WIN32
+    const bool have_stdbuf =
+        tool_checker
+            ? tool_checker("stdbuf")
+            : (std::filesystem::exists("/usr/bin/stdbuf") ||
+               std::filesystem::exists("/bin/stdbuf"));
+    if (have_stdbuf)
+      return default_gdb_base + " -iex " +
+             core::shell::quote("set exec-wrapper stdbuf -o0 -e0");
+#endif
+    return default_gdb_base;
+  };
   if (debug_after_build_) {
-    panel_.set_visible(true);
-    panel_.append("调试前置任务或编译仍在运行，请先等待完成或停止\n");
+    show_debug_output();
+    debug_out_.append("调试前置任务或编译仍在运行，请先等待完成或停止\n");
     layout_views();
     return;
   }
   if (!dap_) {
-    panel_.set_visible(true);
-    panel_.set_title("调试");
-    panel_.append("当前平台没有接调试客户端\n");
+    show_debug_output();
+    debug_out_.set_title("调试");
+    debug_out_.append("当前平台没有接调试客户端\n");
     return;
   }
   Tab* t = active();
-  if (!t) return;
   const bool skip_prelaunch = debug_skip_prelaunch_;
   debug_skip_prelaunch_ = false;
   // 调试跑的是磁盘上的文件，先落盘，免得调的是旧代码（和 Ctrl+F5 一个规矩）
-  if (!t->doc->path().empty() && t->doc->dirty() && !save_document(*t)) return;
-  const std::string path = ws_abs(t->doc->path());
-  const std::string ext = ws_ext(path);
-  // .vscode/launch.json：优先匹配当前语言，再读取 program / args / env / cwd / stopOnEntry
-  const std::string fdir = ws_parent(path);
-  const std::string lroot = root_dir_.empty() ? fdir : root_dir_;
-  std::string cfg_program, cfg_cwd, cfg_prelaunch, cfg_stop = "false";
-  std::string cfg_request = "launch", cfg_host = "127.0.0.1";
-  int cfg_port = 0;
-  std::vector<std::string> cfg_args;
-  std::vector<std::pair<std::string, std::string>> cfg_env;
-  {
-    std::string text;
-    if (ws_read_file(ws_join(lroot, ".vscode/launch.json"), text)) {
-      std::string err;
-      const core::Json json = core::Json::parse(text, &err);
-      if (!err.empty()) {
-        panel_.set_visible(true);
-        panel_.set_title("调试");
-        panel_.clear();
-        panel_.append("launch.json 解析失败：" + err + "\n");
-        notify("launch.json 解析失败，请修正后再启动调试");
+  if (t && !t->is_virtual() && !t->doc->path().empty() && t->doc->dirty() &&
+      !save_document(*t))
+    return;
+  const std::string path = active_file_for_tools();
+  const std::string ext = path.empty() ? std::string() : ws_ext(path);
+  const std::string fdir = path.empty() ? std::string() : ws_parent(path);
+  const std::string lroot =
+      !root_dir_.empty() ? root_dir_ : (fdir.empty() ? ws_abs(".") : fdir);
+  const core::LaunchLoadResult doc = core::load_launch_config(lroot);
+  if (doc.exists && !doc.ok) {
+    show_debug_output();
+    debug_out_.set_title("调试");
+    debug_out_.clear();
+    debug_out_.append((doc.error.empty() ? "launch.json 解析失败" : doc.error) + "\n");
+    notify("launch.json 解析失败，请修正后再启动调试");
+    layout_views();
+    return;
+  }
+  const bool has_config = doc.exists && doc.ok && !doc.configs.empty();
+
+  auto python_preflight = [&](const std::string& python) -> bool {
+    if (tool_checker && !tool_checker(python + " -m debugpy")) {
+      // 不换成系统解释器：项目依赖在项目环境里，换解释器会让调试跑错依赖。
+      show_debug_output();
+      debug_out_.set_title("调试");
+      debug_out_.clear();
+      debug_out_.append("调试未启动：项目解释器 " + python + " 未安装 debugpy\n");
+      debug_out_.append("请在项目环境安装：" + python + " -m pip install debugpy\n");
+      debug_out_.append(
+          "或修改 .vscode/settings.json 的 python.defaultInterpreterPath "
+          "指向已安装 debugpy 的解释器\n");
+      notify("项目解释器未安装 debugpy，调试未启动");
+      layout_views();
+      return false;
+    }
+    return true;
+  };
+  auto gdb_preflight = [&]() -> bool {
+    const std::string default_gdb = std::string(core::shell::kGdb) + " -q --interpreter=dap";
+    const bool default_gdb_cmd = cpp_dap_command_.empty() || cpp_dap_command_ == default_gdb;
+    if (tool_checker && default_gdb_cmd && !tool_checker(std::string(core::shell::kGdb))) {
+      show_debug_output();
+      debug_out_.set_title("调试");
+      debug_out_.clear();
+      debug_out_.append("调试未启动：未找到 gdb（当前命令：" + default_gdb + "）\n");
+      debug_out_.append("请安装 gdb（Linux: apt install gdb；"
+                    "Windows: MSYS2 pacman -S mingw-w64-ucrt-x86_64-gdb）\n");
+      notify("未找到 gdb，调试未启动");
+      layout_views();
+      return false;
+    }
+    return true;
+  };
+  auto launch_session = [&](bool is_python, const std::string& command,
+                            const std::string& program, const std::string& cwd,
+                            const std::string& stop_on_entry,
+                            const std::vector<std::string>& args,
+                            const std::vector<std::pair<std::string, std::string>>& env,
+                            bool just_my_code, bool has_setup_commands) -> bool {
+    show_debug_output();
+    debug_out_.set_title("调试");
+    debug_out_.clear();
+    debug_out_.append("$ " + command + "\n");
+    debug_out_.append("启动 " + program + "\n\n");
+    if (has_setup_commands)
+      debug_out_.append("提示：已忽略配置里的 setupCommands（Quanta 使用内置 gdb 初始化）\n");
+    std::string launch_program = program;
+    std::string launch_cwd = cwd;
+    if (!alias_shadow_root_.empty()) {
+      launch_program = to_shadow_path(program);
+      launch_cwd = to_shadow_path(cwd);
+      debug_out_.append("非 ASCII 路径：通过 ASCII 影子目录启动调试\n");
+    }
+    if (!is_python && cpp_dap_warn_non_ascii_ &&
+        (has_non_ascii(launch_program) || has_non_ascii(launch_cwd))) {
+      debug_out_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
+                    "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
+    }
+    if (!dap_->start(command, launch_cwd)) {
+      debug_out_.append("启动调试适配器失败：" + command + "\n");
+      if (is_python)
+        debug_out_.append("请检查项目解释器是否可用，或运行 " + python_launcher(lroot, vfs_) +
+                      " -m debugpy --version\n");
+      else
+        debug_out_.append("请检查 gdb／lldb-dap 是否可用\n");
+      debug_stop();
+      return false;
+    }
+    debug_adapter_command_ = command;
+    dap_->launch(launch_program, launch_cwd, stop_on_entry, args, env, just_my_code);
+    debug_active_ = true;
+    debug_paused_ = false;
+    debug_path_ = path;
+    debug_source_path_ = path;
+    // 和 VS Code 一样：起调试就把侧栏切到运行视图，变量/监视/调用栈才看得见
+    if (!debug_panel_.visible()) {
+      sidebar_open_ = true;
+      side_tab_ = SideTab::Debug;
+      layout_views();
+    }
+    debug_row_ = -1;
+    lsp_dirty_ = true;
+    return true;
+  };
+
+  if (has_config) {
+    core::ResolvedLaunch resolved;
+    core::LaunchResolveOptions opts;
+    opts.workspace_root = lroot;
+    opts.active_file = path;
+    opts.selected_name = debug_config_name_;
+    if (opts.selected_name.empty() && !active_cpp_config_.empty() &&
+        (path.empty() || core::lang_of(path) == core::Lang::Cpp)) {
+      for (const core::LaunchConfig& cfg : doc.configs) {
+        if (cfg.name == active_cpp_config_) {
+          opts.selected_name = active_cpp_config_;
+          break;
+        }
+      }
+    }
+    std::string err;
+    if (!core::resolve_launch_config(doc, opts, resolved, &err)) {
+      show_debug_output();
+      debug_out_.set_title("调试");
+      debug_out_.clear();
+      debug_out_.append(err + "\n");
+      notify(err);
+      layout_views();
+      return;
+    }
+    const core::LaunchConfig& cfg = resolved.config;
+    if (resolved.python && cfg.request == "attach") {
+      if (cfg.attach_port <= 0) {
+        show_debug_output();
+        debug_out_.set_title("调试");
+        debug_out_.clear();
+        debug_out_.append("launch.json 的 attach 配置缺少 connect.port（或 port）\n");
         layout_views();
         return;
       }
-      const core::Json* list = json.find("configurations");
-      if (list && list->array_items() && !list->array_items()->empty()) {
-        const core::Json* selected = &list->array_items()->front();
-        // 用户用「选择调试配置…」显式选过就优先用那一条，否则按当前语言猜。
-        bool named_selected = false;
-        if (!debug_config_name_.empty()) {
-          for (const core::Json& candidate : *list->array_items()) {
-            const core::Json* name = candidate.find("name");
-            if (name && name->is_string() && name->str() == debug_config_name_) {
-              selected = &candidate;
-              named_selected = true;
-              break;
-            }
-          }
-        }
-        // 兼容常见的多语言 launch.json；旧配置没写 type 时仍沿用第一项。
-        if (!named_selected)
-          for (const core::Json& candidate : *list->array_items()) {
-            const core::Json* type = candidate.find("type");
-            if (!type || !type->is_string()) continue;
-            const bool python = type->str() == "python" || type->str() == "debugpy";
-            const bool cpp = type->str() == "cppdbg" || type->str() == "gdb" ||
-                             type->str() == "cppvsdbg";
-            if ((ext == ".py" && python) || (ext != ".py" && cpp)) {
-              selected = &candidate;
-              break;
-            }
-          }
-        const core::Json& cfg = *selected;
-        const std::string folder = ws_abs(lroot);
-        const std::string folder_name = ws_filename(folder);
-        const std::string base = ws_filename(path);
-        const std::string stem = ws_stem(path);
-        auto expand = [&](std::string v) {
-          const std::pair<const char*, const std::string*> vars[] = {
-              {"${workspaceFolder}", &folder},
-              {"${workspaceFolderBasename}", &folder_name},
-              {"${fileDirname}", &fdir},
-              {"${fileBasenameNoExtension}", &stem},
-              {"${fileBasename}", &base},
-              {"${fileExtname}", &ext},
-              {"${file}", &path}};
-          for (const auto& [key, value] : vars) {
-            for (size_t at = v.find(key); at != std::string::npos; at = v.find(key))
-              v.replace(at, std::string(key).size(), *value);
-          }
-          return v;
-        };
-        if (const core::Json* v = cfg.find("program"); v && v->is_string())
-          cfg_program = expand(v->str());
-        if (const core::Json* v = cfg.find("request"); v && v->is_string())
-          cfg_request = v->str();
-        if (const core::Json* v = cfg.find("connect"); v && v->is_object()) {
-          if (const core::Json* h = v->find("host"); h && h->is_string()) cfg_host = h->str();
-          if (const core::Json* p = v->find("port")) {
-            if (p->is_number()) cfg_port = static_cast<int>(p->number());
-            if (p->is_string()) {
-              try {
-                cfg_port = std::stoi(p->str());
-              } catch (...) {
-                cfg_port = 0;
-              }
-            }
-          }
-        }
-        if (cfg_port <= 0) {
-          if (const core::Json* p = cfg.find("port"); p && p->is_number())
-            cfg_port = static_cast<int>(p->number());
-        }
-        if (const core::Json* v = cfg.find("cwd"); v && v->is_string()) cfg_cwd = expand(v->str());
-        if (const core::Json* v = cfg.find("preLaunchTask"); v && v->is_string())
-          cfg_prelaunch = v->str();
-        if (const core::Json* v = cfg.find("stopOnEntry"); v && v->is_bool())
-          cfg_stop = v->boolean() ? "true" : "false";
-        if (const core::Json* v = cfg.find("args"); v && v->array_items())
-          for (const core::Json& a : *v->array_items())
-            if (a.is_string()) cfg_args.push_back(expand(a.str()));
-        if (const core::Json* v = cfg.find("envFile"); v && v->is_string()) {
-          const std::string env_path = vfs_ref().normalize_path(expand(v->str()), lroot);
-          std::string env_text;
-          if (ws_read_file(env_path, env_text)) {
-            size_t pos = 0;
-            while (pos < env_text.size()) {
-              const size_t eol = env_text.find('\n', pos);
-              std::string line = env_text.substr(
-                  pos, eol == std::string::npos ? std::string::npos : eol - pos);
-              pos = eol == std::string::npos ? env_text.size() : eol + 1;
-              if (!line.empty() && line.back() == '\r') line.pop_back();
-              const size_t begin = line.find_first_not_of(" \t");
-              if (begin == std::string::npos || line[begin] == '#') continue;
-              const size_t eq = line.find('=', begin);
-              if (eq == std::string::npos) continue;
-              std::string key = line.substr(begin, eq - begin);
-              const size_t key_end = key.find_last_not_of(" \t");
-              if (key_end == std::string::npos) continue;
-              key.resize(key_end + 1);
-              std::string value = line.substr(eq + 1);
-              const size_t value_begin = value.find_first_not_of(" \t");
-              value = value_begin == std::string::npos ? std::string() : value.substr(value_begin);
-              if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
-                  value.back() == value.front())
-                value = value.substr(1, value.size() - 2);
-              cfg_env.emplace_back(key, value);
-            }
-          }
-        }
-        if (const core::Json* v = cfg.find("env"); v && v->object_items())
-          for (const auto& [k, val] : *v->object_items())
-            if (val.is_string()) cfg_env.emplace_back(k, expand(val.str()));
-      }
-    }
-  }
-  const bool supported = ext == ".py" || ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
-  if (!supported) {
-    panel_.set_visible(true);
-    panel_.set_title("调试");
-    panel_.append("暂不支持调试 " + ext + " 文件\n");
-    return;
-  }
-  if (ext == ".py" && cfg_request == "attach") {
-    if (cfg_port <= 0) {
-      panel_.set_visible(true);
-      panel_.set_title("调试");
-      panel_.append("launch.json 的 attach 配置缺少 connect.port（或 port）\n");
+      debug_attach_python(cfg.attach_host + ":" + std::to_string(cfg.attach_port));
       return;
     }
-    debug_attach_python(cfg_host + ":" + std::to_string(cfg_port));
+    const bool is_python = resolved.python;
+    const std::string python = is_python ? python_launcher(lroot, vfs_) : std::string();
+    if (is_python) {
+      if (!python_preflight(python)) return;
+      setup_ascii_alias("");
+    } else {
+      if (!gdb_preflight()) return;
+      std::string alias_base = root_dir_.empty() ? lroot : root_dir_;
+      if (!is_remote()) {
+        if (!resolved.program.empty() && !ws_inside(resolved.program, alias_base)) {
+          const std::string pdir = ws_parent(resolved.program);
+          if (!pdir.empty()) alias_base = pdir;
+        }
+        setup_ascii_alias(alias_base);
+      } else {
+        setup_ascii_alias("");
+      }
+    }
+    if (!cfg.pre_launch_task.empty() && !skip_prelaunch) {
+      if (!start_prelaunch_task(cfg.pre_launch_task)) return;
+      debug_after_build_ = true;
+      debug_skip_prelaunch_ = true;
+      return;
+    }
+    std::string command;
+    const std::string program = resolved.program;
+    if (!is_python) {
+      command = gdb_launch_command();
+      if (program.empty() || !ws_stat(program).exists) {
+        show_debug_output();
+        debug_out_.set_title("调试");
+        debug_out_.clear();
+        debug_out_.append("找不到可执行文件 " + program +
+                      "\n请先构建项目（F7）或为配置添加 preLaunchTask\n");
+        layout_views();
+        return;
+      }
+    } else {
+      command = python + " -m debugpy.adapter";
+    }
+    if (!is_python) {
+      if (!resolved.cmake_lists.empty()) active_cmake_lists_ = resolved.cmake_lists;
+      if (!resolved.build_directory.empty()) active_build_dir_ = resolved.build_directory;
+      if (!cfg.name.empty()) active_cpp_config_ = cfg.name;
+      invalidate_cmake_bar();
+    }
+    std::vector<std::pair<std::string, std::string>> env = parse_env_file(cfg.env_file);
+    for (const auto& [name, value] : cfg.env) set_env_entry(env, name, value);
+    const std::string stop = cfg.stop_on_entry ? "true" : "false";
+    const std::string cwd = resolved.cwd.empty() ? lroot : resolved.cwd;
+    launch_session(is_python, command, program, cwd, stop, cfg.args, env, cfg.just_my_code,
+                   cfg.has_setup_commands);
     return;
   }
-  // gdb 的 DAP 和 MinGW 的 ld 只认系统代码页路径：非 ASCII 工程用 ASCII 影子目录来跑。
-  // debugpy 与远端 Linux 均原生按 UTF-8 处理路径，不需要也不走本地影子。
-  if (ext != ".py" && !is_remote())
-    setup_ascii_alias(ws_inside(path, root_dir_) ? root_dir_ : fdir);
-  else
-    setup_ascii_alias("");
-  if (!cfg_prelaunch.empty() && !skip_prelaunch) {
-    if (!start_prelaunch_task(cfg_prelaunch)) return;
-    debug_after_build_ = true;
-    debug_skip_prelaunch_ = true;
+
+  // 没有 launch.json 配置：沿用单文件调试回退逻辑。
+  if (path.empty()) {
+    show_debug_output();
+    debug_out_.set_title("调试");
+    debug_out_.clear();
+      debug_out_.append(
+        "没有可调试的文件：请先打开源文件，或在 .quanta/launch.json 中配置 program\n");
+    notify("没有打开的文件，无法启动调试");
+    layout_views();
     return;
+  }
+  const bool cpp_source = ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
+  const bool cpp_header = ext == ".h" || ext == ".hpp" || ext == ".hh" || ext == ".hxx";
+  if (!(ext == ".py" || cpp_source)) {
+    show_debug_output();
+    debug_out_.set_title("调试");
+    debug_out_.clear();
+    debug_out_.append("暂不支持调试 " + ext + " 文件" +
+                  (cpp_header ? "；可在 launch.json 中配置 program 后启动调试" : "") + "\n");
+    layout_views();
+    return;
+  }
+  const bool is_python = ext == ".py";
+  const std::string python = is_python ? python_launcher(lroot, vfs_) : std::string();
+  if (is_python) {
+    if (!python_preflight(python)) return;
+    setup_ascii_alias("");
+  } else {
+    if (!gdb_preflight()) return;
+    if (!is_remote())
+      setup_ascii_alias(ws_inside(path, root_dir_) ? root_dir_ : fdir);
+    else
+      setup_ascii_alias("");
   }
   std::string command;
   std::string program = path;
-  if (ext == ".py") {
-    command = python_launcher(lroot, vfs_) + " -m debugpy.adapter";
-    if (!cfg_program.empty()) program = cfg_program;
-  } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
+  if (is_python) {
+    command = python + " -m debugpy.adapter";
+  } else if (cpp_source) {
     const std::string stem = ws_stem(path);
     const std::string bin_dir = single_file_bin_dir(fdir);
-    // 和 Ctrl+B 一致：单文件可执行文件放到用户缓存目录，不再在源码目录建 .quanta/；launch.json 可另行指定。
-    program = cfg_program.empty()
-                  ? ws_join(bin_dir, core::shell::target_exe_name(is_remote(), stem))
-                  : cfg_program;
+    // 和 Ctrl+B 一致：单文件可执行文件放到用户缓存目录，不再在源码目录建 .quanta/。
+    program = ws_join(bin_dir, core::shell::target_exe_name(is_remote(), stem));
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
     const core::FileStat src_st = ws_stat(path);
     const core::FileStat bin_st = ws_stat(program);
@@ -882,15 +1415,15 @@ void Workspace::debug_start_or_continue() {
     if (missing || stale) {
       const std::string qp = core::shell::target_quote(is_remote(), path);
       if (process_running()) {
-        panel_.set_visible(true);
-        panel_.append("已有命令仍在运行，请先停止后再启动调试\n");
+        show_debug_output();
+        debug_out_.append("已有命令仍在运行，请先停止后再启动调试\n");
         layout_views();
         return;
       }
       if (!proc_) {
-        panel_.set_visible(true);
-        panel_.set_title("调试");
-        panel_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
+        show_debug_output();
+        debug_out_.set_title("调试");
+        debug_out_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
         return;
       }
       vfs_ref().mkdir_p(bin_dir);
@@ -910,72 +1443,29 @@ void Workspace::debug_start_or_continue() {
               core::shell::target_quote(is_remote(), program) + " " + qp;
       }
       last_compile_real_dir_ = fdir;
-      panel_.set_visible(true);
-      panel_.set_title("编译 · " + ws_filename(path));
-      panel_.clear();
+      show_debug_output();
+      debug_out_.set_title("编译 · " + ws_filename(path));
+      debug_out_.clear();
       last_exit_ = -1;
       problem_carry_.clear();
-      panel_.append("$ " + cmd + "\n\n");
+      debug_out_.append("$ " + cmd + "\n\n");
       debug_after_build_ = true;
-      debug_skip_prelaunch_ = !cfg_prelaunch.empty();
+      debug_skip_prelaunch_ = false;
       try {
         proc_->start(cmd);
       } catch (const std::exception& e) {
         debug_after_build_ = false;
         debug_skip_prelaunch_ = false;
-        panel_.append(std::string("启动编译失败: ") + e.what() + "\n");
+        debug_out_.append(std::string("启动编译失败: ") + e.what() + "\n");
       }
       layout_views();
       lsp_dirty_ = true;
       return;
     }
-    command = is_remote() || cpp_dap_command_.empty()
-                  ? std::string(core::shell::kGdb) + " -q --interpreter=dap"
-                  : cpp_dap_command_;
+    command = gdb_launch_command();
   }
-
-  if (!cfg_program.empty()) {
-    program = is_remote() ? ws_abs(cfg_program)
-                          : from_path(to_path(cfg_program).lexically_normal().make_preferred());
-  }
-  panel_.set_visible(true);
-  panel_.set_title("调试");
-  panel_.clear();
-  panel_.append("$ " + command + "\n");
-  panel_.append("启动 " + program + "\n\n");
-  const std::string cwd = cfg_cwd.empty() ? fdir : cfg_cwd;
-  std::string launch_program = program;
-  std::string launch_cwd = cwd;
-  if (!alias_shadow_root_.empty()) {
-    launch_program = to_shadow_path(program);
-    launch_cwd = to_shadow_path(cwd);
-    panel_.append("非 ASCII 路径：通过 ASCII 影子目录启动调试\n");
-  }
-  if (ext != ".py" && cpp_dap_warn_non_ascii_ &&
-      (has_non_ascii(launch_program) || has_non_ascii(launch_cwd))) {
-    panel_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
-                  "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
-  }
-  if (!dap_->start(command, launch_cwd)) {
-    panel_.append("启动调试适配器失败，请检查 gdb／lldb-dap／debugpy 是否可用\n");
-    debug_stop();
-    return;
-  }
-  dap_->launch(launch_program, launch_cwd, cfg_stop, cfg_args, cfg_env);
-  debug_active_ = true;
-  debug_paused_ = false;
-  debug_path_ = path;
-  debug_source_path_ = path;
-  // 和 VS Code 一样：起调试就把侧栏切到运行视图，变量/监视/调用栈才看得见
-  if (!debug_panel_.visible()) {
-    sidebar_open_ = true;
-    side_tab_ = SideTab::Debug;
-    layout_views();
-  }
-  debug_row_ = -1;
-  lsp_dirty_ = true;
+  launch_session(is_python, command, program, fdir, "false", {}, {}, true, false);
 }
-
 
 void Workspace::debug_step_over() {
   if (dap_ && debug_active_ && debug_paused_) dap_->next();
@@ -991,6 +1481,32 @@ void Workspace::debug_step_out() {
   if (dap_ && debug_active_ && debug_paused_) dap_->step_out();
 }
 
+void Workspace::on_debug_toolbar_click(int id) {
+  if (!debug_active_) return;
+  switch (id) {
+    case 0:
+      if (debug_paused_) debug_start_or_continue();
+      break;
+    case 1:
+      debug_step_over();
+      break;
+    case 2:
+      debug_step_in();
+      break;
+    case 3:
+      debug_step_out();
+      break;
+    case 4:
+      debug_restart();
+      break;
+    case 5:
+      debug_stop();
+      break;
+    default:
+      break;
+  }
+}
+
 
 void Workspace::debug_stop() {
   if (dap_ && debug_active_) dap_->stop();
@@ -1000,7 +1516,13 @@ void Workspace::debug_stop() {
 
 void Workspace::debug_restart() {
   // 没在调试就等同 F5；在调试则停掉、切回那次的文件再重起（VS Code 的 Ctrl+Shift+F5）
-  if (!debug_active_ || debug_source_path_.empty()) {
+  if (!debug_active_) {
+    debug_start_or_continue();
+    return;
+  }
+  if (debug_source_path_.empty()) {
+    // 没有活动文件、仅按 launch.json 配置启动时，重启仍沿用同一配置（debug_config_name_）。
+    debug_stop();
     debug_start_or_continue();
     return;
   }
@@ -1017,20 +1539,33 @@ void Workspace::debug_on_ready() {
   for (const auto& [path, lines] : breakpoints_) {
     dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   }
-  std::vector<std::string> filters;
-  if (exc_uncaught_) filters.push_back("uncaught");
-  if (exc_caught_) filters.push_back("caught");
-  dap_->set_exception_breakpoints(filters);
+  dispatch_exception_breakpoints();
   dap_->configuration_done();
 }
 
 
 void Workspace::debug_on_stopped(const std::string& reason) {
   debug_paused_ = true;
+  // 新 stop 的变量/监视/调用栈都还没回来，先清掉上一帧，避免新帧 scopes 为空或
+  // 求值失败时旧父帧的值挂在新栈顶下面。
+  vars_.clear();
+  debug_panel_.set_variables({});
+  frames_.clear();
+  debug_panel_.set_frames({});
+  watch_vals_.clear();
+  refresh_watches();
   eval_queue_.clear();
   manual_evals_ = 0;
-  panel_.set_visible(true);
-  if (!reason.empty()) panel_.append("[停住: " + reason + "]\n");
+  for (Tab& t : tabs_) {
+    t.view->set_debug_row(-1);
+    t.view->clear_inline_value();
+  }
+  debug_row_ = -1;
+  debug_path_.clear();
+  // 用户正盯着「输出」看程序结果时，单步/继续停住不要强制切回「调试」；
+  // 只有在「输出」没显示时才展示调试记录。
+  if (!panel_.visible()) show_debug_output();
+  if (!reason.empty()) debug_out_.append("[停住: " + reason + "]\n");
   lsp_dirty_ = true;
 }
 
@@ -1043,7 +1578,7 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
   debug_panel_.set_frames(frames_);
   if (frames_.empty()) return;
   const core::DapFrame& top = frames_.front();
-  panel_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
+  debug_out_.append("栈顶 " + top.name + " @ " + top.path + ":" + std::to_string(top.line) + "\n");
   if (!top.path.empty()) {
     open_or_focus(top.path);
     if (Tab* t = active()) {
@@ -1065,15 +1600,36 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
 
 
 void Workspace::debug_goto_frame(int index) {
-  if (index < 0 || index >= static_cast<int>(frames_.size())) return;
+  if (!debug_paused_ || index < 0 || index >= static_cast<int>(frames_.size())) return;
   const core::DapFrame& f = frames_[static_cast<size_t>(index)];
-  if (f.path.empty()) return;
-  open_or_focus(f.path);
-  if (Tab* t = active()) {
-    t->view->goto_position(f.line - 1, 0);
-    t->view->set_debug_row(f.line - 1);
-    debug_row_ = f.line - 1;
-    debug_path_ = absolute_path(f.path);
+  // 切帧先换掉整份变量/监视上下文，旧帧的结果一个都不能留在界面上。
+  vars_.clear();
+  debug_panel_.set_variables({});
+  watch_vals_.clear();
+  eval_queue_.clear();
+  manual_evals_ = 0;
+  refresh_watches();
+  for (Tab& tab : tabs_) {
+    tab.view->set_debug_row(-1);
+    tab.view->clear_inline_value();
+  }
+  debug_row_ = -1;
+  debug_path_.clear();
+  if (dap_) {
+    dap_->select_frame(f.id);
+    for (const std::string& expr : watch_exprs_) {
+      eval_queue_.push_back(expr);
+      dap_->evaluate(expr);
+    }
+  }
+  if (!f.path.empty()) {
+    open_or_focus(f.path);
+    if (Tab* t = active()) {
+      t->view->goto_position(f.line - 1, 0);
+      t->view->set_debug_row(f.line - 1);
+      debug_row_ = f.line - 1;
+      debug_path_ = absolute_path(f.path);
+    }
   }
   lsp_dirty_ = true;
 }
@@ -1082,8 +1638,8 @@ void Workspace::debug_goto_frame(int index) {
 void Workspace::debug_show_value(const std::string& value) {
   if (manual_evals_ > 0) {
     --manual_evals_;
-    panel_.append(value + "\n");
-    panel_.set_visible(true);
+    debug_out_.append(value + "\n");
+    show_debug_output();
     lsp_dirty_ = true;
     return;
   }
@@ -1093,8 +1649,8 @@ void Workspace::debug_show_value(const std::string& value) {
     refresh_watches();
     return;
   }
-  panel_.append(value + "\n");
-  panel_.set_visible(true);
+  debug_out_.append(value + "\n");
+  show_debug_output();
   lsp_dirty_ = true;
 }
 
@@ -1137,7 +1693,8 @@ void Workspace::refresh_watches() {
 void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
   vars_ = vars;
   debug_panel_.set_variables(vars);
-  if (Tab* t = active()) {
+  if (debug_row_ >= 0 && active()) {
+    Tab* t = active();
     std::string inline_text;
     for (size_t i = 0; i < vars.size() && i < 4; ++i) {
       if (!inline_text.empty()) inline_text += ", ";
@@ -1151,7 +1708,7 @@ void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
     std::string line = "  " + v.name;
     if (!v.type.empty()) line += " : " + v.type;
     line += " = " + v.value;
-    panel_.append(line + "\n");
+    debug_out_.append(line + "\n");
   }
   lsp_dirty_ = true;
 }
@@ -1159,6 +1716,12 @@ void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
 
 void Workspace::debug_on_continued() {
   debug_paused_ = false;
+  frames_.clear();
+  debug_panel_.set_frames({});
+  vars_.clear();
+  debug_panel_.set_variables({});
+  watch_vals_.clear();
+  refresh_watches();
   eval_queue_.clear();
   manual_evals_ = 0;
   for (Tab& t : tabs_) {
@@ -1166,6 +1729,7 @@ void Workspace::debug_on_continued() {
     t.view->clear_inline_value();
   }
   debug_row_ = -1;
+  debug_path_.clear();
   lsp_dirty_ = true;
 }
 
@@ -1184,9 +1748,12 @@ void Workspace::end_debug_session(const std::string& note) {
     t.view->clear_inline_value();
   }
   if (!note.empty()) {
-    panel_.set_visible(true);
-    panel_.append("\n[" + note + "]\n");
+    debug_out_.append("\n[" + note + "]\n");
+    // 本次调试程序有 stdout/stderr 时保留「输出」页可见，避免结束后自动跳回「调试」
+    // 让用户误以为程序什么都没打印；没有程序输出时才展示调试日志。
+    if (!debug_program_output_) show_debug_output();
   }
+  debug_program_output_ = false;
   lsp_dirty_ = true;
 }
 
@@ -1197,19 +1764,52 @@ void Workspace::debug_on_terminated() { end_debug_session("调试会话结束");
 void Workspace::debug_on_adapter_exit() {
   // 不是正常结束，必须让用户知道刚才那次调试已经不在了，否则 F5/单步全都没有反应。
   const bool was_active = debug_active_;
+  const std::string command = debug_adapter_command_;
   end_debug_session("调试适配器已退出，调试会话已结束");
-  if (was_active) notify("调试适配器意外退出；调试状态已复位，按 F5 可重新启动");
+  if (!was_active) return;
+  std::string detail = "调试适配器意外退出";
+  if (!command.empty()) detail += "：" + command;
+  std::string hint;
+  if (lower_ext(debug_source_path_) == ".py")
+    hint = "请检查项目解释器是否可用（缺少 debugpy 时运行 <解释器> -m pip install debugpy）";
+  else
+    hint = "请检查 gdb 或自定义调试适配器是否已安装且可执行";
+  show_debug_output();
+  debug_out_.append(detail + "（不是正常结束）\n");
+  debug_out_.append("提示：" + hint + "\n");
+  notify(detail + "；调试状态已复位，按 F5 可重新启动");
 }
 
 
-void Workspace::debug_output(const std::string& text) {
-  panel_.append(text);
+void Workspace::debug_output(const std::string& text, const std::string& category) {
+  const bool program_output =
+      category.empty() || category == "stdout" || category == "stderr";
+  if (program_output) {
+    panel_.append(text);
+    if (!text.empty()) {
+      debug_program_output_ = true;
+      // 程序屏幕输出进「输出」；调试记录留在「调试」页。
+      panel_.set_visible(true);
+      debug_out_.set_visible(false);
+      problems_view_.set_visible(false);
+      ports_view_.set_visible(false);
+      bool hid_term = false;
+      for (auto& tm : terms_) {
+        if (tm->visible()) hid_term = true;
+        tm->set_visible(false);
+      }
+      if (hid_term && term_focused()) set_focus(FocusArea::Editor);
+    }
+  } else {
+    debug_out_.append(text);
+  }
   lsp_dirty_ = true;
 }
 
 
 void Workspace::debug_log(const std::string& text) {
-  panel_.append("[dap] " + text + "\n");
+  if (text.rfind("evaluate 失败", 0) == 0 && manual_evals_ > 0) --manual_evals_;
+  debug_out_.append("[dap] " + text + "\n");
   lsp_dirty_ = true;
 }
 
@@ -1402,11 +2002,12 @@ void Workspace::stop_process() {
 void Workspace::hide_bottom() {
   for (auto& tm : terms_) tm->set_visible(false);
   panel_.set_visible(false);
+  debug_out_.set_visible(false);
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   // 仅隐藏底部面板时保留终端分屏配对关系，再次唤起时原样恢复左右分屏。
   if (term_focused() || repl_focused() || focus_area_ == FocusArea::ProblemsFilter ||
-      focus_area_ == FocusArea::ProblemsList) {
+      focus_area_ == FocusArea::ProblemsList || debug_console_focused()) {
     set_focus(FocusArea::Editor);
   } else {
     sync_term_focus();
@@ -1420,6 +2021,7 @@ void Workspace::toggle_panel() {
   for (auto& tm : terms_) tm->set_visible(false);
   if (term_focused()) set_focus(FocusArea::Editor);
   else sync_term_focus();
+  debug_out_.set_visible(false);
   panel_max_ = false;
   panel_.toggle();
   layout_views();
@@ -1435,14 +2037,13 @@ void Workspace::toggle_terminal() {
     return;
   }
   panel_.set_visible(false);
+  debug_out_.set_visible(false);
   problems_view_.set_visible(false);
   ports_view_.set_visible(false);
   sync_term_views();
   set_focus(FocusArea::Terminal);
-  if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
-  if (term_split_on() && !terms_[static_cast<size_t>(term_split_)]->running()) {
-    term_pending_[static_cast<size_t>(term_split_)] = 1;
-  }
+  restart_terminal_if_dead(term_active_);
+  if (term_split_on()) restart_terminal_if_dead(term_split_);
   layout_views();
 }
 
@@ -1467,7 +2068,7 @@ void Workspace::toggle_term_split() {
   }
   if (!term().visible()) {
     term().set_visible(true);
-    if (!term().running()) term_pending_[static_cast<size_t>(term_active_)] = 1;
+    restart_terminal_if_dead(term_active_);
   }
   if (terms_.size() < 2) {
     const int left = term_active_;
@@ -1479,9 +2080,7 @@ void Workspace::toggle_term_split() {
   }
   term_focus_right_ = true;
   set_focus(FocusArea::Terminal);
-  if (term_split_ >= 0 && !terms_[static_cast<size_t>(term_split_)]->running()) {
-    term_pending_[static_cast<size_t>(term_split_)] = 1;
-  }
+  restart_terminal_if_dead(term_split_);
   sync_term_views();
   layout_views();
 }
@@ -1562,6 +2161,10 @@ void Workspace::sync_term_focus() {
     terms_[static_cast<size_t>(i)]->set_focused(
         active_term && terms_[static_cast<size_t>(i)]->visible() && i == focus_idx);
   }
+  if (ipython_term_) {
+    ipython_term_->set_focused(ipython_focused() && ipython_panel_open_ &&
+                               ipython_term_->visible());
+  }
 }
 
 
@@ -1577,10 +2180,11 @@ void Workspace::term_feed(int idx, std::string_view bytes) {
 
 
 bool Workspace::has_render_hold() const {
-  if (full_repaint_ || zen_ || !term().visible()) return false;
+  if (full_repaint_ || zen_) return false;
   for (const auto& tm : terms_) {
     if (tm->visible() && tm->render_held()) return true;
   }
+  if (ipython_term_ && ipython_term_->visible() && ipython_term_->render_held()) return true;
   return false;
 }
 
@@ -1693,11 +2297,905 @@ void Workspace::run_current(bool compile_only) {
   layout_views();
 }
 
+void Workspace::run_cpp_program() {
+  if (debug_active_) {
+    panel_.set_visible(true);
+    panel_.set_title("运行");
+    panel_.append("正在调试中，请先停止调试再直接运行\n");
+    layout_views();
+    return;
+  }
+  if (process_running()) {
+    panel_.set_visible(true);
+    panel_.append("已有命令仍在运行，请先停止后再启动新命令\n");
+    layout_views();
+    return;
+  }
+  Tab* t = active();
+  if (t && !t->is_virtual() && !t->doc->path().empty() && t->doc->dirty() &&
+      !save_document(*t))
+    return;
+  const std::string path = active_file_for_tools();
+  const std::string ext = path.empty() ? std::string() : lower_ext(path);
+  const bool cpp_source = ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
+  const std::string fdir =
+      path.empty() ? std::string() : from_path(to_path(path).parent_path());
+  const std::string lroot =
+      !root_dir_.empty() ? root_dir_ : (fdir.empty() ? absolute_path(".") : fdir);
+  const core::LaunchLoadResult doc = core::load_launch_config(lroot);
+  if (doc.exists && !doc.ok) {
+    panel_.set_visible(true);
+    panel_.set_title("运行");
+    panel_.clear();
+    panel_.append((doc.error.empty() ? "launch.json 解析失败" : doc.error) + "\n");
+    notify("launch.json 解析失败，请修正后再运行");
+    layout_views();
+    return;
+  }
+  const core::LaunchConfig* chosen = nullptr;
+  if (doc.ok) {
+    const auto usable_cpp = [](const core::LaunchConfig& cfg) {
+      return cfg.is_cpp() && !cfg.program.empty();
+    };
+    if (!debug_config_name_.empty()) {
+      for (const auto& cfg : doc.configs)
+        if (cfg.name == debug_config_name_ && usable_cpp(cfg)) {
+          chosen = &cfg;
+          break;
+        }
+    }
+    if (!chosen && !active_cpp_config_.empty()) {
+      for (const auto& cfg : doc.configs)
+        if (cfg.name == active_cpp_config_ && usable_cpp(cfg)) {
+          chosen = &cfg;
+          break;
+        }
+    }
+    if (!chosen) {
+      for (const auto& cfg : doc.configs)
+        if (usable_cpp(cfg)) {
+          chosen = &cfg;
+          break;
+        }
+    }
+  }
+  if (chosen) {
+    core::ResolvedLaunch resolved;
+    core::LaunchResolveOptions opts;
+    opts.workspace_root = lroot;
+    opts.active_file = path;
+    opts.selected_name = chosen->name;
+    std::string error;
+    bool ok = core::resolve_launch_config(doc, opts, resolved, &error);
+    if (!ok && chosen->name.empty())
+      ok = core::resolve_launch_config(doc, opts, resolved, &error);
+    if (!ok) {
+      panel_.set_visible(true);
+      panel_.set_title("运行");
+      panel_.clear();
+      panel_.append((error.empty() ? "无法解析 C++ 运行配置" : error) + "\n");
+      notify(error.empty() ? "无法解析 C++ 运行配置" : error);
+      layout_views();
+      return;
+    }
+    if (!proc_) {
+      panel_.set_visible(true);
+      panel_.set_title("运行");
+      panel_.append("当前平台没有接进程宿主，无法直接运行\n");
+      layout_views();
+      return;
+    }
+    const core::LaunchConfig& cfg = resolved.config;
+    std::string program = resolved.program;
+    if (program.empty()) program = path.empty() ? std::string() : path;
+    if (program.empty() || !std::filesystem::exists(io_path(program))) {
+      panel_.set_visible(true);
+      panel_.set_title("运行");
+      panel_.clear();
+      panel_.append("找不到可执行文件 " + program +
+                    "\n请先构建项目（F7）或为配置添加 preLaunchTask\n");
+      layout_views();
+      return;
+    }
+    if (!resolved.cmake_lists.empty()) active_cmake_lists_ = resolved.cmake_lists;
+    if (!resolved.build_directory.empty()) active_build_dir_ = resolved.build_directory;
+    if (!cfg.name.empty()) active_cpp_config_ = cfg.name;
+    invalidate_cmake_bar();
+    std::vector<std::pair<std::string, std::string>> env = parse_env_file(cfg.env_file);
+    for (const auto& [name, value] : cfg.env) set_env_entry(env, name, value);
+    std::string cmd = shell_quote(program);
+    for (const std::string& arg : cfg.args) cmd += " " + shell_quote(arg);
+    std::string env_prefix;
+    for (const auto& [name, value] : env) env_prefix += core::shell::env_prefix(name, value);
+    const std::string cwd = resolved.cwd.empty() ? lroot : resolved.cwd;
+    panel_.set_visible(true);
+    panel_.set_title("运行");
+    panel_.clear();
+    panel_.append("$ " + cmd + "\n\n");
+    layout_views();
+    try {
+      proc_->start(core::shell::in_dir(cwd, env_prefix + cmd));
+    } catch (const std::exception& e) {
+      panel_.append(std::string("启动失败: ") + e.what() + "\n");
+    }
+    layout_views();
+    return;
+  }
+  if (cpp_source) {
+    run_current(false);
+    return;
+  }
+  panel_.set_visible(true);
+  panel_.set_title("运行");
+  panel_.clear();
+  panel_.append("没有可运行的 C++ 程序：请先打开 C++ 源文件，或通过运行菜单添加 C++ 配置\n");
+  layout_views();
+}
+
 
 void Workspace::build_project() { run_project_build(false); }
 
 
 void Workspace::rebuild_project() { run_project_build(true); }
+
+
+std::string Workspace::workspace_launch_root() const {
+  if (!root_dir_.empty()) return absolute_path(root_dir_);
+  const Tab* t = active();
+  if (t && !t->is_virtual() && !t->doc->path().empty())
+    return from_path(to_path(absolute_path(t->doc->path())).parent_path());
+  return absolute_path(".");
+}
+
+
+std::string Workspace::active_file_for_tools() const {
+  const Tab* t = active();
+  if (!t || t->is_virtual() || t->doc->path().empty()) return {};
+  return absolute_path(t->doc->path());
+}
+
+void Workspace::refresh_python_bar() {
+  const std::string root = workspace_launch_root();
+  const std::string primary = core::launch_config_path(root);
+  const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
+  const std::string settings = from_path(to_path(root) / ".vscode" / "settings.json");
+  const std::string venv = from_path(to_path(root) / ".venv");
+  const std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
+                            path_change_stamp(legacy) + "|" + path_change_stamp(settings) +
+                            "|" + dir_change_stamp(venv);
+  if (!python_bar_dirty_ && stamp == python_bar_stamp_ && root == python_bar_root_) return;
+  python_bar_dirty_ = false;
+  python_bar_stamp_ = stamp;
+  python_bar_root_ = root;
+  python_bar_text_ = "Python: " + python_interpreter_display(root);
+}
+
+void Workspace::apply_python_interpreter(const std::string& value) {
+  if (root_dir_.empty() && active_file_for_tools().empty()) {
+    notify("请先打开工作区或文件后再设置 Python 解释器");
+    return;
+  }
+  const std::string root = workspace_launch_root();
+  std::string stored = value;
+  const size_t first = stored.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) {
+    stored.clear();
+  } else {
+    stored = stored.substr(first, stored.find_last_not_of(" \t\r\n") - first + 1);
+    // 相对路径按工作区根解析；裸命令名（python3）保留给 PATH。
+    if (!stored.empty() && to_path(stored).has_parent_path() && !to_path(stored).is_absolute())
+      stored = resolve_config_path(root, stored);
+  }
+  std::string error;
+  if (!core::set_python_interpreter(root, stored, &error)) {
+    notify("设置 Python 解释器失败：" + (error.empty() ? std::string("未知错误") : error));
+    return;
+  }
+  invalidate_python_bar();
+  refresh_python_bar();
+  if (stored.empty())
+    notify("已恢复自动发现 Python 解释器：" + python_interpreter_display(root));
+  else
+    notify("Python 默认解释器已设为 " + python_interpreter_display(root));
+}
+
+void Workspace::open_python_interpreter_menu(const Rect& anchor) {
+  const std::string root = workspace_launch_root();
+  std::vector<ContextMenu::Item> items;
+  for (const std::string& candidate : python_interpreter_suggestions(root)) {
+    items.push_back({candidate, [this, candidate] { apply_python_interpreter(candidate); }});
+  }
+  if (!items.empty()) items.push_back({"", nullptr, true});
+  const std::string current = python_interpreter_display(root);
+  items.push_back({"输入解释器路径…", [this, current] {
+                     prompt_.open("Python 解释器路径", current, [this](const std::string& text) {
+                       if (!text.empty()) apply_python_interpreter(text);
+                     });
+                   }});
+  items.push_back({"恢复自动发现", [this] { apply_python_interpreter(""); }});
+  open_cmake_menu_above(anchor, std::move(items));
+}
+
+double Workspace::ipython_dock_max_width() const {
+  if (w_ <= 0) return 600.0;
+  // 拉宽右侧 IPython 面板时给编辑器至少留 200px；上限 1100px，避免拖动到 600 就卡住。
+  const double max_for_window = std::max(360.0, static_cast<double>(w_) - editor_x_ - 200.0);
+  return std::min(1100.0, max_for_window);
+}
+
+
+void Workspace::refresh_cmake_bar(bool force) {
+  const std::string root = workspace_launch_root();
+  const std::string primary = core::launch_config_path(root);
+  const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
+  const std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
+                            path_change_stamp(legacy) + "|" + dir_change_stamp(root);
+  if (!force && !cmake_bar_dirty_ && stamp == cmake_bar_stamp_ && root == cmake_bar_root_)
+    return;
+  cmake_bar_dirty_ = false;
+  cmake_bar_stamp_ = stamp;
+  cmake_bar_root_ = root;
+  CmakeBarState state;
+  state.root = root;
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchConfig* chosen = nullptr;
+  if (doc.ok) {
+    if (!active_cpp_config_.empty()) {
+      for (const core::LaunchConfig& cfg : doc.configs) {
+        if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+            !config_cmake_lists_path(root, cfg.cmake_lists).empty()) {
+          chosen = &cfg;
+          break;
+        }
+      }
+    }
+    if (!chosen && !active_cmake_lists_.empty()) {
+      const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
+      for (const core::LaunchConfig& cfg : doc.configs) {
+        if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+        const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+        if (!lists.empty() && same_path(lists, wanted)) {
+          chosen = &cfg;
+          break;
+        }
+      }
+    }
+    if (!chosen) {
+      for (const core::LaunchConfig& cfg : doc.configs) {
+        if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+            !config_cmake_lists_path(root, cfg.cmake_lists).empty()) {
+          chosen = &cfg;
+          break;
+        }
+      }
+    }
+  }
+  if (chosen) {
+    const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists);
+    std::string build = resolve_config_path(root, chosen->build_directory);
+    if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+    state.visible = true;
+    state.cmake_lists = lists;
+    state.build_dir = absolute_path(build);
+    state.config_name = chosen->name;
+    state.target = chosen->target;
+    state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
+    if (!chosen->build_type.empty()) {
+      state.build_type = chosen->build_type;
+    } else {
+      const std::string cached = core::read_cmake_cache_build_type(state.build_dir);
+      state.build_type = cached.empty() ? "Debug" : cached;
+    }
+    state.project_label = cmake_project_label(root, lists);
+  } else {
+    std::string lists;
+    if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
+    if (lists.empty()) {
+      if (auto_single_file_root_) {
+        std::error_code ec;
+        const std::string root_lists = from_path(to_path(root) / "CMakeLists.txt");
+        if (std::filesystem::is_regular_file(io_path(root_lists), ec) && !ec)
+          lists = canonical_cmake_lists(root_lists);
+      } else {
+        const std::vector<std::string> projects = core::find_cmake_projects(root);
+        if (!projects.empty()) lists = canonical_cmake_lists(projects.front());
+      }
+    }
+    if (!lists.empty()) {
+      std::string build;
+      if (!active_cmake_lists_.empty() && !active_build_dir_.empty())
+        build = active_build_dir_;
+      if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+      state.visible = true;
+      state.cmake_lists = lists;
+      state.build_dir = absolute_path(build);
+      state.build_target = "ALL";
+      const std::string cached = core::read_cmake_cache_build_type(state.build_dir);
+      state.build_type = cached.empty() ? "Debug" : cached;
+      state.project_label = cmake_project_label(root, lists);
+    }
+  }
+  cmake_bar_ = std::move(state);
+}
+
+
+bool Workspace::ensure_cmake_bar_config() {
+  refresh_cmake_bar();
+  if (!cmake_bar_.visible) {
+    notify("当前工作区没有 CMake 工程");
+    return false;
+  }
+  if (!cmake_bar_.config_name.empty()) return true;
+  if (cmake_bar_.cmake_lists.empty()) {
+    notify("当前没有可用的 CMakeLists.txt");
+    return false;
+  }
+  const std::string lists = cmake_bar_.cmake_lists;
+  add_cpp_launch_config(lists);
+  invalidate_cmake_bar();
+  refresh_cmake_bar(true);
+  if (picker_.active()) {
+    notify("请选择要调试的 C++ 目标，然后再次点击状态栏");
+  } else if (cmake_bar_.config_name.empty()) {
+    notify("未创建 C++ 配置，请确认 CMakeLists.txt 后重试");
+  } else {
+    notify("已创建 C++ 配置，请再次点击状态栏进行选择");
+  }
+  return false;
+}
+
+
+void Workspace::open_cmake_menu_above(const Rect& anchor, std::vector<ContextMenu::Item> items) {
+  if (items.empty()) return;
+  const double row_h = lh_ + 9.0;
+  const double popup_h = static_cast<double>(items.size()) * row_h + 8.0;
+  const double open_y = std::max(menu_h(), work_bottom() - popup_h - 4.0);
+  ctx_.open(anchor.x, open_y, std::move(items));
+}
+
+
+void Workspace::open_cmake_project_menu(const Rect& anchor) {
+  const std::string root = workspace_launch_root();
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  if (doc.exists && !doc.ok) notify(doc.error);
+  std::vector<ContextMenu::Item> items;
+  std::vector<std::string> configured;
+  if (doc.ok) {
+    for (const core::LaunchConfig& cfg : doc.configs) {
+      if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+      const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+      if (lists.empty()) continue;
+      configured.push_back(lists);
+      const std::string build = resolve_config_path(root, cfg.build_directory);
+      const std::string name = cfg.name;
+      const std::string label = name.empty() ? cmake_project_label(root, lists) : name;
+      items.push_back({label, [this, lists, build, name] {
+                         std::string chosen_build = build;
+                         if (chosen_build.empty())
+                           chosen_build = from_path(to_path(lists).parent_path() / "build");
+                         active_cmake_lists_ = lists;
+                         active_build_dir_ = absolute_path(chosen_build);
+                         active_cpp_config_ = name;
+                         invalidate_cmake_bar();
+                         refresh_cmake_bar(true);
+                         notify("当前 CMake 工程：" + cmake_project_label(workspace_launch_root(), lists));
+                       }});
+    }
+  }
+  for (const std::string& project : core::find_cmake_projects(root)) {
+    const std::string canonical = canonical_cmake_lists(project);
+    bool listed = false;
+    for (const std::string& existing : configured) {
+      if (same_path(existing, canonical)) {
+        listed = true;
+        break;
+      }
+    }
+    if (listed) continue;
+    std::error_code ec;
+    const std::filesystem::path rel =
+        std::filesystem::relative(to_path(canonical), to_path(root), ec);
+    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    items.push_back({label, [this, canonical] {
+                       add_cpp_launch_config(canonical);
+                       invalidate_cmake_bar();
+                       refresh_cmake_bar(true);
+                     }});
+  }
+  if (items.empty()) {
+    notify("没有可选择的 CMake 工程：未找到 CMakeLists.txt 或带 cmakeLists 的配置");
+    return;
+  }
+  open_cmake_menu_above(anchor, std::move(items));
+}
+
+
+void Workspace::open_cmake_build_menu(const Rect& anchor) {
+  if (!ensure_cmake_bar_config()) return;
+  const std::string current = cmake_bar_.build_target.empty() ? "ALL" : cmake_bar_.build_target;
+  std::vector<std::string> options{"ALL"};
+  for (const std::string& target : core::discover_cmake_executables(cmake_bar_.cmake_lists)) {
+    if (target.empty() || target == "ALL") continue;
+    if (std::find(options.begin(), options.end(), target) == options.end())
+      options.push_back(target);
+  }
+  if (current != "ALL" && std::find(options.begin(), options.end(), current) == options.end())
+    options.push_back(current);
+  std::vector<ContextMenu::Item> items;
+  for (const std::string& option : options)
+    items.push_back({option, [this, option] { apply_cmake_build_target(option); }});
+  open_cmake_menu_above(anchor, std::move(items));
+}
+
+
+void Workspace::open_cmake_debug_menu(const Rect& anchor) {
+  if (!ensure_cmake_bar_config()) return;
+  std::vector<std::string> options;
+  for (const std::string& target : core::discover_cmake_executables(cmake_bar_.cmake_lists)) {
+    if (target.empty()) continue;
+    if (std::find(options.begin(), options.end(), target) == options.end())
+      options.push_back(target);
+  }
+  if (!cmake_bar_.target.empty() &&
+      std::find(options.begin(), options.end(), cmake_bar_.target) == options.end())
+    options.push_back(cmake_bar_.target);
+  if (options.empty()) {
+    notify("当前工程没有可执行的 CMake 目标");
+    return;
+  }
+  std::vector<ContextMenu::Item> items;
+  for (const std::string& option : options)
+    items.push_back({option, [this, option] { apply_cmake_debug_target(option); }});
+  open_cmake_menu_above(anchor, std::move(items));
+}
+
+
+void Workspace::open_cmake_type_menu(const Rect& anchor) {
+  if (!ensure_cmake_bar_config()) return;
+  std::vector<ContextMenu::Item> items;
+  for (const char* type : {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}) {
+    const std::string value = type;
+    items.push_back({value, [this, value] { apply_cmake_build_type(value); }});
+  }
+  open_cmake_menu_above(anchor, std::move(items));
+}
+
+
+void Workspace::apply_cmake_build_target(const std::string& build_target) {
+  refresh_cmake_bar();
+  if (!ensure_cmake_bar_config()) return;
+  const std::string root = workspace_launch_root();
+  const std::string name = cmake_bar_.config_name;
+  core::LaunchConfigPatch patch;
+  patch.update_build_target = true;
+  patch.build_target = build_target;
+  std::string error;
+  std::string resulting;
+  if (!core::update_launch_config(root, name, patch, &error, &resulting)) {
+    notify("更新 buildTarget 失败：" + (error.empty() ? std::string("未知错误") : error));
+    return;
+  }
+  active_cmake_lists_ = cmake_bar_.cmake_lists;
+  active_build_dir_ = cmake_bar_.build_dir;
+  active_cpp_config_ = resulting.empty() ? name : resulting;
+  invalidate_cmake_bar();
+  refresh_cmake_bar(true);
+  notify("构建目标已设为 " + build_target);
+}
+
+
+void Workspace::apply_cmake_debug_target(const std::string& target) {
+  refresh_cmake_bar();
+  if (!ensure_cmake_bar_config()) return;
+  const std::string root = workspace_launch_root();
+  const std::string name = cmake_bar_.config_name;
+  const std::string old_debug = debug_config_name_;
+  core::LaunchConfigPatch patch;
+  patch.update_target = true;
+  patch.target = target;
+  std::string error;
+  std::string resulting;
+  if (!core::update_launch_config(root, name, patch, &error, &resulting)) {
+    notify("更新调试目标失败：" + (error.empty() ? std::string("未知错误") : error));
+    return;
+  }
+  const std::string new_name = resulting.empty() ? name : resulting;
+  if (!old_debug.empty() && old_debug == name) debug_config_name_ = new_name;
+  active_cmake_lists_ = cmake_bar_.cmake_lists;
+  active_build_dir_ = cmake_bar_.build_dir;
+  active_cpp_config_ = new_name;
+  invalidate_cmake_bar();
+  refresh_cmake_bar(true);
+  notify("调试目标已设为 " + target);
+}
+
+
+void Workspace::apply_cmake_build_type(const std::string& build_type) {
+  refresh_cmake_bar();
+  if (!ensure_cmake_bar_config()) return;
+  const std::string root = workspace_launch_root();
+  const std::string name = cmake_bar_.config_name;
+  core::LaunchConfigPatch patch;
+  patch.update_build_type = true;
+  patch.build_type = build_type;
+  std::string error;
+  std::string resulting;
+  if (!core::update_launch_config(root, name, patch, &error, &resulting)) {
+    notify("更新 buildType 失败：" + (error.empty() ? std::string("未知错误") : error));
+    return;
+  }
+  active_cmake_lists_ = cmake_bar_.cmake_lists;
+  active_build_dir_ = cmake_bar_.build_dir;
+  active_cpp_config_ = resulting.empty() ? name : resulting;
+  invalidate_cmake_bar();
+  refresh_cmake_bar(true);
+  notify("构建类型已设为 " + build_type);
+}
+
+
+std::string Workspace::canonical_cmake_lists(const std::string& path) const {
+  if (path.empty()) return {};
+  std::string full = absolute_path(path);
+  std::error_code ec;
+  if (std::filesystem::is_directory(io_path(full), ec) && !ec)
+    full = from_path(to_path(full) / "CMakeLists.txt");
+  return absolute_path(full);
+}
+
+
+void Workspace::report_launch_write(bool ok, const std::string& written_path,
+                                    const std::vector<std::string>& names,
+                                    const std::string& error, const std::string& warning) {
+  panel_.set_visible(true);
+  if (!ok) {
+    const std::string message = "新增调试配置失败：" + (error.empty() ? "未知错误" : error);
+    panel_.append(message + "\n");
+    notify(message);
+    layout_views();
+    return;
+  }
+  std::string line = "已写入 " + written_path;
+  if (!names.empty()) {
+    line += "（配置：";
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (i) line += "、";
+      line += names[i];
+    }
+    line += "）";
+  }
+  panel_.append(line + "\n");
+  notify(line);
+  if (!warning.empty()) {
+    panel_.append("提示：" + warning + "\n");
+    notify(warning);
+  }
+  layout_views();
+}
+
+
+void Workspace::sync_active_after_launch_write(const std::string& root,
+                                               const std::vector<std::string>& added_names) {
+  if (added_names.empty()) return;
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  if (!doc.ok) return;
+  for (const core::LaunchConfig& cfg : doc.configs) {
+    if (!cfg.is_cpp()) continue;
+    if (std::find(added_names.begin(), added_names.end(), cfg.name) == added_names.end())
+      continue;
+    const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+    if (lists.empty()) continue;
+    std::string build = resolve_config_path(root, cfg.build_directory);
+    if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+    active_cmake_lists_ = lists;
+    active_build_dir_ = absolute_path(build);
+    active_cpp_config_ = cfg.name;
+    invalidate_cmake_bar();
+    return;
+  }
+}
+
+
+void Workspace::write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
+                                        const std::string& target,
+                                        const std::string& active_file) {
+  core::LaunchAddRequest req;
+  req.add_cpp = true;
+  req.add_python = false;
+  req.ensure_other = true;
+  req.cmake_lists = cmake_lists;
+  req.target = target;
+  req.active_file = active_file;
+  std::string written_path, error, warning;
+  std::vector<std::string> names;
+  const bool ok = core::upsert_launch_config(root, req, &written_path, &names, &error, &warning);
+  if (ok) sync_active_after_launch_write(root, names);
+  report_launch_write(ok, written_path, names, error, warning);
+}
+
+
+void Workspace::write_python_launch_config(const std::string& root,
+                                           const std::string& python_program,
+                                           const std::string& active_file,
+                                           const std::string& cmake_lists) {
+  core::LaunchAddRequest req;
+  req.add_python = true;
+  req.ensure_other = true;
+  req.python_program = python_program;
+  req.active_file = active_file;
+  req.cmake_lists = cmake_lists;
+  std::string written_path, error, warning;
+  std::vector<std::string> names;
+  const bool ok = core::upsert_launch_config(root, req, &written_path, &names, &error, &warning);
+  if (ok) sync_active_after_launch_write(root, names);
+  report_launch_write(ok, written_path, names, error, warning);
+}
+
+
+void Workspace::choose_cmake_lists_then(const std::string& action,
+                                        std::function<void(const std::string&)> on_chosen) {
+  const std::string root = workspace_launch_root();
+  const std::string active = active_file_for_tools();
+  if (!active_cmake_lists_.empty()) {
+    on_chosen(canonical_cmake_lists(active_cmake_lists_));
+    return;
+  }
+  if (!active.empty()) {
+    const std::filesystem::path active_path = to_path(active);
+    if (from_path(active_path.filename()) == "CMakeLists.txt") {
+      on_chosen(canonical_cmake_lists(active));
+      return;
+    }
+    std::error_code ec;
+    const std::string sibling = from_path(active_path.parent_path() / "CMakeLists.txt");
+    if (std::filesystem::is_regular_file(io_path(sibling), ec) && !ec) {
+      on_chosen(canonical_cmake_lists(sibling));
+      return;
+    }
+  }
+  const std::vector<std::string> projects = core::find_cmake_projects(root);
+  if (projects.empty()) {
+    on_chosen({});
+    return;
+  }
+  if (projects.size() == 1) {
+    on_chosen(canonical_cmake_lists(projects.front()));
+    return;
+  }
+  std::vector<Picker::Item> items;
+  for (const std::string& project : projects) {
+    const std::string canonical = canonical_cmake_lists(project);
+    std::error_code ec;
+    const std::filesystem::path rel =
+        std::filesystem::relative(to_path(canonical), to_path(root), ec);
+    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    items.push_back({label, canonical, [canonical, on_chosen] { on_chosen(canonical); }});
+  }
+  picker_.open("选择 CMakeLists.txt（" + action + "）", std::move(items));
+}
+
+
+void Workspace::add_build_launch_config() {
+  const std::string root = workspace_launch_root();
+  const std::string active = active_file_for_tools();
+  auto continue_with = [this, root, active](const std::string& lists) {
+    if (!lists.empty()) {
+      const std::vector<std::string> targets = core::discover_cmake_executables(lists);
+      if (targets.size() > 1) {
+        std::vector<Picker::Item> items;
+        for (const std::string& target : targets) {
+          items.push_back({target, lists, [this, root, lists, active, target] {
+                             write_cpp_launch_config(root, lists, target, active);
+                           }});
+        }
+        picker_.open("选择要调试的 C++ 目标", std::move(items));
+        return;
+      }
+      write_cpp_launch_config(root, lists,
+                              targets.empty() ? std::string() : targets.front(), active);
+      return;
+    }
+    // 没有 CMakeLists.txt：只生成 Python 配置（活动 .py 优先，其次扫描工作区）。
+    std::string python = is_python_path(active) ? active : std::string();
+    if (python.empty()) {
+      std::vector<std::string> files;
+      collect_python_files(root, 0, files);
+      std::sort(files.begin(), files.end());
+      if (!files.empty()) python = files.front();
+    }
+    if (python.empty()) {
+      report_launch_write(false, {}, {},
+                          "工作区里没有找到 CMakeLists.txt 或可调试的 Python 文件", {});
+      return;
+    }
+    write_python_launch_config(root, python, active, {});
+  };
+  choose_cmake_lists_then("生成调试配置", continue_with);
+}
+
+
+void Workspace::add_cpp_launch_config(const std::string& cmake_lists) {
+  const std::string root = workspace_launch_root();
+  const std::string active = active_file_for_tools();
+  auto finish = [this, root, active](const std::string& lists) {
+    if (lists.empty()) {
+      report_launch_write(false, {}, {}, "未找到可用的 CMakeLists.txt，无法新增 C++ 配置", {});
+      return;
+    }
+    const std::vector<std::string> targets = core::discover_cmake_executables(lists);
+    if (targets.size() > 1) {
+      std::vector<Picker::Item> items;
+      for (const std::string& target : targets) {
+        items.push_back({target, lists, [this, root, lists, active, target] {
+                           write_cpp_launch_config(root, lists, target, active);
+                         }});
+      }
+      picker_.open("选择要调试的 C++ 目标", std::move(items));
+      return;
+    }
+    write_cpp_launch_config(root, lists, targets.empty() ? std::string() : targets.front(),
+                            active);
+  };
+  if (!cmake_lists.empty()) {
+    finish(canonical_cmake_lists(cmake_lists));
+    return;
+  }
+  choose_cmake_lists_then("新增 C++ 配置", finish);
+}
+
+
+void Workspace::add_python_launch_config() {
+  const std::string root = workspace_launch_root();
+  const std::string active = active_file_for_tools();
+  std::string cmake =
+      active_cmake_lists_.empty() ? std::string() : canonical_cmake_lists(active_cmake_lists_);
+  if (cmake.empty() && !active.empty()) {
+    std::error_code ec;
+    const std::string sibling = from_path(to_path(active).parent_path() / "CMakeLists.txt");
+    if (std::filesystem::is_regular_file(io_path(sibling), ec) && !ec)
+      cmake = canonical_cmake_lists(sibling);
+  }
+  auto finish = [this, root, active, cmake](const std::string& program) {
+    if (program.empty()) {
+      report_launch_write(false, {}, {}, "没有指定要调试的 Python 文件", {});
+      return;
+    }
+    write_python_launch_config(root, program, active, cmake);
+  };
+  if (is_python_path(active)) {
+    finish(active);
+    return;
+  }
+  std::vector<std::string> files;
+  collect_python_files(root, 0, files);
+  std::sort(files.begin(), files.end());
+  files.erase(std::unique(files.begin(), files.end()), files.end());
+  if (!files.empty()) {
+    std::vector<Picker::Item> items;
+    for (const std::string& file : files) {
+      std::error_code ec;
+      const std::filesystem::path rel =
+          std::filesystem::relative(to_path(file), to_path(root), ec);
+      const std::string label = ec || rel.empty() ? file : from_path(rel);
+      items.push_back({label, file, [finish, file] { finish(file); }});
+    }
+    picker_.open("选择要调试的 Python 文件", std::move(items));
+    return;
+  }
+  prompt_.open("Python 文件路径", "main.py", [this, root, finish](const std::string& text) {
+    if (text.empty()) return;
+    finish(resolve_config_path(root, text));
+  });
+}
+
+
+void Workspace::select_cpp_build_target() {
+  const std::string root = workspace_launch_root();
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  if (doc.exists && !doc.ok) notify(doc.error);
+  std::vector<Picker::Item> items;
+  std::vector<std::string> configured;
+  if (doc.ok) {
+    for (const core::LaunchConfig& cfg : doc.configs) {
+      if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+      const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+      if (!lists.empty()) configured.push_back(lists);
+      const std::string build = resolve_config_path(root, cfg.build_directory);
+      const std::string label = cfg.name.empty() ? lists : cfg.name;
+      items.push_back({label, lists, [this, lists, build, cfg] {
+                         std::string chosen_build = build;
+                         if (chosen_build.empty())
+                           chosen_build = from_path(to_path(lists).parent_path() / "build");
+                         active_cmake_lists_ = lists;
+                         active_build_dir_ = absolute_path(chosen_build);
+                         active_cpp_config_ = cfg.name;
+                         invalidate_cmake_bar();
+                         notify("当前 C++ 构建目标：" + lists);
+                       }});
+    }
+  }
+  for (const std::string& project : core::find_cmake_projects(root)) {
+    const std::string canonical = canonical_cmake_lists(project);
+    bool listed = false;
+    for (const std::string& existing : configured)
+      if (same_path(existing, canonical)) {
+        listed = true;
+        break;
+      }
+    if (listed) continue;
+    std::error_code ec;
+    const std::filesystem::path rel =
+        std::filesystem::relative(to_path(canonical), to_path(root), ec);
+    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string build = from_path(to_path(canonical).parent_path() / "build");
+    items.push_back({label, canonical, [this, canonical, build] {
+                       active_cmake_lists_ = canonical;
+                       active_build_dir_ = absolute_path(build);
+                       active_cpp_config_.clear();
+                       invalidate_cmake_bar();
+                       notify("当前 C++ 构建目标：" + canonical);
+                     }});
+  }
+  if (items.empty()) {
+    const std::string message = "没有可选择的 C++ 构建目标：未找到 CMakeLists.txt 或带 cmakeLists 的配置";
+    panel_.set_visible(true);
+    panel_.append(message + "\n");
+    notify(message);
+    layout_views();
+    return;
+  }
+  picker_.open("选择 C++ 构建目标", std::move(items));
+}
+
+
+void Workspace::apply_cmake_target_context(const std::string& cmake_lists,
+                                           const std::string& build_dir) {
+  const std::string lists = canonical_cmake_lists(cmake_lists);
+  const std::string root = workspace_launch_root();
+  active_cmake_lists_ = lists;
+  active_build_dir_.clear();
+  active_cpp_config_.clear();
+  invalidate_cmake_bar();
+  if (lists.empty()) {
+    if (!build_dir.empty()) active_build_dir_ = absolute_path(build_dir);
+    return;
+  }
+  std::string configured_build;
+  std::string configured_name;
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  if (doc.ok) {
+    for (const core::LaunchConfig& cfg : doc.configs) {
+      if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+      if (!same_path(config_cmake_lists_path(root, cfg.cmake_lists), lists)) continue;
+      configured_name = cfg.name;
+      configured_build = resolve_config_path(root, cfg.build_directory);
+      break;
+    }
+  }
+  active_cpp_config_ = configured_name;
+  if (!build_dir.empty())
+    active_build_dir_ = absolute_path(build_dir);
+  else if (!configured_build.empty())
+    active_build_dir_ = absolute_path(configured_build);
+  else
+    active_build_dir_ = absolute_path(from_path(to_path(lists).parent_path() / "build"));
+}
+
+
+void Workspace::select_cmake_target(const std::string& cmake_lists,
+                                    const std::string& build_dir) {
+  apply_cmake_target_context(cmake_lists, build_dir);
+  if (active_cmake_lists_.empty()) {
+    notify("CMakeLists.txt 路径无效");
+    return;
+  }
+  notify("当前 C++ 构建目标：" + active_cmake_lists_);
+}
+
+
+void Workspace::build_cmake_project(const std::string& cmake_lists, bool clean) {
+  apply_cmake_target_context(cmake_lists, {});
+  run_project_build(clean);
+}
 
 
 void Workspace::run_project_build(bool clean) {
@@ -1718,12 +3216,122 @@ void Workspace::run_project_build(bool clean) {
   std::string root = root_dir_;
   if (root.empty()) {
     const Tab* t = active();
-    if (t && !t->doc->path().empty())
-      root = ws_parent(absolute_path(t->doc->path()));
+    if (t && !t->is_virtual() && !t->doc->path().empty())
+      root = ws_parent(ws_abs(t->doc->path()));
   }
+  if (root.empty()) root = absolute_path(".");
   const bool ninja = tool_checker && tool_checker("ninja");
-  const core::ProjectBuild plan = clean ? core::plan_project_rebuild(root, ninja)
-                                        : core::plan_project_build(root, ninja);
+  std::string cmake_lists;
+  std::string build_dir;
+  std::string build_type;
+  std::string build_target;
+  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  if (!active_cmake_lists_.empty()) {
+    cmake_lists = active_cmake_lists_;
+    build_dir = active_build_dir_;
+    if (doc.ok) {
+      const core::LaunchConfig* active_cfg = nullptr;
+      if (!active_cpp_config_.empty()) {
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty()) {
+            active_cfg = &cfg;
+            break;
+          }
+        }
+      }
+      if (!active_cfg) {
+        const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+          if (!lists.empty() && same_path(lists, wanted)) {
+            active_cfg = &cfg;
+            break;
+          }
+        }
+      }
+      if (active_cfg) {
+        build_type = active_cfg->build_type;
+        build_target = active_cfg->build_target;
+        if (active_cpp_config_.empty()) active_cpp_config_ = active_cfg->name;
+      }
+    }
+  } else if (doc.ok) {
+      const core::LaunchConfig* chosen = nullptr;
+      const std::string preferred[] = {debug_config_name_, active_cpp_config_};
+      for (const std::string& name : preferred) {
+        if (name.empty()) continue;
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.name == name && cfg.is_cpp() && !cfg.cmake_lists.empty()) {
+            chosen = &cfg;
+            break;
+          }
+        }
+        if (chosen) break;
+      }
+      if (!chosen) {
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.is_cpp() && !cfg.cmake_lists.empty()) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+      if (chosen) {
+        core::ResolvedLaunch resolved;
+        core::LaunchResolveOptions opts;
+        opts.workspace_root = root;
+        opts.active_file = active_file_for_tools();
+        opts.selected_name = chosen->name;
+        std::string err;
+        const bool resolved_ok = core::resolve_launch_config(doc, opts, resolved, &err);
+        if (resolved_ok && !resolved.cmake_lists.empty()) {
+          cmake_lists = resolved.cmake_lists;
+          build_dir = resolved.build_directory;
+          active_cmake_lists_ = cmake_lists;
+          active_build_dir_ = build_dir;
+          active_cpp_config_ = chosen->name;
+          build_type = chosen->build_type;
+          build_target = chosen->build_target;
+          invalidate_cmake_bar();
+        } else if (chosen->name.empty() && !chosen->cmake_lists.empty()) {
+          // 未命名配置无法按 selected_name 精确匹配，直接解析它的构建字段。
+          const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists);
+          if (!lists.empty()) {
+            std::string build = resolve_config_path(root, chosen->build_directory);
+            if (build.empty())
+              build = from_path(to_path(lists).parent_path() / "build");
+            cmake_lists = lists;
+            build_dir = absolute_path(build);
+            active_cmake_lists_ = cmake_lists;
+            active_build_dir_ = build_dir;
+            active_cpp_config_ = chosen->name;
+            build_type = chosen->build_type;
+            build_target = chosen->build_target;
+            invalidate_cmake_bar();
+          }
+        } else if (!err.empty()) {
+          panel_.set_visible(true);
+          panel_.clear();
+          panel_.set_title("构建");
+          problems_.clear();
+          problem_carry_.clear();
+          last_exit_ = -1;
+          panel_.append("解析 C++ 调试配置失败：" + err + "\n");
+          notify(err);
+          layout_views();
+          return;
+        }
+      }
+  }
+  core::ProjectBuild plan;
+  if (!cmake_lists.empty()) {
+    plan = core::plan_cmake_build(
+        core::resolve_cmake_context(cmake_lists, build_dir, build_type, build_target), ninja,
+        clean);
+  } else {
+    plan = clean ? core::plan_project_rebuild(root, ninja) : core::plan_project_build(root, ninja);
+  }
   panel_.set_visible(true);
   panel_.clear();
   problems_.clear();
@@ -2126,27 +3734,48 @@ bool Workspace::start_task_chain_impl(const std::string& name,
 
 void Workspace::evaluate_expression() {
   if (!dap_ || !debug_active_) {
-    panel_.append("当前没有调试会话\n");
-    panel_.set_visible(true);
+    debug_out_.append("当前没有调试会话\n");
+    show_debug_output();
     return;
   }
-  panel_.set_title("调试控制台");
-  prompt_.open("调试控制台：在当前栈顶帧求值", "", [this](const std::string& expr) {
+  debug_out_.set_title("调试控制台");
+  prompt_.open("调试控制台：在当前选中帧求值", "", [this](const std::string& expr) {
     if (expr.empty() || !dap_) return;
     ++manual_evals_;
-    dap_->evaluate(expr);
+    dap_->evaluate(expr, "repl");
   });
 }
 
 
 void Workspace::open_debug_console() {
-  panel_.set_visible(true);
-  panel_.set_title("调试控制台");
-  if (!dap_ || !debug_active_) {
-    panel_.append("当前没有调试会话\n");
+  show_debug_output();
+  set_focus(FocusArea::DebugConsole);
+  lsp_dirty_ = true;
+  layout_views();
+}
+
+void Workspace::submit_debug_command() {
+  std::string cmd = debug_input_;
+  const size_t first = cmd.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) {
+    debug_input_.clear();
     return;
   }
-  evaluate_expression();
+  cmd = cmd.substr(first, cmd.find_last_not_of(" \t\r\n") - first + 1);
+  if (debug_input_history_.empty() || debug_input_history_.back() != cmd)
+    debug_input_history_.push_back(cmd);
+  debug_input_hist_ = -1;
+  debug_input_.clear();
+  show_debug_output();
+  debug_out_.append("> " + cmd + "\n");
+  if (!dap_ || !debug_active_ || !dap_->running()) {
+    debug_out_.append("当前没有调试会话\n");
+    lsp_dirty_ = true;
+    return;
+  }
+  ++manual_evals_;
+  dap_->evaluate(cmd, "repl");
+  lsp_dirty_ = true;
 }
 
 
@@ -2157,6 +3786,7 @@ void Workspace::toggle_ports() {
     for (auto& tm : terms_) tm->set_visible(false);
     if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
+    debug_out_.set_visible(false);
     problems_view_.set_visible(false);
     refresh_ports();
   }

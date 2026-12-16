@@ -70,6 +70,8 @@ class Terminal {
   std::string screen_text(bool include_scrollback = false) const {
     return vt_.screen_text(include_scrollback);
   }
+  /// 从终端屏幕最后一条 IPython 提示符（In [n]: 或 ...:）后提取当前输入行文本。
+  bool prompt_input(std::string& code) const;
 
   /// 终端内搜索（Ctrl+F）：在回滚缓冲与当前屏幕里查找关键字并跳转。
   void open_search();
@@ -123,6 +125,9 @@ class Terminal {
   core::VtTerminal vt_{80, 24, kMaxBufferBytes};
   Rect area_;
   Rect last_cursor_rect_;
+  bool cursor_vp_valid_ = false;
+  int cursor_vp_x_ = -1;
+  int cursor_vp_y_ = -1;
   bool visible_ = false;
   bool focused_ = false;
   bool show_header_ = true;

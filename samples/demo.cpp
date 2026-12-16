@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace demo {
@@ -53,5 +54,13 @@ int main() {
   }
   std::printf("%s\n", bucket.describe().c_str());
   std::printf("accepted=%d clamped=%d\n", accepted, demo::clamp_to(42, 0, 10));
+  // 实时输出演示：std::sprintf 只写内存字符串，printf 后 sleep；不加 fflush，
+  // 用来验证「输出」面板能逐行即时刷出而不是等程序退出才显示。
+  for (int i = 1; i <= 8; ++i) {
+    char line[128];
+    std::sprintf(line, "[stream] line %d/8", i);
+    std::printf("%s\n", line);
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  }
   return accepted == 0 ? 1 : 0;
 }

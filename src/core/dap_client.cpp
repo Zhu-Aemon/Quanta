@@ -44,8 +44,10 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   ++evaluation_epoch_;
   buffer_.clear();
   next_seq_ = 1;
-  top_frame_ = 0;
-  has_top_frame_ = false;
+  selected_frame_ = 0;
+  has_selected_frame_ = false;
+  exception_filters_.clear();
+  exception_filters_known_ = false;
   terminated_ = false;
   disconnect_reported_ = false;
   pending_attach_ = false;
@@ -72,8 +74,10 @@ bool DapClient::start_attach(const std::string& host, int port) {
   ++evaluation_epoch_;
   buffer_.clear();
   next_seq_ = 1;
-  top_frame_ = 0;
-  has_top_frame_ = false;
+  selected_frame_ = 0;
+  has_selected_frame_ = false;
+  exception_filters_.clear();
+  exception_filters_known_ = false;
   terminated_ = false;
   disconnect_reported_ = false;
   pending_launch_ = false;
@@ -130,8 +134,10 @@ void DapClient::stop() {
   config_queued_ = false;
   config_delayed_ = false;
   pending_ready_ = false;
-  top_frame_ = 0;
-  has_top_frame_ = false;
+  selected_frame_ = 0;
+  has_selected_frame_ = false;
+  exception_filters_.clear();
+  exception_filters_known_ = false;
   disconnect_reported_ = true;
   stopping_ = false;
 }
@@ -139,13 +145,15 @@ void DapClient::stop() {
 void DapClient::launch(const std::string& program, const std::string& cwd,
                        const std::string& stop_on_entry,
                        const std::vector<std::string>& args,
-                       const std::vector<std::pair<std::string, std::string>>& env) {
+                       const std::vector<std::pair<std::string, std::string>>& env,
+                       bool just_my_code) {
   if (!running()) return;
   pending_program_ = program;
   pending_cwd_ = cwd;
   pending_stop_on_entry_ = stop_on_entry;
   pending_args_ = args;
   pending_env_ = env;
+  pending_just_my_code_ = just_my_code;
   pending_launch_ = true;
   // initialize 的响应回来之前不能发 launch，先记下来
   if (requests_.empty()) {
@@ -165,7 +173,7 @@ void DapClient::launch(const std::string& program, const std::string& cwd,
       args.set("env", std::move(obj));
     }
     args.set("console", Json("internalConsole"));
-    args.set("justMyCode", Json(false));
+    args.set("justMyCode", Json(pending_just_my_code_));
     send_request("launch", std::move(args));
   }
 }
@@ -198,13 +206,25 @@ void DapClient::set_exception_breakpoints(const std::vector<std::string>& filter
   send_request("setExceptionBreakpoints", std::move(args));
 }
 
-void DapClient::evaluate(const std::string& expression) {
+void DapClient::evaluate(const std::string& expression, const std::string& context) {
   if (!running() || expression.empty()) return;
   Json args = Json::object();
   args.set("expression", Json(expression));
-  args.set("context", Json("watch"));
-  if (has_top_frame_) args.set("frameId", Json(top_frame_));
+  args.set("context", Json(context.empty() ? std::string("watch") : context));
+  if (has_selected_frame_) args.set("frameId", Json(selected_frame_));
   send_frame_request("evaluate", std::move(args));
+}
+
+void DapClient::select_frame(int frame_id) {
+  if (!running()) return;
+  // 换帧后旧帧的 scopes/variables/evaluate 都作废；代次一变，在途响应自动丢弃。
+  ++evaluation_epoch_;
+  request_epochs_.clear();
+  selected_frame_ = frame_id;
+  has_selected_frame_ = true;
+  Json args = Json::object();
+  args.set("frameId", Json(frame_id));
+  send_frame_request("scopes", std::move(args));
 }
 
 void DapClient::configuration_done() {
@@ -221,8 +241,8 @@ void DapClient::continue_() {
   ++evaluation_epoch_;
   request_epochs_.clear();
   // 继续执行后旧栈帧就失效了，求值不能再带旧 frameId。
-  has_top_frame_ = false;
-  top_frame_ = 0;
+  has_selected_frame_ = false;
+  selected_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(thread_id_));
   args.set("singleThread", Json(false));
@@ -232,8 +252,8 @@ void DapClient::continue_() {
 void DapClient::next() {
   ++evaluation_epoch_;
   request_epochs_.clear();
-  has_top_frame_ = false;
-  top_frame_ = 0;
+  has_selected_frame_ = false;
+  selected_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(thread_id_));
   send_request("next", std::move(args));
@@ -242,8 +262,8 @@ void DapClient::next() {
 void DapClient::step_in() {
   ++evaluation_epoch_;
   request_epochs_.clear();
-  has_top_frame_ = false;
-  top_frame_ = 0;
+  has_selected_frame_ = false;
+  selected_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(1));
   send_request("stepIn", std::move(args));
@@ -252,8 +272,8 @@ void DapClient::step_in() {
 void DapClient::step_out() {
   ++evaluation_epoch_;
   request_epochs_.clear();
-  has_top_frame_ = false;
-  top_frame_ = 0;
+  has_selected_frame_ = false;
+  selected_frame_ = 0;
   Json args = Json::object();
   args.set("threadId", Json(1));
   send_request("stepOut", std::move(args));
@@ -356,6 +376,20 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   }
   if (command == "setBreakpoints") {
     if (bp_pending_ > 0) --bp_pending_;
+    if (const Json* list = body.find("breakpoints"); list && list->is_array()) {
+      for (const Json& bp : *list->array_items()) {
+        if (!bp.is_object()) continue;
+        const Json* verified = bp.find("verified");
+        if (!verified || !verified->is_bool() || verified->boolean()) continue;
+        const Json* msg = bp.find("message");
+        if (!msg || !msg->is_string() || msg->str().empty()) continue;
+        const Json* line = bp.find("line");
+        std::string where;
+        if (line && line->is_number())
+          where = "（第 " + std::to_string(static_cast<int>(line->number())) + " 行）";
+        error("断点未验证" + where + ": " + msg->str());
+      }
+    }
     if (bp_pending_ == 0 && config_queued_) {
       config_queued_ = false;
       config_delayed_ = true;
@@ -368,6 +402,25 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   }
 
   if (command == "initialize") {
+    exception_filters_.clear();
+    if (const Json* filters = body.find("exceptionBreakpointFilters");
+        filters && filters->is_array()) {
+      for (const Json& item : *filters->array_items()) {
+        if (!item.is_object()) continue;
+        // DAP 规范字段名是 filter；兼容个别用 id 的实现。
+        const Json* id = item.find("filter");
+        if (!id) id = item.find("id");
+        if (!id || !id->is_string() || id->str().empty()) continue;
+        DapExceptionFilter filter;
+        filter.id = id->str();
+        if (const Json* label = item.find("label"); label && label->is_string())
+          filter.label = label->str();
+        if (const Json* def = item.find("default"); def && def->is_bool())
+          filter.is_default = def->boolean();
+        exception_filters_.push_back(std::move(filter));
+      }
+    }
+    exception_filters_known_ = true;
     if (pending_attach_) {
       pending_attach_ = false;
       Json args = Json::object();
@@ -399,7 +452,7 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
         args.set("env", std::move(obj));
       }
       args.set("console", Json("internalConsole"));
-      args.set("justMyCode", Json(false));
+      args.set("justMyCode", Json(pending_just_my_code_));
       send_request("launch", std::move(args));
     }
     return;
@@ -422,16 +475,16 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
       }
     }
     if (!frames.empty()) {
-      top_frame_ = frames.front().id;
-      has_top_frame_ = true;
+      selected_frame_ = frames.front().id;
+      has_selected_frame_ = true;
       if (on_stack) on_stack(frames);
       Json args = Json::object();
-      args.set("frameId", Json(top_frame_));
+      args.set("frameId", Json(selected_frame_));
       send_frame_request("scopes", std::move(args));
     } else {
       // 线程没有栈帧（程序已跑完/未停住）时必须清掉旧帧，否则界面继续显示上一帧。
-      has_top_frame_ = false;
-      top_frame_ = 0;
+      has_selected_frame_ = false;
+      selected_frame_ = 0;
       if (on_stack) on_stack(frames);
     }
     return;
@@ -498,6 +551,11 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     const Json* thread = body.find("threadId");
     const Json* reason = body.find("reason");
     thread_id_ = thread ? static_cast<int>(thread->number()) : 1;
+    // 新 stop 默认回到栈顶；上一轮在途响应不能污染新停止点。
+    ++evaluation_epoch_;
+    request_epochs_.clear();
+    has_selected_frame_ = false;
+    selected_frame_ = 0;
     Json args = Json::object();
     args.set("threadId", Json(thread_id_));
     send_frame_request("stackTrace", std::move(args));
@@ -510,20 +568,31 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
   if (event == "continued") {
     ++evaluation_epoch_;
     request_epochs_.clear();
-    has_top_frame_ = false;
-    top_frame_ = 0;
+    has_selected_frame_ = false;
+    selected_frame_ = 0;
     if (on_continued) on_continued();
     return;
   }
   if (event == "output") {
     const Json* text = body.find("output");
-    if (text && text->is_string() && on_output) on_output(text->str());
+    const Json* cat = body.find("category");
+    const std::string category = cat && cat->is_string() ? cat->str() : std::string();
+    if (text && text->is_string()) {
+      if (on_output_category)
+        on_output_category(text->str(), category);
+      else if (on_output)
+        on_output(text->str());
+    }
     return;
   }
   if (event == "terminated" || event == "exited") {
     // 有的适配器 exited 和 terminated 都发；只处理一次，避免界面状态被清理两遍。
     if (terminated_) return;
     terminated_ = true;
+    ++evaluation_epoch_;
+    request_epochs_.clear();
+    has_selected_frame_ = false;
+    selected_frame_ = 0;
     if (on_terminated) on_terminated();
     return;
   }

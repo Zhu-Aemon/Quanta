@@ -1,0 +1,665 @@
+#include "core/ipython_bridge.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#include "core/file.h"
+#include "core/json.h"
+#include "core/paths.h"
+
+namespace core {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr size_t kMaxVars = 200;
+constexpr size_t kMaxFigures = 20;
+constexpr size_t kMaxInputBytes = 512 * 1024;
+constexpr size_t kMaxNameBytes = 256;
+constexpr size_t kMaxTypeBytes = 256;
+constexpr size_t kMaxShapeBytes = 512;
+constexpr size_t kMaxSummaryBytes = 4096;
+constexpr size_t kMaxPreviewBytes = 65536;
+constexpr size_t kMaxErrorBytes = 2048;
+constexpr size_t kMaxFigurePathBytes = 512;
+
+/// 按 UTF-8 边界截断：别把多字节字符切成非法序列。
+std::string truncate_utf8(const std::string& text, size_t max_bytes) {
+  if (text.size() <= max_bytes) return text;
+  size_t cut = max_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+  return text.substr(0, cut);
+}
+
+/// 把任意 UTF-8 文本编码成 Python 字符串字面量（内嵌实现代码用）。
+std::string python_string_literal(const std::string& text) {
+  std::string out;
+  out.reserve(text.size() + 16);
+  out.push_back('"');
+  for (const unsigned char c : text) {
+    switch (c) {
+      case '\\': out += "\\\\"; break;
+      case '"': out += "\\\""; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+          out += buf;
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+bool read_string_field(const Json& object, const char* key, bool required, size_t max_bytes,
+                       std::string& out, std::string& error) {
+  const Json* field = object.find(key);
+  if (!field) {
+    if (!required) {
+      out.clear();
+      return true;
+    }
+    error = std::string("缺少字段 ") + key;
+    return false;
+  }
+  if (!field->is_string()) {
+    error = std::string("字段 ") + key + " 必须是字符串";
+    return false;
+  }
+  out = truncate_utf8(field->str(), max_bytes);
+  return true;
+}
+
+/// 图路径后续会给 UI 读文件，只接受桥目录内的相对路径。
+bool figure_path_is_safe(const std::string& file) {
+  if (file.empty() || file[0] == '/' || file[0] == '\\') return false;
+  if (file.size() >= 2 && file[1] == ':') return false;
+  size_t begin = 0;
+  while (begin <= file.size()) {
+    const size_t end = file.find_first_of("/\\", begin);
+    const std::string_view part =
+        end == std::string::npos ? std::string_view(file).substr(begin)
+                                 : std::string_view(file).substr(begin, end - begin);
+    if (part == "..") return false;
+    if (end == std::string::npos) break;
+    begin = end + 1;
+  }
+  return true;
+}
+
+}  // namespace
+
+std::string ipython_bridge_dir(const std::string& workspace_root) {
+  const fs::path root = fs::absolute(to_path(workspace_root.empty() ? "." : workspace_root))
+                            .lexically_normal();
+  return workspace_cache_dir("ipython-bridge", from_path(root));
+}
+
+bool install_ipython_bridge(const std::string& workspace_root, const std::string& ipython_dir,
+                            std::string& bridge_dir_out, std::string* error) {
+  bridge_dir_out.clear();
+  if (error) error->clear();
+  const auto fail = [&](const std::string& message) {
+    if (error) *error = message;
+    return false;
+  };
+  if (ipython_dir.empty()) return fail("IPYTHONDIR 为空");
+
+  const std::string bridge_dir = ipython_bridge_dir(workspace_root);
+  const std::string figures_dir = bridge_dir + "/figures";
+  std::error_code ec;
+  fs::create_directories(io_path(bridge_dir), ec);
+  if (ec) return fail("无法创建桥接目录 " + bridge_dir + ": " + ec.message());
+  ec.clear();
+  fs::create_directories(io_path(figures_dir), ec);
+  if (ec) return fail("无法创建图缓存目录 " + figures_dir + ": " + ec.message());
+
+  // 新会话必须从空状态开始，否则新进程会短暂显示上一次进程的变量与图。
+  ec.clear();
+  fs::remove(io_path(bridge_dir + "/snapshot.json"), ec);
+  if (ec) return fail("无法清理旧 snapshot.json: " + ec.message());
+  for (const DirEntry& entry : list_dir(figures_dir)) {
+    if (entry.dir) continue;
+    ec.clear();
+    fs::remove(io_path(figures_dir + "/" + entry.name), ec);
+    if (ec) return fail("无法清理旧图 " + entry.name + ": " + ec.message());
+  }
+
+  const std::string startup_dir = ipython_dir + "/profile_default/startup";
+  ec.clear();
+  fs::create_directories(io_path(startup_dir), ec);
+  if (ec) return fail("无法创建 IPython 启动目录 " + startup_dir + ": " + ec.message());
+  const std::string mpl_dir = cache_dir() + "/matplotlib";
+  ec.clear();
+  fs::create_directories(io_path(mpl_dir), ec);
+  if (ec) return fail("无法创建 matplotlib 配置目录 " + mpl_dir + ": " + ec.message());
+  const std::string script_path = startup_dir + "/00_quanta_bridge.py";
+  if (!write_all(script_path, ipython_bridge_startup_script()))
+    return fail("无法写入 IPython 启动脚本 " + script_path);
+
+  bridge_dir_out = bridge_dir;
+  return true;
+}
+
+IpythonDataSnapshot parse_ipython_data_snapshot(const std::string& json_text, std::string* error) {
+  IpythonDataSnapshot snapshot;
+  const auto fail = [&](const std::string& message) {
+    snapshot.valid = false;
+    snapshot.error = message;
+    if (error) *error = message;
+    return snapshot;
+  };
+  if (error) error->clear();
+  if (json_text.size() > kMaxInputBytes) return fail("snapshot 文件过大");
+  std::string parse_error;
+  const Json root = Json::parse(json_text, &parse_error);
+  if (!parse_error.empty()) return fail(parse_error);
+  if (!root.is_object()) return fail("snapshot 根必须是对象");
+
+  const Json* version = root.find("version");
+  if (!version || !version->is_number()) return fail("version 必须是数字");
+  if (version->number() != 1.0) return fail("不支持的 snapshot 版本");
+
+  const Json* vars = root.find("vars");
+  if (!vars || !vars->is_array()) return fail("vars 必须是数组");
+  const Json* figures = root.find("figures");
+  if (!figures || !figures->is_array()) return fail("figures 必须是数组");
+
+  std::string error_text;
+  std::string field_error;
+  if (!read_string_field(root, "error", false, kMaxErrorBytes, error_text, field_error))
+    return fail(field_error);
+  if (vars->size() > kMaxVars) return fail("变量数量超过上限");
+  if (figures->size() > kMaxFigures) return fail("图片数量超过上限");
+
+  for (const Json& item : *vars->array_items()) {
+    if (!item.is_object()) return fail("vars 项必须是对象");
+    IpythonVariable variable;
+    if (!read_string_field(item, "name", true, kMaxNameBytes, variable.name, field_error))
+      return fail(field_error);
+    if (variable.name.empty()) return fail("变量 name 不能为空");
+    if (!read_string_field(item, "type", true, kMaxTypeBytes, variable.type, field_error))
+      return fail(field_error);
+    if (!read_string_field(item, "shape", false, kMaxShapeBytes, variable.shape, field_error))
+      return fail(field_error);
+    if (!read_string_field(item, "summary", false, kMaxSummaryBytes, variable.summary,
+                           field_error))
+      return fail(field_error);
+    if (!read_string_field(item, "preview", false, kMaxPreviewBytes, variable.preview,
+                           field_error))
+      return fail(field_error);
+    snapshot.variables.push_back(std::move(variable));
+  }
+
+  for (const Json& item : *figures->array_items()) {
+    if (!item.is_object()) return fail("figures 项必须是对象");
+    const Json* file = item.find("file");
+    if (!file || !file->is_string()) return fail("图片 file 必须是字符串");
+    if (file->str().size() > kMaxFigurePathBytes) return fail("图片路径过长");
+    if (!figure_path_is_safe(file->str()))
+      return fail("图片路径必须是桥目录内的相对路径");
+    snapshot.figures.push_back(IpythonFigure{file->str()});
+  }
+
+  snapshot.error = error_text;
+  snapshot.valid = true;
+  return snapshot;
+}
+
+std::string ipython_bridge_startup_script() {
+  // 纯标准库实现；外层启动脚本只把这段代码放进独立 globals 执行再取 install 注册回调。
+  // helper 的 __globals__ 因此不指向 user_ns，用户覆盖 open/list/type/len/_q_* 不会劫持桥接。
+  const std::string impl = R"QUANTA_IMPL(
+# Quanta IPython bridge: 每次单元执行后把变量摘要与图快照写到工作区缓存。
+# 仅当 QUANTA_BRIDGE_DIR 非空时启用；其他 IPython 会话不受影响。
+import builtins as _q_builtins
+import inspect as _q_inspect
+import json as _q_json
+import os as _q_os
+import re as _q_re
+import sys as _q_sys
+import threading as _q_threading
+import time as _q_time
+import types as _q_types
+
+_q_open = _q_builtins.open
+_q_replace = _q_os.replace
+_q_remove = _q_os.remove
+_q_exists = _q_os.path.exists
+_q_stderr = _q_sys.stderr
+_q_getpid = _q_os.getpid
+
+
+def install(ip):
+    bridge = _q_os.environ.get("QUANTA_BRIDGE_DIR", "").strip()
+    if not bridge or ip is None:
+        return
+    skip_names = {"In", "Out", "get_ipython", "exit", "quit", "open", "list", "type", "len"}
+    max_vars = 200
+    max_json = 128 * 1024
+    max_figs = 10
+    fig_dir = _q_os.path.join(bridge, "figures")
+    snap_path = _q_os.path.join(bridge, "snapshot.json")
+    complete_req_path = _q_os.path.join(bridge, "complete_request.json")
+    complete_resp_path = _q_os.path.join(bridge, "complete_response.json")
+    warn_state = [False]
+
+    def text(value, limit):
+        try:
+            if isinstance(value, str):
+                out = value
+            else:
+                out = str(value)
+        except BaseException:
+            return ""
+        if len(out) > limit:
+            out = out[:limit]
+        return out
+
+    def warn_once(message):
+        if warn_state[0]:
+            return
+        warn_state[0] = True
+        try:
+            _q_stderr.write("Quanta IPython bridge: " + text(message, 300) + "\n")
+            _q_stderr.flush()
+        except BaseException:
+            pass
+
+    def shape_of(value):
+        try:
+            if not hasattr(value, "shape"):
+                return ""
+            shape = getattr(value, "shape")
+            if isinstance(shape, (tuple, list)):
+                parts = []
+                for item in shape:
+                    parts.append(str(item))
+                out = "(" + ", ".join(parts) + ("," if len(parts) == 1 else "") + ")"
+            else:
+                out = str(shape)
+            return text(out, 128)
+        except BaseException:
+            return ""
+
+    def preview_of(value):
+        try:
+            head = getattr(value, "head", None)
+            to_string = getattr(value, "to_string", None)
+        except BaseException:
+            return ""
+        if not callable(head) or not callable(to_string):
+            return ""
+        try:
+            top = head(30)
+        except TypeError:
+            try:
+                top = head()
+            except BaseException:
+                return ""
+        except BaseException:
+            return ""
+        if top is None:
+            return ""
+        try:
+            render = getattr(top, "to_string", None)
+            if not callable(render):
+                return ""
+            try:
+                rendered = render(max_cols=30, max_colwidth=40)
+            except TypeError:
+                try:
+                    rendered = render()
+                except BaseException:
+                    return ""
+            if not isinstance(rendered, str):
+                rendered = str(rendered)
+            return text(rendered, 12000)
+        except BaseException:
+            return ""
+
+    def collect_vars(user_ns):
+        try:
+            names = sorted(key for key in list(user_ns.keys()) if isinstance(key, str))
+        except BaseException:
+            return []
+        variables = []
+        for name in names:
+            if len(variables) >= max_vars:
+                break
+            if not name or name.startswith("_") or name in skip_names:
+                continue
+            try:
+                value = user_ns[name]
+            except BaseException:
+                continue
+            try:
+                if isinstance(value, _q_types.ModuleType):
+                    continue
+                if _q_inspect.isroutine(value) or _q_inspect.isclass(value):
+                    continue
+                if callable(value):
+                    continue
+            except BaseException:
+                continue
+            try:
+                type_name = text(type(value).__name__, 128)
+            except BaseException:
+                type_name = ""
+            try:
+                summary = text(repr(value), 200)
+            except BaseException:
+                summary = ""
+            variables.append({
+                "name": text(name, 128),
+                "type": type_name,
+                "shape": shape_of(value),
+                "summary": summary,
+                "preview": preview_of(value),
+            })
+        return variables
+
+    def figure_files():
+        try:
+            names = _q_os.listdir(fig_dir)
+        except BaseException:
+            return []
+        figures = []
+        for name in names:
+            if name.startswith("fig_") and name.endswith(".png"):
+                stem = name[4:-4]
+                if stem.isdigit():
+                    figures.append((int(stem), name))
+        figures.sort()
+        return figures
+
+    def trim_figures(figures):
+        while len(figures) > max_figs:
+            _, name = figures.pop(0)
+            try:
+                _q_os.remove(_q_os.path.join(fig_dir, name))
+            except BaseException:
+                pass
+        return figures
+
+    def capture_figures(errors):
+        if not _q_os.path.isdir(bridge):
+            errors.append("桥接目录不存在")
+            return []
+        try:
+            _q_os.makedirs(fig_dir, exist_ok=True)
+        except BaseException as exc:
+            errors.append("figures 目录不可用: " + text(exc, 200))
+            return []
+        plt = _q_sys.modules.get("matplotlib.pyplot")
+        if plt is not None:
+            try:
+                fignums = list(plt.get_fignums())
+            except BaseException as exc:
+                fignums = []
+                errors.append("读取 matplotlib 图失败: " + text(exc, 200))
+            existing = figure_files()
+            next_seq = existing[-1][0] + 1 if existing else 1
+            for num in fignums:
+                try:
+                    fig = plt.figure(num)
+                except BaseException as exc:
+                    errors.append("获取 matplotlib 图失败: " + text(exc, 200))
+                    continue
+                if fig is None:
+                    continue
+                path = _q_os.path.join(fig_dir, "fig_%04d.png" % next_seq)
+                saved = False
+                try:
+                    fig.savefig(path)
+                    saved = True
+                    next_seq += 1
+                except BaseException as exc:
+                    errors.append("保存图失败: " + text(exc, 200))
+                    if not saved:
+                        try:
+                            _q_os.remove(path)
+                        except BaseException:
+                            pass
+                try:
+                    plt.close(fig)
+                except BaseException:
+                    pass
+        figures = trim_figures(figure_files())
+        return [{"file": "figures/" + name} for _, name in figures]
+
+    def dump_size(payload):
+        encoded = _q_json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        return len(encoded.encode("utf-8"))
+
+    def fit_payload(payload):
+        originals = [item.get("preview", "") for item in payload["vars"]]
+        for item in payload["vars"]:
+            item["preview"] = ""
+        while payload["vars"] and dump_size(payload) > max_json:
+            payload["vars"].pop()
+            originals.pop()
+        remaining = max_json - dump_size(payload)
+        for index, item in enumerate(payload["vars"]):
+            raw = originals[index]
+            if not raw or remaining <= 0:
+                continue
+            overhead = 32
+            budget = remaining - overhead
+            if budget <= 0:
+                continue
+            while raw:
+                encoded = len(_q_json.dumps(raw, ensure_ascii=False).encode("utf-8"))
+                if encoded <= budget:
+                    break
+                new_len = max(0, int(len(raw) * budget / max(1, encoded)) - 1)
+                if new_len >= len(raw):
+                    new_len = len(raw) - 1
+                raw = raw[:new_len]
+            if raw:
+                item["preview"] = raw
+                used = len(_q_json.dumps(raw, ensure_ascii=False).encode("utf-8"))
+                remaining -= used + overhead
+        while payload["vars"] and dump_size(payload) > max_json:
+            payload["vars"].pop()
+
+    def write_payload(payload):
+        body = _q_json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        suffix = str(_q_getpid()) + "." + _q_os.urandom(4).hex()
+        tmp_path = snap_path + "." + suffix + ".tmp"
+        try:
+            with _q_open(tmp_path, "w", encoding="utf-8") as handle:
+                handle.write(body)
+            _q_replace(tmp_path, snap_path)
+        except BaseException:
+            try:
+                if _q_exists(tmp_path):
+                    _q_remove(tmp_path)
+            except BaseException:
+                pass
+            raise
+
+    def error_payload(message):
+        return {"version": 1, "vars": [], "figures": [], "error": text(message, 1000)}
+
+    def refresh(*args, **kwargs):
+        try:
+            errors = []
+            try:
+                user_ns = ip.user_ns
+            except BaseException:
+                user_ns = {}
+            variables = collect_vars(user_ns)
+            figures = capture_figures(errors)
+            payload = {
+                "version": 1,
+                "vars": variables,
+                "figures": figures,
+                "error": text("; ".join(errors), 1000),
+            }
+            fit_payload(payload)
+            try:
+                write_payload(payload)
+            except BaseException as exc:
+                try:
+                    write_payload(error_payload("写入 snapshot 失败: " + text(repr(exc), 500)))
+                except BaseException as fallback_exc:
+                    warn_once("无法写入 IPython 数据快照: " + text(repr(fallback_exc), 300))
+        except BaseException as exc:
+            try:
+                write_payload(error_payload("bridge error: " + text(repr(exc), 500)))
+            except BaseException as fallback_exc:
+                warn_once("无法写入错误快照: " + text(repr(fallback_exc), 300))
+
+    def complete_request_payload(req):
+        rid = req.get("id")
+        try:
+            code = req.get("code", "")
+            if not isinstance(code, str):
+                raise ValueError("code must be string")
+            pos = int(req.get("cursor_pos", len(code)))
+            pos = max(0, min(pos, len(code)))
+            prefix = code[:pos]
+            match = _q_re.search(
+                r"(?:[A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.?$|"
+                r"[A-Za-z_][A-Za-z0-9_]*$", prefix)
+            if not match:
+                return {"id": rid, "start": pos, "end": pos, "matches": []}
+            word = match.group(0)
+            start = match.start()
+            completer = getattr(ip, "Completer", None)
+            raw = []
+            if completer is not None:
+                if "." in word:
+                    try:
+                        raw = list(completer.attr_matches(word))
+                    except BaseException:
+                        raw = []
+                    if not raw:
+                        try:
+                            raw = list(completer.all_completions(word))
+                        except BaseException:
+                            raw = []
+                else:
+                    try:
+                        raw = list(completer.global_matches(word))
+                    except BaseException:
+                        raw = []
+                    try:
+                        raw += list(completer.python_matches(word))
+                    except BaseException:
+                        pass
+                    if not raw:
+                        try:
+                            raw = list(completer.all_completions(word))
+                        except BaseException:
+                            raw = []
+            matches = []
+            seen = set()
+            for item in raw:
+                if not isinstance(item, str):
+                    continue
+                value = item.strip()
+                if not value or value.startswith("%") or not value.startswith(word):
+                    continue
+                if value in seen:
+                    continue
+                seen.add(value)
+                matches.append(value)
+                if len(matches) >= 80:
+                    break
+            return {"id": rid, "start": start, "end": pos, "matches": matches}
+        except BaseException:
+            return {"id": rid, "start": 0, "end": 0, "matches": []}
+
+    def completion_loop():
+        while True:
+            try:
+                if _q_exists(complete_req_path):
+                    raw = ""
+                    try:
+                        with _q_open(complete_req_path, "r", encoding="utf-8") as handle:
+                            raw = handle.read()
+                    except BaseException:
+                        raw = ""
+                    try:
+                        if _q_exists(complete_req_path):
+                            _q_remove(complete_req_path)
+                    except BaseException:
+                        pass
+                    if raw:
+                        try:
+                            req = _q_json.loads(raw)
+                        except BaseException:
+                            req = None
+                        if isinstance(req, dict):
+                            payload = complete_request_payload(req)
+                            body = _q_json.dumps(
+                                payload, ensure_ascii=False, separators=(",", ":"))
+                            tmp = complete_resp_path + "." + str(_q_getpid()) + ".tmp"
+                            try:
+                                with _q_open(tmp, "w", encoding="utf-8") as handle:
+                                    handle.write(body)
+                                _q_replace(tmp, complete_resp_path)
+                            except BaseException:
+                                try:
+                                    if _q_exists(tmp):
+                                        _q_remove(tmp)
+                                except BaseException:
+                                    pass
+            except BaseException:
+                pass
+            _q_time.sleep(0.02)
+
+    try:
+        for stale in (complete_req_path, complete_resp_path):
+            if _q_exists(stale):
+                _q_remove(stale)
+        _q_threading.Thread(target=completion_loop, name="quanta-complete", daemon=True).start()
+    except BaseException:
+        pass
+
+    try:
+        ip.events.register("post_run_cell", refresh)
+    except BaseException as exc:
+        try:
+            write_payload(error_payload("注册 post_run_cell 失败: " + text(exc, 200)))
+        except BaseException as fallback_exc:
+            warn_once("注册 post_run_cell 失败且无法写快照: " + text(repr(fallback_exc), 300))
+)QUANTA_IMPL";
+  // 引导函数在 user_ns 里只临时存在，执行后删除；实现代码与回调都在独立 globals 中。
+  std::string script;
+  script += "def _quanta_bridge_boot():\n";
+  script += "    _impl = " + python_string_literal(impl) + "\n";
+  script += "    _namespace = {\"__name__\": \"_quanta_bridge\"}\n";
+  script += "    exec(compile(_impl, \"<quanta-bridge>\", \"exec\"), _namespace)\n";
+  script += "    _install = _namespace.get(\"install\")\n";
+  script += "    try:\n";
+  script += "        _ip = get_ipython()\n";
+  script += "    except BaseException:\n";
+  script += "        _ip = None\n";
+  script += "    if _install is not None and _ip is not None:\n";
+  script += "        _install(_ip)\n";
+  script += "\n";
+  script += "try:\n";
+  script += "    _quanta_bridge_boot()\n";
+  script += "except BaseException:\n";
+  script += "    pass\n";
+  script += "finally:\n";
+  script += "    try:\n";
+  script += "        del _quanta_bridge_boot\n";
+  script += "    except BaseException:\n";
+  script += "        pass\n";
+  return script;
+}
+
+}  // namespace core

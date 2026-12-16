@@ -55,6 +55,19 @@ inline std::string env_prefix(std::string_view name, std::string_view value) {
 #endif
 }
 
+/// 让命令和终端 shell 同生共死：POSIX 用 exec 顶替 shell，环境变量交给 env
+/// （交互式 zsh 对 `K=V exec cmd` 处理不可靠，`exec K=V cmd` 更会被当成命令名）；
+/// cmd.exe 没有 exec，命令结束后 & exit 退出 shell。
+/// 平台层依赖 Shell::running() 判断终端是否已结束，所以不能只启动子进程就完事。
+inline std::string exec_or_exit(std::string_view env, std::string_view command) {
+#ifdef _WIN32
+  return std::string(env) + std::string(command) + " & exit";
+#else
+  if (env.empty()) return "exec " + std::string(command);
+  return "exec env " + std::string(env) + std::string(command);
+#endif
+}
+
 /// 在指定目录运行命令；空目录不改变原命令。调用方仍用同一系统 shell 执行。
 inline std::string in_dir(std::string_view dir, std::string_view command) {
   if (dir.empty()) return std::string(command);
