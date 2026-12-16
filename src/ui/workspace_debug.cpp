@@ -171,7 +171,8 @@ std::string cmake_project_label(const std::string& root, const std::string& cmak
   if (cmake_lists.empty()) return ".";
   const std::filesystem::path rel =
       to_path(cmake_lists).parent_path().lexically_relative(to_path(root));
-  std::string text = from_path(rel);
+  const std::u8string generic = rel.generic_u8string();
+  std::string text(generic.begin(), generic.end());
   if (text.empty() || text == ".") {
     const std::string base = from_path(to_path(root).filename());
     return base.empty() ? "." : base;

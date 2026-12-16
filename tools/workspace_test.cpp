@@ -7063,6 +7063,7 @@ void test_status_bar_python_and_bold_cmake(const fs::path& root) {
   write_file(py_project / ".venv" / "bin" / "python", "placeholder");
   const std::string venv_py =
       core::from_path(fs::absolute(py_project / ".venv" / "bin" / "python").lexically_normal());
+  const std::string external_py = "external-python3";
   RecordingProcessHost process;
   ui::Workspace ws(ui::Theme{});
   ws.set_metrics(8, 16, 20, 15);
@@ -7125,7 +7126,7 @@ void test_status_bar_python_and_bold_cmake(const fs::path& root) {
     run.key = ui::Key::F5;
     ws.key(run);
     check(process.commands.size() == 1 &&
-              process.commands.front().find(".venv/bin/python") != std::string::npos,
+              process.commands.front().find(venv_py) != std::string::npos,
           "Python 运行实际使用 launch.json 指定的默认解释器");
     process.alive = false;
     process.exit_code = 0;
@@ -7134,13 +7135,13 @@ void test_status_bar_python_and_bold_cmake(const fs::path& root) {
 
   // JSON -> 状态栏：手工改顶层 pythonInterpreter 后重绘更新；清除后恢复自动发现。
   write_file(py_project / ".quanta" / "launch.json",
-             "{\n  \"version\": \"0.2.0\",\n  \"pythonInterpreter\": \"/py/bin/python3\",\n"
-             "  \"configurations\": []\n}\n");
+             "{\n  \"version\": \"0.2.0\",\n  \"pythonInterpreter\": \"" + external_py +
+                 "\",\n  \"configurations\": []\n}\n");
   PositionPainter external;
   ws.draw(external);
-  check(!status_entry(external, "/py/bin/python3").text.empty(),
+  check(!status_entry(external, external_py).text.empty(),
         "手工修改 launch.json 后状态栏同步显示新 Python 解释器");
-  const auto changed = status_entry(external, "/py/bin/python3");
+  const auto changed = status_entry(external, external_py);
   check(click_entry(changed) && click_label("恢复自动发现"), "Python 菜单可恢复自动发现");
   {
     const core::LaunchLoadResult doc = core::load_launch_config(py_project.string());
@@ -10194,7 +10195,8 @@ void test_cmake_status_bar_sync(const fs::path& root) {
   f7.key = ui::Key::F7;
   workspace.key(f7);
   check(process.commands.size() == 1 &&
-            process.commands.back().find("--config 'Release'") != std::string::npos,
+            process.commands.back().find("--config " + core::shell::quote("Release")) !=
+                std::string::npos,
         "F7 构建命令使用状态栏选择的 buildType");
   finish_build();
   check(click_text("类型: Release") && click_text("Debug") && shown_exact("类型: Debug"),
@@ -10212,8 +10214,10 @@ void test_cmake_status_bar_sync(const fs::path& root) {
   check(cpp_config(project).build_target == "demo", "选择构建目标写回 buildTarget");
   workspace.key(f7);
   check(process.commands.size() == 2 &&
-            process.commands.back().find("--target 'demo'") != std::string::npos &&
-            process.commands.back().find("--config 'Debug'") != std::string::npos,
+            process.commands.back().find("--target " + core::shell::quote("demo")) !=
+                std::string::npos &&
+            process.commands.back().find("--config " + core::shell::quote("Debug")) !=
+                std::string::npos,
         "F7 命令带 --target 'demo' 与 --config 'Debug'");
   finish_build();
   check(click_text("构建: demo") && click_text("ALL") && shown_exact("构建: ALL"),
@@ -10222,7 +10226,8 @@ void test_cmake_status_bar_sync(const fs::path& root) {
   workspace.key(f7);
   check(process.commands.size() == 3 &&
             process.commands.back().find("--target") == std::string::npos &&
-            process.commands.back().find("--config 'Debug'") != std::string::npos,
+            process.commands.back().find("--config " + core::shell::quote("Debug")) !=
+                std::string::npos,
         "构建目标为 ALL 时 F7 命令不带 --target");
   finish_build();
 
@@ -10781,7 +10786,7 @@ void test_debug_respects_launch_config_language(const fs::path& root) {
     // 只有 cppdbg 配置、活动 .py：仍按配置启动，program 用 launchTargetPath 解析。
     const fs::path project = root / "debug-config-cpp-only";
     const fs::path python = project / "main.py";
-    const fs::path target = project / "build" / "app";
+    const fs::path target = project / "build" / core::shell::exe_name("app");
     write_file(python, "print('python')\n");
     write_file(target, "prebuilt\n");
     write_file(project / "CMakeLists.txt", "add_executable(app main.cpp)\n");
