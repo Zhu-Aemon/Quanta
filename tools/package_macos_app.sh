@@ -25,6 +25,15 @@ mkdir -p "$MACOS_DIR" "$RES_DIR" "$FW_DIR"
 cp "$BIN" "$MACOS_DIR/quanta"
 chmod 755 "$MACOS_DIR/quanta"
 
+# 若已静态交叉编译 Linux 远端代理，打入 Contents/MacOS/agents/ 供 SSH 连入时直接上传
+for agent in "$BUILD_DIR"/quanta-agent-linux-*; do
+  if [ -f "$agent" ]; then
+    mkdir -p "$MACOS_DIR/agents"
+    cp "$agent" "$MACOS_DIR/agents/$(basename "$agent")"
+    chmod 755 "$MACOS_DIR/agents/$(basename "$agent")"
+  fi
+done
+
 # 生成 .icns 应用图标（按 macOS Squircle 留白规范在 1024x1024 画布居中留出 ~9% 透明边距，并生成全套 Retina 尺寸）
 ICONSET_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/quanta-iconset.XXXXXX")"
 ICONSET="$ICONSET_ROOT/Quanta.iconset"

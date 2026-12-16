@@ -3763,21 +3763,31 @@ void test_remote_panel_interactions() {
   };
 
   double cx = 0, cy = 0;
-  check(find_text_pos("选目录", cx, cy) && rp.mouse_down(cx, cy) && browsed_host == "gpu-node",
-        "RemotePanel 点击“选目录…”触发 on_browse_folder");
-  check(find_text_pos("断开", cx, cy) && rp.mouse_down(cx, cy) && disconnected,
-        "RemotePanel 点击“断开”触发 on_disconnect");
+  check(std::none_of(p.texts.begin(), p.texts.end(),
+                     [](const std::string& t) {
+                       return t.find("alice@10.0.0.5") != std::string::npos ||
+                              t.find("已连接") != std::string::npos ||
+                              t.find("浏览远端目录") != std::string::npos;
+                     }),
+        "RemotePanel 不展示冗余状态卡片、user@ip 与“浏览远端目录”行");
   check(find_text_pos("proj", cx, cy) && rp.mouse_down(cx, cy) && got_host == "gpu-node" &&
             got_folder == "/home/alice/proj",
         "RemotePanel 点击主机下历史仓库直接带路径连接");
   browsed_host.clear();
-  check(find_text_pos("浏览远端目录", cx, cy) && rp.mouse_down(cx, cy) &&
-            browsed_host == "gpu-node",
-        "RemotePanel 点击“浏览远端目录…”触发远端目录浏览器");
+  bool clicked_active_plus = false;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == "+" && p.text_ys[i] > 80) {
+      clicked_active_plus = rp.mouse_down(p.text_xs[i] + 2, p.text_ys[i] - 6);
+      break;
+    }
+  }
+  check(clicked_active_plus && browsed_host == "gpu-node",
+        "RemotePanel 已连接主机行点击 + 按钮打开远端目录选择");
   check(find_text_pos("+", cx, cy) && rp.mouse_down(cx, cy) && added,
         "RemotePanel 点击标题栏 + 触发新建主机");
   check(find_text_pos("\uf116", cx, cy) && rp.mouse_down(cx, cy) && refreshed,
         "RemotePanel 点击刷新触发重新加载主机列表");
+  (void)disconnected;
   (void)removed_folder;
 }
 

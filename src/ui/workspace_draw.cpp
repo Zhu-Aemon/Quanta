@@ -1431,9 +1431,12 @@ void Workspace::draw_status_bar(Painter& p) {
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
 
-  double left_x = 4.0;
+  double left_x = 10.0;
   {
     UiFontScope ui_font(p);
+    UiCompactScope compact(p);
+    const double clh = p.compact_line_height();
+    const double casc = p.compact_ascent();
     const bool remote = is_remote();
     std::string rlbl = "SSH";
     if (remote) {
@@ -1445,27 +1448,30 @@ void Workspace::draw_status_bar(Painter& p) {
         rlbl = "SSH: " + remote_label_;
     }
     const double max_rw = std::min(220.0, w_ * 0.28);
-    const double rw = std::min(max_rw, 16.0 + p.text_width(rlbl));
-    status_remote_rect_ = Rect{left_x, status_y + 2.0, rw, st_h - 4.0};
+    const double rw = std::min(max_rw, 18.0 + p.text_width(rlbl));
+    status_remote_rect_ = Rect{left_x, status_y + 3.0, rw, st_h - 6.0};
     const bool hot = inside(status_remote_rect_, last_x_, last_y_);
     Color bg = remote ? (remote_reconnecting_ || !remote_connected_ ? theme_->syntax_type.with_alpha(0.24)
-                                                                   : theme_->accent.with_alpha(0.22))
+                                                                   : theme_->accent.with_alpha(0.20))
                       : (hot ? ui_hover(*theme_) : theme_->elevated);
     if (remote && hot) bg = bg.with_alpha(std::min(1.0, bg.a + 0.12));
-    p.fill_rounded(status_remote_rect_, 4.0, bg);
+    p.fill_rounded(status_remote_rect_, 5.0, bg);
     const Color fg = remote ? (remote_reconnecting_ || !remote_connected_ ? theme_->syntax_type
                                                                            : theme_->accent)
                             : (hot ? theme_->text_primary : theme_->text_secondary);
     p.save();
     p.clip(status_remote_rect_);
-    p.text(left_x + 8.0, status_y + (st_h - lh_) / 2.0 + asc_, rlbl, fg);
+    p.text(left_x + 9.0, status_y + (st_h - clh) / 2.0 + casc, rlbl, fg);
     p.restore();
-    left_x = status_remote_rect_.right() + 6.0;
+    left_x = status_remote_rect_.right() + 10.0;
   }
 
   double ed_left = std::max(editor_x_, left_x);
   if (!scm_.branch().empty()) {
     UiFontScope ui_font(p);
+    UiCompactScope compact(p);
+    const double clh = p.compact_line_height();
+    const double casc = p.compact_ascent();
     const core::GitStatus& st = scm_.status();
     std::string git_lbl = scm_.branch();
     if (st.ahead > 0) git_lbl += " ↑" + std::to_string(st.ahead);
@@ -1475,22 +1481,22 @@ void Workspace::draw_status_bar(Painter& p) {
     else if (scm_.change_count() > 0)
       git_lbl += " · " + std::to_string(scm_.change_count());
     const double max_gw =
-        editor_x_ > left_x + 80.0 ? editor_x_ - left_x - 8.0 : std::min(190.0, w_ * 0.25);
-    const double iw = std::max(13.0, p.icon_width("\uf69d", asc_));
-    const double gw = std::min(max_gw, iw + 16.0 + p.text_width(git_lbl));
+        editor_x_ > left_x + 96.0 ? editor_x_ - left_x - 8.0 : std::min(220.0, w_ * 0.25);
+    const double iw = std::max(12.0, p.text_width("\uf69d"));
+    const double gw = std::min(max_gw, iw + 18.0 + p.text_width(git_lbl));
     if (gw > 20.0) {
-      status_git_rect_ = Rect{left_x, status_y + 2.0, gw, st_h - 4.0};
+      status_git_rect_ = Rect{left_x, status_y + 3.0, gw, st_h - 6.0};
       p.save();
       p.clip(status_git_rect_);
       const Color fg = st.conflicted_count > 0 ? theme_->syntax_error : theme_->accent;
       if (inside(status_git_rect_, last_x_, last_y_))
-        p.fill_rounded(status_git_rect_, 4.0, ui_hover(*theme_));
-      const double base = status_y + (st_h - lh_) / 2.0 + asc_;
-      p.text(left_x + 4.0, base, "\uf69d", fg);
-      p.text(left_x + 4.0 + iw + 5.0, base, git_lbl,
+        p.fill_rounded(status_git_rect_, 5.0, ui_hover(*theme_));
+      const double base = status_y + (st_h - clh) / 2.0 + casc;
+      p.text(left_x + 6.0, base, "\uf69d", fg);
+      p.text(left_x + 6.0 + iw + 5.0, base, git_lbl,
              st.conflicted_count > 0 ? fg : theme_->text_secondary);
       p.restore();
-      ed_left = std::max(editor_x_, status_git_rect_.right() + 6.0);
+      ed_left = std::max(editor_x_, status_git_rect_.right() + 10.0);
     }
   }
 

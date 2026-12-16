@@ -97,15 +97,14 @@ std::string RemotePanel::parent_of(const std::string& path) const {
 
 double RemotePanel::content_height() const {
   const double rh = row_h();
-  double total = 12.0;
-  if (connected_ || reconnecting_) total += lh_ * 3.0 + 46.0;
+  double total = 10.0;
   total += rh;  // "SSH 主机" 分节标题
   if (hosts_.empty()) {
     total += rh * 2.2;
   } else {
     for (const HostItem& h : hosts_) {
       total += rh;
-      if (h.expanded) total += static_cast<double>(h.folders.size() + 1) * rh;
+      if (h.expanded) total += static_cast<double>(h.folders.size()) * rh;
     }
   }
   if (connected_) {
@@ -175,54 +174,12 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
 
   double y = body.y + 8.0 - scroll_.pos * rh;
 
-  // 1) 当前活跃 SSH 会话卡片（含选远端目录 / 断开按钮）
-  if (connected_ || reconnecting_) {
-    const double card_h = lh_ * 2.0 + 44.0;
-    const Rect card{body.x + 10.0, y, std::max(40.0, body.w - 20.0), card_h};
-    p.fill_rounded(card, 6.0, t.elevated);
-    p.frame_rounded(card, 6.0, t.border, 1.0);
-
-    const Color dot_c = reconnecting_ ? t.syntax_type : t.accent;
-    p.fill_rounded(Rect{card.x + 10.0, card.y + 10.0 + (lh_ - 8.0) / 2.0, 8.0, 8.0}, 4.0, dot_c);
-    const std::string status_lbl =
-        (reconnecting_ ? "重连中: " : "已连接: ") + connected_host_;
-    p.text(card.x + 24.0, card.y + 10.0 + asc_,
-           clip_utf8_text(p, status_lbl, card.w - 34.0), t.text_primary);
-
-    const std::string cur_dir =
-        current_folder_.empty() ? "未打开项目目录" : current_folder_;
-    p.text(card.x + 10.0, card.y + 12.0 + lh_ + asc_,
-           clip_utf8_text(p, cur_dir, card.w - 20.0), t.text_tertiary);
-
-    const double bw = std::max(40.0, (card.w - 26.0) / 2.0);
-    const double by = card.bottom() - 28.0;
-    const Rect browse_btn{card.x + 10.0, by, bw, 22.0};
-    const Rect disc_btn{browse_btn.right() + 6.0, by, bw, 22.0};
-    const int bid = add_hit(browse_btn, HitActiveBrowse, -1, -1, 0,
-                            "在远端文件树中选择并打开仓库目录");
-    const int did = add_hit(disc_btn, HitActiveDisconnect, -1, -1, 0, "断开当前 SSH 并切回本地");
-    p.fill_rounded(browse_btn, 4.0,
-                   hot_index_ == bid ? t.accent.with_alpha(0.28) : t.accent.with_alpha(0.18));
-    p.fill_rounded(disc_btn, 4.0, hot_index_ == did ? ui_hover(t) : t.panel);
-    const std::string blbl = "选目录…";
-    const std::string dlbl = "断开";
-    p.text(browse_btn.x + (bw - p.text_width(blbl)) / 2.0, by + (22.0 - lh_) / 2.0 + asc_, blbl,
-           t.accent);
-    p.text(disc_btn.x + (bw - p.text_width(dlbl)) / 2.0, by + (22.0 - lh_) / 2.0 + asc_, dlbl,
-           hot_index_ == did ? t.text_primary : t.text_secondary);
-    y += card_h + 10.0;
-  }
-
-  // 2) SSH 主机列表（~/.ssh/config + 历史主机及各自记忆过的项目目录）
+  // 1) SSH 主机列表（~/.ssh/config + 历史主机及各自记忆过的项目目录）
   {
     UiCompactScope compact(p);
     p.text(body.x + 14.0,
            y + (rh - p.compact_line_height()) / 2.0 + p.compact_ascent(),
            "SSH 主机", t.text_tertiary);
-    const std::string sub = "~/.ssh/config";
-    p.text(body.right() - 12.0 - p.text_width(sub),
-           y + (rh - p.compact_line_height()) / 2.0 + p.compact_ascent(),
-           sub, t.text_tertiary.with_alpha(0.7));
   }
   y += rh + 2.0;
 
@@ -244,19 +201,19 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
       const bool row_live = row.bottom() >= body.y && row.y <= body.bottom();
       const bool is_cur_host = (connected_ || reconnecting_) && h.alias == connected_host_;
 
-      const double conn_w = std::max(34.0, p.text_width("连接") + 12.0);
-      const Rect conn_r{row.right() - 4.0 - conn_w, row.y + (rh - 20.0) / 2.0, conn_w, 20.0};
-      const Rect browse_r{conn_r.x - 24.0, row.y + (rh - 20.0) / 2.0, 20.0, 20.0};
+      const double conn_w = is_cur_host ? 22.0 : std::max(34.0, p.text_width("连接") + 12.0);
+      const Rect action_r{row.right() - 4.0 - conn_w, row.y + (rh - 20.0) / 2.0, conn_w, 20.0};
       int hid = -1;
-      int hbid = -1;
-      int hcid = -1;
+      int haid = -1;
       if (row_live) {
         hid = add_hit(row, HitHostRow, hi);
-        hbid = add_hit(browse_r, HitHostBrowse, hi, -1, 0, "连接并浏览远端目录选择仓库");
-        hcid = add_hit(conn_r, HitHostConnect, hi, -1, 0, "连接到 " + h.alias);
+        if (is_cur_host) {
+          haid = add_hit(action_r, HitHostBrowse, hi, -1, 0, "打开远端目录…");
+        } else {
+          haid = add_hit(action_r, HitHostConnect, hi, -1, 0, "连接到 " + h.alias);
+        }
       }
-      const bool row_hot =
-          hot_index_ >= 0 && (hot_index_ == hid || hot_index_ == hbid || hot_index_ == hcid);
+      const bool row_hot = hot_index_ >= 0 && (hot_index_ == hid || hot_index_ == haid);
       if (is_cur_host)
         p.fill_rounded(row, 6.0, ui_active_row(t));
       else if (row_hot)
@@ -269,29 +226,23 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
       p.text(chev_x, base, h.expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(h_icon_x, base, "\uf5c3", is_cur_host ? t.accent : t.text_secondary);
 
-      const double right_reserve = row_hot || is_cur_host ? (conn_w + 34.0) : 8.0;
+      const double right_reserve = (row_hot || is_cur_host) ? (conn_w + 12.0) : 8.0;
       const double avail = std::max(20.0, row.right() - right_reserve - text_x);
       const std::string alias_s = clip_utf8_text(p, h.alias, avail);
       p.text(text_x, base, alias_s, is_cur_host ? t.text_primary : t.text_secondary);
-      const double aw = p.text_width(alias_s);
-      if (!h.detail.empty() && aw + 18.0 < avail) {
-        UiCompactScope compact(p);
-        const double sub_base = row.y + (rh - p.compact_line_height()) / 2.0 + p.compact_ascent();
-        p.text(text_x + aw + 8.0, sub_base,
-               clip_utf8_text(p, h.detail, avail - aw - 8.0), t.text_tertiary);
-      }
 
-      if (row_live && (row_hot || is_cur_host)) {
-        if (hot_index_ == hbid) p.fill_rounded(browse_r, 4.0, ui_hover(t));
-        p.fill_rounded(conn_r, 4.0,
-                       hot_index_ == hcid ? t.accent : t.accent.with_alpha(0.16));
-        p.text(browse_r.x + (browse_r.w - p.text_width("\uf3d1")) / 2.0,
-               browse_r.y + (20.0 - lh_) / 2.0 + asc_, "\uf3d1",
-               hot_index_ == hbid ? t.text_primary : t.text_secondary);
+      if (row_live && is_cur_host) {
+        if (hot_index_ == haid) p.fill_rounded(action_r, 4.0, ui_hover(t));
+        p.text(action_r.x + (action_r.w - p.text_width("+")) / 2.0,
+               action_r.y + (20.0 - lh_) / 2.0 + asc_, "+",
+               hot_index_ == haid ? t.text_primary : t.accent);
+      } else if (row_live && row_hot) {
+        p.fill_rounded(action_r, 4.0,
+                       hot_index_ == haid ? t.accent : t.accent.with_alpha(0.16));
         const std::string clbl = "连接";
-        p.text(conn_r.x + (conn_r.w - p.text_width(clbl)) / 2.0,
-               conn_r.y + (20.0 - lh_) / 2.0 + asc_, clbl,
-               hot_index_ == hcid ? Color::hex(0xFFFFFF) : t.accent);
+        p.text(action_r.x + (action_r.w - p.text_width(clbl)) / 2.0,
+               action_r.y + (20.0 - lh_) / 2.0 + asc_, clbl,
+               hot_index_ == haid ? Color::hex(0xFFFFFF) : t.accent);
       }
       y += rh;
 
@@ -341,21 +292,6 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
           }
           y += rh;
         }
-
-        // 每台主机下都提供“浏览远端目录…”，点一下直接进远端文件选择框选 repo
-        const Rect brow{body.x + 6.0, y, std::max(20.0, body.w - 12.0), rh};
-        int brid = -1;
-        if (brow.bottom() >= body.y && brow.y <= body.bottom()) {
-          brid = add_hit(brow, HitBrowseHostRow, hi, -1, 0,
-                         "连到 " + h.alias + " 并从远端文件树选择仓库目录");
-        }
-        p.fill(Rect{guide_x, y, 1.0, rh}, t.text_tertiary.with_alpha(0.16));
-        if (hot_index_ == brid && brid >= 0) p.fill_rounded(brow, 6.0, ui_hover(t));
-        const double bbase = brow.y + (rh - lh_) / 2.0 + asc_;
-        p.text(f_icon_x, bbase, "\uf3d3", t.accent);
-        p.text(fx, bbase, "浏览远端目录…",
-               hot_index_ == brid ? t.text_primary : t.accent);
-        y += rh;
       }
     }
   }

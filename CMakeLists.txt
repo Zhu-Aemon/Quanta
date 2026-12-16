@@ -299,38 +299,80 @@ if(NOT WIN32 AND NOT APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
   target_link_options(quanta PRIVATE -s)
 endif()
 
+set(QUANTA_AGENT_SOURCES
+  src/agent/main_agent.cpp
+  src/agent/agent_server.cpp
+  src/core/remote_mux.cpp
+  src/core/json.cpp
+  src/core/fs_tree.cpp
+  src/core/search.cpp
+  src/core/vfs.cpp
+  src/platform/posix/shell.cpp
+  src/platform/posix/process_posix.cpp
+  src/platform/posix/subprocess.cpp
+  src/platform/posix/exec.cpp
+  src/platform/posix/ports.cpp
+  src/platform/posix/file_ops.cpp
+  src/platform/posix/watch.cpp
+  src/platform/posix/tcp.cpp)
+
+find_program(QUANTA_ZIG zig HINTS "$ENV{HOME}/.local/bin" /opt/homebrew/bin /usr/local/bin)
+
 if(UNIX AND NOT APPLE)
-  # 远端 Linux 代理：纯 core+posix（不依赖 Cairo/X11/FreeType/libghostty-vt），可直接单文件下发到无图形环境服务器。
-  add_executable(quanta_agent
-    src/agent/main_agent.cpp
-    src/agent/agent_server.cpp
-    src/core/remote_mux.cpp
-    src/core/json.cpp
-    src/core/fs_tree.cpp
-    src/core/search.cpp
-    src/core/vfs.cpp
-    src/platform/posix/shell.cpp
-    src/platform/posix/process_posix.cpp
-    src/platform/posix/subprocess.cpp
-    src/platform/posix/exec.cpp
-    src/platform/posix/ports.cpp
-    src/platform/posix/file_ops.cpp
-    src/platform/posix/watch.cpp
-    src/platform/posix/tcp.cpp)
-  set_target_properties(quanta_agent PROPERTIES OUTPUT_NAME quanta-agent)
-  target_include_directories(quanta_agent PRIVATE src)
-  target_link_libraries(quanta_agent PRIVATE quanta_version Threads::Threads util)
-  target_compile_options(quanta_agent PRIVATE -Wall -Wextra -Wno-unused-parameter)
-  if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    target_link_options(quanta_agent PRIVATE -s)
+  # 远端 Linux 代理：优先用 zig musl 静态构建，避免把高版本 GLIBC_2.38+ 符号带到旧发行版服务器。
+  if(QUANTA_ZIG)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+      set(QUANTA_AGENT_TRIPLE "aarch64-linux-musl")
+    else()
+      set(QUANTA_AGENT_TRIPLE "x86_64-linux-musl")
+    endif()
+    add_custom_command(
+      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/quanta-agent"
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_remote_agent.sh"
+              "${QUANTA_ZIG}" "${CMAKE_CURRENT_SOURCE_DIR}"
+              "${CMAKE_CURRENT_BINARY_DIR}/quanta-agent"
+              "${QUANTA_AGENT_TRIPLE}" "${QUANTA_VERSION}"
+      DEPENDS ${QUANTA_AGENT_SOURCES} src/core/version.cpp
+              tools/build_remote_agent.sh
+      COMMENT "使用 zig 静态交叉编译 musl 版 quanta-agent (${QUANTA_AGENT_TRIPLE})")
+    add_custom_target(quanta_agent ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/quanta-agent")
+  else()
+    add_executable(quanta_agent ${QUANTA_AGENT_SOURCES})
+    set_target_properties(quanta_agent PROPERTIES OUTPUT_NAME quanta-agent)
+    target_include_directories(quanta_agent PRIVATE src)
+    target_link_libraries(quanta_agent PRIVATE quanta_version Threads::Threads util)
+    target_compile_options(quanta_agent PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+      target_link_options(quanta_agent PRIVATE -s)
+    endif()
   endif()
 endif()
 
 if(APPLE)
+  set(QUANTA_APP_AGENT_DEPS)
+  if(QUANTA_ZIG)
+    foreach(PAIR "x86_64:x86_64-linux-musl" "aarch64:aarch64-linux-musl")
+      string(REPLACE ":" ";" PAIR_LIST "${PAIR}")
+      list(GET PAIR_LIST 0 AGENT_ARCH)
+      list(GET PAIR_LIST 1 AGENT_TRIPLE)
+      set(AGENT_OUT "${CMAKE_CURRENT_BINARY_DIR}/quanta-agent-linux-${AGENT_ARCH}")
+      add_custom_command(
+        OUTPUT "${AGENT_OUT}"
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_remote_agent.sh"
+                "${QUANTA_ZIG}" "${CMAKE_CURRENT_SOURCE_DIR}" "${AGENT_OUT}"
+                "${AGENT_TRIPLE}" "${QUANTA_VERSION}"
+        DEPENDS ${QUANTA_AGENT_SOURCES} src/core/version.cpp
+                tools/build_remote_agent.sh
+        COMMENT "使用 zig 静态交叉编译 quanta-agent-linux-${AGENT_ARCH}")
+      list(APPEND QUANTA_APP_AGENT_DEPS "${AGENT_OUT}")
+    endforeach()
+    add_custom_target(quanta_agent_linux DEPENDS ${QUANTA_APP_AGENT_DEPS})
+  endif()
+
   add_custom_target(quanta_app
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_macos_app.sh"
             "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${QUANTA_VERSION}"
-    DEPENDS quanta
+    DEPENDS quanta ${QUANTA_APP_AGENT_DEPS}
     COMMENT "打包 macOS Quanta.app")
 endif()
 
