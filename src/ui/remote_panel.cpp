@@ -348,7 +348,7 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
   p.restore();
 }
 
-bool RemotePanel::mouse_down(double x, double y) {
+bool RemotePanel::mouse_down(double x, double y, bool double_click) {
   if (!visible_ || !inside_rect(area_, x, y)) return false;
   // 按最精细子矩形优先（逆序查找：按钮排在行矩形之后注册）；
   // 先把字符串参数拷贝到本地再回调，避免回调内 sync_remote_panel 重置 hosts_/hits_ 造成悬垂引用。
@@ -359,6 +359,8 @@ bool RemotePanel::mouse_down(double x, double y) {
     const int hi = h.host_idx;
     const int fi = h.folder_idx;
     const int port = h.port;
+    // 单击已触发动作的项忽略双击第二下，防止双击文件夹重复销毁并重建正在握手的 SSH 连接
+    if (double_click && kind != HitHostRow) return true;
     switch (kind) {
       case HitAddHost:
       case HitEmptyConnect:
@@ -378,7 +380,15 @@ bool RemotePanel::mouse_down(double x, double y) {
         return true;
       case HitHostRow:
         if (hi >= 0 && hi < static_cast<int>(hosts_.size())) {
-          hosts_[static_cast<size_t>(hi)].expanded = !hosts_[static_cast<size_t>(hi)].expanded;
+          if (double_click) {
+            hosts_[static_cast<size_t>(hi)].expanded = true;
+            if (actions_.on_connect_host) {
+              const std::string alias = hosts_[static_cast<size_t>(hi)].alias;
+              actions_.on_connect_host(alias, "");
+            }
+          } else {
+            hosts_[static_cast<size_t>(hi)].expanded = !hosts_[static_cast<size_t>(hi)].expanded;
+          }
           const double body_h = std::max(0.0, area_.h - header_h());
           const int total_rows = static_cast<int>(std::ceil(content_height() / row_h()));
           scroll_.clamp(total_rows, body_h / row_h());

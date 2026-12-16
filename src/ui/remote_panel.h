@@ -52,7 +52,7 @@ class RemotePanel {
   void set_forwards(std::vector<ForwardItem> forwards);
 
   void draw(Painter& p, const Theme& t);
-  bool mouse_down(double x, double y);
+  bool mouse_down(double x, double y, bool double_click = false);
   bool mouse_move(double x, double y);
   void mouse_up() {}
   bool scroll(double delta_lines);

@@ -547,10 +547,11 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   ract.on_connect_host = [&ws, &svc](const std::string& host, const std::string& folder) {
     if (svc.active_remote && svc.active_remote->state() == RemoteConnState::Ready &&
         svc.active_remote->target_host() == host) {
-      if (!folder.empty())
-        ws.open_folder(folder);
-      else
+      if (!folder.empty()) {
+        if (ws.root_dir() != folder) ws.open_folder(folder);
+      } else {
         open_remote_repo_picker(ws, svc);
+      }
       return;
     }
     start_remote_connect(ws, svc, host, folder,
@@ -652,6 +653,18 @@ void sync_remote_panel(ui::Workspace& ws, HostServices& svc) {
 void start_remote_connect(ui::Workspace& ws, HostServices& svc, std::string host,
                           std::string initial_folder, RemoteOpenMode mode) {
   if (host.empty()) return;
+  // 若同主机正处于 SSH 握手中，直接复用并更新待打开目标目录，避免连续点击/双击打断第一条连接再起第二条
+  if (svc.pending_remote &&
+      svc.pending_remote->state() == RemoteConnState::Connecting &&
+      svc.pending_remote->target_host() == host) {
+    if (!initial_folder.empty()) {
+      svc.pending_remote_folder = initial_folder;
+      svc.pending_remote_mode = RemoteOpenMode::DirectFolder;
+    } else if (svc.pending_remote_folder.empty()) {
+      svc.pending_remote_mode = mode;
+    }
+    return;
+  }
   if (svc.pending_remote) {
     svc.pending_remote->disconnect();
     svc.pending_remote.reset();

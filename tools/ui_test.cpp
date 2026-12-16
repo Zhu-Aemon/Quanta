@@ -3730,11 +3730,13 @@ void test_remote_panel_interactions() {
   std::string got_folder;
   std::string browsed_host;
   std::string removed_folder;
+  int connect_count = 0;
   ui::RemotePanel::Actions act;
   act.on_add_host = [&] { added = true; };
   act.on_refresh = [&] { refreshed = true; };
   act.on_disconnect = [&] { disconnected = true; };
   act.on_connect_host = [&](const std::string& h, const std::string& f) {
+    ++connect_count;
     got_host = h;
     got_folder = f;
   };
@@ -3773,6 +3775,9 @@ void test_remote_panel_interactions() {
   check(find_text_pos("proj", cx, cy) && rp.mouse_down(cx, cy) && got_host == "gpu-node" &&
             got_folder == "/home/alice/proj",
         "RemotePanel 点击主机下历史仓库直接带路径连接");
+  const int count_after_single = connect_count;
+  check(rp.mouse_down(cx, cy, true) && connect_count == count_after_single,
+        "RemotePanel 双击仓库行不再重复触发第二次连接");
   browsed_host.clear();
   bool clicked_active_plus = false;
   for (size_t i = 0; i < p.texts.size(); ++i) {

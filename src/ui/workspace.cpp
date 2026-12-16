@@ -1723,7 +1723,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (in_side) {
     if (remote_panel_.visible()) {
-      if (remote_panel_.mouse_down(x, y)) full_repaint_ = true;
+      if (remote_panel_.mouse_down(x, y, double_click)) full_repaint_ = true;
       return;
     }
     if (outline_.visible()) {
