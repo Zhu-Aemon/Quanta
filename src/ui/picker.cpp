@@ -91,15 +91,15 @@ void Picker::set_metrics(double advance, double advance_wide, double line_height
 }
 
 double Picker::row_h() const {
-  return lh_ <= 21.0 ? 20.0 : std::round(lh_ + 8.0);
+  return std::max(30.0, std::round(lh_ + 10.0));
 }
 
 double Picker::input_h() const {
-  return lh_ <= 21.0 ? 30.0 : std::round(lh_ + 14.0);
+  return std::max(38.0, std::round(lh_ + 18.0));
 }
 
 double Picker::box_w() const {
-  return lh_ <= 21.0 ? 660.0 : std::round(lh_ * 28.0);
+  return lh_ <= 21.0 ? 680.0 : std::round(lh_ * 28.0);
 }
 
 int Picker::max_rows() const {
@@ -207,7 +207,7 @@ Rect Picker::box() const {
   const double ih = input_h();
   const double bw = box_w();
   const int rows = std::min<int>(max_rows(), static_cast<int>(hits_.size()));
-  const double height = ih + 6 + std::max(1, rows) * rh + 6;
+  const double height = ih + 8 + std::max(1, rows) * rh + 8;
   const double width = area_.w > 16 ? std::min(bw, area_.w - 16) : bw;
   double x = area_.x + (area_.w - width) / 2;
   if (x < area_.x + 8) x = area_.x + 8;
@@ -217,7 +217,7 @@ Rect Picker::box() const {
 int Picker::row_at(double y) const {
   const Rect b = box();
   const double rh = row_h();
-  const double top = b.y + input_h() + 6;
+  const double top = b.y + input_h() + 8;
   if (y < top) return -1;
   const int row = static_cast<int>((y - top) / rh);
   const int visible = std::min<int>(max_rows(), static_cast<int>(hits_.size()));
@@ -281,16 +281,16 @@ void Picker::draw(Painter& p, const Theme& t) {
 
   const int visible = std::min<int>(mr, static_cast<int>(hits_.size()));
   if (hits_.empty()) {
-    p.text(b.x + 12, b.y + ih + 6 + (rh - lh_) / 2 + asc_,
+    p.text(b.x + 14, b.y + ih + 8 + (rh - lh_) / 2 + asc_,
            items_.empty() ? (prompt_.empty() ? "输入关键字后回车" : prompt_) : "没有匹配项",
            t.text_tertiary);
     return;
   }
   const bool need_scroll = static_cast<int>(hits_.size()) > visible;
   const double scroll_pad = need_scroll ? 10.0 : 0.0;
-  const double top = b.y + ih + 6;
+  const double top = b.y + ih + 8;
   if (need_scroll) {
-    const double track_x = b.right() - 6;
+    const double track_x = b.right() - 7;
     const double track_y = top + 2;
     const double track_h = std::max(1.0, visible * rh - 4);
     const double thumb_h =
@@ -306,24 +306,24 @@ void Picker::draw(Painter& p, const Theme& t) {
     const double ry = top + i * rh;
     const int abs_row = first_ + i;
     if (abs_row == hot_ && abs_row != selected_) {
-      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10 - scroll_pad, rh - 2}, 5, ui_hover(t));
+      p.fill_rounded(Rect{b.x + 6, ry + 1, b.w - 12 - scroll_pad, rh - 2}, 6, ui_hover(t));
     }
     if (abs_row == selected_) {
-      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10 - scroll_pad, rh - 2}, 5,
+      p.fill_rounded(Rect{b.x + 6, ry + 1, b.w - 12 - scroll_pad, rh - 2}, 6,
                      ui_active_row(t));
     }
     const Item& item = items_[index];
     const double baseline = ry + (rh - lh_) / 2 + asc_;
-    double label_w = b.w - 24 - scroll_pad;
+    double label_w = b.w - 28 - scroll_pad;
     if (!item.detail.empty()) {
       const double dw = p.text_width(item.detail);
       label_w = std::max(20.0, label_w - dw - 16);
-      p.text(b.x + b.w - 12 - scroll_pad - dw, baseline, item.detail,
+      p.text(b.x + b.w - 14 - scroll_pad - dw, baseline, item.detail,
              (first_ + i == selected_) ? t.text_primary : t.text_tertiary);
     }
     p.save();
-    p.clip(Rect{b.x + 10, ry, label_w, rh});
-    p.text(b.x + 12, baseline, item.label, t.text_primary);
+    p.clip(Rect{b.x + 12, ry, label_w, rh});
+    p.text(b.x + 14, baseline, item.label, t.text_primary);
     p.restore();
   }
 }

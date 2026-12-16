@@ -258,11 +258,12 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
 
       if (h.expanded) {
         const double guide_x = chev_x + 5.0;
-        const double f_icon_x = h_icon_x + 4.0;
+        const double frow_x = guide_x + 6.0;
+        const double f_icon_x = frow_x + 8.0;
         const double fx = f_icon_x + icon_gap;
         for (int fi = 0; fi < static_cast<int>(h.folders.size()); ++fi) {
           const std::string& fpath = h.folders[static_cast<size_t>(fi)];
-          const Rect frow{body.x + 6.0, y, std::max(20.0, body.w - 12.0), rh};
+          const Rect frow{frow_x, y, std::max(20.0, body.right() - 6.0 - frow_x), rh};
           const bool flive = frow.bottom() >= body.y && frow.y <= body.bottom();
           const bool f_active = is_cur_host && fpath == current_folder_;
           const Rect rm_r{frow.right() - 22.0, frow.y + (rh - 18.0) / 2.0, 18.0, 18.0};

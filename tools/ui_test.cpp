@@ -663,7 +663,7 @@ void test_picker_wheel_selection() {
   picker.scroll(1);
   picker.draw(painter, ui::Theme{});
   const double selected_y = painter.fills.back().y;
-  check(selected_y == initial_y + 60 &&
+  check(selected_y == initial_y + 90 &&
             std::all_of(calls.begin(), calls.end(), [](int count) { return count == 0; }),
         "候选滚轮移动选择且不执行命令");
   picker.mouse_down(100, selected_y + 10);
@@ -761,7 +761,7 @@ void test_picker_clipboard_shortcuts() {
   ui::Theme theme{};
   picker.draw(painter, theme);
   const auto selected = std::find_if(painter.fills.begin(), painter.fills.end(), [](const ui::Rect& r) {
-    return r.w == 32 && r.h == 20;
+    return r.w == 32 && r.h == 28;
   });
   check(selected != painter.fills.end(), "选择器高亮不包含隐藏模式前缀");
 
@@ -1010,7 +1010,7 @@ void test_picker_find_mouse_selection() {
   open_picker();
   picker.text(">A中BC");
   picker.draw(painter, theme);
-  picker.mouse_down(150, 59);  // 可见文本原点 124，点击「中」之后的边界。
+  picker.mouse_down(140, 62);  // box_w=680 时可见文本原点 114，点击「中」之后的边界。
   picker.text("X");
   picker.key(key(ui::Key::Enter));
   check(submitted == ">A中XBC", "选择器鼠标定位扣除隐藏前缀并按 UTF-8 中点命中");
@@ -1018,11 +1018,11 @@ void test_picker_find_mouse_selection() {
   open_picker();
   picker.text(">A中BC");
   picker.draw(painter, theme);
-  picker.mouse_down(126, 59);
-  picker.mouse_move(150, 59);
+  picker.mouse_down(116, 62);
+  picker.mouse_move(140, 62);
   picker.mouse_up();
   picker.text("X");
-  picker.mouse_move(180, 59);
+  picker.mouse_move(170, 62);
   picker.key(key(ui::Key::Backspace));
   picker.key(key(ui::Key::Enter));
   check(submitted == ">BC", "选择器拖选可替换且释放后停止框选");
@@ -1031,7 +1031,7 @@ void test_picker_find_mouse_selection() {
   picker.text("abc");
   picker.draw(painter, theme);
   picker.key(key(ui::Key::Home));
-  picker.mouse_down(134, 59, true);
+  picker.mouse_down(124, 62, true);
   picker.text("X");
   picker.key(key(ui::Key::Enter));
   check(submitted == "Xbc", "选择器 Shift 点击扩展文本选区");
@@ -3789,15 +3789,21 @@ void test_remote_panel_interactions() {
   }
   check(clicked_active_plus && browsed_host == "gpu-node",
         "RemotePanel 已连接主机行点击 + 按钮打开远端目录选择");
-  // 验证主机行高亮规则：展开且激活目录可见时仅高亮目录行(>120)；折叠隐藏后高亮主机行(<120)
+  // 验证主机行高亮规则：展开且激活目录可见时仅高亮目录行(>120)且不包住左侧竖线；折叠隐藏后高亮主机行(<120)
   double expanded_active_y = -1;
+  double expanded_active_x = -1;
+  double guide_x_seen = -1;
   int expanded_row_fills = 0;
   for (const ui::Rect& f : p.fills) {
+    if (f.w <= 2.0 && f.h >= 24 && f.h <= 30 && f.y > 70) guide_x_seen = f.x;
     if (f.w > 200 && f.h >= 24 && f.h <= 30 && f.y > 70) {
       ++expanded_row_fills;
       expanded_active_y = f.y;
+      expanded_active_x = f.x;
     }
   }
+  check(guide_x_seen > 0 && expanded_active_x > guide_x_seen + 2.0,
+        "RemotePanel 文件夹高亮左边界避开树状引导竖线");
   // 收起 gpu-node 并刷新：此时激活目录被折叠隐藏，应高亮 gpu-node 主机行
   check(find_text_pos("gpu-node", cx, cy) && rp.mouse_down(cx, cy),
         "RemotePanel 点击展开主机行可收起目录列表");
