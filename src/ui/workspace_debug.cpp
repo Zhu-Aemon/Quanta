@@ -1231,6 +1231,9 @@ void Workspace::debug_start_or_continue() {
       debug_out_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
                     "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
     }
+    // 默认 gdb DAP 推迟 launch 到断点装好之后（兼顾 gdb 15 立即运行被调程序的行为）。
+    dap_->set_defer_launch(!is_python && command == default_gdb_base &&
+                           dap_->has_real_process());
     if (!dap_->start(command, launch_cwd)) {
       debug_out_.append("启动调试适配器失败：" + command + "\n");
       if (is_python)

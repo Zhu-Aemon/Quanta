@@ -58,6 +58,10 @@ class DapClient {
   void pump();
 
   /// 发起启动会话；等 initialized 事件到达后由 UI 补断点再 configuration_done()。
+  /// gdb（尤其 15）收到 launch 请求就立即运行被调程序；设为 true 时把 launch 推迟到
+  /// 上层在 initialized 事件里发完 setBreakpoints 之后，避免短程序在断点装好前跑完。
+  void set_defer_launch(bool defer) { defer_launch_ = defer; }
+  bool has_real_process() const { return transport_ && transport_->is_process(); }
   void launch(const std::string& program, const std::string& cwd,
               const std::string& stop_on_entry = "false",
               const std::vector<std::string>& args = {},
@@ -111,6 +115,7 @@ class DapClient {
   int send_request(const std::string& command, Json arguments);
   int send_frame_request(const std::string& command, Json arguments);
   void error(const std::string& text);
+  void send_pending_launch();
 
   core::LspTransport* transport_ = nullptr;
   std::unique_ptr<core::LspTransport> owned_;
@@ -133,6 +138,7 @@ class DapClient {
   bool pending_ready_ = false;
   std::chrono::steady_clock::time_point ready_at_;
   bool pending_launch_ = false;
+  bool defer_launch_ = false;
   bool pending_attach_ = false;
   std::string attach_host_;
   int attach_port_ = 0;

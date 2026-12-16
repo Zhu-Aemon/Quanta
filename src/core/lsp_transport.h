@@ -22,6 +22,8 @@ class LspTransport {
   virtual std::string read_available() = 0;
   /// 供事件循环 poll 的读端 fd，进程结束返回 -1。
   virtual int fd() const = 0;
+  /// 真正由本进程启动的子进程通道（区别于测试中的 ScriptedTransport）。
+  virtual bool is_process() const { return false; }
   virtual bool alive() const = 0;
   virtual void stop() = 0;
 };
