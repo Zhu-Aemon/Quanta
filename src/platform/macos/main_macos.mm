@@ -28,6 +28,7 @@
 #include "platform/macos/dialogs.h"
 #include "platform/macos/macos_menu.h"
 #include "platform/macos/macos_surface.h"
+#include "platform/remote/ssh_askpass.h"
 #include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
@@ -152,6 +153,7 @@ static void update_watched_fds(MacApp& app) {
   for (const auto& kv : app.svc.shells) {
     if (kv.second->fd() >= 0) fds.push_back(kv.second->fd());
   }
+  if (const int rwfd = app.svc.remote_wake_fd(); rwfd >= 0) fds.push_back(rwfd);
   bool changed = false;
   {
     std::lock_guard<std::mutex> lock(app.fd_mu);
@@ -669,6 +671,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 @end
 
 int main(int argc, char** argv) {
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
   if (const char* lang = std::getenv("LANG"); !lang || !*lang) setenv("LANG", "en_US.UTF-8", 1);
   if (const char* path = std::getenv("PATH")) {
     const std::string p(path);
@@ -698,6 +701,14 @@ int main(int argc, char** argv) {
       if (f1 >= 0) ::fcntl(app.wake_pipe[1], F_SETFL, f1 | O_NONBLOCK);
     }
 
+    app.svc.self_exe_path = platform::current_executable_path(argc > 0 ? argv[0] : nullptr);
+    app.svc.on_remote_wake = [&app] {
+      update_watched_fds(app);
+      if (app.wake_pipe[1] >= 0) {
+        const char b = 1;
+        (void)::write(app.wake_pipe[1], &b, 1);
+      }
+    };
     app.ws = std::make_unique<ui::Workspace>(theme);
     app.ws->set_native_menu(true);
     platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Cocoa 原生窗口",

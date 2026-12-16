@@ -29,6 +29,7 @@
 #include "platform/file_ops.h"
 #include "platform/ports.h"
 #include "platform/process.h"
+#include "platform/remote/ssh_askpass.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
 #include "platform/tcp.h"
@@ -468,6 +469,19 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
+  int argc = 0;
+  wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+  std::vector<std::string> full_args;
+  std::vector<std::string> raw_args;
+  for (int i = 0; i < argc && argv; ++i) {
+    std::string s = to_utf8(argv[i]);
+    if (i > 0) raw_args.push_back(s);
+    full_args.push_back(std::move(s));
+  }
+  if (argv) ::LocalFree(argv);
+
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(full_args)) return *ask_rc;
+
   const auto profile_start = std::chrono::steady_clock::now();
   auto profile_previous = profile_start;
   const bool profile_enabled = std::getenv("QUANTA_PROFILE_STARTUP") != nullptr;
@@ -482,12 +496,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   locate_assets();
   profile("资源定位");
 
-  int argc = 0;
-  wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-  std::vector<std::string> raw_args;
-  for (int i = 1; i < argc && argv; ++i) raw_args.push_back(to_utf8(argv[i]));
-  if (argv) ::LocalFree(argv);
-
   const platform::CliArgs cli = platform::parse_cli_args(raw_args, core::app_version());
   if (cli.exited) return cli.exit_code;
 
@@ -501,6 +509,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   std::setlocale(LC_ALL, "");
 
   App app;
+  app.svc.self_exe_path = platform::current_executable_path();
+  app.svc.on_remote_wake = [&app] {
+    if (app.hwnd) ::PostMessageW(app.hwnd, WM_APP + 1, 0, 0);
+  };
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Win32 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);

@@ -35,6 +35,7 @@
 #include "platform/process.h"
 #include "platform/exec.h"
 #include "platform/path_alias.h"
+#include "platform/remote/ssh_askpass.h"
 #include "platform/shell.h"
 #include "platform/encoding.h"
 #include "platform/subprocess.h"
@@ -366,6 +367,7 @@ Display* open_x_display() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
   // 语言服务器/调试适配器退出后继续写管道会收到 SIGPIPE；默认动作会直接杀进程。
   std::signal(SIGPIPE, SIG_IGN);
   locate_assets();
@@ -383,6 +385,7 @@ int main(int argc, char** argv) {
   std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
 
   App app;
+  app.svc.self_exe_path = platform::current_executable_path(argc > 0 ? argv[0] : nullptr);
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
@@ -944,6 +947,8 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
+    if (const int rwfd = app.svc.remote_wake_fd(); rwfd >= 0 && nfds < 64)
+      fds[nfds++] = {rwfd, POLLIN, 0};
     int wait_ms = dec.next_wake_ms >= 0 ? dec.next_wake_ms : 200;
     GPollFD gpfds[16]{};
     gint max_prio = 0;

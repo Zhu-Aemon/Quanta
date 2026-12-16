@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -9,6 +10,7 @@
 #include "core/dap_client.h"
 #include "core/lsp_client.h"
 #include "platform/process.h"
+#include "platform/remote/remote_host.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
 #include "platform/watch.h"
@@ -40,19 +42,44 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
 struct HostServices {
   ProcessHost proc;
   ProcessHost repl;
+  std::unique_ptr<ui::ProcessHost> remote_proc;
   Subprocess lsp_cpp_transport;
   Subprocess lsp_py_transport;
+  std::unique_ptr<core::LspTransport> lsp_cpp_remote_transport;
+  std::unique_ptr<core::LspTransport> lsp_py_remote_transport;
   core::LspClient lsp_cpp;
   core::LspClient lsp_py;
   core::DapClient dap;
-  std::unordered_map<int, std::unique_ptr<Shell>> shells;
+  std::unordered_map<int, std::unique_ptr<IShell>> shells;
+  std::function<std::unique_ptr<IShell>()> shell_factory;
   // 目录监听：有变化就尽早刷新，轮询仍保留作为兜底（POSIX 侧暂无实现）。
   DirectoryWatcher watcher;
   std::string watched_roots_key;
   std::atomic<bool> fs_changed{false};
 
+  std::string self_exe_path;
+  std::function<void()> on_remote_wake;
+  std::string local_cpp_dap_cmd;
+  bool local_warn_non_ascii_dap = false;
+  std::shared_ptr<RemoteSession> pending_remote;
+  std::string pending_remote_folder;
+  std::shared_ptr<RemoteSession> active_remote;
+  std::string active_remote_last_folder;
+  bool askpass_active = false;
+  bool remote_disconnect_notified = false;
+
+  int remote_wake_fd() const;
+  void drain_remote_wake();
   bool has_activity(const ui::Workspace& ws) const;
 };
+
+/// 弹出远程 SSH 连接/断开/端口转发菜单。
+void open_remote_menu(ui::Workspace& ws, HostServices& svc);
+/// 发起异步 OpenSSH 连接并在就绪后原地切换工作区。
+void start_remote_connect(ui::Workspace& ws, HostServices& svc, const std::string& host,
+                          const std::string& initial_folder = {});
+/// 断开远端会话并原地切回本地工作区。
+void switch_to_local(ui::Workspace& ws, HostServices& svc);
 
 /// 绑定与窗口系统无关的服务回调（编解码、原子写、端口扫描、git、格式化、LSP/DAP/ProcessHost）。
 void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,

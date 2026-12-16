@@ -25,10 +25,21 @@
 #include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/process.h"
+#include "platform/remote/remote_host.h"
+#include "platform/remote/ssh_askpass.h"
+#include "platform/remote/ssh_config.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
 #ifndef _WIN32
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 #include "platform/tcp.h"
 #include "ui/cairo_painter.h"
@@ -8256,9 +8267,390 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
 #endif
 }
 
+void test_remote_ssh_and_agent_integration(const fs::path& root) {
+  // 1) ~/.ssh/config 解析：支持 Host/HostName/User/Port/Include，跳过通配符。
+  {
+    const fs::path fake_home = root / "ssh_home";
+    const fs::path ssh_dir = fake_home / ".ssh";
+    fs::create_directories(ssh_dir / "conf.d");
+    {
+      std::ofstream out(ssh_dir / "conf.d" / "quant.conf");
+      out << "Host gpu-node\n"
+          << "  HostName 10.20.30.40\n"
+          << "  User quant\n"
+          << "  Port 2222\n";
+    }
+    {
+      std::ofstream out(ssh_dir / "config");
+      out << "Include conf.d/*.conf\n"
+          << "# 注释行\n"
+          << "Host devbox devbox-alias\n"
+          << "  HostName 192.168.1.9\n"
+          << "  User alice\n"
+          << "Host *\n"
+          << "  ServerAliveInterval 15\n";
+    }
+    const char* prev_home = std::getenv("HOME");
+    const std::string saved_home = prev_home ? prev_home : "";
+#ifndef _WIN32
+    setenv("HOME", fake_home.string().c_str(), 1);
+#endif
+    const auto hosts = platform::parse_ssh_config_hosts();
+#ifndef _WIN32
+    if (prev_home)
+      setenv("HOME", saved_home.c_str(), 1);
+    else
+      unsetenv("HOME");
+#endif
+#ifndef _WIN32
+    check(hosts.size() == 3 && hosts[0].alias == "gpu-node" &&
+              hosts[0].hostname == "10.20.30.40" && hosts[0].user == "quant" &&
+              hosts[0].port == "2222" && hosts[1].alias == "devbox" &&
+              hosts[2].alias == "devbox-alias",
+          "parse_ssh_config_hosts 正确解析 Include、多别名与连接参数并跳过 Host *");
+#else
+    (void)hosts;
+#endif
+  }
+
+  // 2) SshAskpassServer 回环 IPC：异步弹窗提示与明文返回（口令不走磁盘）。
+  {
+    platform::SshAskpassServer srv;
+    std::atomic<bool> woken{false};
+    check(srv.start(platform::current_executable_path(), [&] { woken.store(true); }),
+          "SshAskpassServer 启动回环 TCP 监听");
+#ifndef _WIN32
+    const std::string ipc = srv.ipc_env();
+    std::string resp_secret;
+    std::thread helper([&] {
+      const char* prev_ipc = std::getenv("QUANTA_ASKPASS_IPC");
+      const std::string saved_ipc = prev_ipc ? prev_ipc : "";
+      setenv("QUANTA_ASKPASS_IPC", ipc.c_str(), 1);
+      int p[2]{-1, -1};
+      if (::pipe(p) == 0) {
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+          ::dup2(p[1], STDOUT_FILENO);
+          ::close(p[0]);
+          ::close(p[1]);
+          const std::optional<int> rc = platform::maybe_run_ssh_askpass_helper(
+              std::vector<std::string>{"quanta", "Enter passphrase for key '/id_ed25519':"});
+          _exit(rc.value_or(2));
+        }
+        ::close(p[1]);
+        char buf[256];
+        ssize_t n = 0;
+        while ((n = ::read(p[0], buf, sizeof(buf))) > 0)
+          resp_secret.append(buf, static_cast<size_t>(n));
+        ::close(p[0]);
+        int st = 0;
+        ::waitpid(pid, &st, 0);
+      }
+      if (prev_ipc)
+        setenv("QUANTA_ASKPASS_IPC", saved_ipc.c_str(), 1);
+      else
+        unsetenv("QUANTA_ASKPASS_IPC");
+    });
+
+    platform::AskpassPrompt req;
+    bool got_req = false;
+    for (int i = 0; i < 100; ++i) {
+      if (srv.poll_request(req)) {
+        got_req = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(got_req && req.masked &&
+              req.prompt.find("Enter passphrase") != std::string::npos,
+          "SshAskpassServer 收到掩码口令请求并唤醒 UI");
+    srv.respond(req.id, true, "passphrase-42");
+    helper.join();
+    check(resp_secret == "passphrase-42\n",
+          "SSH_ASKPASS 子进程完整收到主进程提交的口令并写出 stdout");
+#endif
+  }
+
+#if defined(__linux__)
+  // 3) 真实 quanta-agent 管道联调：RemoteVfs + Search + PTY + ProcessHost + Workspace 就地切换
+  const fs::path exe_dir = fs::path(platform::current_executable_path()).parent_path();
+  const fs::path agent_bin = exe_dir / "quanta-agent";
+  if (fs::exists(agent_bin)) {
+    const fs::path remote_proj = root / "remote_proj";
+    fs::create_directories(remote_proj / "src");
+    {
+      std::ofstream out(remote_proj / "src" / "main.cpp");
+      out << "int factor_alpha() { return 7; }\n";
+    }
+
+    auto sess = platform::RemoteSession::create();
+    check(sess->start_command({agent_bin.string()}, "mock-ssh-linux"),
+          "RemoteSession 启动真实 quanta-agent 子进程");
+    for (int i = 0; i < 100 && sess->state() == platform::RemoteConnState::Connecting; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(sess->state() == platform::RemoteConnState::Ready && !sess->home_dir().empty(),
+          "RemoteSession 完成 RemoteMux hello 握手进入 Ready 状态");
+
+    core::Vfs& rvfs = sess->vfs();
+    check(rvfs.is_remote(), "RemoteVfs 标记为远端");
+    const std::string rfile = (remote_proj / "src" / "main.cpp").string();
+    std::string rtext;
+    check(rvfs.read_file(rfile, rtext) && rtext.find("factor_alpha") != std::string::npos,
+          "RemoteVfs 读取远端文件内容");
+    check(rvfs.write_file_atomic(rfile, "int factor_alpha() { return 42; }\n") &&
+              rvfs.read_file(rfile, rtext) && rtext.find("42") != std::string::npos,
+          "RemoteVfs 原子写入并回读新内容");
+
+    const auto hits = sess->search({remote_proj.string()}, "factor_alpha", 50, {}, {}, {});
+    check(hits.hits.size() == 1 && hits.hits[0].line == 1,
+          "RemoteSession::search 在远端 agent 就地检索返回精确命中");
+
+    auto pr = sess->create_process_host();
+    pr->start("printf 'REMOTE_PROC_OK'");
+    std::string proc_out;
+    for (int i = 0; i < 100; ++i) {
+      proc_out += pr->take_output();
+      if (pr->poll() >= 0) {
+        proc_out += pr->take_output();
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(proc_out.find("REMOTE_PROC_OK") != std::string::npos,
+          "RemoteProcessHost 通过 RemoteMux 执行远端命令并回传输出");
+
+    auto sh = sess->create_shell();
+    check(sh->start(remote_proj.string(), 90, 28) && sh->running(),
+          "RemoteShell 在远端打开交互式 PTY");
+    sh->write("echo REMOTE_PTY_OK\n");
+    std::string pty_out;
+    for (int i = 0; i < 150; ++i) {
+      pty_out += sh->read();
+      if (pty_out.find("REMOTE_PTY_OK") != std::string::npos) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(pty_out.find("REMOTE_PTY_OK") != std::string::npos,
+          "RemoteShell 双向收发 PTY 数据正常");
+    sh->stop();
+
+    // Workspace + HostServices 就地切换到 RemoteVfs 与切回本地
+    ui::Workspace ws(ui::resolve_theme("Quanta Dark"));
+    platform::HostServices svc;
+    platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
+    ws.resize(1280, 800);
+    ws.set_metrics(9, 18, 20, 15);
+    ws.open_folder(root.string());
+    ws.open_or_focus((remote_proj / "src" / "main.cpp").string());
+
+    ws.set_vfs(&rvfs);
+    ws.reset_for_remote_switch(remote_proj.string());
+    ws.set_remote_status("quant@gpu-node", true, false);
+    check(ws.is_remote() && ws.root_dir() == remote_proj.string(),
+          "Workspace 就地切换到 RemoteVfs 根目录");
+    ws.open_or_focus(rfile);
+    check(ws.tab_count() == 1, "Workspace 通过 RemoteVfs 打开远端文件");
+
+    bool clicked_remote = false;
+    ws.on_remote_action = [&] { clicked_remote = true; };
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter painter(cr, 1280, 800, 15);
+    ws.draw(painter);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    ws.mouse_down(12, 790, 1);
+    check(clicked_remote, "点击左下角状态栏 SSH 徽标触发 on_remote_action");
+
+    ws.set_vfs(&core::local_vfs());
+    ws.reset_for_remote_switch(root.string());
+    ws.set_remote_status("", false, false);
+    check(!ws.is_remote() && ws.root_dir() == root.string(),
+          "Workspace 就地切回 LocalVfs 根目录");
+    sess->disconnect();
+  }
+
+  // 4) 真实 OpenSSH + sshd + passphrase 秘钥 + SSH_ASKPASS + 首次自动上传 quanta-agent 端到端回归
+  if (fs::exists("/usr/sbin/sshd") && fs::exists(agent_bin)) {
+    const fs::path sshd_dir = root / "real_sshd";
+    const fs::path ssh_cli = root / "real_cli";
+    const fs::path fake_xdg_cache = root / "remote_xdg_cache";
+    fs::create_directories(sshd_dir);
+    fs::create_directories(ssh_cli);
+    fs::create_directories(fake_xdg_cache);
+
+    const std::string cmd_gen_host =
+        "ssh-keygen -q -t ed25519 -N '' -f " + core::shell::posix_quote((sshd_dir / "host").string());
+    const std::string cmd_gen_user =
+        "ssh-keygen -q -t ed25519 -N 'quanta-ssh-secret' -f " +
+        core::shell::posix_quote((ssh_cli / "id_test").string());
+    if (std::system(cmd_gen_host.c_str()) == 0 && std::system(cmd_gen_user.c_str()) == 0) {
+      fs::copy_file(ssh_cli / "id_test.pub", sshd_dir / "auth_keys",
+                    fs::copy_options::overwrite_existing);
+      ::chmod(sshd_dir.c_str(), 0700);
+      ::chmod(ssh_cli.c_str(), 0700);
+      ::chmod((sshd_dir / "host").c_str(), 0600);
+      ::chmod((sshd_dir / "auth_keys").c_str(), 0600);
+      ::chmod((ssh_cli / "id_test").c_str(), 0600);
+
+      // 挑一个临时空闲端口给 sshd -D
+      int port = 0;
+      {
+        int sock = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (sock >= 0) {
+          sockaddr_in addr{};
+          addr.sin_family = AF_INET;
+          addr.sin_port = 0;
+          addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          if (::bind(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+            socklen_t len = sizeof(addr);
+            if (::getsockname(sock, reinterpret_cast<sockaddr*>(&addr), &len) == 0)
+              port = ntohs(addr.sin_port);
+          }
+          ::close(sock);
+        }
+      }
+
+      if (port > 0) {
+        {
+          std::ofstream cfg(sshd_dir / "sshd_config");
+          cfg << "Port " << port << "\n"
+              << "ListenAddress 127.0.0.1\n"
+              << "HostKey " << (sshd_dir / "host").string() << "\n"
+              << "AuthorizedKeysFile " << (sshd_dir / "auth_keys").string() << "\n"
+              << "PasswordAuthentication no\n"
+              << "KbdInteractiveAuthentication no\n"
+              << "PubkeyAuthentication yes\n"
+              << "StrictModes no\n"
+              << "UsePAM no\n"
+              << "SetEnv XDG_CACHE_HOME=" << fake_xdg_cache.string() << "\n"
+              << "AcceptEnv XDG_CACHE_HOME\n";
+        }
+        const std::string cfg_path = (sshd_dir / "sshd_config").string();
+        const std::string log_path = (sshd_dir / "sshd.log").string();
+        const pid_t sshd_pid = ::fork();
+        if (sshd_pid == 0) {
+          int devnull = ::open("/dev/null", O_RDWR);
+          if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) ::close(devnull);
+          }
+          ::execl("/usr/sbin/sshd", "/usr/sbin/sshd", "-D", "-E", log_path.c_str(), "-f",
+                  cfg_path.c_str(), static_cast<char*>(nullptr));
+          ::_exit(127);
+        }
+        if (sshd_pid > 0) {
+          bool listening = false;
+          for (int wt = 0; wt < 50; ++wt) {
+            int w_st = 0;
+            if (::waitpid(sshd_pid, &w_st, WNOHANG) != 0) break;
+            int probe = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (probe >= 0) {
+              sockaddr_in addr{};
+              addr.sin_family = AF_INET;
+              addr.sin_port = htons(static_cast<uint16_t>(port));
+              addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+              if (::connect(probe, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+                ::close(probe);
+                listening = true;
+                break;
+              }
+              ::close(probe);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+          }
+          (void)listening;
+          const char* cur_user = std::getenv("USER");
+          const std::string user_name = cur_user && *cur_user ? cur_user : "root";
+          const fs::path cli_cfg = ssh_cli / "config";
+          {
+            std::ofstream cc(cli_cfg);
+            cc << "Host real-quanta-ssh\n"
+               << "  HostName 127.0.0.1\n"
+               << "  Port " << port << "\n"
+               << "  User " << user_name << "\n"
+               << "  IdentityFile " << (ssh_cli / "id_test").string() << "\n"
+               << "  IdentitiesOnly yes\n"
+               << "  UserKnownHostsFile " << (ssh_cli / "known_hosts").string() << "\n"
+               << "  StrictHostKeyChecking accept-new\n"
+               << "  SendEnv XDG_CACHE_HOME\n";
+          }
+          ::chmod(cli_cfg.c_str(), 0600);
+
+          const char* prev_cfg = std::getenv("QUANTA_SSH_CONFIG");
+          const std::string saved_cfg = prev_cfg ? prev_cfg : "";
+          const char* prev_sock = std::getenv("SSH_AUTH_SOCK");
+          const std::string saved_sock = prev_sock ? prev_sock : "";
+          const char* prev_xc = std::getenv("XDG_CACHE_HOME");
+          const std::string saved_xc = prev_xc ? prev_xc : "";
+          setenv("QUANTA_SSH_CONFIG", cli_cfg.string().c_str(), 1);
+          setenv("SSH_AUTH_SOCK", "", 1);  // 强制走私钥 passphrase 弹窗，不借宿主的 ssh-agent
+          setenv("XDG_CACHE_HOME", fake_xdg_cache.string().c_str(), 1);
+
+          ui::Workspace ws(ui::resolve_theme("Quanta Dark"));
+          platform::HostServices svc;
+          svc.self_exe_path = platform::current_executable_path();
+          platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
+          ws.resize(1280, 800);
+          ws.set_metrics(9, 18, 20, 15);
+          platform::start_remote_connect(ws, svc, "real-quanta-ssh", sshd_dir.string());
+
+          bool saw_passphrase_prompt = false;
+          bool became_ready = false;
+          for (int i = 0; i < 400; ++i) {
+            platform::pump_workspace_runtime(ws, svc);
+            if (svc.askpass_active) {
+              saw_passphrase_prompt = true;
+              // 模拟用户在 Prompt::open_auth 里输入 passphrase 并回车提交
+              ws.text("quanta-ssh-secret");
+              ui::KeyEvent enter;
+              enter.key = ui::Key::Enter;
+              ws.key(enter);
+            }
+            if (ws.is_remote() && svc.active_remote &&
+                svc.active_remote->state() == platform::RemoteConnState::Ready) {
+              became_ready = true;
+              break;
+            }
+            if (!svc.pending_remote && !svc.active_remote) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          }
+          check(saw_passphrase_prompt,
+                "真实 OpenSSH 连接带密码私钥触发了 Workspace 异步 askpass 弹窗");
+          check(became_ready,
+                "真实 OpenSSH 首次自动上传 quanta-agent 并完成原地切换进入 Ready");
+          if (became_ready) {
+            std::string ssh_file_text;
+            check(ws.vfs_ref().read_file((sshd_dir / "sshd_config").string(), ssh_file_text) &&
+                      ssh_file_text.find("ListenAddress 127.0.0.1") != std::string::npos,
+                  "真实 OpenSSH 通道经 RemoteVfs 读取远端文件内容成功");
+            platform::switch_to_local(ws, svc);
+            check(!ws.is_remote(), "真实 OpenSSH 会话断开并切回本地工作区");
+          }
+
+          if (prev_cfg) setenv("QUANTA_SSH_CONFIG", saved_cfg.c_str(), 1);
+          else unsetenv("QUANTA_SSH_CONFIG");
+          if (prev_sock) setenv("SSH_AUTH_SOCK", saved_sock.c_str(), 1);
+          else unsetenv("SSH_AUTH_SOCK");
+          if (prev_xc) setenv("XDG_CACHE_HOME", saved_xc.c_str(), 1);
+          else unsetenv("XDG_CACHE_HOME");
+
+          ::kill(sshd_pid, SIGTERM);
+          int st = 0;
+          ::waitpid(sshd_pid, &st, 0);
+        }
+      }
+    }
+  }
+#endif
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
   ui::set_font_provider(platform::make_platform_font_provider());
   // CI 卡死时不要干等 20 分钟：强制退出，日志里能保留最后完成的用例。
@@ -8414,6 +8806,7 @@ int main() {
   test_terminal_ipython_repl_integration(temp.path);
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
+  test_remote_ssh_and_agent_integration(temp.path);
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

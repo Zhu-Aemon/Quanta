@@ -11,6 +11,7 @@
 
 #include "core/file.h"
 #include "core/json.h"
+#include "core/vfs.h"
 #include "ui/clipboard.h"
 #include "ui/diff_view.h"
 #include "ui/editor_view.h"
@@ -3611,6 +3612,110 @@ void test_editor_sticky_scroll_and_gutter() {
   }
 }
 
+void test_prompt_auth_mode() {
+  ui::Prompt prompt;
+  prompt.place({0, 0, 800, 600});
+  std::string submitted;
+  bool cancelled = false;
+  prompt.open_auth("Enter passphrase for key '/home/alice/.ssh/id_ed25519':", true,
+                   [&](const std::string& sec) { submitted = sec; },
+                   [&]() { cancelled = true; });
+  check(prompt.active(), "open_auth 后 Prompt 处于激活态");
+  prompt.text("my-secret");
+  RecordingPainter p;
+  ui::Theme theme;
+  prompt.draw(p, theme);
+  bool saw_masked = false;
+  bool saw_plain = false;
+  for (const std::string& txt : p.texts) {
+    if (txt.find("my-secret") != std::string::npos) saw_plain = true;
+    if (txt.find("*********") != std::string::npos) saw_masked = true;
+  }
+  check(saw_masked && !saw_plain, "open_auth 掩码模式绘制星号且不回显明文口令");
+  prompt.key(key(ui::Key::Enter));
+  check(!prompt.active() && submitted == "my-secret" && !cancelled,
+        "open_auth 回车提交口令并关闭弹窗");
+
+  prompt.open_auth("Host key verification (yes/no)?", false,
+                   [&](const std::string&) {}, [&]() { cancelled = true; });
+  prompt.key(key(ui::Key::Escape));
+  check(!prompt.active() && cancelled, "open_auth Esc 取消触发取消回调");
+}
+
+class MockRemoteVfs final : public core::Vfs {
+ public:
+  bool is_remote() const override { return true; }
+  std::string target_label() const override { return "ssh://mock-linux"; }
+  core::FileStat stat(const std::string& path) override {
+    core::FileStat st;
+    const std::string p = core::posix_normalize(path);
+    if (p == "/" || p == "/remote" || p == "/remote/proj" || p == "/remote/proj/src") {
+      st.exists = st.is_dir = true;
+    } else if (p == "/remote/proj/README.md") {
+      st.exists = st.is_regular = true;
+      st.size = 12;
+    }
+    return st;
+  }
+  bool read_file(const std::string&, std::string&, std::string*) override { return false; }
+  bool write_file_atomic(const std::string&, std::string_view, std::string*) override {
+    return false;
+  }
+  std::vector<core::DirEntry> list_dir(const std::string& path) override {
+    const std::string p = core::posix_normalize(path);
+    if (p == "/remote/proj") {
+      return {{"src", true}, {"README.md", false}};
+    }
+    if (p == "/remote/proj/src") return {{"main.cpp", false}};
+    return {};
+  }
+  bool mkdir_p(const std::string&) override { return true; }
+  bool remove_file(const std::string&) override { return true; }
+  bool remove_tree(const std::string&) override { return true; }
+  bool copy_tree(const std::string&, const std::string&) override { return true; }
+  bool rename_path(const std::string&, const std::string&) override { return true; }
+  std::string normalize_path(const std::string& path, const std::string& base) override {
+    return core::posix_normalize(path, base.empty() ? "/remote/proj" : base);
+  }
+  std::string parent_path(const std::string& path) override { return core::posix_parent(path); }
+  std::string filename(const std::string& path) override { return core::posix_filename(path); }
+  std::string join_path(const std::string& a, const std::string& b) override {
+    return core::posix_join(a, b);
+  }
+  std::string relative_path(const std::string& full, const std::string& root) override {
+    return core::posix_relative(full, root);
+  }
+  bool same_path(const std::string& a, const std::string& b) override {
+    return core::posix_normalize(a) == core::posix_normalize(b);
+  }
+  bool path_inside(const std::string& child, const std::string& root) override {
+    return core::posix_path_inside(child, root);
+  }
+  std::string path_to_uri(const std::string& path) override {
+    return core::posix_path_to_uri(path);
+  }
+  std::string uri_to_path(const std::string& uri) override {
+    return core::posix_uri_to_path(uri);
+  }
+  std::string home_dir() override { return "/remote/proj"; }
+};
+
+void test_file_dialog_mock_vfs() {
+  MockRemoteVfs rvfs;
+  ui::FileDialog dlg;
+  dlg.set_vfs(&rvfs);
+  dlg.open_utf8(ui::FileMode::Open, "/remote/proj", "README.md");
+  check(dlg.active(), "FileDialog 使用 MockRemoteVfs 打开远端目录");
+  dlg.key(key(ui::Key::Enter));
+  check(!dlg.active() && dlg.take_result_utf8() == "/remote/proj/README.md",
+        "FileDialog 通过 MockRemoteVfs 返回远端 POSIX 路径");
+
+  dlg.open_utf8(ui::FileMode::Folder, "/remote/proj", "");
+  dlg.key(key(ui::Key::Enter));
+  check(!dlg.active() && dlg.take_result_utf8() == "/remote/proj",
+        "FileDialog 文件夹模式通过 MockRemoteVfs 选择远端目录");
+}
+
 }  // namespace
 
 int main() {
@@ -3692,6 +3797,8 @@ int main() {
   test_picker_scroll_not_hijacked_by_mouse_move();
   test_git_log_and_scm_views();
   test_editor_sticky_scroll_and_gutter();
+  test_prompt_auth_mode();
+  test_file_dialog_mock_vfs();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }
