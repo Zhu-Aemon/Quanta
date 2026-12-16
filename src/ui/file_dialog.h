@@ -7,6 +7,7 @@
 
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace core {
@@ -48,8 +49,14 @@ class FileDialog {
     std::string name;
     bool dir = false;
   };
+  struct Crumb {
+    Rect rect;
+    std::string label;
+    std::string path;
+  };
 
   core::Vfs& vfs_ref() const;
+  double row_h() const;
   void layout(int win_w, int win_h);
   void reload();
   void enter(const std::string& p);
@@ -70,7 +77,8 @@ class FileDialog {
   bool has_result_ = false;
   bool input_dragging_ = false;
   bool show_hidden_ = false;
-  int hot_btn_ = 0;   // 0=无, 1=确认, 2=取消, 3=上级, 4=隐藏文件
+  int hot_btn_ = 0;    // 0=无, 1=确认, 2=取消, 3=上级, 4=隐藏文件, 5=主目录
+  int hot_crumb_ = -1;
   int hot_row_ = -1;
   FileMode mode_ = FileMode::Open;
   core::Vfs* vfs_ = nullptr;
@@ -78,13 +86,14 @@ class FileDialog {
   std::string cwd_;
   std::string result_;
   std::vector<Entry> entries_;
+  std::vector<Crumb> crumbs_;
   std::string typed_;
   size_t cursor_ = 0;
   size_t anchor_ = 0;
   double input_scroll_ = 0;
   std::string error_;
   int sel_ = 0;
-  int scroll_ = 0;
+  ScrollModel scroll_;
   int rows_ = 1;
   double adv_ = 8;
   double adv_wide_ = 16;
@@ -92,8 +101,10 @@ class FileDialog {
   double asc_ = 14;
 
   Rect box_;
+  Rect home_btn_;
   Rect up_btn_;
   Rect hidden_btn_;
+  Rect path_bar_;
   Rect list_;
   Rect input_;
   Rect ok_;

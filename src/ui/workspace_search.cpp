@@ -1505,7 +1505,7 @@ bool Workspace::poll_scm() {
         std::string rel = line.substr(3);
         const size_t arrow = rel.find(" -> ");
         if (arrow != std::string::npos) rel = rel.substr(arrow + 4);
-        marks[absolute_path(core::from_path(to_path(root) / rel))] = code;
+        marks[ws_abs(ws_join(root, rel))] = code;
       }
       if (cut == std::string::npos) break;
       pos = cut + kSep.size();

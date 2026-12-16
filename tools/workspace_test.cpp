@@ -8717,7 +8717,8 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
           {
             const fs::path remote_proj = sshd_dir / "proj-4k";
             write_file(remote_proj / ".quanta" / "settings.json",
-                       R"({"theme":"Solarized Light","font_size":23,"sidebar_width":480,"indent":2})");
+                       R"({"theme":"Solarized Light","font_size":23,"sidebar_width":480,"indent":2,"recent":["/home/wtz/autofs_probe/missing.cpp"]})");
+            write_file(remote_proj / "src" / "main.cpp", "int main() {}\n");
             ui::Workspace ws5(ui::resolve_theme("Quanta Dark"));
             platform::HostServices svc5;
             svc5.self_exe_path = platform::current_executable_path();
@@ -8746,6 +8747,31 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             check(ready5 && ws5.font_px() == 15 && ws5.theme_name() == "Quanta Dark" &&
                       ws5.settings().indent() == 2,
                   "远端工程配置只继承缩进等编辑规则而不覆盖本机主题与字号");
+            PositionPainter wp;
+            ws5.draw(wp);
+            check(std::any_of(wp.texts.begin(), wp.texts.end(),
+                              [](const std::string& t) { return t == "missing.cpp"; }),
+                  "远端欢迎页正常展示远端最近文件且不触发本地 stat");
+            ws5.open_path((remote_proj / "src" / "main.cpp").string());
+            PositionPainter bp;
+            ws5.draw(bp);
+            double bx = 0, by = 0;
+            for (const auto& e : bp.entries) {
+              if (e.text == "src" && e.baseline > 60 && e.baseline < 92) {
+                bx = e.x + 4;
+                by = e.baseline - 4;
+                break;
+              }
+            }
+            check(bx > 0, "远端工程打开文件后在面包屑栏渲染 src 目录段");
+            if (bx > 0) {
+              ws5.mouse_down(bx, by, false);
+              PositionPainter pp;
+              ws5.draw(pp);
+              check(std::any_of(pp.texts.begin(), pp.texts.end(),
+                                [](const std::string& t) { return t == "main.cpp"; }),
+                    "远端面包屑目录点击经由 core::Vfs 正常弹出目录文件");
+            }
             if (ready5) platform::switch_to_local(ws5, svc5);
           }
 

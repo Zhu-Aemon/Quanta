@@ -1719,7 +1719,7 @@ void Workspace::run_project_build(bool clean) {
   if (root.empty()) {
     const Tab* t = active();
     if (t && !t->doc->path().empty())
-      root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+      root = ws_parent(absolute_path(t->doc->path()));
   }
   const bool ninja = tool_checker && tool_checker("ninja");
   const core::ProjectBuild plan = clean ? core::plan_project_rebuild(root, ninja)

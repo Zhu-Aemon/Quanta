@@ -171,6 +171,12 @@ bool Workspace::ws_same(const std::string& a, const std::string& b) const {
   return vfs_ref().same_path(a, b);
 }
 
+void Workspace::erase_same_path(std::vector<std::string>& paths, const std::string& path) const {
+  paths.erase(std::remove_if(paths.begin(), paths.end(),
+                             [&](const std::string& item) { return ws_same(item, path); }),
+              paths.end());
+}
+
 bool Workspace::ws_inside(const std::string& child, const std::string& root) const {
   return vfs_ref().path_inside(child, root);
 }
@@ -872,7 +878,7 @@ void Workspace::ensure_root(const std::string& hint) {
     root_dir_ = ws_abs(dir);
     sidebar_.set_root(root_dir_);
   } else {
-    root_dir_ = absolute_path(core::from_path(to_path(hint).parent_path()));
+    root_dir_ = ws_abs(ws_parent(hint));
     if (root_dir_.empty()) root_dir_ = ".";
     sidebar_.set_root(hint);
   }
@@ -1028,11 +1034,29 @@ void Workspace::touch_recent_file(const std::string& path) {
 
 
 std::vector<std::string> Workspace::recent_file_list() const {
-  std::vector<std::string> out = recent_files_;
-  for (const std::string& p : recent_paths_)
+  // 绘制阶段每帧都会调这里：严禁触发本地 ::stat()/equivalent（macOS 上 /home 会进 autofs 阻塞内核），
+  // 只用纯字符串归一化去重，远端模式也绝不混入本机 recent_files_。
+  auto norm_cmp = [](const std::string& p) {
+    return core::posix_normalize(p);
+  };
+  std::vector<std::string> out;
+  if (is_remote()) {
+    for (const std::string& p : recent_paths_) {
+      if (p.empty()) continue;
+      if (std::none_of(out.begin(), out.end(),
+                       [&](const std::string& item) { return norm_cmp(item) == norm_cmp(p); }))
+        out.push_back(p);
+    }
+    if (out.size() > 15) out.resize(15);
+    return out;
+  }
+  out = recent_files_;
+  for (const std::string& p : recent_paths_) {
+    if (p.empty()) continue;
     if (std::none_of(out.begin(), out.end(),
-                     [&](const std::string& item) { return same_path(item, p); }))
+                     [&](const std::string& item) { return norm_cmp(item) == norm_cmp(p); }))
       out.push_back(p);
+  }
   if (out.size() > 15) out.resize(15);
   return out;
 }
@@ -2003,8 +2027,7 @@ void Workspace::open_folder(const std::string& path) {
 
 void Workspace::open_dropped_path(const std::string& path, bool allow_folder) {
   if (path.empty()) return;
-  std::error_code ec;
-  if (std::filesystem::is_directory(to_path(path), ec)) {
+  if (ws_stat(path).is_dir) {
     if (allow_folder)
       open_folder(path);
     else
@@ -2033,8 +2056,7 @@ void Workspace::open_arguments(const std::vector<std::string>& files) {
   };
   // 先确定所有根，再开文件；否则后出现的目录会把先前打开的标签清掉。
   for (const std::string& path : files) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(to_path(path), ec)) open(path, true);
+    if (ws_stat(path).is_dir) open(path, true);
   }
   if (opened_folder) {
     try {
@@ -2044,8 +2066,7 @@ void Workspace::open_arguments(const std::vector<std::string>& files) {
     }
   }
   for (const std::string& path : files) {
-    std::error_code ec;
-    if (!std::filesystem::is_directory(to_path(path), ec)) open(path, false);
+    if (!ws_stat(path).is_dir) open(path, false);
   }
 }
 

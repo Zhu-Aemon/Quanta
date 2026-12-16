@@ -2547,32 +2547,27 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
 
 
 void Workspace::open_breadcrumb_dir(const std::string& dir) {
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  const fs::path dp = io_path(dir);
-  if (!fs::is_directory(dp, ec)) return;
+  core::Vfs& v = vfs_ref();
+  if (!ws_stat(dir).is_dir) return;
   struct Entry {
     std::string name;
     std::string full;
     bool is_dir = false;
   };
   std::vector<Entry> entries;
-  for (const auto& de : fs::directory_iterator(dp, ec)) {
-    const std::string nm = core::from_path(de.path().filename());
-    if (nm.empty() || nm == ".git") continue;
-    std::error_code dec;
-    const bool is_d = de.is_directory(dec);
-    entries.push_back({nm, core::from_path(de.path()), is_d});
+  for (const core::DirEntry& de : v.list_dir(dir)) {
+    if (de.name.empty() || de.name == ".git") continue;
+    entries.push_back({de.name, ws_join(dir, de.name), de.dir});
   }
   std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
     if (a.is_dir != b.is_dir) return a.is_dir;
     return a.name < b.name;
   });
   std::vector<Picker::Item> items;
-  if (!root_dir_.empty() && dir != absolute_path(root_dir_)) {
-    const fs::path parent = dp.parent_path();
-    const std::string pstr = core::from_path(parent);
-    if (!pstr.empty() && pstr != dir) {
+  const std::string abs_dir = ws_abs(dir);
+  if (!root_dir_.empty() && !ws_same(abs_dir, root_dir_)) {
+    const std::string pstr = ws_parent(abs_dir);
+    if (!pstr.empty() && !ws_same(pstr, abs_dir)) {
       items.push_back({"..", "上一级目录", [this, pstr] { open_breadcrumb_dir(pstr); }});
     }
   }
@@ -2583,7 +2578,7 @@ void Workspace::open_breadcrumb_dir(const std::string& dir) {
       items.push_back({e.name, "", [this, full = e.full] { open_or_focus(full); }});
     }
   }
-  const std::string title = core::from_path(dp.filename());
+  const std::string title = ws_filename(abs_dir);
   picker_.open(title.empty() ? dir : title, std::move(items));
 }
 

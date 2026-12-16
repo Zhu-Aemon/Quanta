@@ -660,6 +660,9 @@ class Workspace {
   /// 经由 Vfs 的工作区路径/文件操作（本地与远端 SSH 共用）。
   std::string ws_abs(const std::string& path) const;
   bool ws_same(const std::string& a, const std::string& b) const;
+  std::string absolute_path(const std::string& path) const { return ws_abs(path); }
+  bool same_path(const std::string& a, const std::string& b) const { return ws_same(a, b); }
+  void erase_same_path(std::vector<std::string>& paths, const std::string& path) const;
   bool ws_inside(const std::string& child, const std::string& root) const;
   std::string ws_rel(const std::string& full, const std::string& root) const;
   std::string ws_join(const std::string& a, const std::string& b) const;
