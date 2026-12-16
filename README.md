@@ -76,8 +76,8 @@
   输入表达式或 gdb 指令回车（如 `info locals`、`bt`）通过 DAP `evaluate(context=repl)` 求值并显示结果，支持历史 `↑/↓`、
   `Esc` 回编辑器；`Ctrl+Shift+Y` 或调试菜单 **打开调试控制台** 可聚焦输入行；
   左侧「运行和调试」的断点列表支持右键「删除断点」/「删除所有断点」
-- 默认 gdb DAP 在 POSIX 下自动追加 `set exec-wrapper stdbuf -o0 -e0`，调试时被调程序的无缓冲输出也实时进入「输出」；
-  单步/暂停时如果正在看「输出」页会保持当前页不跳回「调试」
+- 默认 gdb DAP 在 POSIX 下通过 launch env 注入 `LD_PRELOAD=libstdbuf.so` 与 `_STDBUF_O=0/_STDBUF_E=0`，
+  调试时被调程序的无缓冲输出也实时进入「输出」；单步/暂停时如果正在看「输出」页会保持当前页不跳回「调试」
 - 异常断点：调试菜单可切换未捕获 / 已捕获异常断点，按适配器 `initialize` 声明的过滤器能力映射
   （`debugpy` 用 `uncaught` / `raised`，`gdb` 用 `throw` / `catch` 近似）；适配器未声明过滤器时明确提示，不发送非法 filter
 - 调用栈支持切换帧：切帧后清空上一帧的变量 / 监视 / 求值上下文并重新请求，编辑器跳到对应源码行

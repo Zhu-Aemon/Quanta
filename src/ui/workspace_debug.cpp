@@ -1116,23 +1116,27 @@ void Workspace::debug_start_or_continue() {
   }
   debug_program_output_ = false;
   // gdb 的 inferior stdout 接的是管道：C/C++ printf 默认块缓冲到进程退出才刷。
-  // 默认 gdb DAP 追加 exec-wrapper stdbuf 让被调程序无缓冲，调试时也能实时看到输出。
+  // 通过 DAP launch 的 env 给被调程序注入 stdbuf 的 libstdbuf（不改变 gdb 命令行/附加工序），
+  // 这样各版本 gdb 都能把调试程序的无缓冲输出实时送到「输出」。
   const std::string default_gdb_base = std::string(core::shell::kGdb) + " -q --interpreter=dap";
   const auto gdb_launch_command = [&]() {
     if (!cpp_dap_command_.empty() && cpp_dap_command_ != default_gdb_base)
       return cpp_dap_command_;
-#ifndef _WIN32
-    const bool have_stdbuf =
-        tool_checker
-            ? tool_checker("stdbuf")
-            : (std::filesystem::exists("/usr/bin/stdbuf") ||
-               std::filesystem::exists("/bin/stdbuf"));
-    if (have_stdbuf)
-      return default_gdb_base + " -iex " +
-             core::shell::quote("set exec-wrapper stdbuf -o0 -e0");
-#endif
     return default_gdb_base;
   };
+  std::string stdbuf_preload;
+#ifndef _WIN32
+  for (const char* candidate :
+       {"/usr/libexec/coreutils/libstdbuf.so",
+        "/usr/lib/x86_64-linux-gnu/coreutils/libstdbuf.so",
+        "/usr/lib/aarch64-linux-gnu/coreutils/libstdbuf.so",
+        "/usr/lib/coreutils/libstdbuf.so", "/usr/lib64/coreutils/libstdbuf.so"}) {
+    if (std::filesystem::exists(candidate)) {
+      stdbuf_preload = candidate;
+      break;
+    }
+  }
+#endif
   if (debug_after_build_) {
     show_debug_output();
     debug_out_.append("调试前置任务或编译仍在运行，请先等待完成或停止\n");
@@ -1238,7 +1242,16 @@ void Workspace::debug_start_or_continue() {
       return false;
     }
     debug_adapter_command_ = command;
-    dap_->launch(launch_program, launch_cwd, stop_on_entry, args, env, just_my_code);
+    std::vector<std::pair<std::string, std::string>> launch_env = env;
+    if (!is_python && !stdbuf_preload.empty() && command == default_gdb_base) {
+      std::string preload = stdbuf_preload;
+      for (const auto& [name, value] : env)
+        if (name == "LD_PRELOAD" && !value.empty()) preload = value + ":" + preload;
+      set_env_entry(launch_env, "LD_PRELOAD", preload);
+      set_env_entry(launch_env, "_STDBUF_O", "0");
+      set_env_entry(launch_env, "_STDBUF_E", "0");
+    }
+    dap_->launch(launch_program, launch_cwd, stop_on_entry, args, launch_env, just_my_code);
     debug_active_ = true;
     debug_paused_ = false;
     debug_path_ = path;

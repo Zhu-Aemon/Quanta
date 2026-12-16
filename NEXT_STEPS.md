@@ -385,8 +385,9 @@ Windows 上跑工作区/平台测试时把 `TEMP`、`TMP` 指向纯 ASCII 目录
   - 编辑器 Python 补全优先使用项目解释器内嵌的 Jedi 辅助进程（`core/python_complete.*`），缺 Jedi/启动失败才回退
     `pylsp`；`pylsp` 插件坏了（如 Anaconda 里旧版 python-lsp-server 与 Jedi 冲突返回空候选）时不影响 Jedi 补全。
   - 程序输出实时性依赖 POSIX 的 `stdbuf`（GNU coreutils）：Ctrl+F5/运行 C++ 程序通过 `stdbuf` 包装子进程；F5 调试默认 gdb
-    DAP 命令追加 `-iex 'set exec-wrapper stdbuf -o0 -e0'`；没有 `stdbuf`（部分 macOS/精简容器）或 Windows 下调试仍沿用
-    CRT 默认块缓冲，短时间运行的 C/C++ 程序 stdio 输出可能仍会在退出时一次性出现。
+    DAP 在 launch env 注入 `LD_PRELOAD=libstdbuf.so` + `_STDBUF_O/_STDBUF_E=0`（不改变 gdb 命令行，避免旧版 gdb 兼容问题）；
+    没有 `stdbuf`/`libstdbuf.so`（部分 macOS/精简容器）或 Windows 下调试仍沿用 CRT 默认块缓冲，短时间运行的 C/C++ 程序
+    stdio 输出可能仍会在退出时一次性出现。
 - compound 调试配置、C++ attach 仍未做（gdb 的 DAP 没有 attach 请求；`gdb -p` 需要
   SeDebugPrivilege，普通权限实测 Access denied）。
 
