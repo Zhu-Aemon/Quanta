@@ -1685,22 +1685,23 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (search_view_.focus()) set_focus(FocusArea::Editor);
   if (!zen_ && y >= menu_h() && x >= activity_left() && x < activity_left() + kActivityW) {
     const int hit = activity_hit(x, y);
-    if (hit == 4) {
+    if (hit == 5) {
       toggle_terminal();
       return;
     }
-    if (hit == 5) {
+    if (hit == 6) {
       if (settings_tab_active())
         close_settings_tab();
       else
         open_settings_tab();
       return;
     }
-    if (hit >= 0 && hit <= 3) {
+    if (hit >= 0 && hit <= 4) {
       const SideTab target = hit == 0 ? SideTab::Explorer
                            : hit == 1 ? SideTab::Search
                            : hit == 2 ? SideTab::Scm
-                                      : SideTab::Debug;
+                           : hit == 3 ? SideTab::Debug
+                                      : SideTab::Remote;
       if (sidebar_open_ && side_tab_ == target) {
         // 与 VS Code 一致：再次点击当前活动栏图标收起侧边栏。
         sidebar_open_ = false;
@@ -1708,6 +1709,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         sidebar_open_ = true;
         side_tab_ = target;
         if (target == SideTab::Scm) scm_refresh();
+        if (target == SideTab::Remote && on_remote_panel_open) on_remote_panel_open();
       }
       layout_views();
       if (sidebar_open_ && side_tab_ == SideTab::Search) {
@@ -1720,6 +1722,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   if (in_side) {
+    if (remote_panel_.visible()) {
+      if (remote_panel_.mouse_down(x, y)) full_repaint_ = true;
+      return;
+    }
     if (outline_.visible()) {
       const int row = outline_.mouse_down(x, y);
       if (row >= 0) {
@@ -2119,6 +2125,7 @@ void Workspace::mouse_move(double x, double y) {
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
+  if (remote_panel_.mouse_move(x, y)) move_redraw_ = true;
   problems_view_.mouse_move(x, y);
   hot_bottom_hit_ = -1;
   if (!panel_box().empty() && y >= panel_box().y && y < panel_box().y + bottom_tab_h() &&
@@ -2587,6 +2594,7 @@ void Workspace::clear_panel_hover() {
   scm_.mouse_move(-1, -1);
   debug_panel_.mouse_move(-1, -1);
   outline_.mouse_move(-1, -1);
+  remote_panel_.clear_hover();
   problems_view_.mouse_move(-1, -1);
   hot_tab_ = -1;
   hot_breadcrumb_ = -1;
@@ -2605,6 +2613,7 @@ bool Workspace::dispatch_panel_scroll(bool in_side, double rows, bool horizontal
   if (handle_vert(search_view_, in_side && search_view_.visible())) return true;
   if (handle_vert(debug_panel_, in_side && debug_panel_.visible())) return true;
   if (handle_vert(outline_, in_side && outline_.visible())) return true;
+  if (handle_vert(remote_panel_, in_side && remote_panel_.visible())) return true;
   if (handle_vert(scm_, in_side && scm_.visible())) return true;
   if (handle_vert(sidebar_, in_side && sidebar_.visible())) return true;
   if (handle_vert(problems_view_, problems_view_.visible() &&

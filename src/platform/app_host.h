@@ -38,6 +38,12 @@ CliArgs parse_cli_args(int argc, char** argv, const char* version);
 int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& files,
                         const std::string& out, int width, int height, int font_px);
 
+enum class RemoteOpenMode {
+  SmartPicker,
+  DirectFolder,
+  BrowseDialog,
+};
+
 /// 三端共享的后端宿主资源（构建进程、REPL、LSP、DAP、终端 PTY 池）。
 struct HostServices {
   ProcessHost proc;
@@ -63,6 +69,7 @@ struct HostServices {
   bool local_warn_non_ascii_dap = false;
   std::shared_ptr<RemoteSession> pending_remote;
   std::string pending_remote_folder;
+  RemoteOpenMode pending_remote_mode = RemoteOpenMode::SmartPicker;
   std::shared_ptr<RemoteSession> active_remote;
   std::string active_remote_last_folder;
   bool askpass_active = false;
@@ -75,9 +82,12 @@ struct HostServices {
 
 /// 弹出远程 SSH 连接/断开/端口转发菜单。
 void open_remote_menu(ui::Workspace& ws, HostServices& svc);
+/// 刷新左侧“远程开发 (SSH)”侧边栏的主机、历史项目与端口转发列表。
+void sync_remote_panel(ui::Workspace& ws, HostServices& svc);
 /// 发起异步 OpenSSH 连接并在就绪后原地切换工作区。
 void start_remote_connect(ui::Workspace& ws, HostServices& svc, const std::string& host,
-                          const std::string& initial_folder = {});
+                          const std::string& initial_folder = {},
+                          RemoteOpenMode mode = RemoteOpenMode::SmartPicker);
 /// 断开远端会话并原地切回本地工作区。
 void switch_to_local(ui::Workspace& ws, HostServices& svc);
 

@@ -47,6 +47,7 @@
 #include "ui/outline.h"
 #include "ui/problems.h"
 #include "ui/ports.h"
+#include "ui/remote_panel.h"
 #include "ui/settings.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
@@ -156,9 +157,12 @@ class Workspace {
   /// 远端开发状态条与认证/连接回调（UI 层不直接碰 OpenSSH 进程）。
   void set_remote_status(std::string label, bool connected, bool reconnecting = false);
   std::function<void()> on_remote_action;
+  std::function<void()> on_remote_panel_open;
   std::function<void(const std::string&)> on_connect_ssh;
   std::function<void()> on_disconnect_ssh;
   std::function<void(int)> on_forward_port;
+  RemotePanel& remote_panel() { return remote_panel_; }
+  void open_remote_sidebar();
   /// 远端全局搜索：在远端 agent 进程就地 grep 后返回命中结果。
   std::function<core::SearchResult(
       const std::vector<std::string>& roots, const std::string& query,
@@ -884,6 +888,7 @@ class Workspace {
   GlyphRasterMode applied_glyph_mode_ = GlyphRasterMode::Default;
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
+  RemotePanel remote_panel_;
   Problems problems_view_;
   Ports ports_view_;
   std::chrono::steady_clock::time_point ports_stamp_{};
@@ -1285,7 +1290,7 @@ class Workspace {
   double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
-  enum class SideTab { Explorer, Search, Scm, Debug, Outline };
+  enum class SideTab { Explorer, Search, Scm, Debug, Outline, Remote };
   SideTab side_tab_ = SideTab::Explorer;
   bool sidebar_open_ = true;
   std::chrono::steady_clock::time_point last_edit_{};
@@ -1297,7 +1302,7 @@ class Workspace {
   double lh_ = 20;
   double asc_ = 14;
   double discrete_scroll_accum_ = 0;
-  Rect activity_boxes_[6];
+  Rect activity_boxes_[7];
   size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
   struct Toast {
     std::string text;

@@ -82,6 +82,7 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/outline.cpp
   src/ui/problems.cpp
   src/ui/ports.cpp
+  src/ui/remote_panel.cpp
   src/ui/debug_panel.cpp
   src/ui/diff_view.cpp
   src/ui/snippets.cpp

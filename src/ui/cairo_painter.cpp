@@ -916,8 +916,11 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
 
 void CairoPainter::icon(double x, double baseline, std::string_view glyph, double size, Color c) {
   if (glyph.empty()) return;
+  const char32_t cp = core::codepoint_at(glyph, 0);
+  cairo_font_face_t* face =
+      (nerd_ && prefer_nerd_icon(cp, true)) ? nerd_ : icon_;
   cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
-  cairo_set_font_face(cr_, icon_);
+  cairo_set_font_face(cr_, face);
   cairo_set_font_size(cr_, size);
   cairo_new_path(cr_);
   cairo_move_to(cr_, x, baseline);
@@ -926,8 +929,11 @@ void CairoPainter::icon(double x, double baseline, std::string_view glyph, doubl
 
 double CairoPainter::icon_width(std::string_view glyph, double size) const {
   if (glyph.empty()) return 0;
+  const char32_t cp = core::codepoint_at(glyph, 0);
+  cairo_font_face_t* face =
+      (nerd_ && prefer_nerd_icon(cp, true)) ? nerd_ : icon_;
   cairo_save(cr_);
-  cairo_set_font_face(cr_, icon_);
+  cairo_set_font_face(cr_, face);
   cairo_set_font_size(cr_, size);
   cairo_text_extents_t te{};
   cairo_text_extents(cr_, std::string(glyph).c_str(), &te);

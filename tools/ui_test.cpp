@@ -24,6 +24,7 @@
 #include "ui/popup.h"
 #include "ui/problems.h"
 #include "ui/rebase_view.h"
+#include "ui/remote_panel.h"
 #include "ui/scm.h"
 #include "ui/search_view.h"
 #include "ui/settings.h"
@@ -3716,6 +3717,70 @@ void test_file_dialog_mock_vfs() {
         "FileDialog 文件夹模式通过 MockRemoteVfs 选择远端目录");
 }
 
+void test_remote_panel_interactions() {
+  ui::RemotePanel rp;
+  rp.set_metrics(9, 18, 20, 15);
+  rp.set_visible(true);
+  rp.resize({0, 30, 260, 600});
+
+  bool added = false;
+  bool refreshed = false;
+  bool disconnected = false;
+  std::string got_host;
+  std::string got_folder;
+  std::string browsed_host;
+  std::string removed_folder;
+  ui::RemotePanel::Actions act;
+  act.on_add_host = [&] { added = true; };
+  act.on_refresh = [&] { refreshed = true; };
+  act.on_disconnect = [&] { disconnected = true; };
+  act.on_connect_host = [&](const std::string& h, const std::string& f) {
+    got_host = h;
+    got_folder = f;
+  };
+  act.on_browse_folder = [&](const std::string& h) { browsed_host = h; };
+  act.on_remove_folder = [&](const std::string&, const std::string& f) { removed_folder = f; };
+  rp.set_actions(std::move(act));
+
+  rp.set_connection("gpu-node", "/home/alice/envs/Quanta", true, false);
+  rp.set_hosts({{"gpu-node", "alice@10.0.0.5", {"/home/alice/envs/Quanta", "/home/alice/proj"},
+                 true}});
+  rp.set_forwards({{8888, 51234}});
+
+  RecordingPainter p;
+  ui::Theme theme;
+  rp.draw(p, theme);
+
+  auto find_text_pos = [&](std::string_view needle, double& ox, double& oy) {
+    for (size_t i = 0; i < p.texts.size(); ++i) {
+      if (p.texts[i].find(needle) != std::string::npos) {
+        ox = p.text_xs[i] + 4;
+        oy = p.text_ys[i] - 6;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  double cx = 0, cy = 0;
+  check(find_text_pos("选目录", cx, cy) && rp.mouse_down(cx, cy) && browsed_host == "gpu-node",
+        "RemotePanel 点击“选目录…”触发 on_browse_folder");
+  check(find_text_pos("断开", cx, cy) && rp.mouse_down(cx, cy) && disconnected,
+        "RemotePanel 点击“断开”触发 on_disconnect");
+  check(find_text_pos("proj", cx, cy) && rp.mouse_down(cx, cy) && got_host == "gpu-node" &&
+            got_folder == "/home/alice/proj",
+        "RemotePanel 点击主机下历史仓库直接带路径连接");
+  browsed_host.clear();
+  check(find_text_pos("浏览远端目录", cx, cy) && rp.mouse_down(cx, cy) &&
+            browsed_host == "gpu-node",
+        "RemotePanel 点击“浏览远端目录…”触发远端目录浏览器");
+  check(find_text_pos("+", cx, cy) && rp.mouse_down(cx, cy) && added,
+        "RemotePanel 点击标题栏 + 触发新建主机");
+  check(find_text_pos("\uf116", cx, cy) && rp.mouse_down(cx, cy) && refreshed,
+        "RemotePanel 点击刷新触发重新加载主机列表");
+  (void)removed_folder;
+}
+
 }  // namespace
 
 int main() {
@@ -3799,6 +3864,7 @@ int main() {
   test_editor_sticky_scroll_and_gutter();
   test_prompt_auth_mode();
   test_file_dialog_mock_vfs();
+  test_remote_panel_interactions();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

@@ -135,6 +135,14 @@ void Workspace::set_remote_status(std::string label, bool connected, bool reconn
   full_repaint_ = true;
 }
 
+void Workspace::open_remote_sidebar() {
+  sidebar_open_ = true;
+  side_tab_ = SideTab::Remote;
+  if (on_remote_panel_open) on_remote_panel_open();
+  layout_views();
+  set_focus(FocusArea::Editor);
+}
+
 void Workspace::open_auth_prompt(std::string title, bool masked,
                                  std::function<void(const std::string&)> submit,
                                  std::function<void()> cancel) {
@@ -402,6 +410,7 @@ void Workspace::init_commands() {
       {"view.commandPalette", [this] { show_commands(); }},
       {"view.theme", [this] { pick_theme(); }},
       {"view.sidebar", [this] { toggle_sidebar(); }},
+      {"view.remote", [this] { open_remote_sidebar(); }},
       {"view.panel", [this] { toggle_panel(); }},
       {"view.zoomIn", [this] { zoom(1); }},
       {"view.zoomOut", [this] { zoom(-1); }},
@@ -2057,10 +2066,12 @@ void Workspace::apply_open_folder(const std::string& path) {
   }
   sidebar_.set_root(root_dir_);
   sidebar_.reload();
+  if (is_remote() && side_tab_ == SideTab::Remote) side_tab_ = SideTab::Explorer;
   load_settings();
   layout_views();
   scm_refresh();
   lsp_dirty_ = true;
+  if (is_remote() && on_remote_panel_open) on_remote_panel_open();
   if (!is_remote()) touch_workspace(root_dir_);
 }
 

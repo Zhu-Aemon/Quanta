@@ -8626,8 +8626,58 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             check(ws.vfs_ref().read_file((sshd_dir / "sshd_config").string(), ssh_file_text) &&
                       ssh_file_text.find("ListenAddress 127.0.0.1") != std::string::npos,
                   "真实 OpenSSH 通道经 RemoteVfs 读取远端文件内容成功");
+
+            // 验证活动栏打开专用“远程开发 (SSH)”侧边栏并渲染完整卡片/主机/目录行
+            ws.open_remote_sidebar();
+            check(ws.remote_panel().visible(), "Remote 专用侧边栏可通过活动栏或命令展开");
+            {
+              cairo_surface_t* s2 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+              cairo_t* cr2 = cairo_create(s2);
+              ui::CairoPainter p2(cr2, 1280, 800, 15);
+              ws.draw(p2);
+              cairo_destroy(cr2);
+              cairo_surface_destroy(s2);
+            }
+
             platform::switch_to_local(ws, svc);
             check(!ws.is_remote(), "真实 OpenSSH 会话断开并切回本地工作区");
+          }
+
+          // 再测不带目录连接：进入 Ready 后自动弹出“选择远端项目目录”而不是呆在家目录
+          {
+            ui::Workspace ws2(ui::resolve_theme("Quanta Dark"));
+            platform::HostServices svc2;
+            svc2.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws2, svc2, "headless", "gdb", false);
+            ws2.resize(1280, 800);
+            ws2.set_metrics(9, 18, 20, 15);
+            platform::start_remote_connect(ws2, svc2, "real-quanta-ssh", "",
+                                           platform::RemoteOpenMode::SmartPicker);
+            bool ready2 = false;
+            for (int i = 0; i < 400; ++i) {
+              platform::pump_workspace_runtime(ws2, svc2);
+              if (svc2.askpass_active) {
+                ws2.text("quanta-ssh-secret");
+                ui::KeyEvent enter;
+                enter.key = ui::Key::Enter;
+                ws2.key(enter);
+              }
+              if (ws2.is_remote() && svc2.active_remote &&
+                  svc2.active_remote->state() == platform::RemoteConnState::Ready) {
+                ready2 = true;
+                break;
+              }
+              if (!svc2.pending_remote && !svc2.active_remote) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            PositionPainter pp2;
+            ws2.draw(pp2);
+            const bool saw_repo_picker = std::any_of(
+                pp2.entries.begin(), pp2.entries.end(),
+                [](const auto& e) { return e.text.find("浏览远端目录") != std::string::npos; });
+            check(ready2 && saw_repo_picker,
+                  "未指定目录连入远端时自动弹出远端项目目录选择框");
+            if (ready2) platform::switch_to_local(ws2, svc2);
           }
 
           if (prev_cfg) setenv("QUANTA_SSH_CONFIG", saved_cfg.c_str(), 1);

@@ -201,6 +201,7 @@ void Workspace::sync_side_visibility() {
   scm_.set_visible(show && side_tab_ == SideTab::Scm);
   debug_panel_.set_visible(show && side_tab_ == SideTab::Debug);
   outline_.set_visible(show && side_tab_ == SideTab::Outline);
+  remote_panel_.set_visible(show && side_tab_ == SideTab::Remote);
 }
 
 
@@ -290,6 +291,7 @@ void Workspace::layout_views() {
   layout_side(scm_);
   layout_side(debug_panel_);
   layout_side(outline_);
+  layout_side(remote_panel_);
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
@@ -442,6 +444,7 @@ void Workspace::draw(Painter& p) {
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
+  remote_panel_.draw(p, *theme_);
   if (problems_view_.visible()) {
     refresh_problems();
     problems_view_.draw(p, *theme_);
@@ -511,9 +514,10 @@ void Workspace::draw(Painter& p) {
   if (chrome && !native_menu_)
     menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
   if (chrome) draw_activity_tip(p);
-  if (scm_.visible() && !dialog_.active()) {
+  if ((scm_.visible() || remote_panel_.visible()) && !dialog_.active()) {
     Rect tip_anchor;
-    const std::string tip = scm_.hover_tip(tip_anchor);
+    const std::string tip =
+        scm_.visible() ? scm_.hover_tip(tip_anchor) : remote_panel_.hover_tip(tip_anchor);
     if (!tip.empty() && !tip_anchor.empty()) {
       UiFontScope ui_font(p);
       const double tlh = p.line_height();
@@ -640,7 +644,9 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.hot_bottom = hot_bottom_hit_;
   {
     Rect dummy;
-    s.hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy) : std::string();
+    s.hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy)
+                                   : (remote_panel_.visible() ? remote_panel_.hover_tip(dummy)
+                                                              : std::string());
   }
   s.overlays_open =
       menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
@@ -1000,11 +1006,11 @@ void Workspace::draw_activity(Painter& p) {
   p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, menu_h(), 1, std::max(0.0, wb - menu_h())},
          t.border);
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
-  static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
+  static const char* kGlyphs[5] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc", "\xf3\xb0\x8c\x98"};
   constexpr double kIconSize = 22;
-  const bool on[4] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
-                      debug_panel_.visible()};
-  for (int i = 0; i < 4; ++i) {
+  const bool on[5] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
+                      debug_panel_.visible(), remote_panel_.visible()};
+  for (int i = 0; i < 5; ++i) {
     const double y = menu_h() + 8 + i * 46;
     activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
     const Rect& b = activity_boxes_[i];
@@ -1014,8 +1020,9 @@ void Workspace::draw_activity(Painter& p) {
       p.fill(Rect{b.x, b.y, b.w, b.h}, ui_active_row(t));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
+    const double y_fac = i == 4 ? 0.36 : 0.53;
     p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
-           b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
+           b.y + b.h / 2 + kIconSize * y_fac, kGlyphs[i], kIconSize, fg);
     if (i == 2 && scm_.change_count() > 0) {
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
@@ -1025,45 +1032,50 @@ void Workspace::draw_activity(Painter& p) {
       p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
       p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - lh_) / 2.0 + asc_, badge,
              t.window);
+    } else if (i == 4 && (is_remote() || remote_reconnecting_)) {
+      const Color dot =
+          remote_reconnecting_ || !remote_connected_ ? t.syntax_type : t.accent;
+      p.fill_rounded(Rect{b.right() - 12.0, b.y + 8.0, 7.0, 7.0}, 3.5, dot);
     }
   }
   // 底部终端快捷按钮 + 设置齿轮（贴在全局状态栏上方）
   const double act_bottom = work_bottom();
   const bool term_on = term().visible();
-  activity_boxes_[4] = Rect{ax, act_bottom - 94, kActivityW, 46};
-  const Rect& tb = activity_boxes_[4];
-  if (hot_activity_ == 4) p.fill(tb, ui_hover(t));
+  activity_boxes_[5] = Rect{ax, act_bottom - 94, kActivityW, 46};
+  const Rect& tb = activity_boxes_[5];
+  if (hot_activity_ == 5) p.fill(tb, ui_hover(t));
   if (term_on) {
     p.fill(Rect{sidebar_right_ ? tb.x + tb.w - 2 : tb.x, tb.y + 8, 2, tb.h - 16}, t.accent);
     p.fill(tb, ui_active_row(t));
   }
   const Color tf =
-      term_on ? t.text_primary : (hot_activity_ == 4 ? t.text_secondary : t.text_tertiary);
+      term_on ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
   p.icon(tb.x + (tb.w - p.icon_width("\uf5c3", kIconSize)) / 2,
          tb.y + tb.h / 2 + kIconSize * 0.53, "\uf5c3", kIconSize, tf);
 
   // 底部齿轮：设置
-  activity_boxes_[5] = Rect{ax, act_bottom - 48, kActivityW, 46};
-  const Rect& g = activity_boxes_[5];
-  if (hot_activity_ == 5) p.fill(g, ui_hover(t));
+  activity_boxes_[6] = Rect{ax, act_bottom - 48, kActivityW, 46};
+  const Rect& g = activity_boxes_[6];
+  if (hot_activity_ == 6) p.fill(g, ui_hover(t));
   const bool gear_on = settings_tab_active();
   if (gear_on) {
     p.fill(Rect{sidebar_right_ ? g.x + g.w - 2 : g.x, g.y + 8, 2, g.h - 16}, t.accent);
     p.fill(g, ui_active_row(t));
   }
   const Color gf =
-      gear_on ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
+      gear_on ? t.text_primary : (hot_activity_ == 6 ? t.text_secondary : t.text_tertiary);
   p.icon(g.x + (g.w - p.icon_width("\uf3e5", kIconSize)) / 2, g.y + g.h / 2 + kIconSize * 0.53,
          "\uf3e5", kIconSize, gf);
 }
 
 
 void Workspace::draw_activity_tip(Painter& p) {
-  if (tip_activity_ < 0 || tip_activity_ >= 6) return;
+  if (tip_activity_ < 0 || tip_activity_ >= 7) return;
   UiFontScope ui_font(p);
-  static const char* kTips[6] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
+  static const char* kTips[7] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
                                  "源代码管理   Ctrl+Shift+G", "运行和调试   Ctrl+Shift+D",
-                                 "终端   Ctrl+`",             "设置   Ctrl+,"};
+                                 "远程开发 (SSH)",            "终端   Ctrl+`",
+                                 "设置   Ctrl+,"};
   const Rect& b = activity_boxes_[tip_activity_];
   const double tw = p.text_width(kTips[tip_activity_]);
   const double th = p.line_height() + 12;
@@ -1178,7 +1190,7 @@ void Workspace::draw_toasts(Painter& p) {
 int Workspace::activity_hit(double x, double y) const {
   const double ax = activity_left();
   if (activity_hidden_ || x < ax || x > ax + kActivityW) return -1;
-  for (int i = 0; i < 6; ++i)
+  for (int i = 0; i < 7; ++i)
     if (inside(activity_boxes_[i], x, y)) return i;
   return -1;
 }
