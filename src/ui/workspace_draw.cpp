@@ -1744,7 +1744,8 @@ void Workspace::draw_status_bar(Painter& p) {
   std::string py_text = python_bar_text_;
   {
     UiFontScope ui_font(p);
-    const double max_py_w = std::min(360.0, std::max(120.0, static_cast<double>(w_) * 0.28));
+    // 解释器路径段最多占约 260px，给底栏 CMake/解码/行尾等状态留足空间（Windows 路径通常更长）。
+    const double max_py_w = std::min(260.0, std::max(120.0, static_cast<double>(w_) * 0.28));
     const std::string prefix = "Python: ";
     if (p.text_width(py_text) > max_py_w) {
       // 宽度不够时保留 `Python: ` 前缀，从路径头部省略，保证文件名/末端目录可见。
