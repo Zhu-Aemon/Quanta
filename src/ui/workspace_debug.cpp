@@ -160,15 +160,22 @@ std::string config_cmake_lists_path(const std::string& root, const std::string& 
 }
 
 std::string path_change_stamp(const std::string& path) {
-  std::error_code ec;
-  const auto st = std::filesystem::status(io_path(path), ec);
-  if (ec || !std::filesystem::is_regular_file(st)) return "-";
-  const auto size = std::filesystem::file_size(io_path(path), ec);
-  if (ec) return "?";
-  const auto mtime = std::filesystem::last_write_time(io_path(path), ec);
-  if (ec) return "?";
-  return std::to_string(size) + ":" +
-         std::to_string(static_cast<long long>(mtime.time_since_epoch().count()));
+  // 用小文件内容哈希做变更戳：Windows/部分文件系统的 mtime 粒度较粗，
+  // 同长度快速改写时仅看 size:mtime 会漏掉变化，导致状态栏不刷新。
+  std::ifstream in(io_path(path), std::ios::binary);
+  if (!in) return "-";
+  const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  uint64_t hash = 1469598103934665603ull;
+  for (const unsigned char c : data) {
+    hash ^= c;
+    hash *= 1099511628211ull;
+  }
+  return std::to_string(data.size()) + ":" + std::to_string(hash);
+}
+
+std::string generic_path_label(const std::filesystem::path& path) {
+  const std::u8string u8 = path.generic_u8string();
+  return std::string(u8.begin(), u8.end());
 }
 
 std::string dir_change_stamp(const std::string& path) {
@@ -182,7 +189,7 @@ std::string cmake_project_label(const std::string& root, const std::string& cmak
   if (cmake_lists.empty()) return ".";
   const std::filesystem::path rel =
       to_path(cmake_lists).parent_path().lexically_relative(to_path(root));
-  std::string text = from_path(rel);
+  std::string text = generic_path_label(rel);
   if (text.empty() || text == ".") {
     const std::string base = from_path(to_path(root).filename());
     return base.empty() ? "." : base;
@@ -1133,23 +1140,27 @@ void Workspace::debug_start_or_continue() {
   }
   debug_program_output_ = false;
   // gdb 的 inferior stdout 接的是管道：C/C++ printf 默认块缓冲到进程退出才刷。
-  // 默认 gdb DAP 追加 exec-wrapper stdbuf 让被调程序无缓冲，调试时也能实时看到输出。
+  // 通过 DAP launch 的 env 给被调程序注入 stdbuf 的 libstdbuf（不改变 gdb 命令行/附加工序），
+  // 这样各版本 gdb 都能把调试程序的无缓冲输出实时送到「输出」。
   const std::string default_gdb_base = std::string(core::shell::kGdb) + " -q --interpreter=dap";
   const auto gdb_launch_command = [&]() {
     if (!cpp_dap_command_.empty() && cpp_dap_command_ != default_gdb_base)
       return cpp_dap_command_;
-#ifndef _WIN32
-    const bool have_stdbuf =
-        tool_checker
-            ? tool_checker("stdbuf")
-            : (std::filesystem::exists("/usr/bin/stdbuf") ||
-               std::filesystem::exists("/bin/stdbuf"));
-    if (have_stdbuf)
-      return default_gdb_base + " -iex " +
-             core::shell::quote("set exec-wrapper stdbuf -o0 -e0");
-#endif
     return default_gdb_base;
   };
+  std::string stdbuf_preload;
+#ifndef _WIN32
+  for (const char* candidate :
+       {"/usr/libexec/coreutils/libstdbuf.so",
+        "/usr/lib/x86_64-linux-gnu/coreutils/libstdbuf.so",
+        "/usr/lib/aarch64-linux-gnu/coreutils/libstdbuf.so",
+        "/usr/lib/coreutils/libstdbuf.so", "/usr/lib64/coreutils/libstdbuf.so"}) {
+    if (std::filesystem::exists(candidate)) {
+      stdbuf_preload = candidate;
+      break;
+    }
+  }
+#endif
   if (debug_after_build_) {
     show_debug_output();
     debug_out_.append("调试前置任务或编译仍在运行，请先等待完成或停止\n");
@@ -1244,6 +1255,9 @@ void Workspace::debug_start_or_continue() {
       debug_out_.append("提示：无法为非 ASCII 路径创建 ASCII 影子，gdb 可能启动失败；"
                     "把工程或可执行文件移到纯 ASCII 路径可绕开。\n");
     }
+    // 默认 gdb DAP 推迟 launch 到断点装好之后（兼顾 gdb 15 立即运行被调程序的行为）。
+    dap_->set_defer_launch(!is_python && command == default_gdb_base &&
+                           dap_->has_real_process());
     if (!dap_->start(command, launch_cwd)) {
       debug_out_.append("启动调试适配器失败：" + command + "\n");
       if (is_python)
@@ -1255,7 +1269,16 @@ void Workspace::debug_start_or_continue() {
       return false;
     }
     debug_adapter_command_ = command;
-    dap_->launch(launch_program, launch_cwd, stop_on_entry, args, env, just_my_code);
+    std::vector<std::pair<std::string, std::string>> launch_env = env;
+    if (!is_python && !stdbuf_preload.empty() && command == default_gdb_base) {
+      std::string preload = stdbuf_preload;
+      for (const auto& [name, value] : env)
+        if (name == "LD_PRELOAD" && !value.empty()) preload = value + ":" + preload;
+      set_env_entry(launch_env, "LD_PRELOAD", preload);
+      set_env_entry(launch_env, "_STDBUF_O", "0");
+      set_env_entry(launch_env, "_STDBUF_E", "0");
+    }
+    dap_->launch(launch_program, launch_cwd, stop_on_entry, args, launch_env, just_my_code);
     debug_active_ = true;
     debug_paused_ = false;
     debug_path_ = path;
@@ -2713,7 +2736,7 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
     items.push_back({label, [this, canonical] {
                        add_cpp_launch_config(canonical);
                        invalidate_cmake_bar();
@@ -2985,7 +3008,7 @@ void Workspace::choose_cmake_lists_then(const std::string& action,
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
     items.push_back({label, canonical, [canonical, on_chosen] { on_chosen(canonical); }});
   }
   picker_.open("选择 CMakeLists.txt（" + action + "）", std::move(items));
@@ -3093,7 +3116,7 @@ void Workspace::add_python_launch_config() {
       std::error_code ec;
       const std::filesystem::path rel =
           std::filesystem::relative(to_path(file), to_path(root), ec);
-      const std::string label = ec || rel.empty() ? file : from_path(rel);
+      const std::string label = ec || rel.empty() ? file : generic_path_label(rel);
       items.push_back({label, file, [finish, file] { finish(file); }});
     }
     picker_.open("选择要调试的 Python 文件", std::move(items));
@@ -3143,7 +3166,7 @@ void Workspace::select_cpp_build_target() {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : from_path(rel);
+    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
     const std::string build = from_path(to_path(canonical).parent_path() / "build");
     items.push_back({label, canonical, [this, canonical, build] {
                        active_cmake_lists_ = canonical;

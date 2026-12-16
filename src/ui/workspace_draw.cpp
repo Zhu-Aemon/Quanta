@@ -1842,6 +1842,7 @@ void Workspace::draw_status_bar(Painter& p) {
   std::string py_text = python_bar_text_;
   {
     UiFontScope ui_font(p);
+    // 解释器路径段最多占约 240px，同时给 SSH/Git/CMake/解码/行尾等状态留足空间。
     const double max_py_w = std::min(240.0, std::max(120.0, static_cast<double>(w_) * 0.22));
     const std::string prefix = "Python: ";
     if (p.text_width(py_text) > max_py_w) {

@@ -980,7 +980,10 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     p.clip(blit_mode ? dirty_strip : Rect{0, 0, static_cast<double>(w_), editor_h});
     for (int i = 0; i < shown; ++i) {
       const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
-      if (blit_mode && (y + lh_ <= dirty_strip.y || y >= dirty_strip.bottom())) continue;
+      // 脏条带重绘时连带裁剪绘制上下相邻一行：某些 CJK 回退字体的字形/抗锯齿会
+      // 轻微溢出本行盒，只画条带内整行会在条带边界切掉邻行字形造成像素差异。
+      if (blit_mode && (y + lh_ + lh_ <= dirty_strip.y || y - lh_ >= dirty_strip.bottom()))
+        continue;
       const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
       const int r = sg.row;
       const bool head = sg.begin == doc_.line_begin(r);
@@ -1065,7 +1068,10 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     }
     for (int i = 0; i < shown; ++i) {
       const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
-      if (blit_mode && (y + lh_ <= dirty_strip.y || y >= dirty_strip.bottom())) continue;
+      // 脏条带重绘时连带裁剪绘制上下相邻一行：某些 CJK 回退字体的字形/抗锯齿会
+      // 轻微溢出本行盒，只画条带内整行会在条带边界切掉邻行字形造成像素差异。
+      if (blit_mode && (y + lh_ + lh_ <= dirty_strip.y || y - lh_ >= dirty_strip.bottom()))
+        continue;
       const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
       const int r = sg.row;
       const bool head = sg.begin == doc_.line_begin(r);

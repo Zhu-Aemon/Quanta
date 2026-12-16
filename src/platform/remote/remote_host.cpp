@@ -923,6 +923,7 @@ struct RemoteSession::Impl {
         return false;
       }
       sid_ = sid;
+      is_proc_ = true;
       return true;
     }
     bool connect(const std::string& host, int port) override {
@@ -944,6 +945,7 @@ struct RemoteSession::Impl {
         return false;
       }
       sid_ = sid;
+      is_proc_ = false;
       return true;
     }
     void write(std::string_view data) override {
@@ -956,6 +958,7 @@ struct RemoteSession::Impl {
       return o ? o->stream_read(sid_, 524288) : std::string{};
     }
     int fd() const override { return -1; }
+    bool is_process() const override { return is_proc_; }
     bool alive() const override {
       if (sid_ == 0) return false;
       auto o = owner_.lock();
@@ -974,6 +977,7 @@ struct RemoteSession::Impl {
    private:
     std::weak_ptr<Impl> owner_;
     bool is_dap_ = false;
+    bool is_proc_ = true;
     uint32_t sid_ = 0;
   };
 

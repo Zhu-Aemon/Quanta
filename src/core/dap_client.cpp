@@ -81,6 +81,7 @@ bool DapClient::start_attach(const std::string& host, int port) {
   terminated_ = false;
   disconnect_reported_ = false;
   pending_launch_ = false;
+  defer_launch_ = false;
   if (!transport_->connect(host, port)) return false;
   pending_attach_ = true;
   attach_host_ = host;
@@ -142,6 +143,28 @@ void DapClient::stop() {
   stopping_ = false;
 }
 
+void DapClient::send_pending_launch() {
+  if (!pending_launch_) return;
+  pending_launch_ = false;
+  Json args = Json::object();
+  args.set("program", Json(pending_program_));
+  args.set("cwd", Json(pending_cwd_));
+  args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
+  if (!pending_args_.empty()) {
+    Json list = Json::array();
+    for (const std::string& a : pending_args_) list.push(Json(a));
+    args.set("args", std::move(list));
+  }
+  if (!pending_env_.empty()) {
+    Json obj = Json::object();
+    for (const auto& [k, v] : pending_env_) obj.set(k, Json(v));
+    args.set("env", std::move(obj));
+  }
+  args.set("console", Json("internalConsole"));
+  args.set("justMyCode", Json(pending_just_my_code_));
+  send_request("launch", std::move(args));
+}
+
 void DapClient::launch(const std::string& program, const std::string& cwd,
                        const std::string& stop_on_entry,
                        const std::vector<std::string>& args,
@@ -155,27 +178,9 @@ void DapClient::launch(const std::string& program, const std::string& cwd,
   pending_env_ = env;
   pending_just_my_code_ = just_my_code;
   pending_launch_ = true;
-  // initialize 的响应回来之前不能发 launch，先记下来
-  if (requests_.empty()) {
-    pending_launch_ = false;
-    Json args = Json::object();
-    args.set("program", Json(pending_program_));
-    args.set("cwd", Json(pending_cwd_));
-    args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
-    if (!pending_args_.empty()) {
-      Json list = Json::array();
-      for (const std::string& a : pending_args_) list.push(Json(a));
-      args.set("args", std::move(list));
-    }
-    if (!pending_env_.empty()) {
-      Json obj = Json::object();
-      for (const auto& [k, v] : pending_env_) obj.set(k, Json(v));
-      args.set("env", std::move(obj));
-    }
-    args.set("console", Json("internalConsole"));
-    args.set("justMyCode", Json(pending_just_my_code_));
-    send_request("launch", std::move(args));
-  }
+  // initialize 的响应回来之前不能发 launch，先记下来；defer_launch_ 时等
+  // initialized 事件触发上层装好断点后再由 configuration_done 发 launch。
+  if (!defer_launch_ && requests_.empty()) send_pending_launch();
 }
 
 void DapClient::set_breakpoints(const std::string& path, const std::vector<DapBreakpoint>& points) {
@@ -233,6 +238,10 @@ void DapClient::configuration_done() {
   if (bp_pending_ > 0) {
     config_queued_ = true;
     return;
+  }
+  if (defer_launch_ && pending_launch_) {
+    // 没有断点：先 launch；gdb 15 会立即运行，gdb 16 等 configurationDone。
+    send_pending_launch();
   }
   send_request("configurationDone", Json::object());
 }
@@ -392,8 +401,14 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
     }
     if (bp_pending_ == 0 && config_queued_) {
       config_queued_ = false;
-      config_delayed_ = true;
-      config_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+      if (defer_launch_) {
+        // 断点已装好：先发 launch，再立即 configurationDone（gdb 15/16 都能在 2 行源程序上命中）
+        send_pending_launch();
+        send_request("configurationDone", Json::object());
+      } else {
+        config_delayed_ = true;
+        config_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+      }
     }
   }
   if (!success) {
@@ -435,26 +450,7 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
       args.set("pathMappings", Json::array());
       send_request("attach", std::move(args));
     }
-    if (pending_launch_) {
-      pending_launch_ = false;
-      Json args = Json::object();
-      args.set("program", Json(pending_program_));
-      args.set("cwd", Json(pending_cwd_));
-      args.set("stopOnEntry", Json(pending_stop_on_entry_ == "true"));
-      if (!pending_args_.empty()) {
-        Json list = Json::array();
-        for (const std::string& a : pending_args_) list.push(Json(a));
-        args.set("args", std::move(list));
-      }
-      if (!pending_env_.empty()) {
-        Json obj = Json::object();
-        for (const auto& [k, v] : pending_env_) obj.set(k, Json(v));
-        args.set("env", std::move(obj));
-      }
-      args.set("console", Json("internalConsole"));
-      args.set("justMyCode", Json(pending_just_my_code_));
-      send_request("launch", std::move(args));
-    }
+    if (pending_launch_ && !defer_launch_) send_pending_launch();
     return;
   }
 
@@ -541,6 +537,12 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
 
 void DapClient::handle_event(const std::string& event, const Json& body) {
   if (event == "initialized") {
+    if (defer_launch_) {
+      // gdb 15 在 launch 请求到达时就运行程序；必须先在 initialized 里装好断点，
+      // 再由 configuration_done 发 launch + configurationDone。
+      if (on_ready) on_ready();
+      return;
+    }
     // gdb 的 DAP 在 launch 还没处理完时收到 setBreakpoints 会把它丢掉，
     // 断点永远 pending；等一会儿再让上层来设断点。
     pending_ready_ = true;

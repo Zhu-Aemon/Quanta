@@ -21,6 +21,7 @@ class Subprocess : public core::LspTransport {
   std::string read_available() override;
   /// POSIX 是可 poll 的 fd；Windows 返回 -1（用 has_output 轮询）。
   int fd() const override;
+  bool is_process() const override { return true; }
   bool alive() const override;
   void stop() override;
 
