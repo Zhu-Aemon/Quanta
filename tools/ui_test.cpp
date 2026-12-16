@@ -3630,9 +3630,9 @@ void test_prompt_auth_mode() {
   bool saw_plain = false;
   for (const std::string& txt : p.texts) {
     if (txt.find("my-secret") != std::string::npos) saw_plain = true;
-    if (txt.find("*********") != std::string::npos) saw_masked = true;
+    if (txt.find("•••••••••") != std::string::npos) saw_masked = true;
   }
-  check(saw_masked && !saw_plain, "open_auth 掩码模式绘制星号且不回显明文口令");
+  check(saw_masked && !saw_plain, "open_auth 掩码模式绘制圆点且不回显明文口令");
   prompt.key(key(ui::Key::Enter));
   check(!prompt.active() && submitted == "my-secret" && !cancelled,
         "open_auth 回车提交口令并关闭弹窗");

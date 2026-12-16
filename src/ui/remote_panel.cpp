@@ -231,8 +231,9 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
       const bool row_live = row.bottom() >= body.y && row.y <= body.bottom();
       const bool is_cur_host = (connected_ || reconnecting_) && h.alias == connected_host_;
 
-      const Rect browse_r{row.right() - 48.0, row.y + (rh - 20.0) / 2.0, 20.0, 20.0};
-      const Rect conn_r{row.right() - 24.0, row.y + (rh - 20.0) / 2.0, 20.0, 20.0};
+      const double conn_w = std::max(34.0, p.text_width("连接") + 12.0);
+      const Rect conn_r{row.right() - 4.0 - conn_w, row.y + (rh - 20.0) / 2.0, conn_w, 20.0};
+      const Rect browse_r{conn_r.x - 24.0, row.y + (rh - 20.0) / 2.0, 20.0, 20.0};
       int hid = -1;
       int hbid = -1;
       int hcid = -1;
@@ -252,7 +253,7 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
       p.text(row.x + 6.0, base, h.expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(row.x + 22.0, base, "\uf5c3", is_cur_host ? t.accent : t.text_secondary);
 
-      const double right_reserve = row_hot || is_cur_host ? 52.0 : 8.0;
+      const double right_reserve = row_hot || is_cur_host ? (conn_w + 32.0) : 8.0;
       const double text_x = row.x + 42.0;
       const double avail = std::max(20.0, row.right() - right_reserve - text_x);
       const std::string alias_s = clip_utf8_text(p, h.alias, avail);
@@ -265,13 +266,15 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
 
       if (row_live && (row_hot || is_cur_host)) {
         if (hot_index_ == hbid) p.fill_rounded(browse_r, 4.0, ui_hover(t));
-        if (hot_index_ == hcid) p.fill_rounded(conn_r, 4.0, t.accent.with_alpha(0.24));
+        p.fill_rounded(conn_r, 4.0,
+                       hot_index_ == hcid ? t.accent : t.accent.with_alpha(0.16));
         p.text(browse_r.x + (browse_r.w - p.icon_width("\uf3d1", asc_)) / 2.0,
                browse_r.y + (20.0 - lh_) / 2.0 + asc_, "\uf3d1",
                hot_index_ == hbid ? t.text_primary : t.text_secondary);
-        p.text(conn_r.x + (conn_r.w - p.text_width("▸")) / 2.0,
-               conn_r.y + (20.0 - lh_) / 2.0 + asc_, "▸",
-               hot_index_ == hcid ? t.accent : t.text_secondary);
+        const std::string clbl = "连接";
+        p.text(conn_r.x + (conn_r.w - p.text_width(clbl)) / 2.0,
+               conn_r.y + (20.0 - lh_) / 2.0 + asc_, clbl,
+               hot_index_ == hcid ? t.window : t.accent);
       }
       y += rh;
 

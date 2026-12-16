@@ -6064,6 +6064,39 @@ void test_control_rendering(const fs::path& root) {
   settings.ctrl = true;
   settings.code = ',';
   check(render("build/agent/control-settings.png", settings), "设置页真实 Cairo 渲染");
+
+  for (const auto& [theme_name, out_png] : {
+           std::pair{"Quanta Light", "build/agent/control-remote-auth.png"},
+           std::pair{"Quanta Dark", "build/agent/control-remote-auth-dark.png"},
+       }) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(surface);
+    {
+      ui::CairoPainter painter(cr, 1280, 860, 15);
+      ui::Workspace workspace(ui::resolve_theme(theme_name));
+      workspace.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                            painter.ascent());
+      workspace.resize(1280, 860);
+      workspace.open_folder(root.string());
+      workspace.set_theme(ui::resolve_theme(theme_name));
+      workspace.remote_panel().set_hosts({
+          {"LGA4189", "wtz@100.124.152.6", {"/home/wtz/quant"}, true},
+          {"R730XD_ALY", "wtz@127.0.0.1:22222", {}, false},
+      });
+      workspace.draw(painter);
+      // 点击活动栏第 5 个远程开发图标展开侧边栏并弹出 SSH 认证输入框
+      workspace.mouse_down(24, 30 + 8 + 4 * 46 + 20, false);
+      workspace.open_auth_prompt("Enter passphrase for key '/Users/wtz/.ssh/r730xd_mldsa':",
+                                 true, [](const std::string&) {}, []() {});
+      workspace.text("my-passphrase");
+      workspace.draw(painter);
+    }
+    const bool ok = cairo_surface_write_to_png(surface, out_png) == CAIRO_STATUS_SUCCESS;
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    check(ok && fs::file_size(out_png) > 1000,
+          (std::string("远程图标与认证框渲染: ") + theme_name).c_str());
+  }
 }
 
 void test_timeline_commit_diff_click(const fs::path& root) {
@@ -8678,6 +8711,38 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
             check(ready2 && saw_repo_picker,
                   "未指定目录连入远端时自动弹出远端项目目录选择框");
             if (ready2) platform::switch_to_local(ws2, svc2);
+          }
+
+          // 也验证粘贴完整 `ssh -p <port> real-quanta-ssh` 字符串能正常解析并直连
+          {
+            ui::Workspace ws3(ui::resolve_theme("Quanta Light"));
+            platform::HostServices svc3;
+            svc3.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws3, svc3, "headless", "gdb", false);
+            ws3.resize(1280, 800);
+            ws3.set_metrics(9, 18, 20, 15);
+            platform::start_remote_connect(
+                ws3, svc3, "  ssh -p " + std::to_string(port) + " real-quanta-ssh  ",
+                sshd_dir.string());
+            bool ready3 = false;
+            for (int i = 0; i < 400; ++i) {
+              platform::pump_workspace_runtime(ws3, svc3);
+              if (svc3.askpass_active) {
+                ws3.text("quanta-ssh-secret");
+                ui::KeyEvent enter;
+                enter.key = ui::Key::Enter;
+                ws3.key(enter);
+              }
+              if (ws3.is_remote() && svc3.active_remote &&
+                  svc3.active_remote->state() == platform::RemoteConnState::Ready) {
+                ready3 = true;
+                break;
+              }
+              if (!svc3.pending_remote && !svc3.active_remote) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            check(ready3, "start_remote_connect 容错解析粘贴的 ssh -p user@host 命令并成功连接");
+            if (ready3) platform::switch_to_local(ws3, svc3);
           }
 
           if (prev_cfg) setenv("QUANTA_SSH_CONFIG", saved_cfg.c_str(), 1);

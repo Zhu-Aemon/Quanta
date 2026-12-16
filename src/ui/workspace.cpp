@@ -1966,7 +1966,7 @@ void Workspace::mouse_move(double x, double y) {
       }
     }
   }
-  if (prompt_.active() && prompt_.hit(x, y)) cur = 3;
+  if (prompt_.active()) cur = prompt_.hit_input(x, y) ? 3 : 0;
   if (cur != last_cursor_) {
     last_cursor_ = cur;
     if (on_cursor) on_cursor(cur);

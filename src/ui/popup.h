@@ -73,6 +73,7 @@ class Prompt {
   bool key(const KeyEvent& ev);
   void text(std::string_view s);
   bool hit(double x, double y) const;
+  bool hit_input(double x, double y) const;
   void mouse_down(double x, double y, bool shift);
   void mouse_move(double x, double y);
   void mouse_up();
@@ -82,7 +83,11 @@ class Prompt {
  private:
   Rect box() const;
   Rect input_box() const;
+  Rect ok_btn_box() const;
+  Rect cancel_btn_box() const;
   std::string display_text(size_t max_bytes = std::string::npos) const;
+  std::string auth_headline() const;
+  void submit_and_close();
   void cancel_and_close();
   size_t offset_at(double x) const;
   bool has_selection() const { return anchor_ != cursor_; }
@@ -97,9 +102,11 @@ class Prompt {
   std::function<void()> cancel_;
   Clipboard* clipboard_ = nullptr;
   bool active_ = false;
+  bool auth_mode_ = false;
   bool masked_ = false;
   bool allow_empty_ = false;
   bool dragging_ = false;
+  int hot_btn_ = 0;  // 0=无, 1=确认, 2=取消
   size_t cursor_ = 0;
   size_t anchor_ = 0;
   double scroll_x_ = 0;

@@ -533,7 +533,7 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
 
   ui::RemotePanel::Actions ract;
   ract.on_add_host = [&ws, &svc] {
-    ws.open_prompt("连接到远端 Linux（user@host 或 ~/.ssh/config 别名）", "",
+    ws.open_prompt("连接 SSH 主机（支持 ~/.ssh/config 别名、user@host:port 或 ssh 命令）", "",
                    [&ws, &svc](const std::string& host) {
                      if (!host.empty())
                        start_remote_connect(ws, svc, host, "", RemoteOpenMode::SmartPicker);

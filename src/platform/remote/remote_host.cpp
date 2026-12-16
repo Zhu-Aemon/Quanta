@@ -52,6 +52,110 @@ std::string sanitize_version_dir(std::string v) {
   return v;
 }
 
+/// 容错解析用户在输入框粘贴或键入的 SSH 目标：
+/// 支持 `alias`、`user@host`、`user@host:2222`、`ssh://user@host:2222` 以及 `ssh -p 2222 user@host`。
+bool parse_ssh_connect_target(const std::string& raw_input, std::string& out_host,
+                              std::vector<std::string>& out_extra_args, std::string& out_err) {
+  out_host.clear();
+  out_extra_args.clear();
+  out_err.clear();
+
+  auto trim = [](std::string s) {
+    size_t b = 0;
+    while (b < s.size() && static_cast<unsigned char>(s[b]) <= 0x20) ++b;
+    size_t e = s.size();
+    while (e > b && static_cast<unsigned char>(s[e - 1]) <= 0x20) --e;
+    return s.substr(b, e - b);
+  };
+
+  std::string s = trim(raw_input);
+  if (s.empty()) {
+    out_err = "SSH 主机不能为空";
+    return false;
+  }
+  if (s.rfind("ssh://", 0) == 0) s = s.substr(6);
+
+  std::istringstream iss(s);
+  std::vector<std::string> tokens;
+  std::string tok;
+  while (iss >> tok) tokens.push_back(std::move(tok));
+  if (tokens.empty()) {
+    out_err = "SSH 主机不能为空";
+    return false;
+  }
+
+  size_t idx = 0;
+  if (tokens[0] == "ssh" || tokens[0] == "ssh.exe") idx = 1;
+  std::string user_opt;
+  for (; idx < tokens.size(); ++idx) {
+    const std::string& a = tokens[idx];
+    if ((a == "-p" || a == "-i" || a == "-J" || a == "-l" || a == "-o" || a == "-F") &&
+        idx + 1 < tokens.size()) {
+      if (a == "-l") {
+        user_opt = tokens[++idx];
+      } else {
+        out_extra_args.push_back(a);
+        out_extra_args.push_back(tokens[++idx]);
+      }
+      continue;
+    }
+    if (a.size() >= 2 && a[0] == '-') {
+      out_extra_args.push_back(a);
+      continue;
+    }
+    if (out_host.empty()) {
+      out_host = a;
+    } else {
+      out_err = "无法识别多余的主机参数：" + a + "（可直接填 ~/.ssh/config 别名或 user@host）";
+      return false;
+    }
+  }
+  if (out_host.empty()) {
+    out_err = "未指定 SSH 主机名";
+    return false;
+  }
+  // 去掉 ssh://user@host/path 末尾路径并拆解 user@host:port（避开 IPv6 [::1]:port）
+  const size_t slash = out_host.find('/');
+  if (slash != std::string::npos) out_host.resize(slash);
+  if (!user_opt.empty() && out_host.find('@') == std::string::npos)
+    out_host = user_opt + "@" + out_host;
+
+  const size_t at = out_host.find('@');
+  const size_t host_start = (at == std::string::npos) ? 0 : at + 1;
+  const size_t colon = out_host.rfind(':');
+  if (colon != std::string::npos && colon > host_start && out_host[host_start] != '[') {
+    const std::string port_s = out_host.substr(colon + 1);
+    const bool digits = !port_s.empty() &&
+                        std::all_of(port_s.begin(), port_s.end(),
+                                    [](unsigned char c) { return c >= '0' && c <= '9'; });
+    if (digits) {
+      out_extra_args.emplace_back("-p");
+      out_extra_args.push_back(port_s);
+      out_host.resize(colon);
+    }
+  } else if (out_host[host_start] == '[') {
+    const size_t rb = out_host.find(']', host_start);
+    if (rb != std::string::npos) {
+      const std::string inner = out_host.substr(host_start + 1, rb - host_start - 1);
+      if (rb + 1 < out_host.size() && out_host[rb + 1] == ':') {
+        const std::string port_s = out_host.substr(rb + 2);
+        if (!port_s.empty()) {
+          out_extra_args.emplace_back("-p");
+          out_extra_args.push_back(port_s);
+        }
+      }
+      out_host = out_host.substr(0, host_start) + inner;
+    }
+  }
+  for (unsigned char c : out_host) {
+    if (c <= 0x20 || c >= 0x7F) {
+      out_err = "SSH 主机名包含非法空白或非 ASCII 字符：" + out_host;
+      return false;
+    }
+  }
+  return !out_host.empty();
+}
+
 std::string base64_encode_lines(std::string_view raw) {
   static constexpr char kTab[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1293,11 +1397,21 @@ RemoteSession::~RemoteSession() { disconnect(); }
 bool RemoteSession::start_connect(const std::string& target_host, const std::string& self_exe_path,
                                   std::function<void()> on_wake) {
   disconnect();
+  std::string parsed_host;
+  std::vector<std::string> extra_ssh_args;
+  std::string parse_err;
+  if (!parse_ssh_connect_target(target_host, parsed_host, extra_ssh_args, parse_err)) {
+    std::lock_guard<std::mutex> lk(impl_->info_mu);
+    impl_->last_error = parse_err;
+    impl_->state.store(RemoteConnState::Failed, std::memory_order_release);
+    return false;
+  }
+
   Impl& d = *impl_;
   d.stop_flag.store(false, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lk(d.info_mu);
-    d.target_host = target_host;
+    d.target_host = parsed_host;
     d.home.clear();
     d.arch.clear();
     d.last_error.clear();
@@ -1323,12 +1437,13 @@ bool RemoteSession::start_connect(const std::string& target_host, const std::str
       "-o", "ServerAliveCountMax=3",
       "-o", "ConnectTimeout=20",
   };
+  for (const std::string& ea : extra_ssh_args) argv.push_back(ea);
   if (const char* ssh_cfg = std::getenv("QUANTA_SSH_CONFIG"); ssh_cfg && *ssh_cfg) {
     argv.emplace_back("-F");
     argv.emplace_back(ssh_cfg);
   }
   argv.emplace_back("--");
-  argv.emplace_back(target_host);
+  argv.emplace_back(parsed_host);
   argv.emplace_back(build_bootstrap_sh(core::app_version()));
   std::vector<std::pair<std::string, std::string>> env = {
       {"SSH_ASKPASS", d.askpass.helper_command()},

@@ -1006,7 +1006,7 @@ void Workspace::draw_activity(Painter& p) {
   p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, menu_h(), 1, std::max(0.0, wb - menu_h())},
          t.border);
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
-  static const char* kGlyphs[5] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc", "\xf3\xb0\x8c\x98"};
+  static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
   constexpr double kIconSize = 22;
   const bool on[5] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
                       debug_panel_.visible(), remote_panel_.visible()};
@@ -1020,9 +1020,21 @@ void Workspace::draw_activity(Painter& p) {
       p.fill(Rect{b.x, b.y, b.w, b.h}, ui_active_row(t));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
-    const double y_fac = i == 4 ? 0.36 : 0.53;
-    p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
-           b.y + b.h / 2 + kIconSize * y_fac, kGlyphs[i], kIconSize, fg);
+    if (i < 4) {
+      p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
+             b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
+    } else {
+      // 远程开发图标用矢量路径绘制（与 Bootstrap 1.5px 线框风格一致，不依赖外部图标字体）
+      const double cx = std::round(b.x + b.w * 0.5);
+      const double cy = std::round(b.y + b.h * 0.5);
+      p.frame_rounded(Rect{cx - 9.0, cy - 8.5, 18.0, 10.5}, 2.5, fg, 1.5);
+      p.line(cx - 5.5, cy - 3.25, cx - 0.5, cy - 3.25, 1.5, fg);
+      p.fill_rounded(Rect{cx + 2.5, cy - 4.5, 2.5, 2.5}, 1.25, fg);
+      p.fill_rounded(Rect{cx + 5.8, cy - 4.5, 2.5, 2.5}, 1.25, fg);
+      p.line(cx, cy + 2.0, cx, cy + 6.5, 1.5, fg);
+      p.line(cx - 8.0, cy + 7.0, cx + 8.0, cy + 7.0, 1.5, fg);
+      p.fill_rounded(Rect{cx - 2.0, cy + 5.0, 4.0, 4.0}, 1.5, fg);
+    }
     if (i == 2 && scm_.change_count() > 0) {
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
