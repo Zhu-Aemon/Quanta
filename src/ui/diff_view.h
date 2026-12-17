@@ -51,6 +51,7 @@ class DiffView {
   const std::string& title() const { return title_; }
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
+  void mouse_up();
 
  private:
   enum class Kind { Same, Del, Add, Change };
@@ -80,6 +81,8 @@ class DiffView {
   int total_rows() const;
   double title_height() const;
   int rows_visible() const;
+  bool scrollbar_geom(double& top, double& track_h, double& thumb_y, double& thumb_h) const;
+  void drag_scrollbar_to(double y);
   void clamp_scroll();
 
   std::string title_;
@@ -93,6 +96,8 @@ class DiffView {
   double wrapped_w_ = 0;
   int first_diff_row_ = -1;
   ScrollModel vscroll_;
+  bool scroll_drag_ = false;
+  double scroll_grab_ = 0.0;
   double scroll_x_ = 0;
   double max_scroll_x_ = 0;
   int added_ = 0;

@@ -3189,6 +3189,26 @@ void test_diff_view_clip_and_scroll() {
             std::abs((base_y0 - base_y1) - 5.0) < 1e-6,
         "DiffView 支持连续亚行滚动以消除触控板惯性滚动顿挫");
 
+  {
+    // 滚动条滑块可拖动：从顶部拖到下方，滚动位置明显前进。
+    ui::DiffView sb;
+    sb.set_metrics(8, 16, 20, 14);
+    sb.place({0, 0, 800, 400});
+    std::string a, b;
+    for (int i = 0; i < 100; ++i) {
+      a += "line " + std::to_string(i) + "\n";
+      b += "line " + std::to_string(i) + "\n";
+    }
+    sb.open("scroll.cpp", a, b);
+    DiffPainter p_sb;
+    sb.draw(p_sb, theme);
+    check(sb.scroll_pos() == 0.0, "DiffView 初始滚动位置在顶部");
+    sb.mouse_down(795, 50);
+    sb.mouse_move(795, 330);
+    sb.mouse_up();
+    check(sb.scroll_pos() > 50.0, "DiffView 滚动条滑块可按住拖动");
+  }
+
   check(diff.mouse_down(close_x, close_y) && !diff.visible(),
         "DiffView 点击标题栏关闭按钮可退出对比");
 

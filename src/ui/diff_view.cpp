@@ -326,6 +326,30 @@ void DiffView::scroll(double rows, bool horizontal) {
   }
 }
 
+bool DiffView::scrollbar_geom(double& top, double& track_h, double& thumb_y,
+                              double& thumb_h) const {
+  const double th = title_height();
+  top = area_.y + th;
+  const double body_h = std::max(0.0, area_.bottom() - top - 1);
+  const int count = total_rows();
+  const int vis = rows_visible();
+  if (count <= vis || body_h <= 24) return false;
+  track_h = body_h;
+  thumb_h = std::max(24.0, body_h * static_cast<double>(vis) / static_cast<double>(count));
+  thumb_y = top + (body_h - thumb_h) * vscroll_.ratio(count, vis);
+  return true;
+}
+
+void DiffView::drag_scrollbar_to(double y) {
+  double top = 0, track_h = 0, thumb_y = 0, thumb_h = 0;
+  if (!scrollbar_geom(top, track_h, thumb_y, thumb_h)) return;
+  const double usable = std::max(1.0, track_h - thumb_h);
+  const double frac = std::clamp((y - scroll_grab_ - top) / usable, 0.0, 1.0);
+  const double max_pos = ScrollModel::max_scroll(total_rows(), rows_visible());
+  vscroll_.pos = frac * max_pos;
+  clamp_scroll();
+}
+
 bool DiffView::mouse_down(double x, double y) {
   if (!visible_) return false;
   if (inside(close_box_, x, y)) {
@@ -347,11 +371,29 @@ bool DiffView::mouse_down(double x, double y) {
       }
     }
   }
+  // 右侧滚动条：按滑块拖动 / 点轨道跳过去并继续拖
+  double top = 0, track_h = 0, thumb_y = 0, thumb_h = 0;
+  if (scrollbar_geom(top, track_h, thumb_y, thumb_h) && x >= area_.right() - 14 &&
+      x <= area_.right()) {
+    if (y >= thumb_y && y <= thumb_y + thumb_h) {
+      scroll_drag_ = true;
+      scroll_grab_ = y - thumb_y;
+    } else if (y >= top && y <= top + track_h) {
+      scroll_drag_ = true;
+      scroll_grab_ = thumb_h / 2.0;
+      drag_scrollbar_to(y);
+    }
+    if (scroll_drag_) return true;
+  }
   return false;
 }
 
 void DiffView::mouse_move(double x, double y) {
   if (!visible_) return;
+  if (scroll_drag_) {
+    drag_scrollbar_to(y);
+    return;
+  }
   hot_close_ = inside(close_box_, x, y);
   hot_hunk_btn_ = -1;
   for (size_t i = 0; i < hunk_hits_.size(); ++i) {
@@ -361,6 +403,8 @@ void DiffView::mouse_move(double x, double y) {
     }
   }
 }
+
+void DiffView::mouse_up() { scroll_drag_ = false; }
 
 bool DiffView::key(const KeyEvent& ev) {
   if (!visible_) return false;
