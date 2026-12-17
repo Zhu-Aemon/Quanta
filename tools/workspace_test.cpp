@@ -8811,7 +8811,7 @@ void test_tab_drag_and_overflow(const fs::path& root) {
     return entry.text == "overflow-0.cpp";
   });
   const std::string active_title = workspace.title();
-  if (plus != crowded.entries.end()) workspace.scroll_at(plus->x - 20, 47, -20);
+  if (plus != crowded.entries.end()) workspace.scroll_at(plus->x - 20, 47, -50);
   PositionPainter scrolled;
   workspace.draw(scrolled);
   const auto scrolled_first = std::find_if(scrolled.entries.begin(), scrolled.entries.end(), [](const auto& entry) {
@@ -16079,6 +16079,105 @@ int main(int argc, char** argv) {
     }
     check(wake_hits.load() > wake_before, "SCM 后台暂存完成后触发异步唤醒回调");
     ws_stage.poll_scm();
+
+    // 6) DiffView 标签只由面包屑渲染一次标题（不重复两行），且 tab_wrap 关时标签保持舒适宽度横向滚动、开时多行折行。
+    ui::Workspace ws_tabs(ui::resolve_theme("Quanta Light"));
+    ws_tabs.resize(1000, 700);
+    ws_tabs.set_metrics(8, 16, 20, 15);
+    const fs::path tab_dir = h_temp.path / "tab_wrap_dir";
+    fs::create_directories(tab_dir);
+    for (int i = 0; i < 12; ++i) {
+      const fs::path fp = tab_dir / ("module_long_name_" + std::to_string(i) + ".cpp");
+      write_file(fp, "int v = " + std::to_string(i) + ";\n");
+      ws_tabs.open_path(fp.string());
+    }
+    PositionPainter pp_tw;
+    ws_tabs.draw(pp_tw);
+    const double h_nowrap = ws_tabs.tab_bar_height();
+    check(h_nowrap == 34.0, "默认不换行时标签栏保持单行高度 34px");
+    // 滚轮横滚标签栏后不应挤扁标签，滚动位置可移动。
+    ws_tabs.scroll_at(320, 42, -2.0, false, false);
+    PositionPainter pp_scrolled;
+    ws_tabs.draw(pp_scrolled);
+    // 打开设置页并通过第 14 项（tab_wrap）开启标签栏自动换行
+    ui::KeyEvent open_set;
+    open_set.ctrl = true;
+    open_set.code = ',';
+    ws_tabs.key(open_set);
+    ui::KeyEvent down_k;
+    down_k.key = ui::Key::Down;
+    for (int i = 0; i < 14; ++i) ws_tabs.key(down_k);
+    ui::KeyEvent enter_k;
+    enter_k.key = ui::Key::Enter;
+    ws_tabs.key(enter_k);
+    PositionPainter pp_wrapped;
+    ws_tabs.draw(pp_wrapped);
+    check(ws_tabs.tab_bar_height() > h_nowrap, "开启标签栏自动换行后 12 个标签折行并增高标签栏");
+    ws_tabs.key(enter_k);  // 切回单行不换行
+
+    const fs::path df_a = tab_dir / "module_long_name_0.cpp";
+    const fs::path df_b = tab_dir / "module_long_name_1.cpp";
+    ws_tabs.compare_files(df_a.string(), df_b.string());
+    PositionPainter pp_diff;
+    ws_tabs.draw(pp_diff);
+    int diff_title_hits = 0;
+    for (const auto& e : pp_diff.entries) {
+      if (e.text.find("module_long_name_0.cpp ↔ module_long_name_1.cpp") != std::string::npos &&
+          e.baseline > 64.0)
+        ++diff_title_hits;
+    }
+    check(diff_title_hits == 1, "DiffView 对比仅在面包屑绘制一次，下方不再重复绘制标题行");
+
+    // 7) 保存文件、磁盘外部刷新、切换已打开标签都要同步触发 Git 行级差异与侧栏/SCM 状态刷新。
+    const fs::path sync_repo = h_temp.path / "git_sync_repo";
+    fs::create_directories(sync_repo);
+    const fs::path sf1 = sync_repo / "f1.cpp";
+    const fs::path sf2 = sync_repo / "f2.cpp";
+    write_file(sf1, "int f1 = 1;\n");
+    write_file(sf2, "int f2 = 2;\n");
+    std::atomic<int> status_calls{0};
+    std::atomic<int> diff_f1_calls{0};
+    std::atomic<int> diff_f2_calls{0};
+    ui::Workspace ws_sync(ui::resolve_theme("Quanta Dark"));
+    ws_sync.resize(1280, 860);
+    ws_sync.set_metrics(8, 16, 20, 15);
+    ws_sync.set_git_runner([&](const std::string& cmd) -> std::string {
+      if (cmd.find("status --porcelain") != std::string::npos) ++status_calls;
+      if (cmd.find("diff -U0") != std::string::npos) {
+        if (cmd.find("f1.cpp") != std::string::npos) ++diff_f1_calls;
+        if (cmd.find("f2.cpp") != std::string::npos) ++diff_f2_calls;
+      }
+      return "## main\n";
+    });
+    ws_sync.open_folder(sync_repo.string());
+    ws_sync.open_path(sf1.string());
+    ws_sync.open_path(sf2.string());
+    for (int i = 0; i < 40; ++i) {
+      ws_sync.poll_scm();
+      ws_sync.poll_git_marks();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const int st_before = status_calls.load();
+    const int df1_before = diff_f1_calls.load();
+    ui::KeyEvent prev_k;
+    prev_k.ctrl = true;
+    prev_k.key = ui::Key::PageUp;
+    ws_sync.key(prev_k);  // 切回 f1.cpp
+    for (int i = 0; i < 40 && diff_f1_calls.load() == df1_before; ++i) {
+      ws_sync.poll_git_marks();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(diff_f1_calls.load() > df1_before, "切回已打开标签页时自动刷新当前文件 Git 行级差异");
+    ws_sync.text("// edit\n");
+    ui::KeyEvent save_k;
+    save_k.ctrl = true;
+    save_k.code = 's';
+    ws_sync.key(save_k);
+    for (int i = 0; i < 40 && status_calls.load() == st_before; ++i) {
+      ws_sync.poll_scm();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(status_calls.load() > st_before, "保存文件时同步刷新侧栏与 SCM Git 状态");
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

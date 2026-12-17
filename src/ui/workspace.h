@@ -378,12 +378,15 @@ class Workspace {
   void toggle_data_panel();
   /// 编辑区正文实际可用宽度（右侧 dock/侧栏会让出宽度）；回归测试断言用。
   double editor_content_width() const { return content_w(); }
+  /// 当前标签栏总高度（含多行换行）；回归测试断言用。
+  double tab_bar_height() const { return tab_h(); }
   void scm_refresh();
   size_t scm_change_count() const { return scm_.change_count(); }
   /// 把后台读到的 git 状态搬进面板（UI 线程）；有更新时返回 true 触发重绘。
   bool poll_scm();
   /// 接收当前文件的后台 git diff；结果只应用到仍打开该文件的标签。
   bool poll_git_marks();
+  bool poll_git_log();
   /// 接收当前查询的后台结果；过期或已关闭的目标直接丢弃。
   bool poll_search();
   void refresh_git_marks();
@@ -555,6 +558,7 @@ class Workspace {
     /// 统一多态标签页后端（Editor / Image / Settings / Diff / GitLog / Rebase）。
     std::unique_ptr<TabContent> content;
     Rect box;
+    double cached_tab_w = 0;
     /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
@@ -792,7 +796,6 @@ class Workspace {
   void git_commit_ext(const std::string& msg, bool amend, bool push);
   void open_git_log();
   void refresh_git_log();
-  void poll_git_log();
   void open_working_diff(const std::string& path, bool staged, bool untracked, bool conflicted);
   void apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx, bool discard);
   void scm_stage_all(bool stage_all);
@@ -914,7 +917,9 @@ class Workspace {
     if (native_menu_) return 0.0;
     return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0);
   }
-  double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
+  double tab_row_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
+  double tab_h() const { return tab_row_h() * (tab_wrap_ ? std::max(1, tab_rows_) : 1); }
+  void update_tab_rows();
   double breadcrumb_h() const {
     if (!split_on() && settings_tab_active()) return 0.0;
     return lh_ <= 21 ? 24.0 : std::round(lh_ + 10.0);
@@ -1431,6 +1436,9 @@ class Workspace {
     double hscroll = -1;
     double split_scroll = -1.0;
     bool wrap = false;
+    bool tab_wrap = false;
+    int tab_rows = 1;
+    double tab_scroll = 0.0;
     bool animating = false;
     int hot_tab = -1;
     int hot_breadcrumb = -1;
@@ -1496,6 +1504,7 @@ class Workspace {
   std::mutex scm_mu_;
   std::string scm_out_;
   std::string scm_mutate_msg_;
+  bool scm_did_mutate_ = false;
   std::vector<std::string> scm_mutate_cmds_;
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
@@ -1572,7 +1581,10 @@ class Workspace {
   int active_ = -1;
   int hot_tab_ = -1;
   int hot_breadcrumb_ = -1;
+  bool tab_wrap_ = false;
+  int tab_rows_ = 1;
   double tab_scroll_ = 0;
+  double tab_max_scroll_ = 0;
   Rect tab_viewport_;
   const TabContent* tab_active_content_ = nullptr;
   size_t tab_layout_count_ = 0;

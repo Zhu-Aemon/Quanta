@@ -41,6 +41,7 @@ class DiffView {
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void place(Rect area) { area_ = area; }
+  void set_show_title(bool on) { show_title_ = on; }
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
   void draw(Painter& p, const Theme& t);
@@ -83,6 +84,7 @@ class DiffView {
   void clamp_scroll();
 
   std::string title_;
+  bool show_title_ = true;
   std::vector<Row> rows_;
   std::vector<VisualRow> wrapped_;
   bool visible_ = false;

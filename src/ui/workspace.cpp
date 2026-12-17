@@ -2940,11 +2940,16 @@ void Workspace::middle_click(double x, double y) {
 
 void Workspace::focus_tab(int index) {
   if (index < 0 || index >= static_cast<int>(tabs_.size())) return;
+  const int prev = active_;
   if (split_on())
     focus_right_ = index == split_tab_;
   else
     focus_right_ = false;
   active_ = index;
+  if (index != prev && tabs_[static_cast<size_t>(index)].content &&
+      !tabs_[static_cast<size_t>(index)].is_virtual()) {
+    refresh_git_marks();
+  }
 }
 
 
@@ -3174,9 +3179,12 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
     scroll(rows, horizontal, shift);
     return;
   }
-  if (!zen_ && inside(tab_viewport_, x, y)) {
-    full_repaint_ = true;
-    tab_scroll_ = std::max(0.0, tab_scroll_ + rows * 60.0);
+  if (!zen_ && !tab_wrap_ && inside(tab_viewport_, x, y)) {
+    const double next_scroll = std::clamp(tab_scroll_ + rows * 60.0, 0.0, tab_max_scroll_);
+    if (std::abs(next_scroll - tab_scroll_) > 0.01) {
+      tab_scroll_ = next_scroll;
+      mark_region(kRegTabs);
+    }
     return;
   }
   scroll(rows, horizontal, shift);

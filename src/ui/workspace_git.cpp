@@ -104,7 +104,7 @@ void Workspace::open_git_log() {
     const std::string qroot = shell_quote(root);
     const std::string err_null = devnull_err(is_remote());
     std::string before;
-    if (!c.parents.empty()) {
+    if (f.status != 'A' && !c.parents.empty()) {
       const std::string& old_p = f.old_path.empty() ? f.path : f.old_path;
       before = git_run_("git -C " + qroot + " show " +
                         shell_quote(c.parents[0] + ":./" + old_p) + err_null);
@@ -198,8 +198,8 @@ void Workspace::refresh_git_log() {
   });
 }
 
-void Workspace::poll_git_log() {
-  if (!git_log_ready_) return;
+bool Workspace::poll_git_log() {
+  if (!git_log_ready_) return false;
   std::vector<core::GitCommit> commits;
   std::string branch;
   bool all_b = true;
@@ -213,13 +213,16 @@ void Workspace::poll_git_log() {
   }
   git_log_ready_ = false;
   git_log_running_ = false;
+  bool updated = false;
   if (gen == git_log_generation_) {
     for (Tab& t : tabs_) {
       if (GitLogView* gl = t.git_log()) gl->set_commits(commits, all_b, branch);
     }
     full_repaint_ = true;
+    updated = true;
   }
   if (git_log_pending_) refresh_git_log();
+  return updated;
 }
 
 void Workspace::git_fetch() {

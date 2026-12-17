@@ -1077,6 +1077,14 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     dirty = true;
     non_term_dirty = true;
   }
+  if (ws.poll_git_marks()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_git_log()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
   if (ws.needs_highlight()) {
     dirty = true;
     non_term_dirty = true;

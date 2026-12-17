@@ -43,6 +43,7 @@ void Workspace::set_metrics(double advance, double advance_wide, double line_hei
   adv_wide_ = advance_wide;
   lh_ = line_height;
   asc_ = ascent;
+  for (Tab& t : tabs_) t.cached_tab_w = 0;
   metrics_ready_ = true;
   full_repaint_ = true;
   layout_views();
@@ -229,10 +230,63 @@ void Workspace::sync_side_visibility() {
 }
 
 
+void Workspace::update_tab_rows() {
+  if (!tab_wrap_ || zen_ || tabs_.empty()) {
+    tab_rows_ = 1;
+    return;
+  }
+  const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
+  const double side_w_now =
+      sidebar_open_ ? std::clamp(side_w_, Sidebar::kMinWidth, Sidebar::kMaxWidth) : 0.0;
+  const double ex = sidebar_right_ ? 0.0 : act_w + side_w_now;
+  const double base_right = sidebar_right_ ? static_cast<double>(w_) - act_w - side_w_now
+                                           : static_cast<double>(w_);
+  double dock_w = 0.0;
+  if (ipython_panel_open_) {
+    const double wanted = std::clamp(ipython_panel_w_, 280.0, ipython_dock_max_width());
+    const double room = std::max(0.0, base_right - ex - 80.0);
+    dock_w = std::min(wanted, room);
+    if (dock_w < 1.0) dock_w = 0.0;
+  }
+  const double cw = std::max(0.0, base_right - dock_w - ex);
+  const double actions_w = split_on() ? 72.0 : 40.0;
+  const double avail_row0 = std::max(120.0, cw - actions_w - 36.0);
+  const double avail_full = std::max(120.0, cw - 36.0);
+  const double icon_gap = std::max(23.0, std::max(15.0, std::ceil(asc_ * 0.9)) + 8.0);
+
+  int rows = 1;
+  double rx = 0.0;
+  for (const Tab& t : tabs_) {
+    double w = t.cached_tab_w;
+    if (w <= 0.0) {
+      std::string nm = t.content ? t.content->title() : "未命名";
+      if (nm.empty()) nm = "未命名";
+      double tw = 0.0;
+      for (size_t i = 0; i < nm.size();) {
+        const unsigned char c = static_cast<unsigned char>(nm[i]);
+        const size_t step = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+        tw += c < 0x80 ? adv_ : adv_wide_;
+        i = std::min(nm.size(), i + step);
+      }
+      w = std::clamp(tw + kTabPad + icon_gap + 34.0, kTabMin, kTabMax);
+    }
+    const double cap = (rows == 1) ? avail_row0 : avail_full;
+    if (rx > 0.0 && rx + w > cap) {
+      ++rows;
+      rx = w;
+    } else {
+      rx += w;
+    }
+  }
+  tab_rows_ = std::clamp(rows, 1, 6);
+}
+
+
 void Workspace::layout_views() {
   full_repaint_ = true;
   dirty_regions_ = kRegAll;
   ++layout_gen_;
+  update_tab_rows();
   const double top_menu_h = zen_ ? 0.0 : menu_h();
   editor_top_ = zen_ ? 0.0 : menu_h() + tab_h() + breadcrumb_h();
   sync_side_visibility();
@@ -912,6 +966,9 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     s.wrap = t->content ? t->content->word_wrap() : t->view->word_wrap();
     s.animating = t->view->animating();
   }
+  s.tab_wrap = tab_wrap_;
+  s.tab_rows = tab_rows_;
+  s.tab_scroll = tab_scroll_;
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
     const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
     s.split_scroll = st.content ? st.content->scroll_pos() : st.view->visual_scroll_pos();
@@ -1671,93 +1728,155 @@ int Workspace::activity_hit(double x, double y) const {
 
 void Workspace::draw_tabs(Painter& p) {
   UiFontScope ui_font(p);
-  p.fill(Rect{editor_x_, menu_h(), content_w(), tab_h()}, theme_->panel);
-  if (breadcrumb_h() <= 0) {
-    p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
-  }
-
+  const double row_h = tab_row_h();
+  const double top0 = menu_h();
   const double lh = p.line_height();
   const double asc = p.ascent();
   const double icon_w = std::max(15.0, std::ceil(p.icon_width("\uf3d1", asc)));
   const double icon_gap = std::max(23.0, icon_w + 8.0);
-  // 先按自然宽度算一遍；放不下就整体压缩，别让标签和右侧的 + 跑到窗口外面
+  auto fit_tab_title = [&](std::string_view text, double max_w) -> std::string {
+    if (max_w <= 6.0) return {};
+    if (p.text_width(text) <= max_w) return std::string(text);
+    const double ell_w = p.text_width("…");
+    if (ell_w > max_w) return {};
+    std::string out(text);
+    while (!out.empty()) {
+      size_t back = out.size() - 1;
+      while (back > 0 && (static_cast<unsigned char>(out[back]) & 0xC0) == 0x80) --back;
+      out.resize(back);
+      if (p.text_width(out) + ell_w <= max_w) break;
+    }
+    out += "…";
+    return out;
+  };
+
+  // 先按自然宽度度量标签（不再强行挤压到 46px 切半个字母）：换行关闭时保持舒适宽度并水平滚动，开启时整行折行。
   std::vector<double> widths(tabs_.size());
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string nm = tabs_[i].content ? tabs_[i].content->title() : "未命名";
     if (nm.empty()) nm = "未命名";
     widths[i] = std::clamp(p.text_width(nm) + kTabPad + icon_gap + 34, kTabMin, kTabMax);
+    tabs_[i].cached_tab_w = widths[i];
     total += widths[i];
   }
   const double actions_w = split_on() ? 72.0 : 40.0;
-  const double avail = std::max(0.0, content_w() - actions_w - 36);
-  tab_viewport_ = Rect{editor_x_, menu_h(), avail, tab_h()};
-  if (total > avail && !tabs_.empty()) {
-    const double share = std::max(46.0, avail / static_cast<double>(tabs_.size()));
-    total = 0;
-    for (double& wd : widths) {
-      wd = std::min(wd, share);
-      total += wd;
+  const double avail_row0 = std::max(0.0, content_w() - actions_w - 36.0);
+  const double avail_full = std::max(0.0, content_w() - 36.0);
+
+  struct TabPlacement {
+    int row = 0;
+    double x = 0;
+    double w = 0;
+  };
+  std::vector<TabPlacement> placed(tabs_.size());
+  int wrapped_rows = 1;
+  double last_x = editor_x_;
+  int last_row = 0;
+
+  if (tab_wrap_ && !tabs_.empty()) {
+    tab_scroll_ = 0.0;
+    tab_max_scroll_ = 0.0;
+    int r = 0;
+    double rx = 0.0;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      const double cap = std::max(kTabMin, r == 0 ? avail_row0 : avail_full);
+      if (rx > 0.0 && rx + widths[i] > cap) {
+        if (r + 1 < 6) {
+          ++r;
+          rx = 0.0;
+        }
+      }
+      placed[i] = TabPlacement{r, editor_x_ + rx, widths[i]};
+      rx += widths[i];
+      last_row = r;
+      last_x = editor_x_ + rx;
+    }
+    wrapped_rows = std::clamp(r + 1, 1, 6);
+    if (wrapped_rows != tab_rows_) {
+      tab_rows_ = wrapped_rows;
+      layout_views();
+    }
+  } else {
+    if (tab_rows_ != 1) {
+      tab_rows_ = 1;
+      layout_views();
+    }
+    tab_max_scroll_ = std::max(0.0, total - avail_row0);
+    tab_scroll_ = std::clamp(tab_scroll_, 0.0, tab_max_scroll_);
+    const TabContent* active_content = active() ? active()->content.get() : nullptr;
+    if (active_content != tab_active_content_ || tabs_.size() != tab_layout_count_ ||
+        avail_row0 != tab_layout_avail_) {
+      if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+        double left = 0;
+        for (int i = 0; i < active_; ++i) left += widths[static_cast<size_t>(i)];
+        const double right = left + widths[static_cast<size_t>(active_)];
+        if (left < tab_scroll_)
+          tab_scroll_ = left;
+        else if (right > tab_scroll_ + avail_row0)
+          tab_scroll_ = right - avail_row0;
+      }
+      tab_scroll_ = std::clamp(tab_scroll_, 0.0, tab_max_scroll_);
+    }
+    tab_active_content_ = active_content;
+    tab_layout_count_ = tabs_.size();
+    tab_layout_avail_ = avail_row0;
+    double x = editor_x_ - tab_scroll_;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      placed[i] = TabPlacement{0, x, widths[i]};
+      x += widths[i];
     }
   }
-  // 标签太多就横向滚动；活动标签变化时才自动跟随，滚轮浏览不会暗中切换文件。
-  tab_scroll_ = std::clamp(tab_scroll_, 0.0, std::max(0.0, total - avail));
-  const TabContent* active_content = active() ? active()->content.get() : nullptr;
-  if (active_content != tab_active_content_ || tabs_.size() != tab_layout_count_ ||
-      avail != tab_layout_avail_) {
-    if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
-      double left = 0;
-      for (int i = 0; i < active_; ++i) left += widths[static_cast<size_t>(i)];
-      const double right = left + widths[static_cast<size_t>(active_)];
-      if (left < tab_scroll_)
-        tab_scroll_ = left;
-      else if (right > tab_scroll_ + avail)
-        tab_scroll_ = right - avail;
-    }
-    tab_scroll_ = std::clamp(tab_scroll_, 0.0, std::max(0.0, total - avail));
+
+  const double bar_h = tab_h();
+  p.fill(Rect{editor_x_, top0, content_w(), bar_h}, theme_->panel);
+  if (breadcrumb_h() <= 0) {
+    p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
   }
-  tab_active_content_ = active_content;
-  tab_layout_count_ = tabs_.size();
-  tab_layout_avail_ = avail;
-  double x = editor_x_ - tab_scroll_;
+  tab_viewport_ = tab_wrap_ ? Rect{editor_x_, top0, content_w(), bar_h}
+                            : Rect{editor_x_, top0, avail_row0, row_h};
+
   p.save();
   p.clip(tab_viewport_);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
     std::string name = t.content ? t.content->title() : "未命名";
     if (name.empty()) name = "未命名";
-    const double w = widths[i];
-    t.box = Rect{x, menu_h(), w, tab_h()};
+    const double x = placed[i].x;
+    const double w = placed[i].w;
+    const double ry = top0 + placed[i].row * row_h;
+    t.box = Rect{x, ry, w, row_h};
     const double right = x + w;
-    if (right <= editor_x_ || x >= editor_x_ + avail) {
+    if (!tab_wrap_ && (right <= editor_x_ || x >= editor_x_ + avail_row0)) {
       t.box = Rect{};
-      x = right;
       continue;
     }
     const bool is_active = static_cast<int>(i) == active_;
     if (is_active) {
       p.fill(t.box, theme_->window);
-      p.fill(Rect{x, menu_h(), w, 2}, theme_->accent);
+      p.fill(Rect{x, ry, w, 2}, theme_->accent);
     } else if (static_cast<int>(i) == hot_tab_) {
       p.fill(t.box, ui_hover(*theme_));
     }
-    if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
+    if (t.pinned) p.fill(Rect{x + 3, ry + 6, 2, row_h - 12}, theme_->accent);
     const IconStyle icon =
         t.content ? t.content->tab_icon(*theme_, t.doc->path()) : icon_for(name);
     const Color icon_col =
         t.content ? t.content->tab_icon_color(*theme_, icon) : Color::hex(icon.color);
-    p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, icon_col);
+    const double base_y = baseline_in(ry, row_h, lh, asc);
+    p.text(x + kTabPad, base_y, icon.glyph, icon_col);
+    const double text_x = x + kTabPad + icon_gap;
+    const double max_text_w = std::max(0.0, right - 28.0 - text_x);
+    const std::string drawn_name = fit_tab_title(name, max_text_w);
     p.save();
-    p.clip(Rect{x + kTabPad + icon_gap, menu_h(),
-                std::max(0.0, right - 28 - (x + kTabPad + icon_gap)), tab_h()});
-    p.text(x + kTabPad + icon_gap, baseline_in(menu_h(), tab_h(), lh, asc), name,
+    p.clip(Rect{text_x, ry, max_text_w, row_h});
+    p.text(text_x, base_y, drawn_name,
            is_active ? theme_->text_primary
                      : (t.preview ? theme_->text_tertiary : theme_->text_secondary));
     p.restore();
     // 脏标记圆点与关闭叉共用右侧单一槽位：平时显示圆点，悬停该槽位时切为关闭叉，避免重叠。
-    const Rect close_box{right - 25, menu_h() + (tab_h() - 20) / 2.0, 20, 20};
+    const Rect close_box{right - 25, ry + (row_h - 20) / 2.0, 20, 20};
     const bool close_hot = inside(close_box, last_x_, last_y_);
-    const double base_y = baseline_in(menu_h(), tab_h(), lh, asc);
     if (close_hot) {
       p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
@@ -1769,20 +1888,38 @@ void Workspace::draw_tabs(Painter& p) {
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_tertiary);
     }
-    p.fill(Rect{right - 1, menu_h() + 8, 1, tab_h() - 16}, theme_->hairline);
-    x = right;
+    p.fill(Rect{right - 1, ry + 8, 1, row_h - 16}, theme_->hairline);
+  }
+  if (tab_wrap_ && tab_rows_ > 1) {
+    for (int r = 1; r < tab_rows_; ++r)
+      p.fill(Rect{editor_x_, top0 + r * row_h, content_w(), 1}, theme_->hairline);
+  }
+  if (!tab_wrap_ && tab_max_scroll_ > 0.5 && avail_row0 > 40.0) {
+    const double ratio = avail_row0 / std::max(1.0, total);
+    const double thumb_w = std::max(28.0, avail_row0 * ratio);
+    const double thumb_x =
+        editor_x_ + (avail_row0 - thumb_w) * (tab_scroll_ / std::max(1.0, tab_max_scroll_));
+    p.fill_rounded(Rect{thumb_x, top0 + row_h - 2.5, thumb_w, 2.0}, 1.0,
+                   theme_->text_tertiary.with_alpha(0.45));
   }
   p.restore();
 
-  const double tabs_right = editor_x_ + (total > avail ? avail : total);
-  const double btn_h = std::max(24.0, tab_h() - 10.0);
-  const double btn_y = menu_h() + (tab_h() - btn_h) / 2.0;
-  plus_ = Rect{tabs_right + 6, btn_y, btn_h, btn_h};
+  const double btn_h = std::max(24.0, row_h - 10.0);
+  if (tab_wrap_) {
+    const double plus_y = top0 + last_row * row_h + (row_h - btn_h) / 2.0;
+    const double max_px = std::max(editor_x_, content_right_ - btn_h - 8.0);
+    plus_ = Rect{std::min(last_x + 6.0, max_px), plus_y, btn_h, btn_h};
+  } else {
+    const double tabs_right = editor_x_ + (total > avail_row0 ? avail_row0 : total);
+    const double btn_y = top0 + (row_h - btn_h) / 2.0;
+    plus_ = Rect{tabs_right + 6, btn_y, btn_h, btn_h};
+  }
   if (hot_tab_ == -2) p.fill_rounded(plus_, 5, ui_hover(*theme_));
   p.text(plus_.x + (plus_.w - p.text_width("+")) / 2.0,
          baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
 
-  // 右上角编辑器动作：拆分 / 关闭分屏。用居中缩放的小图标加悬停圆角底，不直接描死整个热区方框。
+  // 右上角编辑器动作：拆分 / 关闭分屏（固定停在第一行右上角）。
+  const double btn_y = top0 + (row_h - btn_h) / 2.0;
   split_btn_ = Rect{content_right_ - 8 - btn_h, btn_y, btn_h, btn_h};
   const bool split_hot = inside(split_btn_, last_x_, last_y_);
   if (split_on())

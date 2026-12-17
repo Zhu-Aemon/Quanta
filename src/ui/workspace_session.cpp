@@ -442,6 +442,11 @@ void Workspace::init_commands() {
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
+      {"view.tabWrap", [this] {
+         settings_.set_tab_wrap(!settings_.tab_wrap());
+         apply_settings_now();
+         save_settings();
+       }},
       {"view.ipython", [this] { toggle_ipython_panel(); }},
       {"view.data", [this] { toggle_ipython_panel(); }},
       {"git.log", [this] { open_git_log(); }},
@@ -1015,12 +1020,15 @@ void Workspace::apply_settings_now() {
   set_theme(resolve_theme(settings_.theme()));
   const bool font_changed = settings_.font_px() != font_px_;
   const bool glyph_changed = settings_.resolved_glyph_mode() != applied_glyph_mode_;
+  const bool tab_wrap_changed = settings_.tab_wrap() != tab_wrap_;
   if (font_changed) font_px_ = settings_.font_px();
   if (glyph_changed) applied_glyph_mode_ = settings_.resolved_glyph_mode();
+  tab_wrap_ = settings_.tab_wrap();
   if ((font_changed || glyph_changed) && metrics_ready_ && on_zoom) {
     // 字号或字形栅格化模式变化都需要重建绘图设备与 scaled font 缓存。
     on_zoom();
   }
+  if (tab_wrap_changed) layout_views();
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
     t.view->set_status_visible(false);
@@ -2067,6 +2075,7 @@ void Workspace::next_tab() {
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
+  if (active() && !active()->is_virtual()) refresh_git_marks();
 }
 
 
@@ -2077,6 +2086,7 @@ void Workspace::prev_tab() {
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
+  if (active() && !active()->is_virtual()) refresh_git_marks();
 }
 
 
@@ -2166,6 +2176,7 @@ void Workspace::save_active() {
   }
   if (!save_document(*t)) return;
   refresh_git_marks();
+  scm_refresh();
   refresh_timeline();
   notify("已保存 " + t->doc->name());
 }
@@ -2178,7 +2189,10 @@ void Workspace::save_all() {
     if (save_document(t)) ++saved;
   }
   refresh_git_marks();
-  if (saved > 0) notify("已保存 " + std::to_string(saved) + " 个文件");
+  if (saved > 0) {
+    scm_refresh();
+    notify("已保存 " + std::to_string(saved) + " 个文件");
+  }
 }
 
 
@@ -2469,7 +2483,11 @@ void Workspace::consume_dialog_result() {
 }
 
 
-void Workspace::force_disk_refresh() { disk_check_ms_ = 0; }
+void Workspace::force_disk_refresh() {
+  disk_check_ms_ = 0;
+  scm_refresh();
+  refresh_git_marks();
+}
 
 bool Workspace::disk_tick() {
   const double now = now_ms();
@@ -2515,6 +2533,10 @@ bool Workspace::disk_tick() {
     notify("已重新加载 " + t.doc->name());
     lsp_dirty_ = true;
     changed = true;
+  }
+  if (changed && git_run_ && !root_dir_.empty()) {
+    refresh_git_marks();
+    scm_refresh();
   }
   return changed;
 }

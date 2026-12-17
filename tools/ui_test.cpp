@@ -1617,6 +1617,29 @@ void test_settings_editor_display_toggles() {
   check(settings.glyph_mode() == "auto" &&
             settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
         "glyph_mode=auto 遵循平台注入默认值");
+
+  check(!settings.tab_wrap(), "默认关闭标签栏自动换行（与 VS Code 一致走横向滚动）");
+  core::Json jtw = core::Json::object();
+  jtw.set("tab_wrap", core::Json(true));
+  settings.load(jtw);
+  check(settings.tab_wrap() && settings.save().find("tab_wrap")->boolean(),
+        "设置加载与保存 tab_wrap 开关");
+
+  ui::DiffView diff_tab;
+  diff_tab.set_metrics(8, 16, 20, 14);
+  diff_tab.place({0, 0, 800, 300});
+  diff_tab.set_show_title(false);
+  diff_tab.open("9e5b094  demo.cpp  (提交对比)", "old\n", "new\n");
+  RecordingPainter dp_notitle;
+  diff_tab.draw(dp_notitle, theme);
+  bool has_before = false, has_after = false, has_dup_title = false;
+  for (const std::string& txt : dp_notitle.texts) {
+    if (txt == "修改前") has_before = true;
+    if (txt == "修改后") has_after = true;
+    if (txt.find("9e5b094") != std::string::npos) has_dup_title = true;
+  }
+  check(has_before && has_after && !has_dup_title,
+        "DiffView 托管标签时不再重复渲染标题文字而改标修改前/修改后");
   core::Json j2 = core::Json::object();
   j2.set("glyph_mode", core::Json("default"));
   settings.load(j2);

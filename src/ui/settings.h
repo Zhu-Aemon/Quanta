@@ -46,6 +46,8 @@ class Settings {
   void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
   bool wrap() const { return wrap_; }
   void set_wrap(bool on) { wrap_ = on; }
+  bool tab_wrap() const { return tab_wrap_; }
+  void set_tab_wrap(bool on) { tab_wrap_ = on; }
   bool auto_save() const { return auto_save_; }
   bool use_tabs() const { return use_tabs_; }
   bool smooth_scroll() const { return smooth_scroll_; }
@@ -91,7 +93,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 14;
+  static constexpr int kItems = 15;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -112,6 +114,7 @@ class Settings {
   int indent_ = 4;
   int font_px_ = 15;
   bool wrap_ = false;
+  bool tab_wrap_ = false;
   bool auto_save_ = false;
   bool use_tabs_ = false;
   bool smooth_scroll_ = true;

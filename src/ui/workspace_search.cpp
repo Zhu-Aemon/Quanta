@@ -1321,10 +1321,12 @@ void Workspace::show_commit_diff(const std::string& sha, const std::string& full
   }
   std::replace(rel.begin(), rel.end(), '\\', '/');
   const std::string dir = shell_quote(use_root.empty() ? "." : use_root);
+  const std::string err_null =
+      is_remote() ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
   const std::string before =
-      git_run_("git -C " + dir + " show " + shell_quote(sha + "^:./" + rel));
+      git_run_("git -C " + dir + " show " + shell_quote(sha + "^:./" + rel) + err_null);
   const std::string after =
-      git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel));
+      git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel) + err_null);
   const std::string name = ws_filename(full);
   const core::Lang lang = core::lang_of(full);
   open_diff_tab("timeline", sha + "  " + name + "  (提交对比)", before, after, lang, lang);
@@ -1466,6 +1468,7 @@ void Workspace::scm_refresh() {
       std::lock_guard<std::mutex> lk(scm_mu_);
       scm_out_ = std::move(out);
       scm_mutate_msg_ = std::move(mutate_msg);
+      scm_did_mutate_ = !mutate_cmds.empty();
       scm_result_generation_ = generation;
     }
     scm_ready_ = true;
@@ -1501,11 +1504,14 @@ bool Workspace::poll_scm() {
   if (!scm_ready_) return updated;
   std::string out;
   std::string mutate_msg;
+  bool did_mutate = false;
   uint64_t generation = 0;
   {
     std::lock_guard<std::mutex> lk(scm_mu_);
     out.swap(scm_out_);
     mutate_msg.swap(scm_mutate_msg_);
+    did_mutate = scm_did_mutate_;
+    scm_did_mutate_ = false;
     generation = scm_result_generation_;
   }
   scm_ready_ = false;
@@ -1563,6 +1569,7 @@ bool Workspace::poll_scm() {
       ++idx;
     }
     sidebar_.set_marks(std::move(marks));
+    if (did_mutate) refresh_git_marks();
     lsp_dirty_ = true;
     updated = true;
   }
@@ -1616,11 +1623,13 @@ bool Workspace::poll_git_marks() {
   git_diff_pending_path_.clear();
   git_diff_pending_root_.clear();
   auto runner = git_run_;
+  const std::string err_null =
+      is_remote() ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
   git_diff_running_ = true;
-  git_diff_thread_ = std::thread([this, full, root, generation, runner = std::move(runner)] {
+  git_diff_thread_ = std::thread([this, full, root, generation, err_null, runner = std::move(runner)] {
     const std::string out =
-        runner("git -C " + shell_quote(root) + " diff -U0 -- " + shell_quote(full));
+        runner("git -C " + shell_quote(root) + " diff -U0 -- " + shell_quote(full) + err_null);
     std::map<int, char> marks;
     size_t pos = 0;
     while ((pos = out.find("@@", pos)) != std::string::npos) {

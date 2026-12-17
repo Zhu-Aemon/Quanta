@@ -95,7 +95,7 @@ class SettingsTabContent final : public TabContent {
 
 class DiffTabContent final : public TabContent {
  public:
-  explicit DiffTabContent(std::string key) : key_(std::move(key)) {}
+  explicit DiffTabContent(std::string key) : key_(std::move(key)) { view_.set_show_title(false); }
 
   TabKind kind() const override { return TabKind::Diff; }
   std::string key() const override { return key_; }

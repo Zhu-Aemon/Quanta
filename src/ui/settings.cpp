@@ -80,6 +80,7 @@ std::string Settings::value_text(int index) const {
                  : (glyph_mode_ == "aliased"
                         ? "无抗锯齿"
                         : (glyph_mode_ == "default" ? "标准抗锯齿" : "自动"));
+    case 14: return tab_wrap_ ? "开" : "关";
     default: return {};
   }
 }
@@ -130,6 +131,7 @@ void Settings::cycle(int index, int dir) {
       glyph_mode_ = kModes[cur];
       break;
     }
+    case 14: tab_wrap_ = !tab_wrap_; break;
     default: return;
   }
   changed_ = true;
@@ -244,7 +246,8 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   static const char* kNames[kItems] = {
       "主题",             "行号",         "缩进宽度",       "字号",       "自动换行",
       "自动保存",         "使用 Tab 缩进", "平滑滚动",       "保存时删除行尾空格",
-      "保存时补最终换行", "保存时格式化",  "缩进参考线",     "显示空白字符", "字形光栅化"};
+      "保存时补最终换行", "保存时格式化",  "缩进参考线",     "显示空白字符", "字形光栅化",
+      "标签栏自动换行"};
   static const char* kDescs[kItems] = {
       "切换编辑器、侧边栏与高亮主题配色",
       "在编辑器左侧显示行号槽与代码折叠箭头",
@@ -260,10 +263,11 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "在缩进层级处画竖直参考线",
       "用点显示空格、用箭头显示 Tab",
       "配置字形抗锯齿与覆盖率量化策略（远程桌面默认开启亚像素量化）",
+      "开启后标签过多时自动折行显示，否则保持单行并支持横向滚动",
   };
   static const char* kSecTitle[kItems] = {
       "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
-      nullptr,    nullptr,        "编辑器显示", nullptr, nullptr, nullptr};
+      nullptr,    nullptr,        "编辑器显示", nullptr, nullptr, nullptr, nullptr};
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -410,6 +414,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
         case 10: on = format_on_save_; break;
         case 11: on = indent_guides_; break;
         case 12: on = render_ws_; break;
+        case 14: on = tab_wrap_; break;
         default: break;
       }
       const std::string state = value_text(i);
@@ -458,6 +463,9 @@ void Settings::load(const core::Json& j) {
   }
   if (const core::Json* v = j.find("word_wrap")) {
     if (v->is_bool()) wrap_ = v->boolean();
+  }
+  if (const core::Json* v = j.find("tab_wrap")) {
+    if (v->is_bool()) tab_wrap_ = v->boolean();
   }
   if (const core::Json* v = j.find("auto_save")) {
     if (v->is_bool()) auto_save_ = v->boolean();
@@ -509,6 +517,7 @@ core::Json Settings::save() const {
   j.set("indent", core::Json(indent_));
   j.set("font_size", core::Json(font_px_));
   j.set("word_wrap", core::Json(wrap_));
+  j.set("tab_wrap", core::Json(tab_wrap_));
   j.set("auto_save", core::Json(auto_save_));
   j.set("use_tabs", core::Json(use_tabs_));
   if (smooth_scroll_set_) j.set("smooth_scroll", core::Json(smooth_scroll_));

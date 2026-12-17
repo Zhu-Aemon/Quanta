@@ -450,7 +450,15 @@ void DiffView::draw(Painter& p, const Theme& t) {
       left_limit -= 10.0;
     }
 
-    text_fit(p, area_.x + 12, left_limit, title_base, title_, t.text_primary);
+    if (show_title_) {
+      text_fit(p, area_.x + 12, left_limit, title_base, title_, t.text_primary);
+    } else {
+      // 托管在标签页内时，面包屑已展示标题，不再重复渲染同一行标题；左右分栏顶条改标对比前/后语义。
+      const double half = std::floor((area_.w - 2) / 2);
+      const double mid = area_.x + 1 + half;
+      text_fit(p, area_.x + 12, mid - 8, title_base, "修改前", t.text_tertiary);
+      text_fit(p, mid + 12, left_limit, title_base, "修改后", t.text_tertiary);
+    }
   }
 
   const double top = area_.y + th;
