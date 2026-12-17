@@ -3468,8 +3468,6 @@ void test_spyder_default_theme() {
   check(ui::find_theme("Quanta Light") != nullptr && ui::find_theme("Monokai") != nullptr &&
             ui::find_theme("Solarized Dark") != nullptr,
         "Spyder 之后仍保留 Quanta Light / Monokai / Solarized 等主题");
-  check(t.sidebar.b < 0.95f && t.panel.b < 0.95f && t.sidebar.r > 0.9f && t.panel.r > 0.88f,
-        "Spyder 主题侧栏/标签栏/状态栏与编辑区保持统一暖奶油色调（非纯白断层）");
 }
 
 void test_terminal_powerline_and_shade_colors() {

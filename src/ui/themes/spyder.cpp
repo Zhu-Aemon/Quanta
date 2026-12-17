@@ -8,9 +8,9 @@ const Theme& spyder() {
   static const Theme t{
       .name = "Spyder",
       .window = Color::hex(0xFDFDDF),    // editor.background
-      .sidebar = Color::hex(0xF5F1D0),   // 暖奶油侧栏，与画布和弹窗统一成完整 Spyder 浅暖色调
-      .panel = Color::hex(0xF2ECC8),     // 标签栏 / 底部面板 / 状态栏统一暖调
-      .elevated = Color::hex(0xFAF7DE),  // editorSuggestWidget.background / dropdown
+      .sidebar = Color::hex(0xFFFFFF),   // sideBar.background
+      .panel = Color::hex(0xFFFFFF),     // statusBar / panel.background
+      .elevated = Color::hex(0xF9F5D7),  // editorSuggestWidget.background / dropdown
       .border = Color::hex(0xEBDBB2),    // editorWidget.border
       .hairline = Color::hex(0xE8DCC0),
       .text_primary = Color::hex(0x3C3836),    // editor.foreground
