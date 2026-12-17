@@ -135,7 +135,12 @@ std::string normalize_cache_dir(const std::string& raw) {
   if (path.is_relative()) path = std::filesystem::absolute(path, ec);
   path = path.lexically_normal();
   std::string text = from_path(path);
-  while (text.size() > 1 && (text.back() == '/' || text.back() == '\\')) text.pop_back();
+  // Windows 上 CMake 写的是正斜杠、可能大小写也不一致，统一成小写正斜杠再比较。
+  for (char& c : text) {
+    if (c == '\\') c = '/';
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  while (text.size() > 1 && text.back() == '/') text.pop_back();
   return text;
 }
 
