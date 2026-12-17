@@ -700,7 +700,7 @@ void Workspace::run_file_in_ipython() {
   }
   // 运行的是磁盘上的当前内容：先落盘，保存失败绝不继续跑旧代码。
   if (t->doc->dirty() && !save_document(*t)) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const auto payload = [&]() {
     if (repl_ipython_) return "%run -i " + quote_for_python(path);
     // 回退到纯 Python -i 时没有 %run 魔法：把脚本 exec 进当前交互命名空间。
@@ -855,7 +855,7 @@ void Workspace::toggle_breakpoint() {
 void Workspace::toggle_breakpoint_at(int line) {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   std::set<int>& lines = breakpoints_[path];
   if (lines.count(line)) {
     lines.erase(line);
@@ -912,7 +912,7 @@ void Workspace::delete_all_breakpoints() {
 void Workspace::set_condition_breakpoint() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const int line = t->view->cursor_row() + 1;
   prompt_.open("断点条件", "", [this, path, line](const std::string& cond) {
     breakpoints_[path].insert(line);
@@ -985,7 +985,7 @@ void Workspace::dispatch_exception_breakpoints() {
 void Workspace::set_logpoint() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const int line = t->view->cursor_row() + 1;
   prompt_.open("日志点消息（用 {表达式} 插值）", "", [this, path, line](const std::string& msg) {
     if (msg.empty()) return;
@@ -1001,6 +1001,8 @@ void Workspace::set_logpoint() {
 void Workspace::setup_ascii_alias(const std::string& real_root) {
   alias_real_root_.clear();
   alias_shadow_root_.clear();
+  // 远端路径只用 POSIX 字符串处理，不能套本地 std::filesystem（Windows 会把 /home 变成盘符路径）。
+  if (is_remote()) return;
   // 平台决定是否需要影子：非 ASCII 或超长路径都会建，短 ASCII 返回空。
   if (!ascii_alias_factory || real_root.empty()) return;
   const std::string shadow = ascii_alias_factory(real_root);
@@ -1014,7 +1016,7 @@ void Workspace::setup_ascii_alias(const std::string& real_root) {
 
 
 std::string Workspace::to_shadow_path(const std::string& path) const {
-  if (alias_shadow_root_.empty() || path.empty()) return path;
+  if (is_remote() || alias_shadow_root_.empty() || path.empty()) return path;
   const std::string full = slash_path(absolute_path(path));
   if (!path_prefix_ci(full, alias_real_root_)) return path;
   return alias_shadow_root_ + full.substr(alias_real_root_.size());
@@ -1022,7 +1024,7 @@ std::string Workspace::to_shadow_path(const std::string& path) const {
 
 
 std::string Workspace::from_shadow_path(const std::string& path) const {
-  if (alias_shadow_root_.empty() || path.empty()) return path;
+  if (is_remote() || alias_shadow_root_.empty() || path.empty()) return path;
   const std::string full = slash_path(path);
   if (!path_prefix_ci(full, alias_shadow_root_)) return path;
   return alias_real_root_ + full.substr(alias_shadow_root_.size());
@@ -1069,7 +1071,7 @@ void Workspace::debug_attach_python(const std::string& endpoint) {
     return;
   }
   Tab* t = active();
-  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  const std::string path = t ? ws_abs(t->doc->path()) : std::string();
   debug_adapter_command_.clear();
   debug_active_ = true;
   debug_paused_ = false;
@@ -1617,7 +1619,7 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
       t->view->goto_position(top.line - 1, 0);
       t->view->set_debug_row(top.line - 1);
       debug_row_ = top.line - 1;
-      debug_path_ = absolute_path(top.path);
+      debug_path_ = ws_abs(top.path);
     }
   }
   // 停住后按监视列表逐个求值，结果经 debug_show_value 回填监视区
@@ -1660,7 +1662,7 @@ void Workspace::debug_goto_frame(int index) {
       t->view->goto_position(f.line - 1, 0);
       t->view->set_debug_row(f.line - 1);
       debug_row_ = f.line - 1;
-      debug_path_ = absolute_path(f.path);
+      debug_path_ = ws_abs(f.path);
     }
   }
   lsp_dirty_ = true;
@@ -2351,10 +2353,9 @@ void Workspace::run_cpp_program() {
   const std::string path = active_file_for_tools();
   const std::string ext = path.empty() ? std::string() : lower_ext(path);
   const bool cpp_source = ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
-  const std::string fdir =
-      path.empty() ? std::string() : from_path(to_path(path).parent_path());
+  const std::string fdir = path.empty() ? std::string() : ws_parent(path);
   const std::string lroot =
-      !root_dir_.empty() ? root_dir_ : (fdir.empty() ? absolute_path(".") : fdir);
+      !root_dir_.empty() ? ws_abs(root_dir_) : (fdir.empty() ? ws_abs(".") : fdir);
   const core::LaunchLoadResult doc = core::load_launch_config(lroot);
   if (doc.exists && !doc.ok) {
     panel_.set_visible(true);
@@ -2421,7 +2422,7 @@ void Workspace::run_cpp_program() {
     const core::LaunchConfig& cfg = resolved.config;
     std::string program = resolved.program;
     if (program.empty()) program = path.empty() ? std::string() : path;
-    if (program.empty() || !std::filesystem::exists(io_path(program))) {
+    if (program.empty() || !ws_stat(program).exists) {
       panel_.set_visible(true);
       panel_.set_title("运行");
       panel_.clear();
@@ -2436,10 +2437,13 @@ void Workspace::run_cpp_program() {
     invalidate_cmake_bar();
     std::vector<std::pair<std::string, std::string>> env = parse_env_file(cfg.env_file);
     for (const auto& [name, value] : cfg.env) set_env_entry(env, name, value);
-    std::string cmd = shell_quote(program);
-    for (const std::string& arg : cfg.args) cmd += " " + shell_quote(arg);
+    const bool remote = is_remote();
+    std::string cmd = core::shell::target_quote(remote, program);
+    for (const std::string& arg : cfg.args)
+      cmd += " " + core::shell::target_quote(remote, arg);
     std::string env_prefix;
-    for (const auto& [name, value] : env) env_prefix += core::shell::env_prefix(name, value);
+    for (const auto& [name, value] : env)
+      env_prefix += core::shell::target_env_prefix(remote, name, value);
     const std::string cwd = resolved.cwd.empty() ? lroot : resolved.cwd;
     panel_.set_visible(true);
     panel_.set_title("运行");
@@ -2447,7 +2451,7 @@ void Workspace::run_cpp_program() {
     panel_.append("$ " + cmd + "\n\n");
     layout_views();
     try {
-      proc_->start(core::shell::in_dir(cwd, env_prefix + cmd));
+      proc_->start(core::shell::target_in_dir(remote, cwd, env_prefix + cmd));
     } catch (const std::exception& e) {
       panel_.append(std::string("启动失败: ") + e.what() + "\n");
     }
@@ -2473,10 +2477,10 @@ void Workspace::rebuild_project() { run_project_build(true); }
 
 
 std::string Workspace::workspace_launch_root() const {
-  if (!root_dir_.empty()) return absolute_path(root_dir_);
+  if (!root_dir_.empty()) return ws_abs(root_dir_);
   const Tab* t = active();
   if (t && !t->is_virtual() && !t->doc->path().empty())
-    return from_path(to_path(absolute_path(t->doc->path())).parent_path());
+    return ws_parent(ws_abs(t->doc->path()));
   return {};
 }
 
@@ -2484,7 +2488,7 @@ std::string Workspace::workspace_launch_root() const {
 std::string Workspace::active_file_for_tools() const {
   const Tab* t = active();
   if (!t || t->is_virtual() || t->doc->path().empty()) return {};
-  return absolute_path(t->doc->path());
+  return ws_abs(t->doc->path());
 }
 
 void Workspace::refresh_python_bar() {
@@ -2602,7 +2606,8 @@ void Workspace::refresh_cmake_bar(bool force) {
   cmake_bar_root_ = root;
   CmakeBarState state;
   state.root = root;
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc =
+      is_remote() ? core::LaunchLoadResult{} : core::load_launch_config(root);
   const core::LaunchConfig* chosen = nullptr;
   if (doc.ok) {
     if (!active_cpp_config_.empty()) {
@@ -2638,10 +2643,10 @@ void Workspace::refresh_cmake_bar(bool force) {
   if (chosen) {
     const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists);
     std::string build = resolve_config_path(root, chosen->build_directory);
-    if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+    if (build.empty()) build = ws_join(ws_parent(lists), "build");
     state.visible = true;
     state.cmake_lists = lists;
-    state.build_dir = absolute_path(build);
+    state.build_dir = ws_abs(build);
     state.config_name = chosen->name;
     state.target = chosen->target;
     state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
@@ -2657,23 +2662,36 @@ void Workspace::refresh_cmake_bar(bool force) {
     if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
     if (lists.empty()) {
       if (auto_single_file_root_) {
-        std::error_code ec;
-        const std::string root_lists = from_path(to_path(root) / "CMakeLists.txt");
-        if (std::filesystem::is_regular_file(io_path(root_lists), ec) && !ec)
-          lists = canonical_cmake_lists(root_lists);
-      } else {
+        const std::string root_lists = ws_join(root, "CMakeLists.txt");
+        if (vfs_ref().stat(root_lists).is_regular) lists = canonical_cmake_lists(root_lists);
+      } else if (!is_remote()) {
         const std::vector<std::string> projects = core::find_cmake_projects(root);
         if (!projects.empty()) lists = canonical_cmake_lists(projects.front());
+      } else {
+        const std::string root_lists = ws_join(root, "CMakeLists.txt");
+        if (vfs_ref().stat(root_lists).is_regular) lists = canonical_cmake_lists(root_lists);
+        else {
+          for (const auto& e : vfs_ref().list_dir(root)) {
+            if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+                e.name.rfind("cmake-build", 0) == 0)
+              continue;
+            const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+            if (vfs_ref().stat(sub).is_regular) {
+              lists = canonical_cmake_lists(sub);
+              break;
+            }
+          }
+        }
       }
     }
     if (!lists.empty()) {
       std::string build;
       if (!active_cmake_lists_.empty() && !active_build_dir_.empty())
         build = active_build_dir_;
-      if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+      if (build.empty()) build = ws_join(ws_parent(lists), "build");
       state.visible = true;
       state.cmake_lists = lists;
-      state.build_dir = absolute_path(build);
+      state.build_dir = ws_abs(build);
       state.build_target = "ALL";
       const std::string cached = core::read_cmake_cache_build_type(state.build_dir);
       state.build_type = cached.empty() ? "Debug" : cached;
@@ -2737,9 +2755,9 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
       items.push_back({label, [this, lists, build, name] {
                          std::string chosen_build = build;
                          if (chosen_build.empty())
-                           chosen_build = from_path(to_path(lists).parent_path() / "build");
+                           chosen_build = ws_join(ws_parent(lists), "build");
                          active_cmake_lists_ = lists;
-                         active_build_dir_ = absolute_path(chosen_build);
+                         active_build_dir_ = ws_abs(chosen_build);
                          active_cpp_config_ = name;
                          invalidate_cmake_bar();
                          refresh_cmake_bar(true);
@@ -2902,9 +2920,10 @@ void Workspace::apply_cmake_build_type(const std::string& build_type) {
 
 std::string Workspace::canonical_cmake_lists(const std::string& path) const {
   if (path.empty()) return {};
-  std::string full = absolute_path(path);
+  // 远端路径必须走 VFS 规范化；本地 absolute_path 在 Windows 会把 /home/... 变成 C:\home\...。
+  std::string full = ws_abs(path);
   if (vfs_ref().stat(full).is_dir) full = ws_join(full, "CMakeLists.txt");
-  return absolute_path(full);
+  return ws_abs(full);
 }
 
 
@@ -2950,9 +2969,9 @@ void Workspace::sync_active_after_launch_write(const std::string& root,
     const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
     if (lists.empty()) continue;
     std::string build = resolve_config_path(root, cfg.build_directory);
-    if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+    if (build.empty()) build = ws_join(ws_parent(lists), "build");
     active_cmake_lists_ = lists;
-    active_build_dir_ = absolute_path(build);
+    active_build_dir_ = ws_abs(build);
     active_cpp_config_ = cfg.name;
     invalidate_cmake_bar();
     return;
@@ -3171,9 +3190,9 @@ void Workspace::select_cpp_build_target() {
       items.push_back({label, lists, [this, lists, build, cfg] {
                          std::string chosen_build = build;
                          if (chosen_build.empty())
-                           chosen_build = from_path(to_path(lists).parent_path() / "build");
+                           chosen_build = ws_join(ws_parent(lists), "build");
                          active_cmake_lists_ = lists;
-                         active_build_dir_ = absolute_path(chosen_build);
+                         active_build_dir_ = ws_abs(chosen_build);
                          active_cpp_config_ = cfg.name;
                          invalidate_cmake_bar();
                          notify("当前 C++ 构建目标：" + lists);
@@ -3193,10 +3212,10 @@ void Workspace::select_cpp_build_target() {
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
     const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
-    const std::string build = from_path(to_path(canonical).parent_path() / "build");
+    const std::string build = ws_join(ws_parent(canonical), "build");
     items.push_back({label, canonical, [this, canonical, build] {
                        active_cmake_lists_ = canonical;
-                       active_build_dir_ = absolute_path(build);
+                       active_build_dir_ = ws_abs(build);
                        active_cpp_config_.clear();
                        invalidate_cmake_bar();
                        notify("当前 C++ 构建目标：" + canonical);
@@ -3223,7 +3242,7 @@ void Workspace::apply_cmake_target_context(const std::string& cmake_lists,
   active_cpp_config_.clear();
   invalidate_cmake_bar();
   if (lists.empty()) {
-    if (!build_dir.empty()) active_build_dir_ = absolute_path(build_dir);
+    if (!build_dir.empty()) active_build_dir_ = ws_abs(build_dir);
     return;
   }
   std::string configured_build;
@@ -3242,11 +3261,11 @@ void Workspace::apply_cmake_target_context(const std::string& cmake_lists,
   }
   active_cpp_config_ = configured_name;
   if (!build_dir.empty())
-    active_build_dir_ = absolute_path(build_dir);
+    active_build_dir_ = ws_abs(build_dir);
   else if (!configured_build.empty())
-    active_build_dir_ = absolute_path(configured_build);
+    active_build_dir_ = ws_abs(configured_build);
   else
-    active_build_dir_ = absolute_path(ws_join(ws_parent(lists), "build"));
+    active_build_dir_ = ws_abs(ws_join(ws_parent(lists), "build"));
 }
 
 
@@ -3438,9 +3457,9 @@ void Workspace::run_project_build(bool clean) {
           if (!lists.empty()) {
             std::string build = resolve_config_path(root, chosen->build_directory);
             if (build.empty())
-              build = from_path(to_path(lists).parent_path() / "build");
+              build = ws_join(ws_parent(lists), "build");
             cmake_lists = lists;
-            build_dir = absolute_path(build);
+            build_dir = ws_abs(build);
             active_cmake_lists_ = cmake_lists;
             active_build_dir_ = build_dir;
             active_cpp_config_ = chosen->name;
