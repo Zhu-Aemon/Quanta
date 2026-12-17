@@ -53,6 +53,7 @@ class GitLogView {
   bool mouse_down(double x, double y, bool double_click = false);
   bool right_click(double x, double y);
   void mouse_move(double x, double y);
+  bool mouse_move_changed(double x, double y);
   void scroll(double rows);
   double scroll_pos() const { return list_scroll_.pos; }
 
@@ -70,6 +71,14 @@ class GitLogView {
   int selected_filtered_ = -1;
   std::string detail_hash_;
   std::vector<core::GitCommitFile> detail_files_;
+  struct DetailTreeRow {
+    bool is_dir = false;
+    bool indented = false;
+    std::string label;
+    int file_idx = -1;
+  };
+  std::vector<DetailTreeRow> detail_tree_;
+  void rebuild_detail_tree();
 
   bool all_branches_ = true;
   std::string current_branch_;

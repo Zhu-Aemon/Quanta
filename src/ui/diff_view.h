@@ -52,6 +52,7 @@ class DiffView {
   const std::string& title() const { return title_; }
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
+  bool mouse_move_changed(double x, double y);
 
  private:
   enum class Kind { Same, Del, Add, Change };
@@ -63,6 +64,10 @@ class DiffView {
     bool hunk_head = false;
     std::string text_a;
     std::string text_b;
+    size_t diff_a_off = 0;
+    size_t diff_a_len = 0;
+    size_t diff_b_off = 0;
+    size_t diff_b_len = 0;
     std::vector<SyntaxSpan> spans_a;
     std::vector<SyntaxSpan> spans_b;
   };

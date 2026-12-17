@@ -22,6 +22,11 @@ class ImageTabContent final : public TabContent {
 
   bool mouse_down(int x, int y, bool double_click, bool ctrl, bool shift) override;
   void mouse_move(int x, int y) override;
+  bool mouse_move_changed(int x, int y) override {
+    const bool d = dragging_;
+    mouse_move(x, y);
+    return d;
+  }
   void mouse_up() override { dragging_ = false; }
   bool scroll(double rows, bool horizontal, bool ctrl, int x, int y) override;
 

@@ -1640,6 +1640,26 @@ void test_settings_editor_display_toggles() {
   }
   check(has_before && has_after && !has_dup_title,
         "DiffView 托管标签时不再重复渲染标题文字而改标修改前/修改后");
+  check(!diff_tab.mouse_move_changed(120, 120),
+        "DiffView 鼠标在代码区空闲移动时不触发无效悬停重绘");
+  check(diff_tab.mouse_move_changed(782, 14) && !diff_tab.mouse_move_changed(783, 14),
+        "DiffView 悬停关闭按钮只在进入/离开瞬间触发重绘");
+
+  ui::DiffView diff_inline;
+  diff_inline.set_metrics(8, 16, 20, 14);
+  diff_inline.place({0, 0, 800, 300});
+  diff_inline.open("inline", "int alpha = 1;\n", "int beta = 1;\n");
+  RecordingPainter dp_inline;
+  diff_inline.draw(dp_inline, theme);
+  bool has_green_bar = false, has_red_bar = false;
+  for (size_t i = 0; i < dp_inline.fills.size(); ++i) {
+    if (std::abs(dp_inline.fills[i].w - 3.0) < 0.1) {
+      if (dp_inline.fill_colors[i].g > dp_inline.fill_colors[i].r) has_green_bar = true;
+      if (dp_inline.fill_colors[i].r > dp_inline.fill_colors[i].g) has_red_bar = true;
+    }
+  }
+  check(has_green_bar && has_red_bar,
+        "DiffView 采用 Rebased/VS Code 风格红删绿增 3px 边条与配色");
   core::Json j2 = core::Json::object();
   j2.set("glyph_mode", core::Json("default"));
   settings.load(j2);
@@ -3448,6 +3468,8 @@ void test_spyder_default_theme() {
   check(ui::find_theme("Quanta Light") != nullptr && ui::find_theme("Monokai") != nullptr &&
             ui::find_theme("Solarized Dark") != nullptr,
         "Spyder 之后仍保留 Quanta Light / Monokai / Solarized 等主题");
+  check(t.sidebar.b < 0.95f && t.panel.b < 0.95f && t.sidebar.r > 0.9f && t.panel.r > 0.88f,
+        "Spyder 主题侧栏/标签栏/状态栏与编辑区保持统一暖奶油色调（非纯白断层）");
 }
 
 void test_terminal_powerline_and_shade_colors() {
@@ -3618,12 +3640,13 @@ void test_git_log_and_scm_views() {
       "补充长正文自动折行检查\x1e");
   core::compute_git_graph(long_commits);
   log.set_commits(std::move(long_commits), false, "main");
+  log.place({0, 0, 820, 640});
   RecordingPainter cp_wrap;
   log.draw(cp_wrap, light);
   std::string joined_detail;
   int subj_rows = 0;
   for (size_t i = 0; i < cp_wrap.texts.size(); ++i) {
-    if (cp_wrap.text_xs[i] > 500.0) {
+    if (cp_wrap.text_ys[i] > 380.0 && cp_wrap.text_xs[i] < 450.0) {
       joined_detail += cp_wrap.texts[i];
       if (cp_wrap.texts[i].find("修复") != std::string::npos ||
           cp_wrap.texts[i].find("导致闪退") != std::string::npos ||
@@ -3634,7 +3657,19 @@ void test_git_log_and_scm_views() {
   }
   check(subj_rows >= 2 && joined_detail.find("导致闪退的缺陷") != std::string::npos &&
             joined_detail.find("补充长正文自动折行检查") != std::string::npos,
-        "GitLogView 右侧详情区长 commit message 自动折行完整显示不截断");
+        "GitLogView 详情区长 commit message 自动折行完整显示不截断");
+  log.place({0, 0, 1100, 640});
+
+  log.set_selected_files("h9", {core::GitCommitFile{'A', "", "factors/factors/PassiveWaveSizeCohesion.h", 378, 0}});
+  RecordingPainter cp_tree;
+  log.draw(cp_tree, light);
+  bool has_dir_hdr = false, has_leaf_name = false;
+  for (const std::string& txt : cp_tree.texts) {
+    if (txt == "factors / factors") has_dir_hdr = true;
+    if (txt == "PassiveWaveSizeCohesion.h") has_leaf_name = true;
+  }
+  check(has_dir_hdr && has_leaf_name,
+        "GitLogView 详情区按目录聚合展示完整文件名而非截断长路径");
 
   // 2) Scm：冲突/暂存/更改分组 + 内联提交框输入与 Ctrl+Enter 提交
   ui::Scm scm;

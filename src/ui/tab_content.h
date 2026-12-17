@@ -59,6 +59,10 @@ class TabContent {
 
   virtual bool mouse_down(int x, int y, bool double_click, bool ctrl, bool shift) { return false; }
   virtual void mouse_move(int x, int y) {}
+  virtual bool mouse_move_changed(int x, int y) {
+    mouse_move(x, y);
+    return false;
+  }
   virtual void mouse_up() {}
   virtual bool right_click(int x, int y) { return false; }
   /// 非编辑器的标签页直接处理滚轮/触摸板；返回 false 表示交由工作区继续（例如 EditorView 动画滚屏）。

@@ -232,10 +232,19 @@ bool RebaseView::mouse_down(double x, double y) {
 }
 
 void RebaseView::mouse_move(double x, double y) {
+  (void)mouse_move_changed(x, y);
+}
+
+bool RebaseView::mouse_move_changed(double x, double y) {
+  const int prev_row = hot_row_;
+  const int prev_btn = hot_btn_;
+  const int prev_rbtn = hot_row_btn_;
   hot_row_ = -1;
   hot_btn_ = 0;
   hot_row_btn_ = 0;
-  if (!inside_box(area_, x, y)) return;
+  if (!inside_box(area_, x, y)) {
+    return hot_row_ != prev_row || hot_btn_ != prev_btn || hot_row_btn_ != prev_rbtn;
+  }
   if (inside_box(start_btn_, x, y)) hot_btn_ = 1;
   else if (inside_box(cancel_btn_, x, y)) hot_btn_ = 2;
   else if (inside_box(stash_btn_, x, y)) hot_btn_ = 3;
@@ -247,6 +256,7 @@ void RebaseView::mouse_move(double x, double y) {
       else if (x >= list_area_.x + 120.0 && x < list_area_.x + 144.0) hot_row_btn_ = 3;
     }
   }
+  return hot_row_ != prev_row || hot_btn_ != prev_btn || hot_row_btn_ != prev_rbtn;
 }
 
 void RebaseView::scroll(double rows) {

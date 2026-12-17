@@ -41,6 +41,7 @@ class RebaseView {
   bool key(const KeyEvent& ev);
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
+  bool mouse_move_changed(double x, double y);
   void scroll(double rows);
   double scroll_pos() const { return scroll_.pos; }
 

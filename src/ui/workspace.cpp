@@ -2798,16 +2798,15 @@ void Workspace::mouse_move(double x, double y) {
     tree_drag_ = true;
   sidebar_.mouse_move(x, y);
   if (search_view_.visible()) search_view_.mouse_move(x, y);
-  bool any_diff_visible = false;
+  bool content_hot_changed = false;
+  bool split_content_hot_changed = false;
   if (Tab* t = active(); t && t->content && t->content->kind() != TabKind::Editor) {
-    t->content->mouse_move(x, y);
-    any_diff_visible = true;
+    content_hot_changed = t->content->mouse_move_changed(x, y);
   }
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
     Tab& st = tabs_[static_cast<size_t>(split_tab_)];
     if (st.content && st.content->kind() != TabKind::Editor) {
-      st.content->mouse_move(x, y);
-      any_diff_visible = true;
+      split_content_hot_changed = st.content->mouse_move_changed(x, y);
     }
   }
   scm_.mouse_move(x, y);
@@ -2870,7 +2869,8 @@ void Workspace::mouse_move(double x, double y) {
       !(y >= work_bottom() - bottom_h_ && y < work_bottom());
   const bool left_status = win_status_h() > 0 && prev_y >= work_bottom() && y < work_bottom();
   move_redraw_ = move_redraw_ || git_hot_changed || any_drag || any_overlay || prev_hover ||
-                 any_diff_visible || welcome_hover_ != prev_welcome || cur == 1 || cur == 2 ||
+                 content_hot_changed || split_content_hot_changed ||
+                 welcome_hover_ != prev_welcome || cur == 1 || cur == 2 ||
                  prev_cur == 1 || prev_cur == 2 || cur == 4 || prev_cur == 4 ||
                  hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
                  hot_activity_ != prev_hot_act || hot_status_cmake_ != prev_hot_cmake ||
@@ -2884,13 +2884,15 @@ void Workspace::mouse_move(double x, double y) {
                  (!status_cmake_debug_rect_.empty() && inside(status_cmake_debug_rect_, x, y)) ||
                  (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y));
   if (move_redraw_) {
-    if (any_overlay || prev_hover || any_drag || any_diff_visible || cur == 1 || cur == 2 ||
+    if (any_overlay || prev_hover || any_drag || cur == 1 || cur == 2 ||
         prev_cur == 1 || prev_cur == 2 ||
         ((cur == 4 || prev_cur == 4) && !git_hot_changed && !nav_changed)) {
       move_full = true;
     } else {
-      if (dragging_ || git_hot_changed || nav_changed || welcome_hover_ != prev_welcome)
-        move_regs |= kRegEditor | kRegSplit | kRegStatus;
+      if (dragging_ || git_hot_changed || nav_changed || welcome_hover_ != prev_welcome ||
+          content_hot_changed)
+        move_regs |= kRegEditor | (split_on() ? kRegSplit : kRegNone) | kRegStatus;
+      if (split_content_hot_changed) move_regs |= kRegSplit;
       if (hot_tab_ != prev_hot_tab) move_regs |= kRegTabs;
       if (hot_breadcrumb_ != prev_hot_crumb) move_regs |= kRegBreadcrumbs;
       if (hot_activity_ != prev_hot_act) move_regs |= kRegActivity;
@@ -3207,7 +3209,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
         const bool img_horiz = t->is_image() ? (horizontal || shift) : horizontal;
         if (t->content->scroll(rows, img_horiz, false, static_cast<int>(last_x_),
                                static_cast<int>(last_y_))) {
-          full_repaint_ = true;
+          mark_region(t == active() ? kRegEditor : kRegSplit);
           return;
         }
       }

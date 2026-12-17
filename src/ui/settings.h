@@ -15,9 +15,11 @@ namespace ui {
 class Settings {
  public:
   void open() {
+    if (!active_) {
+      scroll_ = 0;
+      hot_ = -1;
+    }
     active_ = true;
-    scroll_ = 0;
-    hot_ = -1;
   }
   void close() { active_ = false; }
   bool active() const { return active_; }

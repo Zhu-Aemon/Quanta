@@ -16128,6 +16128,40 @@ int main(int argc, char** argv) {
     }
     check(diff_title_hits == 1, "DiffView 对比仅在面包屑绘制一次，下方不再重复绘制标题行");
 
+    // 悬停在 DiffView 代码正文空白处移动鼠标时不得触发整窗重绘（修复点击后移动鼠标卡顿）。
+    cairo_surface_t* s_dv = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 700);
+    cairo_t* cr_dv = cairo_create(s_dv);
+    ui::CairoPainter p_dv(cr_dv, 1000, 700, 15.0);
+    ui::FrameUpdate dv_upd;
+    ws_tabs.draw_retained(p_dv, dv_upd);
+    ws_tabs.mouse_move(500, 300);
+    ws_tabs.take_move_redraw();
+    ws_tabs.mouse_move(510, 310);
+    check(!ws_tabs.take_move_redraw(), "DiffView 正文区移动鼠标不触发无意义的整窗重绘");
+    cairo_destroy(cr_dv);
+    cairo_surface_destroy(s_dv);
+
+    // 回归：设置页滚到底部后点击空白处，滚动位置必须保留而不能突然跳回顶部。
+    ws_tabs.key(open_set);
+    PositionPainter pp_s0;
+    ws_tabs.draw(pp_s0);
+    ws_tabs.scroll_at(500, 400, 12.0, false, false);
+    PositionPainter pp_s1;
+    ws_tabs.draw(pp_s1);
+    double y_before_click = -1.0;
+    for (const auto& e : pp_s1.entries) {
+      if (e.text == "标签栏自动换行") y_before_click = e.baseline;
+    }
+    ws_tabs.mouse_down(320, 400, false);  // 点击设置卡片左侧外空白处
+    PositionPainter pp_s2;
+    ws_tabs.draw(pp_s2);
+    double y_after_click = -1.0;
+    for (const auto& e : pp_s2.entries) {
+      if (e.text == "标签栏自动换行") y_after_click = e.baseline;
+    }
+    check(y_before_click > 0.0 && std::abs(y_before_click - y_after_click) < 1.0,
+          "设置页滚动后点击空白处不会跳回顶部");
+
     // 7) 保存文件、磁盘外部刷新、切换已打开标签都要同步触发 Git 行级差异与侧栏/SCM 状态刷新。
     const fs::path sync_repo = h_temp.path / "git_sync_repo";
     fs::create_directories(sync_repo);

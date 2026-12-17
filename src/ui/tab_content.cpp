@@ -68,12 +68,13 @@ class SettingsTabContent final : public TabContent {
     settings_.draw(p, t, p.width(), work_bottom_ ? work_bottom_() : pane.bottom());
   }
   bool mouse_down(int x, int y, bool, bool, bool) override {
-    settings_.open();
+    if (!settings_.active()) settings_.open();
     const double h = work_bottom_ ? work_bottom_() : pane_.bottom();
     settings_.mouse_down(x, y, std::max(pane_.right(), 1.0), std::max(h, 1.0));
     if (on_applied_) on_applied_();
     return true;
   }
+  bool mouse_move_changed(int x, int y) override { return settings_.mouse_move(x, y); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     if (!horizontal) settings_.scroll(rows);
     return true;
@@ -118,6 +119,7 @@ class DiffTabContent final : public TabContent {
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
+  bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     view_.scroll(rows, horizontal);
     return true;
@@ -156,6 +158,7 @@ class GitLogTabContent final : public TabContent {
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
+  bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
   bool right_click(int x, int y) override {
     view_.right_click(x, y);
     return true;
@@ -202,6 +205,7 @@ class RebaseTabContent final : public TabContent {
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
+  bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     if (!horizontal) view_.scroll(rows);
     return true;
