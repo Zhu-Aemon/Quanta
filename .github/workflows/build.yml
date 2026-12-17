@@ -163,6 +163,8 @@ jobs:
           pkg="quanta-${GITHUB_REF_NAME}-linux-x86_64"
           mkdir -p "dist/$pkg"
           cp build/quanta README.md LICENSE "dist/$pkg/"
+          # 远端开发 agent 随包分发；连接时由 quanta 自动上传到远端 ~/.cache/quanta-agent/<版本>-<架构>/
+          cp build/quanta-agent "dist/$pkg/"
           # assets 与可执行文件同级时，程序会自己把自己指过去（见 main_x11.cpp 的 locate_assets）
           cp -r assets "dist/$pkg/"
           tar -czf "dist/$pkg.tar.gz" -C dist "$pkg"
