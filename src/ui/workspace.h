@@ -1134,8 +1134,17 @@ class Workspace {
   Rect ipython_clear_btn_{};
   Rect ipython_close_btn_{};
   Rect debug_toolbar_rect_{};
+  Rect debug_toolbar_grip_rect_{};
   std::vector<std::pair<Rect, int>> debug_toolbar_hits_;
   int hot_debug_toolbar_ = -1;
+  bool debug_toolbar_drag_ = false;
+  double debug_toolbar_off_x_ = 0.0;
+  double debug_toolbar_off_y_ = 0.0;
+  double debug_toolbar_drag_x0_ = 0.0;
+  double debug_toolbar_drag_y0_ = 0.0;
+  double debug_toolbar_drag_off_x0_ = 0.0;
+  double debug_toolbar_drag_off_y0_ = 0.0;
+  void draw_tooltip(Painter& p, const Rect& anchor, const std::string& text);
   struct CursorSpot {
     std::string path;
     int row = 0;

@@ -368,6 +368,35 @@ void scan_cmake_targets(const fs::path& file, int depth, std::set<std::string>& 
   }
 }
 
+void scan_cmake_options(const fs::path& file, int depth, std::set<std::string>& visited,
+                        std::vector<std::string>& names, std::set<std::string>& seen) {
+  if (depth > 6 || names.size() >= 200) return;
+  const std::string key = from_path(file.lexically_normal());
+  if (!visited.insert(key).second) return;
+  const std::string text = read_all(key);
+  if (text.empty()) return;
+  for (const auto& args : collect_cmake_commands(text, "option")) {
+    if (args.empty()) continue;
+    const std::string& name = args[0];
+    if (name.empty() || name.find("${") != std::string::npos) continue;
+    bool ident = true;
+    for (char c : name)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) {
+        ident = false;
+        break;
+      }
+    if (ident && seen.insert(name).second) names.push_back(name);
+  }
+  for (const auto& args : collect_cmake_commands(text, "add_subdirectory")) {
+    if (args.empty()) continue;
+    const std::string& sub = args[0];
+    if (sub.empty() || sub.find("${") != std::string::npos) continue;
+    fs::path dir = fs::path(sub);
+    if (dir.is_relative()) dir = file.parent_path() / dir;
+    scan_cmake_options(dir / "CMakeLists.txt", depth + 1, visited, names, seen);
+  }
+}
+
 Json setup_commands_json() {
   Json setup = Json::array();
   {
@@ -565,7 +594,7 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
 
   std::string target = trim_copy(expanded_basic(cfg.target));
   if (target.empty() && !cmake_lists.empty()) {
-    const std::vector<std::string> targets = discover_cmake_executables(cmake_lists);
+    const std::vector<std::string> targets = discover_cmake_executables(cmake_lists, build_dir);
     if (targets.size() == 1) target = targets.front();
   }
   std::string target_path;
@@ -577,7 +606,7 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
   if (wants_target_path && target_path.empty()) {
     if (cmake_lists.empty())
       return fail("配置「" + cfg.name + "」缺少 target / cmakeLists，无法解析 ${command:cmake.launchTargetPath}");
-    const std::vector<std::string> targets = discover_cmake_executables(cmake_lists);
+    const std::vector<std::string> targets = discover_cmake_executables(cmake_lists, build_dir);
     if (targets.size() > 1)
       return fail("配置「" + cfg.name + "」的 CMakeLists 有多个可执行目标，请显式填写 target");
     return fail("配置「" + cfg.name + "」缺少可执行 target，无法解析 program");
@@ -634,7 +663,32 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
   return true;
 }
 
-std::vector<std::string> discover_cmake_executables(const std::string& cmake_lists) {
+bool build_files_mention_target(const std::string& makefile, const std::string& ninja,
+                                const std::string& name) {
+  const auto at_line_start = [](const std::string& text, size_t pos) {
+    return pos == 0 || text[pos - 1] == '\n';
+  };
+  if (!makefile.empty()) {
+    const std::string needle = name + ":";
+    for (size_t pos = makefile.find(needle); pos != std::string::npos;
+         pos = makefile.find(needle, pos + 1)) {
+      if (at_line_start(makefile, pos)) return true;
+    }
+  }
+  if (!ninja.empty()) {
+    for (const std::string_view suffix : {"", ".exe"}) {
+      const std::string needle = "build " + name + std::string(suffix) + ":";
+      for (size_t pos = ninja.find(needle); pos != std::string::npos;
+           pos = ninja.find(needle, pos + 1)) {
+        if (at_line_start(ninja, pos)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::vector<std::string> discover_cmake_executables(const std::string& cmake_lists,
+                                                    const std::string& build_directory) {
   std::vector<std::string> targets;
   std::set<std::string> visited;
   std::set<std::string> seen;
@@ -644,7 +698,28 @@ std::vector<std::string> discover_cmake_executables(const std::string& cmake_lis
   if (fs::is_directory(to_path(path), ec) && !ec)
     path = from_path(fs::path(to_path(path)) / "CMakeLists.txt");
   scan_cmake_targets(fs::path(to_path(path)), 0, visited, targets, seen);
-  return targets;
+  if (build_directory.empty()) return targets;
+  const std::string makefile = read_all(from_path(fs::path(to_path(build_directory)) / "Makefile"));
+  const std::string ninja = read_all(from_path(fs::path(to_path(build_directory)) / "build.ninja"));
+  // 还没有生成构建系统（没配置过）时无从判断，保留静态扫描结果。
+  if (makefile.empty() && ninja.empty()) return targets;
+  std::vector<std::string> built;
+  for (const std::string& target : targets)
+    if (build_files_mention_target(makefile, ninja, target)) built.push_back(target);
+  return built;
+}
+
+std::vector<std::string> discover_cmake_option_names(const std::string& cmake_lists) {
+  std::vector<std::string> names;
+  if (cmake_lists.empty()) return names;
+  std::string path = abs_normal(cmake_lists);
+  std::error_code ec;
+  if (fs::is_directory(to_path(path), ec) && !ec)
+    path = from_path(fs::path(to_path(path)) / "CMakeLists.txt");
+  std::set<std::string> visited;
+  std::set<std::string> seen;
+  scan_cmake_options(fs::path(to_path(path)), 0, visited, names, seen);
+  return names;
 }
 
 std::vector<std::string> find_cmake_projects(const std::string& root) {
@@ -770,7 +845,8 @@ bool upsert_launch_config(const std::string& workspace_root, const LaunchAddRequ
       return fail("CMakeLists.txt 不存在：" + new_cpp_lists);
     new_cpp_target = trim_copy(req.target);
     if (new_cpp_target.empty()) {
-      const std::vector<std::string> targets = discover_cmake_executables(new_cpp_lists);
+      const std::vector<std::string> targets = discover_cmake_executables(
+          new_cpp_lists, from_path(fs::path(to_path(new_cpp_lists)).parent_path() / "build"));
       if (targets.empty())
         return fail("在 " + new_cpp_lists + " 中没有找到 add_executable 目标，请指定 target");
       if (targets.size() > 1) {
@@ -924,8 +1000,12 @@ bool upsert_launch_config(const std::string& workspace_root, const LaunchAddRequ
       if (!lists.empty() && fs::is_regular_file(io_path(lists), ec) && !ec) {
         std::string target = trim_copy(req.target);
         std::string build_dir = req.build_directory;
+        if (build_dir.empty())
+          build_dir = from_path(fs::path(to_path(lists)).parent_path() / "build");
+        else
+          build_dir = resolve_against(root, build_dir);
         std::vector<std::string> targets;
-        if (target.empty()) targets = discover_cmake_executables(lists);
+        if (target.empty()) targets = discover_cmake_executables(lists, build_dir);
         bool can_add = true;
         if (target.empty()) {
           if (targets.size() == 1)

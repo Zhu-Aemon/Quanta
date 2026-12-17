@@ -83,13 +83,8 @@ bool ContextMenu::hit(double x, double y) const {
 
 void ContextMenu::ensure_hot_visible() {
   if (hot_ < 0) return;
-  const int rows = visible_rows();
-  if (rows <= 0) {
-    first_ = std::clamp(hot_, 0, max_first());
-    return;
-  }
   if (hot_ < first_) first_ = hot_;
-  else if (hot_ >= first_ + rows) first_ = hot_ - rows + 1;
+  while (first_ < hot_ && hot_ >= last_visible(first_)) ++first_;
   first_ = std::clamp(first_, 0, max_first());
 }
 
@@ -100,21 +95,20 @@ void ContextMenu::set_metrics(double advance, double advance_wide, double line_h
   asc_ = ascent;
 }
 
-int ContextMenu::visible_rows() const {
+int ContextMenu::last_visible(int start) const {
   const int count = static_cast<int>(items_.size());
   if (area_.h <= 0) return count;  // 未注入窗口区域时保留原来的无界行为。
   const double avail = std::max(0.0, area_.h - kPadY * 2);
-  const int first = std::clamp(first_, 0, std::max(0, count - 1));
+  const int first = std::clamp(start, 0, std::max(0, count - 1));
   double used = 0;
-  int vis = 0;
-  for (int i = first; i < count; ++i) {
+  int i = first;
+  for (; i < count; ++i) {
     const double ih = item_h(items_[static_cast<size_t>(i)]);
-    if (vis > 0 && used + ih > avail) break;
-    if (ih > avail && vis == 0) break;
+    if (i > first && used + ih > avail) break;
+    if (ih > avail && i == first) break;
     used += ih;
-    ++vis;
   }
-  return vis;
+  return i;
 }
 
 int ContextMenu::max_first() const {
@@ -143,7 +137,7 @@ Rect ContextMenu::box() const {
   w = std::max(220.0, w + kPadX * 2 + 20.0);
   if (area_.w > 0) w = std::min(w, area_.w);
   const int first = std::clamp(first_, 0, max_first());
-  const int end = std::min(static_cast<int>(items_.size()), first + visible_rows());
+  const int end = last_visible(first);
   double h = kPadY * 2;
   for (int i = first; i < end; ++i) h += item_h(items_[static_cast<size_t>(i)]);
   if (area_.h > 0 && h > area_.h) h = area_.h;
@@ -154,7 +148,7 @@ int ContextMenu::row_at(double x, double y) const {
   const Rect b = box();
   if (x < b.x || x > b.right() || y < b.y + kPadY || y > b.bottom() - kPadY) return -1;
   const int first = std::clamp(first_, 0, max_first());
-  const int end = std::min(static_cast<int>(items_.size()), first + visible_rows());
+  const int end = last_visible(first);
   double cur = b.y + kPadY;
   for (int i = first; i < end; ++i) {
     const double ih = item_h(items_[static_cast<size_t>(i)]);
@@ -174,7 +168,7 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
   p.fill_rounded(b, 9, t.elevated);
   p.frame_rounded(b, 9, t.border, 1);
   p.clip(b);
-  const int end = std::min(static_cast<int>(items_.size()), first_ + visible_rows());
+  const int end = last_visible(first_);
   double y = b.y + kPadY;
   for (int i = first_; i < end; ++i) {
     const Item& item = items_[static_cast<size_t>(i)];
@@ -200,8 +194,9 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
   }
   if (max_first() > 0) {
     const double track_h = std::max(1.0, b.h - 12);
+    const int shown = std::max(1, last_visible(first_) - first_);
     const double thumb_h =
-        std::min(track_h, std::max(18.0, track_h * visible_rows() / items_.size()));
+        std::min(track_h, std::max(18.0, track_h * shown / static_cast<double>(items_.size())));
     const double fraction = static_cast<double>(first_) / max_first();
     p.fill_rounded({b.right() - 5, b.y + 6, 3, track_h}, 1.5, t.text_tertiary.with_alpha(0.10));
     p.fill_rounded({b.right() - 5, b.y + 6 + (track_h - thumb_h) * fraction, 3, thumb_h}, 1.5,

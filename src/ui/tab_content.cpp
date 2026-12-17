@@ -131,6 +131,7 @@ class DiffTabContent final : public TabContent {
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
   bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
+  void mouse_up() override { view_.mouse_up(); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     view_.scroll(rows, horizontal);
     return true;

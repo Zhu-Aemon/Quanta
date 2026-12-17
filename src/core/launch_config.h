@@ -76,8 +76,14 @@ struct ResolvedLaunch {
 bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptions& opts,
                            ResolvedLaunch& out, std::string* error = nullptr);
 
+/// 递归扫描 CMakeLists.txt 里的 option(NAME ...)，返回变量名（去重、保序）。
+std::vector<std::string> discover_cmake_option_names(const std::string& cmake_lists);
+
 /// 从 CMakeLists.txt 的 add_executable / add_subdirectory 中探测可执行目标名（去重、保序）。
-std::vector<std::string> discover_cmake_executables(const std::string& cmake_lists);
+/// 给了 build_directory 且里面已有生成的构建系统时，只保留真正会被构建的目标
+/// （被 if()/option() 关掉的 add_executable 不会出现在 Makefile / build.ninja 里）。
+std::vector<std::string> discover_cmake_executables(const std::string& cmake_lists,
+                                                    const std::string& build_directory = {});
 
 /// 在工作区里查找 CMakeLists.txt（跳过 build/.git/out 等目录，根优先）。
 std::vector<std::string> find_cmake_projects(const std::string& root);

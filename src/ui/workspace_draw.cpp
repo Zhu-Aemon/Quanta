@@ -216,6 +216,21 @@ void Workspace::draw_bottom_tabs(Painter& p, const Theme& t) {
       term_list_hits_.push_back({row, i});
     }
   }
+  if (hot_bottom_hit_ >= 1000) {
+    const char* tip = nullptr;
+    if (hot_bottom_hit_ == 1004) tip = "关闭面板";
+    else if (hot_bottom_hit_ == 1003) tip = panel_max_ ? "还原面板" : "最大化面板";
+    else if (hot_bottom_hit_ == 1007) tip = "拆分终端";
+    else if (hot_bottom_hit_ == 1006) tip = "新建终端";
+    else if (hot_bottom_hit_ == 1005) tip = "终端列表";
+    if (tip) {
+      for (const BottomTabHit& hit : bottom_hits_)
+        if (hit.which == hot_bottom_hit_) {
+          draw_tooltip(p, Rect{hit.x, btop, hit.w, bh}, tip);
+          break;
+        }
+    }
+  }
 }
 
 
@@ -2195,60 +2210,114 @@ void Workspace::draw_completion(Painter& p) {
 }
 
 
+void Workspace::draw_tooltip(Painter& p, const Rect& anchor, const std::string& text) {
+  if (text.empty() || anchor.empty()) return;
+  UiFontScope ui_font(p);
+  const double tlh = p.line_height();
+  const double tasc = p.ascent();
+  const double tw = p.text_width(text) + 18.0;
+  const double th = tlh + 10.0;
+  const double tx =
+      std::clamp(anchor.x + (anchor.w - tw) / 2.0, 4.0, std::max(4.0, w_ - tw - 4.0));
+  double ty = anchor.bottom() + 6.0;
+  if (ty + th > h_ - 4.0) ty = anchor.y - th - 6.0;
+  ty = std::clamp(ty, 4.0, std::max(4.0, h_ - th - 4.0));
+  const Rect box{tx, ty, tw, th};
+  draw_soft_shadow(p, box, 6.0);
+  p.fill_rounded(box, 6.0, theme_->elevated);
+  p.frame_rounded(box, 6.0, theme_->border, 1.0);
+  p.text(box.x + 9.0, box.y + (th - tlh) / 2.0 + tasc, text, theme_->text_primary);
+}
+
+
 void Workspace::draw_debug_toolbar(Painter& p) {
   debug_toolbar_rect_ = Rect{};
+  debug_toolbar_grip_rect_ = Rect{};
   debug_toolbar_hits_.clear();
   if (zen_ || !debug_active_) return;
   struct Button {
-    const char* label;
+    const char* glyph;
+    const char* tip;
     int id;
     bool enabled;
   };
+  // 用 Nerd Symbols 里的 VS Code Codicons：继续 / 暂停 / 下一步 / 进入 / 跳出 / 重启 / 停止。
   const Button buttons[] = {
-      {"继续", 0, debug_paused_},     {"下一步", 1, debug_paused_},
-      {"进入函数", 2, debug_paused_}, {"跳出函数", 3, debug_paused_},
-      {"重启", 4, true},              {"停止", 5, true},
+      {"\ueacf", "继续", 0, debug_paused_},
+      {"\uead1", "暂停", 6, !debug_paused_},
+      {"\uead6", "下一步（单步跳过）", 1, debug_paused_},
+      {"\uead4", "进入函数（单步进入）", 2, debug_paused_},
+      {"\uead5", "跳出函数", 3, debug_paused_},
+      {"\uead2", "重启", 4, true},
+      {"\uead7", "停止", 5, true},
   };
+  constexpr size_t kCount = sizeof(buttons) / sizeof(buttons[0]);
   UiFontScope ui_font(p);
   const double bh = std::max(26.0, lh_ + 8.0);
-  const double pad = 6.0;
-  const double gap = 4.0;
-  double total = pad * 2.0;
-  double widths[6] = {};
-  for (size_t i = 0; i < 6; ++i) {
-    widths[i] = std::max(34.0, p.text_width(buttons[i].label) + 14.0);
-    total += widths[i] + (i ? gap : 0.0);
-  }
+  const double pad = 4.0;
+  const double gap = 2.0;
+  const double bw = std::max(30.0, bh);
+  const double grip_w = 18.0;
+  const double total = pad * 2.0 + grip_w + gap + kCount * (bw + gap) - gap;
   const double avail = std::max(120.0, content_right_ - editor_x_ - 16.0);
-  if (total > avail) total = avail;
-  const double x = std::max(editor_x_ + 8.0, content_right_ - total - 14.0);
-  const double y = editor_top_ + 8.0;
+  const double w = std::min(total, avail);
   const double h = bh + 10.0;
-  debug_toolbar_rect_ = Rect{x, y, total, h};
+  const double def_x = std::max(editor_x_ + 8.0, content_right_ - w - 14.0);
+  const double def_y = editor_top_ + 8.0;
+  const double min_x = editor_x_ + 4.0;
+  const double max_x = std::max(min_x, content_right_ - w - 4.0);
+  const double min_y = editor_top_ + 4.0;
+  const double max_y = std::max(min_y, work_bottom() - h - 4.0);
+  const double x = std::clamp(def_x + debug_toolbar_off_x_, min_x, max_x);
+  const double y = std::clamp(def_y + debug_toolbar_off_y_, min_y, max_y);
+  debug_toolbar_rect_ = Rect{x, y, w, h};
   draw_soft_shadow(p, debug_toolbar_rect_, 8);
   p.fill_rounded(debug_toolbar_rect_, 8, theme_->elevated);
   p.frame_rounded(debug_toolbar_rect_, 8, theme_->border, 1.0);
   p.save();
   p.clip(debug_toolbar_rect_);
-  double bx = x + pad;
   const double by = y + 5.0;
-  for (size_t i = 0; i < 6; ++i) {
-    Rect r{bx, by, widths[i], bh};
-    if (bx + widths[i] <= debug_toolbar_rect_.right() + 0.5) {
+  double bx = x + pad;
+  // 左侧拖动手柄：竖排三个点
+  {
+    const Rect grip{bx, by, grip_w, bh};
+    debug_toolbar_grip_rect_ = grip;
+    if (hot_debug_toolbar_ == 100)
+      p.fill_rounded(grip, 5, ui_hover(*theme_));
+    const Color fg = hot_debug_toolbar_ == 100 ? theme_->text_primary : theme_->text_tertiary;
+    // cod-kebab-vertical：竖排三个点，按住可以拖动整条工具栏
+    p.text(grip.x + (grip.w - p.text_width("\ueb10")) / 2.0,
+           grip.y + (grip.h - p.line_height()) / 2.0 + p.ascent(), "\ueb10", fg);
+    bx += grip_w + gap;
+  }
+  Rect hot_rect;
+  for (size_t i = 0; i < kCount; ++i) {
+    const Rect r{bx, by, bw, bh};
+    if (bx + bw <= debug_toolbar_rect_.right() + 0.5) {
       debug_toolbar_hits_.push_back({r, buttons[i].id});
-      if (buttons[i].enabled && hot_debug_toolbar_ == buttons[i].id)
+      const bool hot = buttons[i].enabled && hot_debug_toolbar_ == buttons[i].id;
+      if (hot) {
         p.fill_rounded(r, 5, ui_hover(*theme_));
+        hot_rect = r;
+      }
       const Color fg = !buttons[i].enabled
-                           ? theme_->text_tertiary.with_alpha(0.45)
-                           : (hot_debug_toolbar_ == buttons[i].id ? theme_->text_primary
-                                                                  : theme_->text_secondary);
-      const double tw = p.text_width(buttons[i].label);
-      p.text(r.x + (r.w - tw) / 2.0, r.y + (r.h - p.line_height()) / 2.0 + p.ascent(),
-             buttons[i].label, fg);
+                           ? theme_->text_tertiary.with_alpha(0.4)
+                           : (hot ? theme_->text_primary : theme_->text_secondary);
+      p.text(r.x + (r.w - p.text_width(buttons[i].glyph)) / 2.0,
+             r.y + (r.h - p.line_height()) / 2.0 + p.ascent(), buttons[i].glyph, fg);
     }
-    bx += widths[i] + gap;
+    bx += bw + gap;
   }
   p.restore();
+  if (hot_debug_toolbar_ == 100) {
+    draw_tooltip(p, debug_toolbar_grip_rect_, "拖动工具栏");
+  } else if (!hot_rect.empty()) {
+    for (const Button& b : buttons)
+      if (b.id == hot_debug_toolbar_) {
+        draw_tooltip(p, hot_rect, b.tip);
+        break;
+      }
+  }
 }
 
 
@@ -2426,12 +2495,14 @@ double Workspace::draw_cmake_status_bar(Painter& p, double ed_left, double statu
   const double pad = 4.0;
   const std::string build = cmake_bar_.build_target.empty() ? "ALL" : cmake_bar_.build_target;
   const std::string debug = cmake_bar_.target.empty() ? "未指定" : cmake_bar_.target;
+  // 正在构建/运行时同一个位置变成「停止」，不用先去菜单里找停止命令。
+  const bool busy = process_running();
   const std::string texts[6] = {
       "CMake: " + cmake_bar_.project_label,
       "构建: " + build,
       "调试: " + debug,
       "类型: " + cmake_bar_.build_type,
-      "生成",
+      busy ? "停止" : "生成",
       "▶",
   };
   Rect* rects[6] = {&status_cmake_project_rect_, &status_cmake_build_rect_,

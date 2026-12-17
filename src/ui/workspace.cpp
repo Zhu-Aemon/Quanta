@@ -1634,6 +1634,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   if (!debug_toolbar_rect_.empty() && inside(debug_toolbar_rect_, x, y)) {
+    if (!debug_toolbar_grip_rect_.empty() && inside(debug_toolbar_grip_rect_, x, y)) {
+      debug_toolbar_drag_ = true;
+      debug_toolbar_drag_x0_ = x;
+      debug_toolbar_drag_y0_ = y;
+      debug_toolbar_drag_off_x0_ = debug_toolbar_off_x_;
+      debug_toolbar_drag_off_y0_ = debug_toolbar_off_y_;
+      return;
+    }
     for (const auto& [rect, id] : debug_toolbar_hits_)
       if (inside(rect, x, y)) {
         on_debug_toolbar_click(id);
@@ -1785,6 +1793,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (debug_out_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
     set_focus(FocusArea::DebugConsole);
+    debug_out_.mouse_down(x, y, shift);
     return;
   }
   // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
@@ -1819,7 +1828,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
     if (cmake_hit(status_cmake_action_build_rect_)) {
-      build_project();
+      if (process_running())
+        stop_process();
+      else
+        build_project();
       return;
     }
     if (cmake_hit(status_cmake_action_debug_rect_)) {
@@ -2442,6 +2454,12 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  if (debug_toolbar_drag_) {
+    debug_toolbar_off_x_ = debug_toolbar_drag_off_x0_ + (x - debug_toolbar_drag_x0_);
+    debug_toolbar_off_y_ = debug_toolbar_drag_off_y0_ + (y - debug_toolbar_drag_y0_);
+    move_redraw_ = true;
+    return;
+  }
   if (ipython_drag_) {
     ipython_panel_w_ = std::clamp(static_cast<double>(w_) - x, 280.0, ipython_dock_max_width());
     layout_views();
@@ -2449,8 +2467,13 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (ipython_selecting_ && ipython_term_) ipython_term_->mouse_move(x, y);
-  if (panel_.selecting()) {
+  if (panel_.selecting() || panel_.dragging_scrollbar()) {
     panel_.mouse_move(x, y);
+    move_redraw_ = true;
+    return;
+  }
+  if (debug_out_.selecting() || debug_out_.dragging_scrollbar()) {
+    debug_out_.mouse_move(x, y);
     move_redraw_ = true;
     return;
   }
@@ -2473,6 +2496,9 @@ void Workspace::mouse_move(double x, double y) {
       hot_debug_toolbar_ = id;
       break;
     }
+  if (hot_debug_toolbar_ < 0 && !debug_toolbar_grip_rect_.empty() &&
+      inside(debug_toolbar_grip_rect_, x, y))
+    hot_debug_toolbar_ = 100;
   // 顶部菜单展开时先处理标题悬停切换：欢迎页/搜索框等早退分支会提前 return，
   // 不能因此把用户“打开一个菜单后横扫到下一个菜单”的操作吞掉。
   if (menu_.open()) {
@@ -2527,6 +2553,8 @@ void Workspace::mouse_move(double x, double y) {
           hover = hit.second;
     }
     welcome_hover_ = hover;
+    move_redraw_ = true;
+    // 不早退：欢迎页露在右边时，左侧文件树 / 活动栏 / 状态栏的悬停照样要更新。
   } else {
     welcome_hover_ = -1;
   }
@@ -2849,7 +2877,10 @@ void Workspace::cancel_drags() {
   panel_drag_ = false;
   ipython_drag_ = false;
   ipython_selecting_ = false;
+  debug_toolbar_drag_ = false;
   if (ipython_term_) ipython_term_->mouse_up();
+  panel_.mouse_up();
+  debug_out_.mouse_up();
   ed_scroll_drag_ = false;
   for (Tab& tb : tabs_) {
     if (tb.content) tb.content->mouse_up();
@@ -2865,13 +2896,16 @@ void Workspace::mouse_up(double x, double y) {
       (dragging_ || ed_scroll_drag_) && !prompt_.active() && !picker_.active() &&
       !find_.active() && !dialog_.active() && !search_view_.focus() &&
       !problems_view_.filter_focus() && !ipython_selecting_ && !panel_.selecting() &&
-      term_select_ < 0 && tab_drag_ < 0 && !split_drag_ && !ipython_drag_ && !panel_drag_ &&
-      !side_drag_ && !tree_drag_;
+      !panel_.dragging_scrollbar() && !debug_out_.selecting() &&
+      !debug_out_.dragging_scrollbar() && !debug_toolbar_drag_ && term_select_ < 0 &&
+      tab_drag_ < 0 && !split_drag_ && !ipython_drag_ && !panel_drag_ && !side_drag_ &&
+      !tree_drag_;
   if (plain_editor_up) {
     mark_region((split_on() && focus_right_ ? kRegSplit : kRegEditor) | kRegStatus);
   } else {
     full_repaint_ = true;
   }
+  debug_toolbar_drag_ = false;
   if (prompt_.active()) {
     prompt_.mouse_up();
     return;
@@ -2902,8 +2936,10 @@ void Workspace::mouse_up(double x, double y) {
     ipython_term_->mouse_up();
     ipython_selecting_ = false;
   }
-  if (panel_.selecting()) {
+  if (panel_.selecting() || panel_.dragging_scrollbar() || debug_out_.selecting() ||
+      debug_out_.dragging_scrollbar()) {
     panel_.mouse_up();
+    debug_out_.mouse_up();
     return;
   }
   sidebar_.mouse_up();
@@ -3017,11 +3053,12 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
 
 void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (rows == 0) return;
+  const Rect pbody_sc = panel_body();
+  const bool over_panel = !zen_ && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_);
   const bool in_editor_body =
       !picker_.active() && !ref_popup_.active() && !diff_peek_.active() &&
       !prompt_.active() && !dialog_.active() && !(!zen_ && menu_.open()) && !ctx_.active() &&
-      !md_.visible() &&
-      !(!zen_ && term().visible() && !panel_body().empty() && inside(panel_body(), last_x_, last_y_));
+      !md_.visible() && !over_panel;
   if (in_editor_body && last_x_ >= editor_x_ && last_x_ < content_right_ &&
       last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
     if (Tab* t = pane_tab_at(last_x_, last_y_)) {
@@ -3124,24 +3161,35 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     }
     return;
   }
-  const Rect pbody_sc = panel_body();
-  if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
+  if (over_panel) {
     // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
     if (horizontal && !shift) return;
     mark_region(kRegBottom);
     const double dr = discrete_rows();
     if (dr == 0) return;
-    for (auto& tm : terms_) {
-      if (tm->visible() && tm->scroll(last_x_, last_y_, dr, shift)) return;
+    if (term().visible()) {
+      for (auto& tm : terms_) {
+        if (tm->visible() && tm->scroll(last_x_, last_y_, dr, shift)) return;
+      }
+      return;
     }
-    return;
-  }
-  if (!zen_ && debug_out_.visible() && !pbody_sc.empty() &&
-      inside(pbody_sc, last_x_, last_y_)) {
-    if (horizontal && !shift) return;
-    mark_region(kRegBottom);
-    const double dr = discrete_rows();
-    if (dr != 0) debug_out_.scroll(dr);
+    // 输出 / 问题 / 端口 / 调试控制台：不管面板停底部还是右侧，滚轮都归面板自己。
+    if (debug_out_.visible()) {
+      debug_out_.scroll(dr);
+      return;
+    }
+    if (panel_.visible()) {
+      panel_.scroll(dr);
+      return;
+    }
+    if (problems_view_.visible()) {
+      problems_view_.scroll(dr);
+      return;
+    }
+    if (ports_view_.visible()) {
+      ports_view_.scroll(dr);
+      return;
+    }
     return;
   }
   const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);

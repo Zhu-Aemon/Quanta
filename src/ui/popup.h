@@ -38,11 +38,12 @@ class ContextMenu {
  private:
   Rect box() const;
   int row_at(double x, double y) const;
-  int visible_rows() const;
+  int last_visible(int start) const;
   int max_first() const;
   void ensure_hot_visible();
   double row_h() const { return lh_ <= 21 ? lh_ + 9 : std::round(lh_ + 11); }
-  double item_h(const Item& it) const { return it.separator ? 9.0 : row_h(); }
+  double sep_h() const { return lh_ <= 21 ? 9.0 : std::max(8.0, std::round(lh_ * 0.45)); }
+  double item_h(const Item& it) const { return it.separator ? sep_h() : row_h(); }
 
   std::vector<Item> items_;
   double x_ = 0;

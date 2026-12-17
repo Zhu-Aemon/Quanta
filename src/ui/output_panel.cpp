@@ -156,6 +156,23 @@ void OutputPanel::mouse_down(double x, double y, bool shift) {
     clear_selection();
     return;
   }
+  // 右侧滚动条：按在滑块上按住拖，按在轨道上跳过去并继续拖
+  double top = 0, track_h = 0, thumb_y = 0, thumb_h = 0;
+  if (scrollbar_geom(top, track_h, thumb_y, thumb_h) && x >= area_.right() - 14) {
+    if (y >= thumb_y && y <= thumb_y + thumb_h) {
+      scroll_drag_ = true;
+      scroll_grab_ = y - thumb_y;
+    } else if (y >= top && y <= top + track_h) {
+      scroll_drag_ = true;
+      scroll_grab_ = thumb_h / 2.0;
+      drag_scrollbar_to(y);
+    }
+    if (scroll_drag_) {
+      clear_selection();
+      selecting_ = false;
+      return;
+    }
+  }
   const TextPos p = pos_at(x, y);
   if (p.line < 0) return;
   if (!shift || sel_anchor_.line < 0) sel_anchor_ = p;
@@ -165,6 +182,10 @@ void OutputPanel::mouse_down(double x, double y, bool shift) {
 }
 
 void OutputPanel::mouse_move(double x, double y) {
+  if (scroll_drag_) {
+    drag_scrollbar_to(y);
+    return;
+  }
   if (!selecting_) return;
   const TextPos p = pos_at(x, y);
   if (p.line < 0) return;
@@ -174,7 +195,10 @@ void OutputPanel::mouse_move(double x, double y) {
   }
 }
 
-void OutputPanel::mouse_up() { selecting_ = false; }
+void OutputPanel::mouse_up() {
+  selecting_ = false;
+  scroll_drag_ = false;
+}
 
 std::string OutputPanel::selected_text() const {
   if (!has_selection()) return {};
@@ -291,6 +315,45 @@ void OutputPanel::draw(Painter& p, const Theme& t, int exit_code) {
   }
   if (!partial_.empty() && total - first < visible) p.text(area_.x + 14, y + asc_, partial_, t.text_primary);
   p.restore();
+
+  // 内容超出一屏时在右侧画滚动条（轨道 + 滑块），位置随 scroll_ 变化。
+  double track_top = 0, track_h = 0, thumb_y = 0, thumb_h = 0;
+  if (scrollbar_geom(track_top, track_h, thumb_y, thumb_h)) {
+    p.fill_rounded(Rect{area_.right() - 9, track_top, 5, track_h}, 2.5,
+                   t.text_tertiary.with_alpha(0.08));
+    p.fill_rounded(Rect{area_.right() - 9, thumb_y, 5, thumb_h}, 2.5,
+                   t.text_tertiary.with_alpha(0.45));
+  }
+}
+
+bool OutputPanel::scrollbar_geom(double& top, double& track_h, double& thumb_y,
+                                 double& thumb_h) const {
+  const int total = static_cast<int>(lines_.size());
+  const int visible = std::max(1, static_cast<int>((area_.h - header_h_) / lh_));
+  if (total <= visible || area_.h <= header_h_) return false;
+  top = area_.y + header_h_ + 4;
+  track_h = std::max(10.0, area_.h - header_h_ - 8);
+  thumb_h = std::clamp(track_h * static_cast<double>(visible) / static_cast<double>(total), 20.0,
+                       track_h);
+  const int max_scroll = std::max(1, total - visible);
+  const int first = std::max(0, total - visible - scroll_);
+  const double frac = std::clamp(static_cast<double>(first) / max_scroll, 0.0, 1.0);
+  thumb_y = top + (track_h - thumb_h) * frac;
+  return true;
+}
+
+void OutputPanel::drag_scrollbar_to(double y) {
+  double top = 0, track_h = 0, thumb_y = 0, thumb_h = 0;
+  if (!scrollbar_geom(top, track_h, thumb_y, thumb_h)) return;
+  const int total = static_cast<int>(lines_.size());
+  const int visible = std::max(1, static_cast<int>((area_.h - header_h_) / lh_));
+  const double usable = std::max(1.0, track_h - thumb_h);
+  const double frac = std::clamp((y - scroll_grab_ - top) / usable, 0.0, 1.0);
+  const int max_scroll = std::max(0, total - visible);
+  const int first = static_cast<int>(std::lround(frac * max_scroll));
+  scroll_ = max_scroll - first;
+  clamp_scroll();
+  ++ui_rev_;
 }
 
 }  // namespace ui

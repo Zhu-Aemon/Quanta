@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -29,7 +30,7 @@ class OutputPanel {
     visible_ = !visible_;
     ++ui_rev_;
   }
-  uint64_t revision() const { return ui_rev_; }
+  uint64_t revision() const { return rev_mix(ui_rev_, static_cast<uint64_t>(scroll_)); }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
   double height() const { return visible_ ? kHeight : 0; }
@@ -43,6 +44,7 @@ class OutputPanel {
   void mouse_down(double x, double y, bool shift);
   void mouse_move(double x, double y);
   void mouse_up();
+  bool dragging_scrollbar() const { return scroll_drag_; }
   const std::string& title() const { return title_; }
   void set_title(std::string tab_title) {
     if (title_ == tab_title) return;
@@ -55,6 +57,8 @@ class OutputPanel {
 
  private:
   void clamp_scroll();
+  bool scrollbar_geom(double& top, double& track_h, double& thumb_y, double& thumb_h) const;
+  void drag_scrollbar_to(double y);
   struct TextPos {
     int line = -1;
     size_t off = 0;
@@ -93,6 +97,8 @@ class OutputPanel {
   TextPos sel_focus_;
   bool selecting_ = false;
   uint64_t ui_rev_ = 0;
+  bool scroll_drag_ = false;
+  double scroll_grab_ = 0.0;
 
  public:
   void set_exit(int code) {

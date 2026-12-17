@@ -579,7 +579,13 @@ double CairoPainter::run_width(const char* s, size_t bytes, RunKind kind, bool u
       // 终端/代码区里的 Nerd Font/Powerline 图标按等宽单元格推进，否则提示符箭头会错位。
       return adv_ * static_cast<double>(chars);
     }
-    return icon_width(std::string_view(s, bytes), compact ? small_font_size_ : font_size_);
+    const std::string_view glyph(s, bytes);
+    const char32_t cp = core::codepoint_at(glyph, 0);
+    if (prefer_nerd_icon(cp, ui_font)) {
+      // UI 字体里 QuantaIcons 没这个字形、实际会落到 Nerd Symbols 上，宽度也得按那边量。
+      return glyph_info(nerd_scaled_, RunKind::Icon, false, false, s, bytes, cp).advance;
+    }
+    return icon_width(glyph, compact ? small_font_size_ : font_size_);
   }
   if (!ui_font || kind == RunKind::Emoji) {
     return (kind == RunKind::Latin ? adv_ : adv_wide_) * static_cast<double>(chars);

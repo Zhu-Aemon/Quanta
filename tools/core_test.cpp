@@ -1098,17 +1098,56 @@ void test_project_build_plan(const fs::path& dir) {
   write_bytes(cmake / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n");
   const core::ProjectBuild configured = core::plan_project_build(core::from_path(cmake), true);
   check(configured.command.find("-G Ninja") == std::string::npos &&
-            configured.command.find("cmake -S ") == std::string::npos &&
+            configured.command.find("cmake -S ") != std::string::npos &&
             configured.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos &&
             configured.command.find("--clean-first") == std::string::npos &&
             configured.command.find("cmake --build ") != std::string::npos &&
             configured.command.find("--parallel") != std::string::npos,
-        "已有 CMakeCache.txt 时普通构建只做增量构建，不重新 configure 覆盖用户缓存");
+        "已配置工程每次构建先按最新 CMakeLists 重新生成，但不覆盖生成器与构建类型");
   const core::ProjectBuild rebuild = core::plan_project_rebuild(core::from_path(cmake), true);
   check(rebuild.command.find("--clean-first") != std::string::npos &&
-            rebuild.command.find("cmake -S ") == std::string::npos &&
+            rebuild.command.find("cmake -S ") != std::string::npos &&
             rebuild.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos,
-        "已配置工程的重新构建只加 --clean-first，不重新 configure");
+        "已配置工程的重新构建按最新 CMakeLists 重新生成并加 --clean-first");
+
+  // 容器里编出来的 cache（源码目录 /src、构建目录 /src/build）在宿主上没法直接用：
+  // 必须识别为坏 cache，先清掉再重配，而不是直接 --build 报一条看不懂的错。
+  write_bytes(cmake / "build" / "CMakeCache.txt",
+              "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+              "CMAKE_HOME_DIRECTORY:INTERNAL=/src\n"
+              "CMAKE_CACHEFILE_DIR:INTERNAL=/src/build\n");
+  const core::ProjectBuild stale = core::plan_project_build(core::from_path(cmake), true);
+  check(stale.error.empty() && stale.command.find("cmake -E rm -f ") != std::string::npos &&
+            stale.command.find("CMakeCache.txt") != std::string::npos &&
+            stale.command.find("cmake -E rm -rf ") != std::string::npos &&
+            stale.command.find("cmake -S ") != std::string::npos &&
+            stale.command.find(" -DCMAKE_BUILD_TYPE=Debug") != std::string::npos,
+        "来自别的源码目录的坏 CMakeCache 会被清掉并重新配置");
+  write_bytes(cmake / "build" / "CMakeCache.txt",
+              "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+              "CMAKE_HOME_DIRECTORY:INTERNAL=" + core::from_path(cmake) + "\n"
+              "CMAKE_CACHEFILE_DIR:INTERNAL=" + core::from_path(cmake / "build") + "\n");
+  const core::ProjectBuild matched = core::plan_project_build(core::from_path(cmake), true);
+  check(matched.command.find("cmake -E rm") == std::string::npos &&
+            matched.command.find("cmake -S ") != std::string::npos,
+        "源码目录与构建目录都匹配的 cache 不清理，只按最新 CMakeLists 重新生成");
+
+  // CMakeLists 里的 option() 缓存项每次构建都要解绑，改了默认值才能生效。
+  write_bytes(cmake / "CMakeLists.txt",
+              "project(demo)\noption(DEMO_OPT \"x\" OFF)\nadd_subdirectory(sub)\n");
+  fs::create_directories(cmake / "sub");
+  write_bytes(cmake / "sub" / "CMakeLists.txt", "option(SUB_OPT \"y\" ON)\n");
+  write_bytes(cmake / "build" / "CMakeCache.txt",
+              "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+              "CMAKE_HOME_DIRECTORY:INTERNAL=" + core::from_path(cmake) + "\n"
+              "CMAKE_CACHEFILE_DIR:INTERNAL=" + core::from_path(cmake / "build") + "\n"
+              "DEMO_OPT:BOOL=ON\nSUB_OPT:BOOL=OFF\n");
+  const core::ProjectBuild with_opts = core::plan_project_build(core::from_path(cmake), true);
+  check(with_opts.command.find("-U " + core::shell::quote("DEMO_OPT")) != std::string::npos &&
+            with_opts.command.find("-U " + core::shell::quote("SUB_OPT")) != std::string::npos,
+        "每次构建都解绑 CMakeLists 里 option() 的缓存值，默认值改动会生效");
+  // 还原 CMakeLists，避免影响后续断言。
+  write_bytes(cmake / "CMakeLists.txt", "project(demo)\n");
 
   const fs::path make = dir / "build-make";
   fs::create_directories(make);
@@ -1155,10 +1194,10 @@ void test_configured_cmake_build_real(const fs::path& dir) {
 
   const core::ProjectBuild plan = core::plan_project_build(core::from_path(project), true);
   check(plan.kind == core::ProjectBuild::Kind::CMake &&
-            plan.command.find("cmake -S ") == std::string::npos &&
+            plan.command.find("cmake -S ") != std::string::npos &&
             plan.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos &&
             plan.command.find("cmake --build ") != std::string::npos,
-        "已配置工程生成的构建命令只调用 cmake --build");
+        "已配置工程先按最新 CMakeLists 重新生成再构建，且不改缓存里的 Release");
   const int build_rc = std::system(plan.command.c_str());
   check(build_rc == 0, "按 plan_project_build 命令实际构建成功");
   const std::string cache_after = read_bytes(build / "CMakeCache.txt");
@@ -1625,6 +1664,22 @@ void test_line_diff() {
   const std::vector<core::DiffLine> big = core::line_diff(big_a, big_b);
   check(big.size() == 1200 && big.front().kind == core::DiffLineKind::Change,
         "超大差异退化为按位置配对，不会因 LCS 表爆内存");
+
+  // 大文件里插一小段：LCS 表超限时也不能退化成整篇错位配对（Myers 路径）。
+  std::vector<std::string> large_old;
+  for (int i = 0; i < 4000; ++i) large_old.push_back("line-" + std::to_string(i));
+  std::vector<std::string> large_new = large_old;
+  for (int i = 39; i >= 0; --i)
+    large_new.insert(large_new.begin() + 1000, "inserted-" + std::to_string(i));
+  const std::vector<core::DiffLine> aligned = core::line_diff(large_old, large_new);
+  int aligned_same = 0, aligned_add = 0, aligned_other = 0;
+  for (const core::DiffLine& line : aligned) {
+    if (line.kind == core::DiffLineKind::Same) ++aligned_same;
+    else if (line.kind == core::DiffLineKind::Add) ++aligned_add;
+    else ++aligned_other;
+  }
+  check(aligned_same == 4000 && aligned_add == 40 && aligned_other == 0,
+        "大文件中间插入 40 行只标 40 行新增，后续行保持对齐");
 }
 
 void test_apply_edits_batch() {
@@ -2400,6 +2455,27 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
   check(targets.size() == 3 && targets[0] == "demo" && targets[1] == "tool" &&
             targets[2] == "subtool",
         "add_executable 探测支持 WIN32/add_subdirectory 并跳过 ALIAS/IMPORTED/变量/注释");
+  // 条件里关掉的目标不会出现在生成的构建系统里：Makefile 只列 demo/tool，Ninja 只有 demo。
+  write_bytes(ws / "build" / "Makefile",
+              "all: cmake_check_build_system\n"
+              "demo: cmake_check_build_system\n"
+              "tool: cmake_check_build_system\n");
+  const std::vector<std::string> from_make = core::discover_cmake_executables(
+      core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(from_make.size() == 2 && from_make[0] == "demo" && from_make[1] == "tool",
+        "配置过的构建目录按 Makefile 规则过滤掉没被构建的目标");
+  std::remove(core::from_path(ws / "build" / "Makefile").c_str());
+  write_bytes(ws / "build" / "build.ninja",
+              "build CMakeFiles/demo.dir/main.cpp.o: CXX_COMPILER main.cpp\n"
+              "build demo: CXX_EXECUTABLE_LINKER CMakeFiles/demo.dir/main.cpp.o\n");
+  const std::vector<std::string> from_ninja = core::discover_cmake_executables(
+      core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(from_ninja.size() == 1 && from_ninja[0] == "demo",
+        "Ninja 构建目录按 build.ninja 规则过滤目标");
+  std::remove(core::from_path(ws / "build" / "build.ninja").c_str());
+  const std::vector<std::string> unconfigured = core::discover_cmake_executables(
+      core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(unconfigured == targets, "还没生成构建系统的目录仍回退静态扫描结果");
   const std::vector<std::string> projects = core::find_cmake_projects(core::from_path(ws));
   check(projects.size() == 2 && projects[0] == core::from_path(ws / "CMakeLists.txt") &&
             projects[1] == core::from_path(ws / "sub" / "CMakeLists.txt"),
@@ -2425,13 +2501,16 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
   write_bytes(proj / "custom-build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Ninja\n");
   core::ProjectBuild built = core::plan_project_build_at(lists, build_dir, true, false);
   check(built.error.empty() &&
-            built.command == "cmake --build " + core::shell::quote(build_dir) + " --parallel",
-        "plan_project_build_at 已配置时只增量构建指定目录");
+            built.command.find("cmake -S ") != std::string::npos &&
+            built.command.find("cmake --build " + core::shell::quote(build_dir) + " --parallel") !=
+                std::string::npos,
+        "plan_project_build_at 已配置时按最新 CMakeLists 重新生成后构建指定目录");
   core::ProjectBuild clean = core::plan_project_build_at(lists, build_dir, true, true);
   check(clean.error.empty() &&
-            clean.command == "cmake --build " + core::shell::quote(build_dir) +
-                                 " --clean-first --parallel",
-        "plan_project_build_at clean 使用 --clean-first 且不重配");
+            clean.command.find("cmake -S ") != std::string::npos &&
+            clean.command.find("cmake --build " + core::shell::quote(build_dir) +
+                               " --clean-first --parallel") != std::string::npos,
+        "plan_project_build_at clean 重新生成后使用 --clean-first");
   core::ProjectBuild missing =
       core::plan_project_build_at(core::from_path(proj / "missing" / "CMakeLists.txt"), "", true,
                                   false);
@@ -2461,12 +2540,12 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
   write_bytes(rel_build / "CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Release\n");
   core::ProjectBuild rel_same =
       core::plan_project_build_at(lists, core::from_path(rel_build), true, true, "Release", "app");
-  check(rel_same.command.find("cmake -S ") == std::string::npos &&
+  check(rel_same.command.find("cmake -S ") != std::string::npos &&
             rel_same.command.find("--clean-first") != std::string::npos &&
             rel_same.command.find("--target " + core::shell::quote("app")) != std::string::npos &&
             rel_same.command.find("--config " + core::shell::quote("Release")) !=
                 std::string::npos,
-        "buildType 与 cache 一致时不重配，clean 构建带 --clean-first 与 target/config");
+        "重新生成 + clean 构建仍带 target/config");
 }
 
 void test_launch_config_upsert(const fs::path& dir) {
