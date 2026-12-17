@@ -8306,6 +8306,45 @@ void test_terminal_tab_clicks() {
         "重新打开终端按需启动全新 shell");
 }
 
+void test_panel_wheel_scroll(const fs::path& root) {
+  const fs::path file = root / "panel-scroll.cpp";
+  write_file(file, "int main() { return 0; }\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_path(file.string());
+  for (int i = 0; i < 200; ++i) ws.debug_output("out-line-" + std::to_string(i) + "\n");
+  const auto snapshot = [&] {
+    PositionPainter p;
+    ws.draw(p);
+    return p.entries;
+  };
+  const auto output_lines = [](const std::vector<PositionPainter::Entry>& entries) {
+    std::vector<std::string> lines;
+    for (const auto& e : entries)
+      if (e.text.rfind("out-line-", 0) == 0) lines.push_back(e.text);
+    return lines;
+  };
+  const auto before = snapshot();
+  const std::vector<std::string> before_out = output_lines(before);
+  double code_y = -1;
+  for (const auto& e : before)
+    if (e.text == "main") code_y = e.baseline;
+  double px = 0, py = 0;
+  for (const auto& e : before)
+    if (e.text.rfind("out-line-", 0) == 0) { px = e.x + 2; py = e.baseline; break; }
+  check(!before_out.empty() && code_y > 0, "输出面板与编辑区同时可见");
+  ws.scroll_at(px, py, -3);
+  const auto after = snapshot();
+  const std::vector<std::string> after_out = output_lines(after);
+  double code_y_after = -1;
+  for (const auto& e : after)
+    if (e.text == "main") code_y_after = e.baseline;
+  check(!after_out.empty() && after_out != before_out,
+        "滚轮在输出面板上滚动输出内容");
+  check(code_y_after == code_y, "滚轮在输出面板上不会顺带滚动后台编辑区");
+}
+
 void test_modal_scroll_isolation(const fs::path& root) {
   const fs::path source = root / "modal-scroll.txt";
   std::string content;
@@ -14927,6 +14966,7 @@ int main() {
   test_run_cpp_debug_toolbar_and_folds(temp.path);
   test_debug_evaluation_reset(temp.path);
   test_terminal_tab_clicks();
+  test_panel_wheel_scroll(temp.path);
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
   test_cmake_completion(temp.path);

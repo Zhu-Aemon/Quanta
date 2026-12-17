@@ -146,14 +146,14 @@ void test_separator_mouse_click_is_inert() {
   f.open();
   f.menu.mouse_down(20, 20);  // 第一条分隔线
   check(f.menu.active() && f.first == 0 && f.second == 0, "点击分隔线不执行也不关闭菜单");
-  f.menu.mouse_down(20, 57);  // First 所在行
+  f.menu.mouse_down(20, 35);  // First 所在行（分隔线变矮后行位置上移）
   check(!f.menu.active() && f.first == 1, "点击实际命令仍正常执行");
 }
 
 void test_hover_separator_cannot_submit() {
   MenuFixture f;
   f.open();
-  f.menu.mouse_move(20, 86);  // 第二条分隔线
+  f.menu.mouse_move(20, 58);  // 第二条分隔线
   f.menu.key(key(ui::Key::Enter));
   check(f.menu.active() && f.first == 0 && f.second == 0, "悬停分隔线时回车不会误执行");
   f.menu.key(key(ui::Key::Escape));

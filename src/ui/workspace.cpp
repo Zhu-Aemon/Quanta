@@ -2822,11 +2822,12 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
 
 void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (rows == 0) return;
+  const Rect pbody_sc = panel_body();
+  const bool over_panel = !zen_ && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_);
   const bool in_editor_body =
       !picker_.active() && !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
       !prompt_.active() && !dialog_.active() && !(!zen_ && menu_.open()) && !ctx_.active() &&
-      !md_.visible() &&
-      !(!zen_ && term().visible() && !panel_body().empty() && inside(panel_body(), last_x_, last_y_));
+      !md_.visible() && !over_panel;
   if (in_editor_body && last_x_ >= editor_x_ && last_x_ < content_right_ &&
       last_y_ >= editor_top_ && last_y_ < work_bottom() - bottom_h_) {
     if (Tab* t = pane_tab_at(last_x_, last_y_)) {
@@ -2923,24 +2924,35 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     }
     return;
   }
-  const Rect pbody_sc = panel_body();
-  if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
+  if (over_panel) {
     // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
     if (horizontal && !shift) return;
     full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr == 0) return;
-    for (auto& tm : terms_) {
-      if (tm->visible() && tm->scroll(last_x_, last_y_, dr, shift)) return;
+    if (term().visible()) {
+      for (auto& tm : terms_) {
+        if (tm->visible() && tm->scroll(last_x_, last_y_, dr, shift)) return;
+      }
+      return;
     }
-    return;
-  }
-  if (!zen_ && debug_out_.visible() && !pbody_sc.empty() &&
-      inside(pbody_sc, last_x_, last_y_)) {
-    if (horizontal && !shift) return;
-    full_repaint_ = true;
-    const double dr = discrete_rows();
-    if (dr != 0) debug_out_.scroll(dr);
+    // 输出 / 问题 / 端口 / 调试控制台：不管面板停底部还是右侧，滚轮都归面板自己。
+    if (debug_out_.visible()) {
+      debug_out_.scroll(dr);
+      return;
+    }
+    if (panel_.visible()) {
+      panel_.scroll(dr);
+      return;
+    }
+    if (problems_view_.visible()) {
+      problems_view_.scroll(dr);
+      return;
+    }
+    if (ports_view_.visible()) {
+      ports_view_.scroll(dr);
+      return;
+    }
     return;
   }
   const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);

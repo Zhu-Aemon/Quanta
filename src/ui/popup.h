@@ -37,10 +37,13 @@ class ContextMenu {
  private:
   Rect box() const;
   int row_at(double x, double y) const;
-  int visible_rows() const;
+  int last_visible(int start) const;
   int max_first() const;
   void ensure_hot_visible();
   double row_h() const { return lh_ + 9; }
+  double sep_h() const { return std::max(8.0, std::round(lh_ * 0.5)); }
+  double item_h(const Item& item) const { return item.separator ? sep_h() : row_h(); }
+  double total_height() const;
 
   std::vector<Item> items_;
   double x_ = 0;
