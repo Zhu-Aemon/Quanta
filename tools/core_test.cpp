@@ -1662,6 +1662,22 @@ void test_line_diff() {
   const std::vector<core::DiffLine> big = core::line_diff(big_a, big_b);
   check(big.size() == 1200 && big.front().kind == core::DiffLineKind::Change,
         "超大差异退化为按位置配对，不会因 LCS 表爆内存");
+
+  // 大文件里插一小段：LCS 表超限时也不能退化成整篇错位配对（Myers 路径）。
+  std::vector<std::string> large_old;
+  for (int i = 0; i < 4000; ++i) large_old.push_back("line-" + std::to_string(i));
+  std::vector<std::string> large_new = large_old;
+  for (int i = 39; i >= 0; --i)
+    large_new.insert(large_new.begin() + 1000, "inserted-" + std::to_string(i));
+  const std::vector<core::DiffLine> aligned = core::line_diff(large_old, large_new);
+  int aligned_same = 0, aligned_add = 0, aligned_other = 0;
+  for (const core::DiffLine& line : aligned) {
+    if (line.kind == core::DiffLineKind::Same) ++aligned_same;
+    else if (line.kind == core::DiffLineKind::Add) ++aligned_add;
+    else ++aligned_other;
+  }
+  check(aligned_same == 4000 && aligned_add == 40 && aligned_other == 0,
+        "大文件中间插入 40 行只标 40 行新增，后续行保持对齐");
 }
 
 void test_apply_edits_batch() {
