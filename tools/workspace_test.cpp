@@ -15993,6 +15993,45 @@ int main(int argc, char** argv) {
               !painter_has_text(pp_p1, "例如 alice@devbox") &&
               !painter_has_text(pp_p1, "最近目录:"),
           "Remote SSH P1 菜单不包含右侧说明性小字");
+
+    // 4) 切到没有 state.json 的新工程时不得残留上一个工程的 session_files_（避免别名/工程切换串文件），
+    //    且非 Git 目录收到 fatal: not a git repository 时 SCM 面板不得误报 f/a 文件项。
+    const fs::path proj_a = h_temp.path / "lob_research";
+    const fs::path proj_b = h_temp.path / "dashboard";
+    fs::create_directories(proj_a);
+    fs::create_directories(proj_b);
+    const fs::path file_a = proj_a / "result_log.h";
+    write_file(file_a, "#pragma once\n");
+    write_file(proj_b / "main.py", "print(1)\n");
+
+    ui::Workspace ws_sw(ui::resolve_theme("Quanta Dark"));
+    ws_sw.resize(1280, 860);
+    ws_sw.set_metrics(8, 16, 20, 15);
+    ws_sw.open_folder(proj_a.string());
+    ws_sw.open_or_focus(file_a.string());
+    ws_sw.save_settings();
+    // 重新加载一次 proj_a 让 session_files_ 驻留在内存中，再切到全新 proj_b 并 restore_session
+    ws_sw.open_folder(proj_a.string());
+    ws_sw.reset_for_remote_switch(proj_b.string());
+    ws_sw.restore_session();
+    check(ws_sw.tab_count() == 0, "切到新工程时不得恢复上一个工程残留的 session 标签页");
+
+    ws_sw.set_git_runner([](const std::string&) {
+      return std::string("fatal: not a git repository (or any of the parent directories): .git\n");
+    });
+    PositionPainter pp_scm;
+    ws_sw.draw(pp_scm);
+    ws_sw.mouse_down(24, 153, false);
+    ws_sw.scm_refresh();
+    for (int i = 0; i < 40; ++i) {
+      if (ws_sw.poll_scm()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    pp_scm = PositionPainter{};
+    ws_sw.draw(pp_scm);
+    check(painter_has_text(pp_scm, "当前目录未初始化 Git") &&
+              !painter_has_text(pp_scm, "not a git repository"),
+          "非 Git 目录不把 fatal 报错误显示为暂存/更改文件");
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

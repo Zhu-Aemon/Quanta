@@ -1909,6 +1909,13 @@ void test_git_model() {
   check(st.files[4].old_path == "old/x.cpp" && st.files[4].path == "new/x.cpp",
         "git status 解析重命名路径");
 
+  const auto non_repo = core::parse_git_status(
+      "fatal: not a git repository (or any of the parent directories): .git\n"
+      "error: something\n");
+  check(non_repo.branch.empty() && non_repo.files.empty() &&
+            non_repo.staged_count == 0 && non_repo.unstaged_count == 0,
+        "非 Git 仓库的 fatal/error 输出不会被误解析为暂存/更改文件");
+
   // 2) git log 解析 + DAG 分叉合并泳道布局
   const std::string log_raw =
       "c4\x1f" "c4\x1f" "c2 c3\x1f" "HEAD -> main, origin/main\x1f" "Alice\x1f" "a@b\x1f"

@@ -1417,11 +1417,14 @@ void Workspace::scm_refresh() {
   if (scm_thread_.joinable()) scm_thread_.join();
   scm_running_ = true;
   auto runner = git_run_;
-  scm_thread_ = std::thread([this, roots, generation, runner] {
+  const std::string err_null =
+      is_remote() ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
+  scm_thread_ = std::thread([this, roots, generation, runner, err_null] {
     std::string out;
     for (size_t i = 0; i < roots.size(); ++i) {
       const std::string cmd = "git -C " + shell_quote(roots[i]) +
-                              (i == 0 ? " status --porcelain=v1 -b" : " status --porcelain=v1");
+                              (i == 0 ? " status --porcelain=v1 -b" : " status --porcelain=v1") +
+                              err_null;
       out += runner(cmd);
       out += "\n@@ROOT\n";
     }
@@ -1498,8 +1501,13 @@ bool Workspace::poll_scm() {
         const std::string line =
             porcelain.substr(p0, eol == std::string::npos ? std::string::npos : eol - p0);
         p0 = eol == std::string::npos ? porcelain.size() : eol + 1;
-        if (line.size() < 4) continue;
+        if (line.size() < 4 || line[2] != ' ') continue;
         if (line[0] == '#' || line[1] == '#') continue;
+        auto valid_xy = [](char c) {
+          return c == ' ' || c == 'M' || c == 'T' || c == 'A' || c == 'D' || c == 'R' ||
+                 c == 'C' || c == 'U' || c == '?' || c == '!';
+        };
+        if (!valid_xy(line[0]) || !valid_xy(line[1])) continue;
         char code = 'M';
         if (line[0] == '?' || line[1] == '?') code = 'U';
         else if (line[0] == 'A' || line[1] == 'A') code = 'A';

@@ -260,6 +260,15 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   bp_logs_.clear();
   root_dir_.clear();
   root_set_ = false;
+  recent_paths_.clear();
+  session_files_.clear();
+  session_recovery_.clear();
+  session_cursors_.clear();
+  session_active_ = -1;
+  session_split_ = -1;
+  session_split_h_ = false;
+  session_focus_right_ = false;
+  recovery_sig_ = static_cast<size_t>(-1);
   for (size_t i = 0; i < terms_.size(); ++i) {
     if (i < term_start_dirs_.size()) term_start_dirs_[i].clear();
     terms_[i] = std::make_unique<Terminal>();
@@ -1202,7 +1211,11 @@ void Workspace::load_settings() {
     }
   }
   if (!has_state) {
-    if (!has_proj) return;
+    if (!has_proj) {
+      settings_.set_expanded({});
+      sidebar_.set_expanded({});
+      return;
+    }
     // 兼容旧版：首次迁移时读取一次项目内的 .quanta/settings.json，之后只写回用户状态目录。
     j = proj_cfg;
   }
@@ -2346,6 +2359,15 @@ void Workspace::apply_open_folder(const std::string& path) {
   root_dir_ = ws_abs(path);  // 统一绝对路径，避免相对/绝对两种写法产生重复根
   root_set_ = true;
   auto_single_file_root_ = false;
+  recent_paths_.clear();
+  session_files_.clear();
+  session_recovery_.clear();
+  session_cursors_.clear();
+  session_active_ = -1;
+  session_split_ = -1;
+  session_split_h_ = false;
+  session_focus_right_ = false;
+  recovery_sig_ = static_cast<size_t>(-1);
   // 旧工作区的 IPython 桥接快照不能带到新项目；下一次启动 REPL 会重新安装新桥。
   if (!ipython_bridge_dir_.empty()) {
     std::error_code bridge_ec;

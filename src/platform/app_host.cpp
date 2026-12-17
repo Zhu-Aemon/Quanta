@@ -255,6 +255,11 @@ void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
 void apply_remote_session(ui::Workspace& ws, HostServices& svc,
                           std::shared_ptr<RemoteSession> session,
                           const std::string& requested_folder, RemoteOpenMode mode) {
+  if (!ws.root_dir().empty()) ws.save_settings();
+  if (svc.active_remote) {
+    svc.active_remote->watch_stop();
+    svc.active_remote->disconnect();
+  }
   svc.watcher.stop();
   svc.watched_roots_key.clear();
   svc.fs_changed.store(false);
@@ -702,6 +707,7 @@ void start_remote_connect(ui::Workspace& ws, HostServices& svc, std::string host
 }
 
 void switch_to_local(ui::Workspace& ws, HostServices& svc) {
+  if (!ws.root_dir().empty()) ws.save_settings();
   if (svc.pending_remote) {
     svc.pending_remote->disconnect();
     svc.pending_remote.reset();
