@@ -225,9 +225,11 @@ zig build --prefix "$HOME/.local" \
   -Doptimize=ReleaseFast -Dcpu=baseline
 ```
 
-Windows 用官方 `libghostty-vt-1.0.2-x86_64-windows-gnu.zip` 解到 MSYS2 的 `ucrt64` 前缀；
-macOS 用 `...-aarch64-macos.tar.gz`（或 Intel 包）。CMake 会自动在 `$HOME/.local`、`/usr/local` 里找，
-也可以用 `-DCMAKE_PREFIX_PATH=<含 lib/cmake/ghostty-vt 的目录>` 指定。
+Windows 无需手动安装：CMake 首次配置会自动下载官方
+`ghostty-vt-1.0.2-x86_64-windows-gnu.zip` 到 `build/_deps/ghostty-vt`（SHA-256 校验）。
+也可以把 zip 解到 MSYS2 的 `ucrt64` 前缀；macOS 用 `...-aarch64-macos.tar.gz`（或 Intel 包）。
+CMake 会自动在 `$HOME/.local`、`/usr/local` 里找，也可以用
+`-DCMAKE_PREFIX_PATH=<含 lib/cmake/ghostty-vt 的目录>` 指定。
 
 ### Linux（X11 + Cairo）
 
@@ -248,6 +250,7 @@ cmake -B build -S . && cmake --build build -j"$(nproc)"
 
 ```bash
 pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,cairo,libwebp,libjpeg-turbo}
+# 首次配置会自动下载 libghostty-vt；离线环境可提前解压并用 CMAKE_PREFIX_PATH 指定
 cmake -B build -S . -G Ninja && cmake --build build
 ./build/quanta.exe path\\to\\file.cpp
 ```

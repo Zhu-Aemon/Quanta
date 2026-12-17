@@ -124,6 +124,33 @@ pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 find_package(Threads REQUIRED)
 find_package(ghostty-vt CONFIG QUIET PATHS "$ENV{HOME}/.local" "/usr/local")
+# Windows 官方提供预编译包；未手动安装时自动下载到 build/_deps，避免新克隆直接卡在配置阶段。
+if(NOT ghostty-vt_FOUND AND WIN32)
+  set(QUANTA_GHOSTTY_VT_VERSION "1.0.2")
+  set(QUANTA_GHOSTTY_VT_DIR "${CMAKE_BINARY_DIR}/_deps/ghostty-vt")
+  set(QUANTA_GHOSTTY_VT_ROOT
+      "${QUANTA_GHOSTTY_VT_DIR}/ghostty-vt-${QUANTA_GHOSTTY_VT_VERSION}-x86_64-windows-gnu")
+  if(NOT EXISTS "${QUANTA_GHOSTTY_VT_ROOT}/lib/cmake/ghostty-vt/ghostty-vt-config.cmake")
+    set(QUANTA_GHOSTTY_VT_ZIP
+        "${QUANTA_GHOSTTY_VT_DIR}/ghostty-vt-${QUANTA_GHOSTTY_VT_VERSION}-x86_64-windows-gnu.zip")
+    message(STATUS
+      "未找到 libghostty-vt，自动下载官方 ${QUANTA_GHOSTTY_VT_VERSION}（Windows GNU）…")
+    file(MAKE_DIRECTORY "${QUANTA_GHOSTTY_VT_DIR}")
+    file(DOWNLOAD
+      "https://release.files.ghostty.org/libghostty-vt/${QUANTA_GHOSTTY_VT_VERSION}/ghostty-vt-${QUANTA_GHOSTTY_VT_VERSION}-x86_64-windows-gnu.zip"
+      "${QUANTA_GHOSTTY_VT_ZIP}"
+      EXPECTED_HASH SHA256=f16ec4c167631e7feb24b9793d1f4b8e9b922e959c900dee984b111bb94a8fa8
+      STATUS _quanta_ghostty_status
+      TLS_VERIFY ON)
+    list(GET _quanta_ghostty_status 0 _quanta_ghostty_code)
+    if(NOT _quanta_ghostty_code EQUAL 0)
+      message(FATAL_ERROR
+        "自动下载 libghostty-vt 失败（${_quanta_ghostty_status}）：请手动安装 1.0+ 并用 -DCMAKE_PREFIX_PATH=<含 lib/cmake/ghostty-vt 的目录> 指定")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${QUANTA_GHOSTTY_VT_ZIP}" DESTINATION "${QUANTA_GHOSTTY_VT_DIR}")
+  endif()
+  find_package(ghostty-vt CONFIG QUIET PATHS "${QUANTA_GHOSTTY_VT_ROOT}")
+endif()
 if(NOT ghostty-vt_FOUND)
   message(FATAL_ERROR
     "未找到 libghostty-vt（需 1.0+）：请先安装或通过 -DCMAKE_PREFIX_PATH=<路径> 指定包含 lib/cmake/ghostty-vt 的目录")
