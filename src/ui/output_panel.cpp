@@ -281,6 +281,22 @@ void OutputPanel::draw(Painter& p, const Theme& t, int exit_code) {
   }
   if (!partial_.empty() && total - first < visible) p.text(area_.x + 14, y + asc_, partial_, t.text_primary);
   p.restore();
+
+  // 内容超出一屏时在右侧画滚动条（轨道 + 滑块），位置随 scroll_ 变化。
+  if (total > visible) {
+    const double track_top = area_.y + header_h_ + 4;
+    const double track_h = std::max(10.0, area_.h - header_h_ - 8);
+    const double thumb_h =
+        std::clamp(track_h * static_cast<double>(visible) / static_cast<double>(total), 20.0,
+                   track_h);
+    const int max_scroll = std::max(1, total - visible);
+    const double frac = std::clamp(static_cast<double>(first) / max_scroll, 0.0, 1.0);
+    const double thumb_y = track_top + (track_h - thumb_h) * frac;
+    p.fill_rounded(Rect{area_.right() - 9, track_top, 5, track_h}, 2.5,
+                   t.text_tertiary.with_alpha(0.08));
+    p.fill_rounded(Rect{area_.right() - 9, thumb_y, 5, thumb_h}, 2.5,
+                   t.text_tertiary.with_alpha(0.45));
+  }
 }
 
 }  // namespace ui
