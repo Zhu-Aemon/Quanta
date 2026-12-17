@@ -222,7 +222,8 @@ set(QUANTA_REMOTE_SOURCES
 
 if(WIN32)
   enable_language(RC)
-  list(APPEND QUANTA_GRAPHICS_LIBS jpeg webp)
+  pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+  list(APPEND QUANTA_GRAPHICS_LIBS jpeg webp PkgConfig::FREETYPE)
   set(QUANTA_OS_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32)
   set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/win32/process_win32.cpp

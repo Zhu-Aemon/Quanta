@@ -255,7 +255,10 @@ cmake -B build -S . -G Ninja && cmake --build build
 ./build/quanta.exe path\\to\\file.cpp
 ```
 
-发布包是一个 zip：`quanta.exe` + `assets/` + 需要的运行库 DLL，解压双击即可。
+发布包是一个 zip：`quanta.exe` + `assets/` + 需要的运行库 DLL + `quanta-agent-linux-x86_64`，解压双击即可。
+其中 Linux agent 用于 SSH 远程开发，连接时自动上传到远端 `~/.cache/quanta-agent/<版本>-<架构>/`。
+从源码构建的 Windows 版本默认不带 agent，可把 Linux 构建出的 `quanta-agent` 复制为
+`build/quanta-agent-linux-x86_64`，或用环境变量 `QUANTA_AGENT_PATH` 指定其路径。
 
 ### macOS（Cocoa + IOSurface）
 

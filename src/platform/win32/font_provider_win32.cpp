@@ -1,7 +1,10 @@
 #include "platform/font_provider.h"
 
+#include <cairo-ft.h>
 #include <fontconfig/fontconfig.h>
+#include <ft2build.h>
 #include <windows.h>
+#include FT_FREETYPE_H
 
 #include <cstdio>
 #include <string>
@@ -74,40 +77,101 @@ const char* pick_family(const char* const (&candidates)[N]) {
   return candidates[N - 1];
 }
 
+// AddFontMemResourceEx 注册的内存字体 fontconfig 看不到；图标/Allo/JetBrains 必须经 FreeType
+// 直接造 cairo face，否则 Windows 上文件图标与界面字体会静默退化成系统字体/豆腐块。
+struct EmbeddedFaces {
+  FT_Library ft = nullptr;
+  cairo_font_face_t* quanta_icons = nullptr;
+  cairo_font_face_t* allo = nullptr;
+  cairo_font_face_t* jb_regular = nullptr;
+  cairo_font_face_t* jb_bold = nullptr;
+  cairo_font_face_t* jb_italic = nullptr;
+  cairo_font_face_t* jb_bold_italic = nullptr;
+  cairo_font_face_t* adwaita_mono = nullptr;
+  cairo_font_face_t* nerd_symbols = nullptr;
+};
+
+const EmbeddedFaces& embedded_faces() {
+  static const EmbeddedFaces ef = [] {
+    EmbeddedFaces f;
+    if (FT_Init_FreeType(&f.ft) != 0) return f;
+    auto load = [&](ui::assets::Blob blob) -> cairo_font_face_t* {
+      if (!blob.data || blob.size == 0) return nullptr;
+      FT_Face ft_face = nullptr;
+      if (FT_New_Memory_Face(f.ft, blob.data, static_cast<FT_Long>(blob.size), 0, &ft_face) != 0)
+        return nullptr;
+      cairo_font_face_t* cf = cairo_ft_font_face_create_for_ft_face(ft_face, 0);
+      static cairo_user_data_key_t kFtKey;
+      cairo_font_face_set_user_data(
+          cf, &kFtKey, ft_face,
+          [](void* p) { FT_Done_Face(static_cast<FT_Face>(p)); });
+      return cf;
+    };
+    f.quanta_icons = load(ui::assets::font_quanta_icons());
+    f.allo = load(ui::assets::font_allo());
+    f.jb_regular = load(ui::assets::font_jb_regular());
+    f.jb_bold = load(ui::assets::font_jb_bold());
+    f.jb_italic = load(ui::assets::font_jb_italic());
+    f.jb_bold_italic = load(ui::assets::font_jb_bold_italic());
+    f.adwaita_mono = load(ui::assets::font_adwaita_mono());
+    f.nerd_symbols = load(ui::assets::font_nerd_symbols());
+    return f;
+  }();
+  return ef;
+}
+
 class Win32FontProvider final : public ui::FontProvider {
  public:
   Win32FontProvider() { register_win32_embedded_fonts(); }
 
   ui::ResolvedFont resolve(ui::FontRole role, cairo_t*, double) override {
-    auto fam = [](const char* name, bool bold = false, bool italic = false,
-                  bool has_nerd = false) -> ui::ResolvedFont {
-      return ui::ResolvedFont{nullptr, name, bold, italic, has_nerd};
+    const EmbeddedFaces& ef = embedded_faces();
+    auto ref_or_family = [](cairo_font_face_t* f, const char* fam, bool bold = false,
+                            bool italic = false, bool has_nerd = false) -> ui::ResolvedFont {
+      ui::ResolvedFont r;
+      if (f) r.face = cairo_font_face_reference(f);
+      r.family = fam;
+      r.bold = bold;
+      r.italic = italic;
+      r.has_nerd = has_nerd;
+      return r;
     };
     switch (role) {
       case ui::FontRole::MonoRegular:
-        return fam(pick_family(kLatinFamilies));
+        return ref_or_family(ef.jb_regular, ef.jb_regular ? "JetBrains Mono"
+                                                         : pick_family(kLatinFamilies));
       case ui::FontRole::MonoBold:
-        return fam(pick_family(kLatinFamilies), true, false);
+        return ref_or_family(ef.jb_bold,
+                             ef.jb_regular ? "JetBrains Mono" : pick_family(kLatinFamilies), true,
+                             false);
       case ui::FontRole::MonoItalic:
-        return fam(pick_family(kLatinFamilies), false, true);
+        return ref_or_family(ef.jb_italic,
+                             ef.jb_regular ? "JetBrains Mono" : pick_family(kLatinFamilies), false,
+                             true);
       case ui::FontRole::MonoBoldItalic:
-        return fam(pick_family(kLatinFamilies), true, true);
+        return ref_or_family(ef.jb_bold_italic,
+                             ef.jb_regular ? "JetBrains Mono" : pick_family(kLatinFamilies), true,
+                             true);
       case ui::FontRole::UiLatin:
-        return fam(pick_family(kUiLatinFamilies));
+        return ref_or_family(ef.allo, ef.allo ? "Allo" : pick_family(kUiLatinFamilies));
       case ui::FontRole::CjkMono:
-        return fam(pick_family(kCjkFamilies));
+        return ref_or_family(nullptr, pick_family(kCjkFamilies));
       case ui::FontRole::CjkUi:
-        return fam(pick_family(kUiCjkFamilies));
+        return ref_or_family(nullptr, pick_family(kUiCjkFamilies));
       case ui::FontRole::Emoji:
-        return fam(pick_family(kEmojiFamilies));
+        return ref_or_family(nullptr, pick_family(kEmojiFamilies));
       case ui::FontRole::Nerd: {
+        if (ef.nerd_symbols)
+          return ref_or_family(ef.nerd_symbols, "Symbols Nerd Font", false, false, true);
         const char* nerd_name = pick_family(kNerdFamilies);
-        return fam(nerd_name, false, false, std::string_view(nerd_name) != "Consolas");
+        return ref_or_family(nullptr, nerd_name, false, false,
+                             std::string_view(nerd_name) != "Consolas");
       }
       case ui::FontRole::Sym:
-        return fam(pick_family(kSymFamilies));
+        return ref_or_family(ef.adwaita_mono, ef.adwaita_mono ? "Adwaita Mono"
+                                                             : pick_family(kSymFamilies));
       case ui::FontRole::Icon:
-        return fam(kIconFamily);
+        return ref_or_family(ef.quanta_icons, kIconFamily);
     }
     return {};
   }

@@ -2903,9 +2903,7 @@ void Workspace::apply_cmake_build_type(const std::string& build_type) {
 std::string Workspace::canonical_cmake_lists(const std::string& path) const {
   if (path.empty()) return {};
   std::string full = absolute_path(path);
-  std::error_code ec;
-  if (std::filesystem::is_directory(io_path(full), ec) && !ec)
-    full = from_path(to_path(full) / "CMakeLists.txt");
+  if (vfs_ref().stat(full).is_dir) full = ws_join(full, "CMakeLists.txt");
   return absolute_path(full);
 }
 
@@ -3230,7 +3228,9 @@ void Workspace::apply_cmake_target_context(const std::string& cmake_lists,
   }
   std::string configured_build;
   std::string configured_name;
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  // 远端工作区的 launch.json 归远端所有，本地 std::filesystem 读不到；构建目录交给 CMake 默认/显式参数。
+  const core::LaunchLoadResult doc =
+      is_remote() ? core::LaunchLoadResult{} : core::load_launch_config(root);
   if (doc.ok) {
     for (const core::LaunchConfig& cfg : doc.configs) {
       if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
@@ -3246,7 +3246,7 @@ void Workspace::apply_cmake_target_context(const std::string& cmake_lists,
   else if (!configured_build.empty())
     active_build_dir_ = absolute_path(configured_build);
   else
-    active_build_dir_ = absolute_path(from_path(to_path(lists).parent_path() / "build"));
+    active_build_dir_ = absolute_path(ws_join(ws_parent(lists), "build"));
 }
 
 
@@ -3295,6 +3295,69 @@ void Workspace::run_project_build(bool clean) {
       root = ws_parent(ws_abs(t->doc->path()));
   }
   if (root.empty()) root = absolute_path(".");
+  if (is_remote()) {
+    // 远端构建计划交给远端 cmake：本地 CMakeCache/源码时间戳都不可用，且不能把 /home 映射成盘符路径。
+    auto find_remote_lists = [&]() -> std::string {
+      if (root.empty()) return {};
+      const std::string at_root = ws_join(root, "CMakeLists.txt");
+      if (vfs_ref().stat(at_root).is_regular) return at_root;
+      // 单层子目录足够覆盖常见的 <repo>/<project>/CMakeLists.txt 布局，避免遍历整棵远端树。
+      for (const auto& e : vfs_ref().list_dir(root)) {
+        if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+            e.name == "build_tests" || e.name.rfind("cmake-build", 0) == 0)
+          continue;
+        const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+        if (vfs_ref().stat(sub).is_regular) return sub;
+      }
+      return {};
+    };
+    std::string lists = active_cmake_lists_;
+    if (lists.empty()) {
+      if (const Tab* t = active(); t && !t->is_virtual() && !t->doc->path().empty() &&
+          ws_filename(t->doc->path()) == "CMakeLists.txt")
+        lists = ws_abs(t->doc->path());
+    }
+    if (lists.empty()) lists = find_remote_lists();
+    if (lists.empty()) {
+      panel_.set_visible(true);
+      panel_.set_title("构建");
+      panel_.clear();
+      panel_.append("远端工作区没有找到 CMakeLists.txt\n");
+      notify("远端工作区没有找到 CMakeLists.txt");
+      layout_views();
+      return;
+    }
+    lists = canonical_cmake_lists(lists);
+    const std::string src = ws_parent(lists);
+    std::string bdir = active_build_dir_;
+    if (bdir.empty() || bdir[0] != '/') bdir = ws_join(src, "build");
+    bdir = ws_abs(bdir);
+    const bool ninja = tool_checker && tool_checker("ninja");
+    auto q = [](const std::string& s) { return core::shell::target_quote(true, s); };
+    std::string cmd = "cmake -S " + q(src) + " -B " + q(bdir);
+    if (ninja) cmd += " -G Ninja";
+    cmd += " && cmake --build " + q(bdir);
+    if (clean) cmd += " --clean-first";
+    cmd += " --parallel";
+    active_cmake_lists_ = lists;
+    active_build_dir_ = bdir;
+    panel_.set_visible(true);
+    panel_.clear();
+    problems_.clear();
+    problem_carry_.clear();
+    last_exit_ = -1;
+    panel_.set_title((clean ? "重新构建 · " : "构建 · ") + std::string("CMake"));
+    panel_.append("$ " + cmd + "\n\n");
+    layout_views();
+    build_after_exit_ = true;
+    try {
+      proc_->start(cmd);
+    } catch (const std::exception& e) {
+      build_after_exit_ = false;
+      panel_.append(std::string("启动构建失败: ") + e.what() + "\n");
+    }
+    return;
+  }
   const bool ninja = tool_checker && tool_checker("ninja");
   std::string cmake_lists;
   std::string build_dir;

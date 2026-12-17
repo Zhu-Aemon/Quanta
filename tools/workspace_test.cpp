@@ -14961,6 +14961,103 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
 #endif
 }
 
+void test_real_ssh_remote(const fs::path& root) {
+  (void)root;
+  const char* host_env = std::getenv("QUANTA_TEST_REMOTE_SSH");
+  const char* pass_env = std::getenv("QUANTA_TEST_REMOTE_SSH_PASSWORD");
+  if (!host_env || !*host_env || !pass_env || !*pass_env) {
+    std::printf("SKIP 未设置 QUANTA_TEST_REMOTE_SSH / QUANTA_TEST_REMOTE_SSH_PASSWORD，跳过真实 SSH 远端回归\n");
+    return;
+  }
+  auto sess = platform::RemoteSession::create();
+  // askpass 助手用生产入口 quanta(.exe)，与真实客户端走的同一路径；测试二进制自身只负责回环 IPC 应答。
+  std::string self_exe = platform::current_executable_path();
+  if (const char* self_env = std::getenv("QUANTA_TEST_REMOTE_SELF"); self_env && *self_env) {
+    self_exe = self_env;
+  } else {
+    const std::string sibling =
+        core::from_path(core::to_path(self_exe).parent_path() / "quanta.exe");
+    std::error_code ec;
+    if (fs::is_regular_file(core::to_path(sibling), ec)) self_exe = sibling;
+  }
+  const bool started = sess->start_connect(host_env, self_exe, [] {});
+  check(started, "真实 SSH：RemoteSession 启动 ssh 子进程");
+  if (!started) {
+    std::printf("     启动失败: %s\n", sess->last_error().c_str());
+    return;
+  }
+  int prompts = 0;
+  for (int i = 0; i < 3000; ++i) {
+    platform::AskpassPrompt req;
+    if (sess->askpass().poll_request(req)) {
+      ++prompts;
+      std::printf("     askpass[%d]: %s\n", prompts, req.prompt.c_str());
+      sess->askpass().respond(req.id, true, pass_env);
+    }
+    const auto state = sess->state();
+    if (state == platform::RemoteConnState::Ready ||
+        state == platform::RemoteConnState::Failed ||
+        state == platform::RemoteConnState::Disconnected)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  if (sess->state() != platform::RemoteConnState::Ready) {
+    std::printf("     状态未就绪: state=%d err=%s prompts=%d\n",
+                static_cast<int>(sess->state()), sess->last_error().c_str(), prompts);
+    check(false, "真实 SSH：完成 quanta-agent 上传与握手进入 Ready");
+    sess->disconnect();
+    return;
+  }
+  check(true, "真实 SSH：完成 quanta-agent 上传与握手进入 Ready");
+  check(!sess->home_dir().empty() && !sess->remote_arch().empty(),
+        "真实 SSH：读取远端 HOME 与架构");
+  std::printf("     home=%s arch=%s prompts=%d\n", sess->home_dir().c_str(),
+              sess->remote_arch().c_str(), prompts);
+
+  const std::string dir = "/tmp/quanta-win-e2e";
+  int rc = -1;
+  sess->exec("rm -rf " + dir + " && mkdir -p " + dir, &rc);
+  core::Vfs& vfs = sess->vfs();
+  const std::string file = dir + "/hello.cpp";
+  const bool wrote = vfs.write_file_atomic(file, "int remote_value() { return 21; }\n");
+  std::string text;
+  const bool read_back = vfs.read_file(file, text);
+  check(wrote && read_back && text.find("remote_value") != std::string::npos,
+        "真实 SSH：RemoteVfs 写入并回读远端文件");
+  const auto hits = sess->search({dir}, "remote_value", 20, {}, {}, {});
+  check(hits.hits.size() == 1 && hits.hits[0].line == 1,
+        "真实 SSH：远端 agent 就地搜索命中");
+
+  auto proc = sess->create_process_host();
+  proc->start("printf 'WIN_REMOTE_PROC_OK'");
+  std::string proc_out;
+  for (int i = 0; i < 200; ++i) {
+    proc_out += proc->take_output();
+    if (proc->poll() >= 0) {
+      proc_out += proc->take_output();
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(proc_out.find("WIN_REMOTE_PROC_OK") != std::string::npos,
+        "真实 SSH：远端 ProcessHost 执行命令并回传输出");
+
+  auto sh = sess->create_shell();
+  const bool shell_ok = sh->start(dir, 90, 28) && sh->running();
+  sh->write("echo WIN_REMOTE_PTY_OK\n");
+  std::string pty_out;
+  for (int i = 0; i < 300; ++i) {
+    pty_out += sh->read();
+    if (pty_out.find("WIN_REMOTE_PTY_OK") != std::string::npos) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+  check(shell_ok && pty_out.find("WIN_REMOTE_PTY_OK") != std::string::npos,
+        "真实 SSH：远端交互式 PTY 双向收发");
+  sh->stop();
+  sess->exec("rm -rf " + dir);
+  sess->disconnect();
+}
+
 void test_remote_ssh_and_agent_integration(const fs::path& root) {
   // 1) ~/.ssh/config 解析：支持 Host/HostName/User/Port/Include，跳过通配符。
   {
@@ -15738,6 +15835,7 @@ int main(int argc, char** argv) {
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
   test_remote_ssh_and_agent_integration(temp.path);
+  test_real_ssh_remote(temp.path);
   // Cmd/Ctrl + Hover 下划线手型光标、点击声明自动弹出 RefPopup 并双击跳转、Gutter Git Diff Peek
   {
     const fs::path proj = temp.path / "nav-diff-peek";
