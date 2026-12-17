@@ -2554,7 +2554,8 @@ void test_launch_cmake_bin_and_empty_json(const fs::path& dir) {
   fs::create_directories(ws / "build" / "bin");
   write_bytes(ws / "CMakeLists.txt", "add_executable(demo demo.cpp)\n");
   write_bytes(ws / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n");
-  const fs::path bin = ws / "build" / "bin" / "demo";
+  const std::string demo_exe = core::shell::exe_name("demo");
+  const fs::path bin = ws / "build" / "bin" / demo_exe;
   write_bytes(bin, "#!/bin/sh\n");
   fs::permissions(bin, fs::perms::owner_all, fs::perm_options::add);
   // 0 字节的 launch.json（占位/损坏）应视为未配置，而不是卡在 JSON 解析失败。
@@ -2592,7 +2593,7 @@ void test_launch_cmake_bin_and_empty_json(const fs::path& dir) {
   opts.active_file = core::from_path(ws / "demo.cpp");
   std::string err;
   check(core::resolve_launch_config(doc, opts, res, &err) && res.program == core::from_path(bin),
-        "C++ 目标二进制自动识别到 build/bin/demo");
+        "C++ 目标二进制自动识别到 build/bin 下的可执行文件");
   check(res.target_path == core::from_path(bin), "target_path 同样指向实际二进制");
   check(res.config.name == "C++: demo (Debug)",
         "默认 F5 优先挑有 target 的 C++ 配置，跳过缺 target 的模板配置");
