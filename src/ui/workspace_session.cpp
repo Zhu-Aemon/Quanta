@@ -242,6 +242,37 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   lsp_diagnostics_.clear();
   problems_view_.clear();
   ++search_generation_;
+  ++scm_generation_;
+  ++git_log_generation_;
+  ++git_commit_generation_;
+  ++git_diff_generation_;
+  ++timeline_generation_;
+  ++remote_disk_generation_;
+  if (scm_thread_.joinable()) scm_thread_.join();
+  if (git_op_thread_.joinable()) git_op_thread_.join();
+  if (git_diff_thread_.joinable()) git_diff_thread_.join();
+  if (git_log_thread_.joinable()) git_log_thread_.join();
+  if (git_commit_thread_.joinable()) git_commit_thread_.join();
+  if (timeline_thread_.joinable()) timeline_thread_.join();
+  if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
+  scm_running_ = false;
+  scm_ready_ = false;
+  scm_pending_ = false;
+  git_op_running_ = false;
+  git_op_ready_ = false;
+  git_diff_running_ = false;
+  git_diff_ready_ = false;
+  git_log_running_ = false;
+  git_log_ready_ = false;
+  git_log_pending_ = false;
+  git_commit_running_ = false;
+  git_commit_ready_ = false;
+  timeline_running_ = false;
+  timeline_ready_ = false;
+  remote_disk_running_ = false;
+  remote_disk_ready_ = false;
+  remote_disk_dirty_ = false;
+  remote_disk_last_ms_ = 0;
   search_view_.clear_results();
   scm_.set_status("");
   sidebar_.set_marks({});
@@ -491,6 +522,9 @@ Workspace::~Workspace() {
   if (git_op_thread_.joinable()) git_op_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
   if (git_log_thread_.joinable()) git_log_thread_.join();
+  if (git_commit_thread_.joinable()) git_commit_thread_.join();
+  if (timeline_thread_.joinable()) timeline_thread_.join();
+  if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
   if (ports_thread_.joinable()) ports_thread_.join();
 }
 
@@ -2484,15 +2518,125 @@ void Workspace::consume_dialog_result() {
 
 
 void Workspace::force_disk_refresh() {
+  if (is_remote()) {
+    // 远端模式绝不在主线程里被 inotify 连环轰炸卡死：防抖后交给后台探测线程批量拉回变化。
+    remote_disk_dirty_ = true;
+    const double now = now_ms();
+    if (now - remote_disk_last_ms_ >= 1500.0) {
+      scm_refresh();
+      refresh_git_marks();
+    }
+    return;
+  }
   disk_check_ms_ = 0;
   scm_refresh();
   refresh_git_marks();
 }
 
+bool Workspace::poll_remote_disk() {
+  if (!remote_disk_ready_.exchange(false)) return false;
+  std::map<std::string, std::vector<core::DirEntry>> dirs;
+  std::map<std::string, core::FileStat> files;
+  uint64_t gen = 0;
+  {
+    std::lock_guard<std::mutex> lk(remote_disk_mu_);
+    dirs = std::move(remote_disk_dirs_);
+    files = std::move(remote_disk_files_);
+    gen = remote_disk_result_gen_;
+  }
+  if (gen != remote_disk_generation_ || !is_remote()) return false;
+
+  bool changed = sidebar_.visible() && sidebar_.apply_remote_dirs(dirs, files);
+  for (Tab& t : tabs_) {
+    const std::string full = absolute_path(t.doc->path());
+    if (full.empty()) continue;
+    auto fit = files.find(full);
+    if (fit == files.end()) continue;
+    const core::FileStat& st = fit->second;
+    const bool missing = t.doc->disk_missing(st);
+    if (!missing && !t.doc->disk_changed(st)) continue;
+    if (missing) {
+      if (disk_warned_.insert(full).second) {
+        notify(t.doc->name() + " 已从磁盘删除，内容仍保留；保存可重新创建");
+        changed = true;
+      }
+      continue;
+    }
+    if (t.doc->dirty()) {
+      if (disk_warned_.insert(full).second) {
+        notify(t.doc->name() + " 在磁盘上已更改，保存会覆盖它");
+        changed = true;
+      }
+      continue;
+    }
+    try {
+      t.doc->reload();
+    } catch (const std::exception& e) {
+      if (disk_warned_.insert(full).second) {
+        notify(t.doc->name() + " 重新加载失败: " + e.what());
+        changed = true;
+      }
+      continue;
+    }
+    const int row = std::clamp(t.view->cursor_row(), 0, t.doc->line_count() - 1);
+    t.view->goto_position(row, 0);
+    disk_warned_.erase(full);
+    notify("已重新加载 " + t.doc->name());
+    lsp_dirty_ = true;
+    changed = true;
+  }
+  if (changed && git_run_ && !root_dir_.empty()) {
+    refresh_git_marks();
+    scm_refresh();
+  }
+  return changed;
+}
+
 bool Workspace::disk_tick() {
   const double now = now_ms();
-  // 远端已有 inotify 事件实时清零 disk_check_ms_，把兜底轮询放宽到 15s，避免每 2s 同步 SSH RPC 卡顿。
-  const double interval = is_remote() ? 15000.0 : 2000.0;
+  if (is_remote()) {
+    bool changed = poll_remote_disk();
+    if (!remote_disk_probe || remote_disk_running_.load()) return changed;
+    const bool due_dirty = remote_disk_dirty_ && (now - remote_disk_last_ms_ >= 1500.0);
+    const bool due_poll = (now - disk_check_ms_ >= 15000.0);
+    if (!due_dirty && !due_poll) return changed;
+    remote_disk_dirty_ = false;
+    remote_disk_last_ms_ = now;
+    disk_check_ms_ = now;
+
+    std::vector<std::string> dirs = sidebar_.visible() ? sidebar_.loaded_dir_paths()
+                                                       : std::vector<std::string>{};
+    std::vector<std::string> files;
+    for (const Tab& t : tabs_) {
+      if (t.is_virtual()) continue;
+      const std::string full = absolute_path(t.doc->path());
+      if (!full.empty()) files.push_back(full);
+    }
+    if (dirs.empty() && files.empty()) return changed;
+
+    if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
+    const uint64_t gen = remote_disk_generation_;
+    auto probe = remote_disk_probe;
+    remote_disk_running_ = true;
+    remote_disk_thread_ = std::thread([this, gen, dirs = std::move(dirs), files = std::move(files),
+                                       probe = std::move(probe)] {
+      std::map<std::string, std::vector<core::DirEntry>> d_out;
+      std::map<std::string, core::FileStat> f_out;
+      const bool ok = probe(dirs, files, d_out, f_out);
+      if (ok) {
+        std::lock_guard<std::mutex> lk(remote_disk_mu_);
+        remote_disk_dirs_ = std::move(d_out);
+        remote_disk_files_ = std::move(f_out);
+        remote_disk_result_gen_ = gen;
+        remote_disk_ready_ = true;
+      }
+      remote_disk_running_ = false;
+      if (ok && on_async_wake) on_async_wake();
+    });
+    return changed;
+  }
+
+  const double interval = 2000.0;
   if (now - disk_check_ms_ < interval) return false;
   disk_check_ms_ = now;
   bool changed = sidebar_.visible() && sidebar_.sync_disk();

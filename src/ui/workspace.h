@@ -177,6 +177,11 @@ class Workspace {
       const core::SearchOptions& options, size_t max_results,
       const std::vector<std::string>& excludes, const std::vector<std::string>& includes)>
       remote_search;
+  /// 远端批量磁盘探测：一次 RPC 并发拉回已展开目录项与已打开文件的 stat（后台线程调用，不卡主线程）。
+  std::function<bool(const std::vector<std::string>& dirs, const std::vector<std::string>& files,
+                     std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                     std::map<std::string, core::FileStat>& files_out)>
+      remote_disk_probe;
   /// OpenSSH SSH_ASKPASS 弹窗：在 UI 事件循环内异步弹出密码/口令/主机确认框。
   void open_auth_prompt(std::string title, bool masked,
                         std::function<void(const std::string&)> submit,
@@ -387,6 +392,9 @@ class Workspace {
   /// 接收当前文件的后台 git diff；结果只应用到仍打开该文件的标签。
   bool poll_git_marks();
   bool poll_git_log();
+  bool poll_git_commit();
+  bool poll_timeline();
+  bool poll_remote_disk();
   /// 接收当前查询的后台结果；过期或已关闭的目标直接丢弃。
   bool poll_search();
   void refresh_git_marks();
@@ -1531,6 +1539,34 @@ class Workspace {
   bool git_log_running_ = false;
   bool git_log_pending_ = false;
   std::thread git_log_thread_;
+  std::mutex git_commit_mu_;
+  uint64_t git_commit_generation_ = 0;
+  uint64_t git_commit_result_gen_ = 0;
+  std::string git_commit_hash_;
+  std::string git_commit_pending_hash_;
+  std::vector<core::GitCommitFile> git_commit_files_;
+  std::atomic<bool> git_commit_running_{false};
+  std::atomic<bool> git_commit_ready_{false};
+  std::thread git_commit_thread_;
+  std::mutex timeline_mu_;
+  uint64_t timeline_generation_ = 0;
+  uint64_t timeline_result_gen_ = 0;
+  std::string timeline_result_path_;
+  std::vector<Sidebar::TimelineItem> timeline_result_items_;
+  bool timeline_pending_ = false;
+  std::atomic<bool> timeline_running_{false};
+  std::atomic<bool> timeline_ready_{false};
+  std::thread timeline_thread_;
+  std::mutex remote_disk_mu_;
+  uint64_t remote_disk_generation_ = 0;
+  uint64_t remote_disk_result_gen_ = 0;
+  bool remote_disk_dirty_ = false;
+  double remote_disk_last_ms_ = 0;
+  std::map<std::string, std::vector<core::DirEntry>> remote_disk_dirs_;
+  std::map<std::string, core::FileStat> remote_disk_files_;
+  std::atomic<bool> remote_disk_running_{false};
+  std::atomic<bool> remote_disk_ready_{false};
+  std::thread remote_disk_thread_;
   Rect status_git_rect_;
   Rect status_git_graph_rect_;
   Rect status_cmake_project_rect_;

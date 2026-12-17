@@ -581,6 +581,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   }
 
   ::KillTimer(app.hwnd, kTickId);
+  app.ws.reset();
+  app.svc.shutdown();
   teardown_device(app);
   return 0;
 }

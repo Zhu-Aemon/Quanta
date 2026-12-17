@@ -1382,6 +1382,55 @@ void Workspace::refresh_timeline() {
       items.push_back(std::move(item));
     }
     if (git_run_) {
+      if (is_remote()) {
+        // 远端模式在 draw() / save_active() 绝不阻塞在 git log --follow RPC 上。
+        sidebar_.set_timeline(items);
+        const uint64_t gen = ++timeline_generation_;
+        if (timeline_running_.load()) {
+          timeline_pending_ = true;
+          return;
+        }
+        timeline_pending_ = false;
+        if (timeline_thread_.joinable()) timeline_thread_.join();
+        timeline_running_ = true;
+        auto runner = git_run_;
+        const std::string doc_path = t->doc->path();
+        timeline_thread_ = std::thread(
+            [this, gen, full, root, doc_path, local_items = std::move(items),
+             runner = std::move(runner)]() mutable {
+              const std::string out =
+                  runner("git -C " + shell_quote(root) +
+                         " log --follow --date=short --format=%h%x09%ad%x09%s -n 20 -- " +
+                         shell_quote(full));
+              size_t pos = 0;
+              while (pos < out.size()) {
+                size_t eol = out.find('\n', pos);
+                if (eol == std::string::npos) eol = out.size();
+                const std::string line = out.substr(pos, eol - pos);
+                pos = eol + 1;
+                const size_t sep1 = line.find('\t');
+                if (sep1 == std::string::npos) continue;
+                const size_t sep2 = line.find('\t', sep1 + 1);
+                if (sep2 == std::string::npos) continue;
+                Sidebar::TimelineItem item;
+                item.label =
+                    line.substr(0, sep1) + "  " + line.substr(sep1 + 1, sep2 - sep1 - 1);
+                item.detail = line.substr(sep2 + 1);
+                item.key = "git:" + line.substr(0, sep1) + "|" + full + "|" + root;
+                local_items.push_back(std::move(item));
+              }
+              {
+                std::lock_guard<std::mutex> lk(timeline_mu_);
+                timeline_result_gen_ = gen;
+                timeline_result_path_ = doc_path;
+                timeline_result_items_ = std::move(local_items);
+              }
+              timeline_ready_ = true;
+              timeline_running_ = false;
+              if (on_async_wake) on_async_wake();
+            });
+        return;
+      }
       const std::string out =
           git_run_("git -C " + shell_quote(root) +
                    " log --follow --date=short --format=%h%x09%ad%x09%s -n 20 -- " + shell_quote(full));
@@ -1404,6 +1453,26 @@ void Workspace::refresh_timeline() {
     }
   }
   sidebar_.set_timeline(std::move(items));
+}
+
+bool Workspace::poll_timeline() {
+  if (!timeline_ready_.exchange(false)) return false;
+  uint64_t gen = 0;
+  std::string path;
+  std::vector<Sidebar::TimelineItem> items;
+  {
+    std::lock_guard<std::mutex> lk(timeline_mu_);
+    gen = timeline_result_gen_;
+    path = std::move(timeline_result_path_);
+    items = std::move(timeline_result_items_);
+  }
+  const bool need_kick = timeline_pending_;
+  timeline_pending_ = false;
+  const Tab* t = active();
+  const bool applied = (gen == timeline_generation_ && t && t->doc->path() == path);
+  if (applied) sidebar_.set_timeline(std::move(items));
+  if (need_kick) refresh_timeline();
+  return applied;
 }
 
 

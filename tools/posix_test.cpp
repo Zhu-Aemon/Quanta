@@ -58,6 +58,19 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   check(changes.load() > before, "子目录里的变化同样触发回调");
 
+  // 回归：.git/index.lock 与 __pycache__ 绝不能触发 DirectoryWatcher（否则 SSH 下 scm_refresh 会陷入死循环）。
+  fs::create_directories(root / ".git", ec);
+  fs::create_directories(root / "__pycache__", ec);
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  const int before_ignored = changes.load();
+  {
+    std::ofstream(root / ".git" / "index.lock") << "lock\n";
+    std::ofstream(root / "__pycache__" / "foo.pyc") << "pyc\n";
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));
+  check(changes.load() == before_ignored,
+        ".git/index.lock 与 __pycache__ 目录事件被屏蔽，不触发 fs_changed 风暴");
+
   watcher.stop();
   check(!watcher.running(), "stop 后监听线程退出");
   fs::remove_all(root, ec);

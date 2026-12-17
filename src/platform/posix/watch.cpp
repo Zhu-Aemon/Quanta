@@ -22,6 +22,13 @@ namespace {
 constexpr uint32_t kWatchMask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB |
                                 IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF;
 
+bool should_skip_watch_name(const std::string& name) {
+  return name == ".git" || name == ".hg" || name == ".svn" || name == "node_modules" ||
+         name == "__pycache__" || name == ".venv" || name == "venv" ||
+         name == ".mypy_cache" || name == ".pytest_cache" || name == ".ruff_cache" ||
+         name == ".cache" || name == "CMakeFiles";
+}
+
 }  // namespace
 
 struct DirectoryWatcher::Impl {
@@ -45,6 +52,11 @@ struct DirectoryWatcher::Impl {
     for (; !ec && it != end; it.increment(ec)) {
       std::error_code type_ec;
       if (!it->is_directory(type_ec) || type_ec) continue;
+      if (should_skip_watch_name(it->path().filename().string())) {
+        // 跳过 .git / .venv / node_modules 等：避免 git status 写 .git/index.lock 触发递归刷新风暴。
+        it.disable_recursion_pending();
+        continue;
+      }
       const std::string path = it->path().string();
       const int wd = inotify_add_watch(inotify_fd, path.c_str(), kWatchMask);
       if (wd < 0) continue;
@@ -93,6 +105,8 @@ struct DirectoryWatcher::Impl {
           forget(event->wd);
           continue;
         }
+        const std::string ev_name = event->len > 0 ? std::string(event->name) : std::string();
+        if (!ev_name.empty() && should_skip_watch_name(ev_name)) continue;
         changed = true;
         if ((event->mask & (IN_CREATE | IN_MOVED_TO)) && (event->mask & IN_ISDIR)) {
           std::string parent;
@@ -101,8 +115,8 @@ struct DirectoryWatcher::Impl {
             const auto it = watch_paths.find(event->wd);
             if (it != watch_paths.end()) parent = it->second;
           }
-          if (!parent.empty() && event->len > 0) {
-            add_tree(parent + "/" + event->name);
+          if (!parent.empty() && !ev_name.empty()) {
+            add_tree(parent + "/" + ev_name);
           }
         }
       }

@@ -89,6 +89,37 @@ void Workspace::open_git_log() {
     const std::string qroot = shell_quote(root);
     const std::string qsha = shell_quote(c.hash);
     const std::string err_null = devnull_err(is_remote());
+    if (is_remote()) {
+      // 远端模式在方向键连续切 commit 时合并为单次后台 RPC，避免连续卡死 UI 主线程。
+      const uint64_t gen = ++git_commit_generation_;
+      if (git_commit_running_.load()) {
+        git_commit_pending_hash_ = c.hash;
+        return;
+      }
+      git_commit_pending_hash_.clear();
+      if (git_commit_thread_.joinable()) git_commit_thread_.join();
+      git_commit_running_ = true;
+      auto runner = git_run_;
+      const std::string hash = c.hash;
+      git_commit_thread_ = std::thread([this, gen, hash, qroot, qsha, err_null,
+                                        runner = std::move(runner)] {
+        const std::string combined = runner(
+            "git -C " + qroot + " show --numstat --format= " + qsha + err_null +
+            " && printf '\\n@@NAMESTATUS@@\\n' && git -C " + qroot +
+            " show --name-status --format= " + qsha + err_null);
+        auto files = core::parse_git_commit_files(combined);
+        {
+          std::lock_guard<std::mutex> lk(git_commit_mu_);
+          git_commit_result_gen_ = gen;
+          git_commit_hash_ = hash;
+          git_commit_files_ = std::move(files);
+        }
+        git_commit_ready_ = true;
+        git_commit_running_ = false;
+        if (on_async_wake) on_async_wake();
+      });
+      return;
+    }
     const std::string num =
         git_run_("git -C " + qroot + " show --numstat --format= " + qsha + err_null);
     const std::string ns =
@@ -196,6 +227,58 @@ void Workspace::refresh_git_log() {
     git_log_ready_ = true;
     if (on_async_wake) on_async_wake();
   });
+}
+
+bool Workspace::poll_git_commit() {
+  if (!git_commit_ready_.exchange(false)) return false;
+  uint64_t gen = 0;
+  std::string hash;
+  std::vector<core::GitCommitFile> files;
+  {
+    std::lock_guard<std::mutex> lk(git_commit_mu_);
+    gen = git_commit_result_gen_;
+    hash = std::move(git_commit_hash_);
+    files = std::move(git_commit_files_);
+  }
+  bool updated = false;
+  if (gen == git_commit_generation_) {
+    for (Tab& tab : tabs_) {
+      if (GitLogView* tab_gl = tab.git_log()) {
+        tab_gl->set_selected_files(hash, files);
+        updated = true;
+      }
+    }
+  }
+  if (!git_commit_pending_hash_.empty() && git_run_ && is_remote()) {
+    const std::string next_hash = std::move(git_commit_pending_hash_);
+    git_commit_pending_hash_.clear();
+    const std::string root = root_dir_.empty() ? "." : root_dir_;
+    const std::string qroot = shell_quote(root);
+    const std::string qsha = shell_quote(next_hash);
+    const std::string err_null = devnull_err(true);
+    const uint64_t next_gen = git_commit_generation_;
+    if (git_commit_thread_.joinable()) git_commit_thread_.join();
+    git_commit_running_ = true;
+    auto runner = git_run_;
+    git_commit_thread_ = std::thread([this, next_gen, next_hash, qroot, qsha, err_null,
+                                      runner = std::move(runner)] {
+      const std::string combined = runner(
+          "git -C " + qroot + " show --numstat --format= " + qsha + err_null +
+          " && printf '\\n@@NAMESTATUS@@\\n' && git -C " + qroot +
+          " show --name-status --format= " + qsha + err_null);
+      auto next_files = core::parse_git_commit_files(combined);
+      {
+        std::lock_guard<std::mutex> lk(git_commit_mu_);
+        git_commit_result_gen_ = next_gen;
+        git_commit_hash_ = next_hash;
+        git_commit_files_ = std::move(next_files);
+      }
+      git_commit_ready_ = true;
+      git_commit_running_ = false;
+      if (on_async_wake) on_async_wake();
+    });
+  }
+  return updated;
 }
 
 bool Workspace::poll_git_log() {

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,9 +64,12 @@ class RemoteSession : public std::enable_shared_from_this<RemoteSession> {
   std::unique_ptr<ui::ProcessHost> create_process_host();
   std::unique_ptr<core::LspTransport> create_lsp_transport(bool is_dap);
 
-  std::string exec(const std::string& cmd, int* exit_code = nullptr);
+  std::string exec(const std::string& cmd, int* exit_code = nullptr, int timeout_ms = 15000);
   bool tool_available(const std::string& name);
   std::vector<core::PortInfo> list_ports();
+  bool probe_disk(const std::vector<std::string>& dirs, const std::vector<std::string>& files,
+                  std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                  std::map<std::string, core::FileStat>& files_out);
   core::SearchResult search(const std::vector<std::string>& roots, const std::string& query,
                             size_t max_results, const std::vector<std::string>& excludes,
                             const std::vector<std::string>& includes,

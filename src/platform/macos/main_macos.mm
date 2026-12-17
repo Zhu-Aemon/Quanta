@@ -994,6 +994,9 @@ int main(int argc, char** argv) {
       (void)::write(app.wake_pipe[1], &b, 1);
     }
     if (app.poller.joinable()) app.poller.join();
+    // 先释放工作区与远端会话的后台线程，确保在 MacApp 成员（如 poll_mu）析构前全部 join 结束。
+    app.ws.reset();
+    app.svc.shutdown();
     if (app.wake_pipe[0] >= 0) ::close(app.wake_pipe[0]);
     if (app.wake_pipe[1] >= 0) ::close(app.wake_pipe[1]);
     app.surface.teardown_device(app.view);

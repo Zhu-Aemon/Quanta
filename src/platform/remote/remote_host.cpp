@@ -427,6 +427,7 @@ struct ChildProc {
     in_wr = p_in[1];
     out_rd = p_out[0];
     err_rd = p_err[0];
+    ::fcntl(in_wr, F_SETFL, ::fcntl(in_wr, F_GETFL, 0) | O_NONBLOCK);
     ::fcntl(err_rd, F_SETFL, ::fcntl(err_rd, F_GETFL, 0) | O_NONBLOCK);
     return true;
 #endif
@@ -447,6 +448,7 @@ struct ChildProc {
 #else
     if (in_wr < 0) return false;
     size_t off = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000);
     while (off < data.size()) {
       const ssize_t n = ::write(in_wr, data.data() + off, data.size() - off);
       if (n > 0) {
@@ -454,6 +456,17 @@ struct ChildProc {
         continue;
       }
       if (n < 0 && errno == EINTR) continue;
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             deadline - std::chrono::steady_clock::now())
+                             .count();
+        if (rem <= 0) return false;
+        pollfd p{in_wr, POLLOUT, 0};
+        const int pr = ::poll(&p, 1, static_cast<int>(std::min<long long>(rem, 200)));
+        if (pr < 0 && errno != EINTR) return false;
+        if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
+        continue;
+      }
       return false;
     }
     return true;
@@ -1460,9 +1473,9 @@ bool RemoteSession::start_connect(const std::string& target_host, const std::str
   std::vector<std::string> argv = {
       "ssh", "-T",
       "-o", "BatchMode=no",
-      "-o", "ServerAliveInterval=15",
-      "-o", "ServerAliveCountMax=3",
-      "-o", "ConnectTimeout=20",
+      "-o", "ServerAliveInterval=5",
+      "-o", "ServerAliveCountMax=2",
+      "-o", "ConnectTimeout=15",
   };
   for (const std::string& ea : extra_ssh_args) argv.push_back(ea);
   if (const char* ssh_cfg = std::getenv("QUANTA_SSH_CONFIG"); ssh_cfg && *ssh_cfg) {
@@ -1581,13 +1594,14 @@ std::unique_ptr<core::LspTransport> RemoteSession::create_lsp_transport(bool is_
   return std::make_unique<Impl::RemoteLspTransportImpl>(impl_, is_dap);
 }
 
-std::string RemoteSession::exec(const std::string& cmd, int* exit_code) {
+std::string RemoteSession::exec(const std::string& cmd, int* exit_code, int timeout_ms) {
   core::Json req = core::Json::object();
   req.set("op", core::Json("exec"));
   req.set("cmd", core::Json(cmd));
   core::Json resp;
   std::string raw;
-  if (!impl_->call_rpc(req, {}, resp, raw, 0)) {
+  // 绝不能无限等待：SSH 链路瞬断或远端命令挂死时必须在超时后释放调用线程。
+  if (!impl_->call_rpc(req, {}, resp, raw, timeout_ms > 0 ? timeout_ms : 15000)) {
     if (exit_code) *exit_code = -1;
     return {};
   }
@@ -1596,6 +1610,56 @@ std::string RemoteSession::exec(const std::string& cmd, int* exit_code) {
     *exit_code = c && c->is_number() ? static_cast<int>(c->number()) : 0;
   }
   return raw;
+}
+
+bool RemoteSession::probe_disk(const std::vector<std::string>& dirs,
+                               const std::vector<std::string>& files,
+                               std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                               std::map<std::string, core::FileStat>& files_out) {
+  dirs_out.clear();
+  files_out.clear();
+  if (dirs.empty() && files.empty()) return true;
+  core::Json req = core::Json::object();
+  req.set("op", core::Json("disk_probe"));
+  core::Json da = core::Json::array();
+  for (const std::string& d : dirs) da.push(core::Json(d));
+  req.set("dirs", std::move(da));
+  core::Json fa = core::Json::array();
+  for (const std::string& f : files) fa.push(core::Json(f));
+  req.set("files", std::move(fa));
+  core::Json resp;
+  std::string raw;
+  if (!impl_->call_rpc(req, {}, resp, raw, 8000)) return false;
+  if (const core::Json* dobj = resp.find("dirs"); dobj && dobj->object_items()) {
+    for (const auto& [path, arr] : *dobj->object_items()) {
+      std::vector<core::DirEntry> list;
+      if (arr.array_items()) {
+        list.reserve(arr.array_items()->size());
+        for (const core::Json& it : *arr.array_items()) {
+          const core::Json* nm = it.find("name");
+          if (!nm || !nm->is_string() || nm->str().empty()) continue;
+          const core::Json* isd = it.find("dir");
+          list.push_back(core::DirEntry{nm->str(), isd && isd->is_bool() && isd->boolean()});
+        }
+      }
+      dirs_out[path] = std::move(list);
+    }
+  }
+  if (const core::Json* fobj = resp.find("files"); fobj && fobj->object_items()) {
+    for (const auto& [path, it] : *fobj->object_items()) {
+      core::FileStat st;
+      if (const core::Json* v = it.find("exists"); v && v->is_bool()) st.exists = v->boolean();
+      if (const core::Json* v = it.find("is_dir"); v && v->is_bool()) st.is_dir = v->boolean();
+      if (const core::Json* v = it.find("is_regular"); v && v->is_bool())
+        st.is_regular = v->boolean();
+      if (const core::Json* v = it.find("size"); v && v->is_number())
+        st.size = static_cast<uint64_t>(v->number());
+      if (const core::Json* v = it.find("mtime_ns"); v && v->is_number())
+        st.mtime_ns = static_cast<int64_t>(v->number());
+      files_out[path] = st;
+    }
+  }
+  return true;
 }
 
 bool RemoteSession::tool_available(const std::string& name) {

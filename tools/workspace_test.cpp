@@ -15762,6 +15762,45 @@ int main(int argc, char** argv) {
       rws.draw_retained(rp, upd);
     }
     check(rvfs.stat_calls == 0, "远端 SSH 模式滚动侧边栏不触发任何 per-frame stat RPC");
+
+    // 回归：远端 SSH 下 draw() / force_disk_refresh() / disk_tick() 绝不在 UI 主线程同步发 git_run_ 或 stat/list_dir RPC。
+    const std::thread::id ui_tid = std::this_thread::get_id();
+    std::atomic<bool> git_on_ui{false};
+    std::atomic<bool> probe_on_ui{false};
+    std::atomic<int> probe_calls{0};
+    rws.set_git_runner([&](const std::string& cmd) -> std::string {
+      if (std::this_thread::get_id() == ui_tid) git_on_ui.store(true);
+      if (cmd.find(" log ") != std::string::npos) return "deadbeef\t2026-12-17\tasync ok\n";
+      return {};
+    });
+    rws.remote_disk_probe = [&](const std::vector<std::string>& dirs,
+                                const std::vector<std::string>& files,
+                                std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                                std::map<std::string, core::FileStat>& files_out) {
+      if (std::this_thread::get_id() == ui_tid) probe_on_ui.store(true);
+      probe_calls.fetch_add(1);
+      for (const std::string& d : dirs) dirs_out[d] = rvfs.list_dir(d);
+      for (const std::string& f : files) files_out[f] = rvfs.stat(f);
+      return true;
+    };
+    rws.open_path("/home/u/proj/a/b/f1.cpp");
+    rws.draw(rp);
+    rws.force_disk_refresh();
+    rvfs.stat_calls = 0;
+    rws.disk_tick();
+    check(!git_on_ui.load() && !probe_on_ui.load() && rvfs.stat_calls == 0,
+          "远端 SSH 下 draw()/force_disk_refresh()/disk_tick() 绝不在主线程同步发起 git 或 stat/list_dir RPC");
+    // 等待异步 timeline & remote_disk_probe 完成并轮询落地
+    for (int i = 0; i < 200; ++i) {
+      if (rws.poll_timeline()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    PositionPainter rp_tl;
+    rws.draw(rp_tl);
+    const bool saw_async_tl = std::any_of(rp_tl.entries.begin(), rp_tl.entries.end(), [](const auto& e) {
+      return e.text.find("deadbeef") != std::string::npos;
+    });
+    check(saw_async_tl, "远端 SSH 下时间线 git log 在后台线程完成后正确异步刷新到侧边栏");
   }
 
   // 分区域保留绘制与 SurfaceHost 2x Retina 交换链逐像素等价回归：

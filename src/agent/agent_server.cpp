@@ -354,6 +354,41 @@ class AgentSession {
       send_rpc_resp(req_id, resp);
       return;
     }
+    if (op == "disk_probe") {
+      core::Json dirs_obj = core::Json::object();
+      if (const core::Json* dirs = req.find("dirs"); dirs && dirs->array_items()) {
+        for (const core::Json& dp : *dirs->array_items()) {
+          if (!dp.is_string() || dp.str().empty()) continue;
+          core::Json arr = core::Json::array();
+          for (const core::DirEntry& e : platform::list_dir(dp.str())) {
+            core::Json item = core::Json::object();
+            item.set("name", core::Json(e.name));
+            item.set("dir", core::Json(e.dir));
+            arr.push(std::move(item));
+          }
+          dirs_obj.set(dp.str(), std::move(arr));
+        }
+      }
+      core::Json files_obj = core::Json::object();
+      if (const core::Json* files = req.find("files"); files && files->array_items()) {
+        for (const core::Json& fp : *files->array_items()) {
+          if (!fp.is_string() || fp.str().empty()) continue;
+          const core::FileStat st = core::local_vfs().stat(fp.str());
+          core::Json item = core::Json::object();
+          item.set("exists", core::Json(st.exists));
+          item.set("is_dir", core::Json(st.is_dir));
+          item.set("is_regular", core::Json(st.is_regular));
+          item.set("size", core::Json(static_cast<double>(st.size)));
+          item.set("mtime_ns", core::Json(static_cast<double>(st.mtime_ns)));
+          files_obj.set(fp.str(), std::move(item));
+        }
+      }
+      resp.set("ok", core::Json(true));
+      resp.set("dirs", std::move(dirs_obj));
+      resp.set("files", std::move(files_obj));
+      send_rpc_resp(req_id, resp);
+      return;
+    }
     if (op == "mkdir_p") {
       resp.set("ok", core::Json(core::local_vfs().mkdir_p(str_arg("path"))));
       send_rpc_resp(req_id, resp);

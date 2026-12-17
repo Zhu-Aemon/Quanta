@@ -639,6 +639,95 @@ bool Sidebar::sync_disk() {
   return true;
 }
 
+std::vector<std::string> Sidebar::loaded_dir_paths() const {
+  std::vector<std::string> out;
+  if (!root_.dir) return out;
+  const auto walk = [&](const core::FsNode& n, auto&& self) -> void {
+    if (!n.dir || !n.loaded) return;
+    if (!n.path.empty()) out.push_back(n.path);
+    for (const core::FsNode& child : n.children) self(child, self);
+  };
+  walk(root_, walk);
+  return out;
+}
+
+bool Sidebar::apply_remote_dirs(const std::map<std::string, std::vector<core::DirEntry>>& dirs,
+                                const std::map<std::string, core::FileStat>& stats) {
+  if (!root_.dir) return false;
+  std::map<std::string, std::string> next_snap;
+  for (const auto& [dir_path, list] : dirs) {
+    std::vector<std::string> entries;
+    entries.reserve(list.size());
+    for (const core::DirEntry& entry : list) {
+      if (entry.name.empty()) continue;
+      entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
+    }
+    std::sort(entries.begin(), entries.end());
+    std::string signature;
+    for (const std::string& entry : entries)
+      signature += std::to_string(entry.size()) + ":" + entry;
+    next_snap[dir_path] = std::move(signature);
+  }
+  if (next_snap == disk_dirs_) return false;
+
+  std::string focused_path;
+  if (focused_row_ >= 0 && focused_row_ < static_cast<int>(rows_.size()))
+    focused_path = rows_[static_cast<size_t>(focused_row_)].node->path;
+  std::string anchor_path;
+  if (anchor_row_ >= 0 && anchor_row_ < static_cast<int>(rows_.size()))
+    anchor_path = rows_[static_cast<size_t>(anchor_row_)].node->path;
+
+  std::vector<std::string> opened;
+  const auto collect = [&](const core::FsNode& n, auto&& self) -> void {
+    if (!n.dir) return;
+    if (n.expanded) opened.push_back(n.path);
+    for (const core::FsNode& c : n.children) self(c, self);
+  };
+  collect(root_, collect);
+
+  const auto apply_node = [&](core::FsNode& n, auto&& self) -> void {
+    if (!n.dir) return;
+    auto it = dirs.find(n.path);
+    if (it == dirs.end()) return;
+    n.children.clear();
+    n.loaded = false;
+    core::fs_load_entries(n, it->second, vfs_);
+    for (core::FsNode& c : n.children) {
+      if (!c.dir) continue;
+      if (std::find(opened.begin(), opened.end(), c.path) != opened.end()) {
+        c.expanded = true;
+        self(c, self);
+      }
+    }
+  };
+  if (root_.path.empty() && roots_.size() > 1) {
+    for (core::FsNode& c : root_.children) {
+      if (std::find(opened.begin(), opened.end(), c.path) != opened.end()) c.expanded = true;
+      apply_node(c, apply_node);
+    }
+  } else {
+    apply_node(root_, apply_node);
+  }
+  rebuild();
+  const auto row_for = [this](const std::string& path) {
+    if (path.empty()) return -1;
+    for (size_t i = 0; i < rows_.size(); ++i)
+      if (rows_[i].node->path == path) return static_cast<int>(i);
+    return -1;
+  };
+  focused_row_ = row_for(focused_path);
+  anchor_row_ = row_for(anchor_path);
+  selected_.erase(std::remove_if(selected_.begin(), selected_.end(),
+                                 [&](const std::string& path) {
+                                   if (auto sit = stats.find(path); sit != stats.end())
+                                     return !sit->second.exists;
+                                   return row_for(path) < 0;
+                                 }),
+                  selected_.end());
+  if (hot_row_ >= static_cast<int>(rows_.size())) hot_row_ = -1;
+  return true;
+}
+
 void Sidebar::reload() {
   std::string focused_path;
   if (focused_row_ >= 0 && focused_row_ < static_cast<int>(rows_.size()))

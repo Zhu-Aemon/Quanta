@@ -13,6 +13,8 @@
 #include "ui/theme.h"
 
 namespace core {
+struct DirEntry;
+struct FileStat;
 class Vfs;
 }
 
@@ -64,6 +66,11 @@ class Sidebar {
   void reload();
   /// 低频检查已加载目录；磁盘内容变化时刷新并返回 true。
   bool sync_disk();
+  /// 收集当前已加载的所有目录路径，供后台远端探测线程一次性批量抓取。
+  std::vector<std::string> loaded_dir_paths() const;
+  /// 用后台批量探测得到的目录内容直接更新文件树（零主线程 RPC）。
+  bool apply_remote_dirs(const std::map<std::string, std::vector<core::DirEntry>>& dirs,
+                         const std::map<std::string, core::FileStat>& stats);
   /// 展开状态：导出当前所有展开的目录，或按路径列表恢复。
   std::vector<std::string> expanded_paths() const;
   void set_expanded(const std::vector<std::string>& paths);

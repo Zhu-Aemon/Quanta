@@ -28,15 +28,14 @@ const std::unordered_set<std::string_view> kIgnoreDirs{
 
 }  // namespace
 
-void fs_load(FsNode& node, Vfs* vfs) {
+void fs_load_entries(FsNode& node, const std::vector<DirEntry>& entries, Vfs* vfs) {
   if (!node.dir || node.loaded) return;
   node.loaded = true;
 
   Vfs& v = vfs ? *vfs : local_vfs();
   std::vector<FsNode> dirs;
   std::vector<FsNode> files;
-  // 目录枚举统一走 Vfs（本地走平台注入枚举器以支持 \\?\ 长路径，远端走 SSH agent）。
-  for (const DirEntry& entry : v.list_dir(node.path)) {
+  for (const DirEntry& entry : entries) {
     const std::string& name = entry.name;
     // 只按 kIgnoreDirs 过滤目录；.gitignore/.vscode 这类点文件照 VS Code 一样显示
     if (name.empty()) continue;
@@ -52,6 +51,13 @@ void fs_load(FsNode& node, Vfs* vfs) {
   node.children.reserve(dirs.size() + files.size());
   for (FsNode& d : dirs) node.children.push_back(std::move(d));
   for (FsNode& f : files) node.children.push_back(std::move(f));
+}
+
+void fs_load(FsNode& node, Vfs* vfs) {
+  if (!node.dir || node.loaded) return;
+  Vfs& v = vfs ? *vfs : local_vfs();
+  // 目录枚举统一走 Vfs（本地走平台注入枚举器以支持 \\?\ 长路径，远端走 SSH agent）。
+  fs_load_entries(node, v.list_dir(node.path), vfs);
 }
 
 FsNode fs_root(const std::string& path, Vfs* vfs) {

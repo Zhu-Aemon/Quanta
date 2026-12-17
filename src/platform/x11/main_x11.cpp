@@ -1042,6 +1042,8 @@ int main(int argc, char** argv) {
     }
   }
 
+  app.ws.reset();
+  app.svc.shutdown();
   app.surf.teardown_device();
   app.surf.release_gc();
   if (app.ic) XDestroyIC(app.ic);

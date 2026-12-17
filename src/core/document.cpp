@@ -699,13 +699,17 @@ void Document::save_as(const std::string& path) {
 bool Document::disk_changed() const {
   if (path_.empty() || read_only_) return false;
   if (vfs_ && vfs_->is_remote()) {
-    const FileStat st = vfs_->stat(path_);
-    if (!st.exists) return false;
-    return st.mtime_ns != remote_mtime_ns_;
+    return disk_changed(vfs_->stat(path_));
   }
   std::error_code ec;
   if (!std::filesystem::exists(io_path(path_), ec)) return false;
   return mtime_of(path_) != mtime_;
+}
+
+bool Document::disk_changed(const FileStat& st) const {
+  if (path_.empty() || read_only_) return false;
+  if (!st.exists) return false;
+  return st.mtime_ns != remote_mtime_ns_;
 }
 
 bool Document::disk_missing() const {
@@ -714,6 +718,11 @@ bool Document::disk_missing() const {
   std::error_code ec;
   const bool exists = std::filesystem::exists(io_path(path_), ec);
   return !ec && !exists;
+}
+
+bool Document::disk_missing(const FileStat& st) const {
+  if (path_.empty() || read_only_) return false;
+  return !st.exists;
 }
 
 void Document::reload() {

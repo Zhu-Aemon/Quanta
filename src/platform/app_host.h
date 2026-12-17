@@ -82,6 +82,8 @@ struct HostServices {
   int remote_wake_fd() const;
   void drain_remote_wake();
   bool has_activity(const ui::Workspace& ws) const;
+  /// 退出前同步断开远端连接与后端子进程，避免后台线程在宿主互斥量销毁后触发回调。
+  void shutdown();
 };
 
 /// 弹出远程 SSH 连接/断开/端口转发菜单。

@@ -203,6 +203,7 @@ void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
     return std::unique_ptr<ui::ProcessHost>(new ProcessHost());
   };
   ws.remote_search = nullptr;
+  ws.remote_disk_probe = nullptr;
   svc.shell_factory = {};
   ws.set_port_lister([] { return list_listen_ports(); });
   ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
@@ -293,6 +294,12 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
                           const std::vector<std::string>& excludes,
                           const std::vector<std::string>& includes) {
     return rs->search(roots, query, max_results, excludes, includes, options);
+  };
+  ws.remote_disk_probe = [rs](const std::vector<std::string>& dirs,
+                              const std::vector<std::string>& files,
+                              std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                              std::map<std::string, core::FileStat>& files_out) {
+    return rs->probe_disk(dirs, files, dirs_out, files_out);
   };
   ws.set_port_lister([rs] { return rs->list_ports(); });
   ws.set_git_runner([rs](const std::string& cmd) { return rs->exec(cmd); });
@@ -491,6 +498,37 @@ bool HostServices::has_activity(const ui::Workspace& ws) const {
     return true;
   if (pending_remote) return true;
   return false;
+}
+
+void HostServices::shutdown() {
+  on_remote_wake = nullptr;
+  watcher.stop();
+  if (pending_remote) {
+    pending_remote->disconnect();
+    pending_remote.reset();
+  }
+  if (active_remote) {
+    active_remote->watch_stop();
+    active_remote->disconnect();
+  }
+  for (auto& [id, sh] : shells) {
+    if (sh) sh->stop();
+  }
+  shells.clear();
+  lsp_cpp.stop();
+  lsp_py.stop();
+  py_complete.stop();
+  dap.stop();
+  proc.kill();
+  repl.kill();
+  if (remote_proc) {
+    remote_proc->kill();
+    remote_proc.reset();
+  }
+  lsp_cpp_remote_transport.reset();
+  lsp_py_remote_transport.reset();
+  py_complete_remote_transport.reset();
+  active_remote.reset();
 }
 
 void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,
@@ -1082,6 +1120,14 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     non_term_dirty = true;
   }
   if (ws.poll_git_log()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_git_commit()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_timeline()) {
     dirty = true;
     non_term_dirty = true;
   }
