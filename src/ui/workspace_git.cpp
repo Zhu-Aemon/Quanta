@@ -194,6 +194,7 @@ void Workspace::refresh_git_log() {
       git_log_result_gen_ = generation;
     }
     git_log_ready_ = true;
+    if (on_async_wake) on_async_wake();
   });
 }
 
@@ -381,10 +382,12 @@ void Workspace::scm_stage_all(bool stage_all) {
   const std::string cmd = stage_all
                               ? "git -C " + shell_quote(root) + " add -A 2>&1"
                               : "git -C " + shell_quote(root) + " reset HEAD -- . 2>&1";
-  const std::string out = git_run_(cmd);
-  if (!out.empty()) scm_.set_message(git_last_msg(out));
+  if (scm_.optimistic_stage_all(stage_all)) mark_region(kRegSidebar);
+  {
+    std::lock_guard<std::mutex> lk(scm_mu_);
+    scm_mutate_cmds_.push_back(cmd);
+  }
   scm_refresh();
-  refresh_git_marks();
 }
 
 void Workspace::scm_discard(const std::string& path, bool untracked) {

@@ -530,6 +530,9 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
 
   ws.on_remote_action = [&ws, &svc] { open_remote_menu(ws, svc); };
   ws.on_remote_panel_open = [&ws, &svc] { sync_remote_panel(ws, svc); };
+  ws.on_async_wake = [&svc] {
+    if (svc.on_remote_wake) svc.on_remote_wake();
+  };
   ws.on_connect_ssh = [&ws, &svc](const std::string& host) {
     start_remote_connect(ws, svc, host);
   };

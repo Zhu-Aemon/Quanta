@@ -302,6 +302,7 @@ void Workspace::search_worker() {
           SearchCompletion{generation, request.target, request.query, std::move(result)};
       search_ready_ = true;
       lock.unlock();
+      if (on_async_wake) on_async_wake();
     }
     lock.lock();
   }
@@ -434,6 +435,7 @@ void Workspace::start_git_remote_op(int busy_id, const std::string& label,
       git_op_refresh_log_ = refresh_log;
     }
     git_op_ready_ = true;
+    if (on_async_wake) on_async_wake();
   });
 }
 
@@ -1417,23 +1419,57 @@ void Workspace::scm_refresh() {
   if (scm_thread_.joinable()) scm_thread_.join();
   scm_running_ = true;
   auto runner = git_run_;
+  const bool remote_mode = is_remote();
   const std::string err_null =
-      is_remote() ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
-  scm_thread_ = std::thread([this, roots, generation, runner, err_null] {
+      remote_mode ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
+  std::vector<std::string> mutate_cmds;
+  {
+    std::lock_guard<std::mutex> lk(scm_mu_);
+    mutate_cmds.swap(scm_mutate_cmds_);
+  }
+  scm_thread_ = std::thread([this, roots, generation, runner, err_null, remote_mode,
+                             mutate_cmds = std::move(mutate_cmds)]() mutable {
     std::string out;
-    for (size_t i = 0; i < roots.size(); ++i) {
-      const std::string cmd = "git -C " + shell_quote(roots[i]) +
-                              (i == 0 ? " status --porcelain=v1 -b" : " status --porcelain=v1") +
-                              err_null;
-      out += runner(cmd);
-      out += "\n@@ROOT\n";
+    std::string mutate_msg;
+    if (!mutate_cmds.empty() && remote_mode && roots.size() == 1) {
+      // 远端单根暂存/取消暂存与 status 合并为单条 shell 命令，省掉一次 SSH RPC 往返。
+      std::string combined;
+      for (size_t i = 0; i < mutate_cmds.size(); ++i) {
+        if (i > 0) combined += " ; ";
+        combined += mutate_cmds[i];
+      }
+      combined += " ; printf '\\n@@SCM_STATUS\\n' ; git -C " + shell_quote(roots[0]) +
+                  " status --porcelain=v1 -b" + err_null;
+      const std::string raw = runner(combined);
+      static const std::string kStatusSep = "\n@@SCM_STATUS\n";
+      const size_t sep = raw.find(kStatusSep);
+      if (sep != std::string::npos) {
+        mutate_msg = raw.substr(0, sep);
+        out = raw.substr(sep + kStatusSep.size()) + "\n@@ROOT\n";
+      } else {
+        out = raw + "\n@@ROOT\n";
+      }
+    } else {
+      for (const std::string& mc : mutate_cmds) {
+        const std::string mout = runner(mc);
+        if (!mout.empty()) mutate_msg = mout;
+      }
+      for (size_t i = 0; i < roots.size(); ++i) {
+        const std::string cmd = "git -C " + shell_quote(roots[i]) +
+                                (i == 0 ? " status --porcelain=v1 -b" : " status --porcelain=v1") +
+                                err_null;
+        out += runner(cmd);
+        out += "\n@@ROOT\n";
+      }
     }
     {
       std::lock_guard<std::mutex> lk(scm_mu_);
       scm_out_ = std::move(out);
+      scm_mutate_msg_ = std::move(mutate_msg);
       scm_result_generation_ = generation;
     }
     scm_ready_ = true;
+    if (on_async_wake) on_async_wake();
   });
 }
 
@@ -1464,15 +1500,20 @@ bool Workspace::poll_scm() {
   }
   if (!scm_ready_) return updated;
   std::string out;
+  std::string mutate_msg;
   uint64_t generation = 0;
   {
     std::lock_guard<std::mutex> lk(scm_mu_);
     out.swap(scm_out_);
+    mutate_msg.swap(scm_mutate_msg_);
     generation = scm_result_generation_;
   }
   scm_ready_ = false;
   scm_running_ = false;
   if (generation == scm_generation_) {
+    if (!mutate_msg.empty()) {
+      scm_.set_message(mutate_msg.size() > 40 ? mutate_msg.substr(0, 40) : mutate_msg);
+    }
     std::vector<std::string> roots = workspace_roots();
     if (roots.empty()) roots.push_back(".");
     const std::string& main_root = roots[0];
@@ -1613,6 +1654,7 @@ bool Workspace::poll_git_marks() {
     }
     git_diff_ready_ = true;
     git_diff_running_ = false;
+    if (on_async_wake) on_async_wake();
   });
   return changed;
 }
@@ -1691,10 +1733,14 @@ void Workspace::scm_act(const std::string& path, bool unstage) {
   if (!git_run_) return;
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string cmd = unstage
-      ? "git -C " + shell_quote(root) + " restore --staged -- " + shell_quote(path)
-      : "git -C " + shell_quote(root) + " add -- " + shell_quote(path);
-  const std::string out = git_run_(cmd);
-  scm_.set_message(out.size() > 40 ? out.substr(0, 40) : out);
+      ? "git -C " + shell_quote(root) + " restore --staged -- " + shell_quote(path) + " 2>&1"
+      : "git -C " + shell_quote(root) + " add -- " + shell_quote(path) + " 2>&1";
+  // 乐观切换所在分组并局部重绘侧栏，点击即见反馈，不再被后台/SSH 往返卡住。
+  if (scm_.optimistic_toggle_stage(path, unstage)) mark_region(kRegSidebar);
+  {
+    std::lock_guard<std::mutex> lk(scm_mu_);
+    scm_mutate_cmds_.push_back(cmd);
+  }
   scm_refresh();
 }
 

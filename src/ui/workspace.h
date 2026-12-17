@@ -165,6 +165,7 @@ class Workspace {
   void set_remote_status(std::string label, bool connected, bool reconnecting = false);
   std::function<void()> on_remote_action;
   std::function<void()> on_remote_panel_open;
+  std::function<void()> on_async_wake;
   std::function<void(const std::string&)> on_connect_ssh;
   std::function<void()> on_disconnect_ssh;
   std::function<void(int)> on_forward_port;
@@ -1494,6 +1495,8 @@ class Workspace {
   std::atomic<bool> scm_ready_{false};
   std::mutex scm_mu_;
   std::string scm_out_;
+  std::string scm_mutate_msg_;
+  std::vector<std::string> scm_mutate_cmds_;
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。

@@ -59,6 +59,9 @@ class Scm {
 
   /// 解析 `git status --porcelain=v1 -b` 输出，并可选传入当前是否处于 merge/rebase 中。
   void set_status(std::string_view raw, bool in_merge = false, bool in_rebase = false);
+  /// 乐观更新单文件或全部文件的暂存状态，让复选框点击在同一帧内生效，随后由后台 git status 对账。
+  bool optimistic_toggle_stage(const std::string& path, bool unstage);
+  bool optimistic_stage_all(bool stage_all);
   void set_message(std::string msg) { message_ = std::move(msg); }
   void clear_commit_input() {
     commit_msg_.clear();

@@ -49,6 +49,99 @@ void Scm::set_status(std::string_view raw, bool in_merge, bool in_rebase) {
   hot_row_ = -1;
 }
 
+bool Scm::optimistic_toggle_stage(const std::string& path, bool unstage) {
+  bool changed = false;
+  for (core::GitStatusFile& f : status_.files) {
+    if (f.path != path || f.conflicted()) continue;
+    if (!unstage) {
+      if (f.x == '?' && f.y == '?') {
+        f.x = 'A';
+        f.y = ' ';
+        changed = true;
+      } else if (f.y != ' ') {
+        if (f.x == ' ') f.x = f.y;
+        f.y = ' ';
+        changed = true;
+      }
+    } else {
+      if (f.x == 'A' && f.y == ' ') {
+        f.x = '?';
+        f.y = '?';
+        changed = true;
+      } else if (f.x != ' ') {
+        if (f.y == ' ') f.y = f.x;
+        f.x = ' ';
+        changed = true;
+      }
+    }
+    break;
+  }
+  if (!changed) return false;
+  status_.staged_count = 0;
+  status_.unstaged_count = 0;
+  status_.conflicted_count = 0;
+  status_.untracked_count = 0;
+  for (const core::GitStatusFile& f : status_.files) {
+    if (f.conflicted()) {
+      ++status_.conflicted_count;
+    } else {
+      if (f.staged()) ++status_.staged_count;
+      if (f.unstaged()) ++status_.unstaged_count;
+      if (f.untracked()) ++status_.untracked_count;
+    }
+  }
+  rebuild_rows();
+  scroll_.clamp(static_cast<int>(rows_.size()), std::max(1.0, list_rect().h / row_h()));
+  hot_row_ = -1;
+  return true;
+}
+
+bool Scm::optimistic_stage_all(bool stage_all) {
+  bool changed = false;
+  for (core::GitStatusFile& f : status_.files) {
+    if (f.conflicted()) continue;
+    if (stage_all) {
+      if (f.x == '?' && f.y == '?') {
+        f.x = 'A';
+        f.y = ' ';
+        changed = true;
+      } else if (f.y != ' ') {
+        if (f.x == ' ') f.x = f.y;
+        f.y = ' ';
+        changed = true;
+      }
+    } else {
+      if (f.x == 'A' && f.y == ' ') {
+        f.x = '?';
+        f.y = '?';
+        changed = true;
+      } else if (f.x != ' ') {
+        if (f.y == ' ') f.y = f.x;
+        f.x = ' ';
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return false;
+  status_.staged_count = 0;
+  status_.unstaged_count = 0;
+  status_.conflicted_count = 0;
+  status_.untracked_count = 0;
+  for (const core::GitStatusFile& f : status_.files) {
+    if (f.conflicted()) {
+      ++status_.conflicted_count;
+    } else {
+      if (f.staged()) ++status_.staged_count;
+      if (f.unstaged()) ++status_.unstaged_count;
+      if (f.untracked()) ++status_.untracked_count;
+    }
+  }
+  rebuild_rows();
+  scroll_.clamp(static_cast<int>(rows_.size()), std::max(1.0, list_rect().h / row_h()));
+  hot_row_ = -1;
+  return true;
+}
+
 void Scm::rebuild_rows() {
   rows_.clear();
   std::vector<int> conflicts;

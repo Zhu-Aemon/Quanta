@@ -7,6 +7,7 @@
 #include <glib.h>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -69,6 +70,7 @@ struct App {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
   platform::HostServices svc;
+  int wake_pipe[2] = {-1, -1};
   core::FramePacer pacer;
   // 文件拖放（XDND）：源窗口把 URI 列表塞进来，我们转成 open_path
   Atom xdnd_aware = 0;
@@ -386,6 +388,18 @@ int main(int argc, char** argv) {
 
   App app;
   app.svc.self_exe_path = platform::current_executable_path(argc > 0 ? argv[0] : nullptr);
+  if (::pipe(app.wake_pipe) == 0) {
+    for (int fd : app.wake_pipe) {
+      const int f = ::fcntl(fd, F_GETFL, 0);
+      if (f >= 0) ::fcntl(fd, F_SETFL, f | O_NONBLOCK);
+    }
+    const int wfd = app.wake_pipe[1];
+    app.svc.on_remote_wake = [wfd] {
+      const char b = 1;
+      const ssize_t r = ::write(wfd, &b, 1);
+      (void)r;
+    };
+  }
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
@@ -915,6 +929,10 @@ int main(int argc, char** argv) {
     }
     if (!running) break;
 
+    if (app.wake_pipe[0] >= 0) {
+      char buf[64];
+      while (::read(app.wake_pipe[0], buf, sizeof(buf)) > 0) {}
+    }
     if (platform::pump_workspace_runtime(*app.ws, app.svc)) dirty = true;
     if (app.im_dirty) {
       dirty = true;
@@ -963,6 +981,8 @@ int main(int argc, char** argv) {
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
     if (const int rwfd = app.svc.remote_wake_fd(); rwfd >= 0 && nfds < 64)
       fds[nfds++] = {rwfd, POLLIN, 0};
+    if (app.wake_pipe[0] >= 0 && nfds < 64)
+      fds[nfds++] = {app.wake_pipe[0], POLLIN, 0};
     int wait_ms = dec.next_wake_ms >= 0 ? dec.next_wake_ms : 200;
     GPollFD gpfds[16]{};
     gint max_prio = 0;
@@ -1026,6 +1046,8 @@ int main(int argc, char** argv) {
   app.surf.release_gc();
   if (app.ic) XDestroyIC(app.ic);
   if (app.im) XCloseIM(app.im);
+  if (app.wake_pipe[0] >= 0) ::close(app.wake_pipe[0]);
+  if (app.wake_pipe[1] >= 0) ::close(app.wake_pipe[1]);
   XDestroyWindow(app.dpy, app.win);
   XCloseDisplay(app.dpy);
   return 0;

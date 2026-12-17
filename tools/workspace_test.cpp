@@ -16032,6 +16032,53 @@ int main(int argc, char** argv) {
     check(painter_has_text(pp_scm, "当前目录未初始化 Git") &&
               !painter_has_text(pp_scm, "not a git repository"),
           "非 Git 目录不把 fatal 报错误显示为暂存/更改文件");
+
+    // 5) SCM 暂存/取消暂存打勾必须乐观即时生效（0ms 进「暂存的更改」），且后台异步执行并触发 on_async_wake。
+    const fs::path repo_stage = h_temp.path / "scm_optimistic";
+    fs::create_directories(repo_stage);
+    write_file(repo_stage / "index.ts", "export const x = 1;\n");
+    std::atomic<bool> add_entered{false};
+    std::atomic<bool> add_release{false};
+    std::atomic<bool> staged_on_git{false};
+    std::atomic<int> wake_hits{0};
+    ui::Workspace ws_stage(ui::resolve_theme("Quanta Dark"));
+    ws_stage.resize(1280, 860);
+    ws_stage.set_metrics(8, 16, 20, 15);
+    ws_stage.on_async_wake = [&] { ++wake_hits; };
+    ws_stage.set_git_runner([&](const std::string& cmd) -> std::string {
+      if (cmd.find(" add ") != std::string::npos) {
+        add_entered = true;
+        while (!add_release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        staged_on_git = true;
+        return "";
+      }
+      return staged_on_git.load() ? std::string("## master\nM  index.ts\n")
+                                  : std::string("## master\n M index.ts\n");
+    });
+    ws_stage.open_folder(repo_stage.string());
+    PositionPainter pp_opt;
+    ws_stage.draw(pp_opt);
+    ws_stage.mouse_down(24, 153, false);
+    for (int i = 0; i < 40 && ws_stage.scm_change_count() == 0; ++i) {
+      ws_stage.poll_scm();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    ws_stage.scm_act("index.ts", false);
+    const double act_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    check(act_ms < 20.0, "SCM 打勾暂存不在 UI 线程同步阻塞");
+    pp_opt = PositionPainter{};
+    ws_stage.draw(pp_opt);
+    check(painter_has_text(pp_opt, "暂存的更改") && !painter_has_text(pp_opt, "已暂存 0"),
+          "SCM 打勾在同一帧内乐观进入「暂存的更改」");
+    const int wake_before = wake_hits.load();
+    add_release = true;
+    for (int i = 0; i < 200 && wake_hits.load() == wake_before; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(wake_hits.load() > wake_before, "SCM 后台暂存完成后触发异步唤醒回调");
+    ws_stage.poll_scm();
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
