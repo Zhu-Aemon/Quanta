@@ -194,9 +194,12 @@ void EditorView::layout() {
   // 折叠箭头单独占一列，Git diff 提示贴在行号左侧（留足与最左边界和行号之间的呼吸空间）。
   constexpr double kFoldCol = 14;
   blame_w_ = (blame_visible_ && !blame_lines_.empty())
-                 ? std::clamp(adv_ * 23.0, 140.0, std::max(140.0, static_cast<double>(w_) * 0.26))
+                 ? std::round(std::clamp(adv_ * 23.0, 140.0,
+                                         std::max(140.0, static_cast<double>(w_) * 0.26)))
                  : 0.0;
-  gutter_ = (show_numbers_ ? digits * adv_ + 34 : 16) + (folds_on_ ? kFoldCol : 0) + blame_w_;
+  // 整数像素对齐槽宽，避免非整数 adv_（如 Windows Consolas）在 1px 分隔线边缘反复叠色漂移。
+  gutter_ =
+      std::round((show_numbers_ ? digits * adv_ + 34 : 16) + (folds_on_ ? kFoldCol : 0) + blame_w_);
   const double top_pad = lh_ <= 21 ? kTopPad : 8.0;
   rows_ = std::max(1, static_cast<int>((h_ - status_h_ - top_pad) / lh_));
   text_x_ = gutter_ + kPadLeft;
