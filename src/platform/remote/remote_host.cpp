@@ -1162,13 +1162,34 @@ struct RemoteSession::Impl {
 
     auto set_failed = [&](const std::string& msg) {
       const std::string err_tail = child.drain_stderr();
-      std::string full = msg;
-      if (!err_tail.empty()) {
-        std::string trimmed = err_tail;
-        while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r'))
-          trimmed.pop_back();
-        if (!trimmed.empty()) full += "（" + trimmed + "）";
+      std::string summary;
+      std::string fallback;
+      size_t pos = 0;
+      while (pos < err_tail.size()) {
+        const size_t eol = err_tail.find_first_of("\r\n", pos);
+        std::string line = err_tail.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+        pos = (eol == std::string::npos) ? err_tail.size() : eol + 1;
+        // 剥离 OpenSSH 主机指纹变更告警框的 @ 装饰边框，避免提示框满屏显示 @@@。
+        auto is_border = [](char c) { return c == '@' || c == ' ' || c == '\t' || c == '*'; };
+        while (!line.empty() && is_border(line.front())) line.erase(line.begin());
+        while (!line.empty() && is_border(line.back())) line.pop_back();
+        if (line.empty()) continue;
+        if (fallback.empty()) fallback = line;
+        if (line.find("WARNING:") != std::string::npos ||
+            line.find("Host key") != std::string::npos ||
+            line.find("Permission denied") != std::string::npos ||
+            line.find("Could not resolve") != std::string::npos ||
+            line.find("Connection") != std::string::npos ||
+            line.find("timed out") != std::string::npos ||
+            line.find("fatal:") != std::string::npos ||
+            line.find("error:") != std::string::npos) {
+          summary = line;
+          break;
+        }
       }
+      if (summary.empty()) summary = fallback;
+      std::string full = msg;
+      if (!summary.empty()) full += "（" + summary + "）";
       {
         std::lock_guard<std::mutex> lk(info_mu);
         last_error = full;

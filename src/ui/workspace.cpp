@@ -2553,17 +2553,22 @@ void Workspace::mouse_move(double x, double y) {
   bool move_full = false;
   [&] {
   const int prev_cur = last_cursor_;
+  const double prev_x = last_x_;
+  const double prev_y = last_y_;
   const int prev_hot_tab = hot_tab_;
   const int prev_hot_crumb = hot_breadcrumb_;
   const int prev_hot_act = hot_activity_;
   const int prev_hot_cmake = hot_status_cmake_;
+  const int prev_hot_bottom = hot_bottom_hit_;
+  const int prev_hot_term_row = hot_term_row_;
+  const int prev_welcome = welcome_hover_;
   const bool prev_hover = !hover_text_.empty() || sig_box_ || peek_show_;
   const bool any_drag = side_drag_ || panel_drag_ || split_drag_ || ipython_drag_ ||
                         ed_scroll_drag_ || tab_drag_ >= 0 || term_select_ >= 0 || dragging_ ||
                         panel_.selecting() || !tree_drag_path_.empty();
   const bool any_overlay = prompt_.active() || picker_.active() || ref_popup_.active() ||
                            diff_peek_.active() || find_.active() || dialog_.active() ||
-                           menu_.open() || ctx_.active() || ipy_comp_active_ || tabs_.empty() ||
+                           menu_.open() || ctx_.active() || ipy_comp_active_ ||
                            (search_view_.visible() && search_view_.focus()) ||
                            (problems_view_.visible() && problems_view_.filter_focus());
   move_redraw_ = false;
@@ -2681,16 +2686,20 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  // 欢迎页不能抢正在进行的拖拽，否则空工作区的侧栏只能按下、无法调整。
+  // 欢迎页仅占用编辑区：绝不能在这里提前 return，否则无标签页时侧栏/活动栏/状态栏的悬停会全部失效。
   if (!zen_ && tabs_.empty() && !side_drag_ && !split_drag_ && !panel_drag_ &&
       !ed_scroll_drag_ && term_select_ < 0) {
     int hover = -1;
-    for (const auto& hit : welcome_hits_)
-      if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y && y <= hit.first.bottom())
-        hover = hit.second;
+    if (x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
+        y < work_bottom() - bottom_h_) {
+      for (const auto& hit : welcome_hits_)
+        if (x >= hit.first.x && x <= hit.first.right() && y >= hit.first.y &&
+            y <= hit.first.bottom())
+          hover = hit.second;
+    }
     welcome_hover_ = hover;
-    move_redraw_ = true;
-    return;
+  } else {
+    welcome_hover_ = -1;
   }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
@@ -2855,13 +2864,21 @@ void Workspace::mouse_move(double x, double y) {
     hot_status_cmake_ = 3;
   else if (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y))
     hot_status_cmake_ = 4;
+  const bool left_sidebar = prev_x >= 0 && prev_x < editor_x_ && x >= editor_x_;
+  const bool left_bottom =
+      bottom_h_ > 0 && prev_y >= work_bottom() - bottom_h_ && prev_y < work_bottom() &&
+      !(y >= work_bottom() - bottom_h_ && y < work_bottom());
+  const bool left_status = win_status_h() > 0 && prev_y >= work_bottom() && y < work_bottom();
   move_redraw_ = move_redraw_ || git_hot_changed || any_drag || any_overlay || prev_hover ||
-                 any_diff_visible || cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
-                 cur == 4 || prev_cur == 4 || hot_tab_ != prev_hot_tab ||
-                 hot_breadcrumb_ != prev_hot_crumb || hot_activity_ != prev_hot_act ||
-                 hot_status_cmake_ != prev_hot_cmake || y < editor_top_ || x < editor_x_ ||
-                 x >= content_right_ || y >= work_bottom() - bottom_h_ || split_on() ||
-                 inside(status_git_rect_, x, y) || inside(status_remote_rect_, x, y) ||
+                 any_diff_visible || welcome_hover_ != prev_welcome || cur == 1 || cur == 2 ||
+                 prev_cur == 1 || prev_cur == 2 || cur == 4 || prev_cur == 4 ||
+                 hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
+                 hot_activity_ != prev_hot_act || hot_status_cmake_ != prev_hot_cmake ||
+                 hot_bottom_hit_ != prev_hot_bottom || hot_term_row_ != prev_hot_term_row ||
+                 left_sidebar || left_bottom || left_status || y < editor_top_ ||
+                 x < editor_x_ || x >= content_right_ || y >= work_bottom() - bottom_h_ ||
+                 split_on() || inside(status_git_rect_, x, y) ||
+                 inside(status_remote_rect_, x, y) ||
                  (!status_cmake_project_rect_.empty() && inside(status_cmake_project_rect_, x, y)) ||
                  (!status_cmake_build_rect_.empty() && inside(status_cmake_build_rect_, x, y)) ||
                  (!status_cmake_debug_rect_.empty() && inside(status_cmake_debug_rect_, x, y)) ||
@@ -2872,14 +2889,17 @@ void Workspace::mouse_move(double x, double y) {
         ((cur == 4 || prev_cur == 4) && !git_hot_changed && !nav_changed)) {
       move_full = true;
     } else {
-      if (dragging_ || git_hot_changed || nav_changed)
+      if (dragging_ || git_hot_changed || nav_changed || welcome_hover_ != prev_welcome)
         move_regs |= kRegEditor | kRegSplit | kRegStatus;
       if (hot_tab_ != prev_hot_tab) move_regs |= kRegTabs;
       if (hot_breadcrumb_ != prev_hot_crumb) move_regs |= kRegBreadcrumbs;
       if (hot_activity_ != prev_hot_act) move_regs |= kRegActivity;
-      if (hot_status_cmake_ != prev_hot_cmake || y >= work_bottom()) move_regs |= kRegStatus;
-      if (!zen_ && x < editor_x_ && y >= menu_h() && y < work_bottom()) move_regs |= kRegSidebar;
-      if (!zen_ && y >= work_bottom() - bottom_h_ && y < work_bottom()) move_regs |= kRegBottom;
+      if (hot_status_cmake_ != prev_hot_cmake || y >= work_bottom() || left_status)
+        move_regs |= kRegStatus;
+      if (!zen_ && ((x < editor_x_ && y >= menu_h() && y < work_bottom()) || left_sidebar))
+        move_regs |= kRegSidebar;
+      if (!zen_ && ((y >= work_bottom() - bottom_h_ && y < work_bottom()) || left_bottom))
+        move_regs |= kRegBottom;
       if (move_regs == kRegNone) move_full = true;
     }
   }

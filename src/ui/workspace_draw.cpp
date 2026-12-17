@@ -704,6 +704,8 @@ void Workspace::draw_editor_area_region(Painter& p, bool allow_scroll_blit) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     draw_tab_pane(p, *t, Rect{editor_x_, editor_top_, content_w(), body_h}, allow_scroll_blit);
   } else {
+    const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
+    p.fill(Rect{editor_x_, editor_top_, content_w(), body_h}, theme_->window);
     draw_welcome(p);
   }
 }

@@ -101,7 +101,6 @@ class Workspace {
   bool take_move_redraw() {
     const bool r = move_redraw_;
     move_redraw_ = false;
-    if (r) full_repaint_ = true;
     return r;
   }
   void mouse_up(double x, double y);

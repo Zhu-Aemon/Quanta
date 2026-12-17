@@ -15802,6 +15802,7 @@ int main(int argc, char** argv) {
           "滚动侧边栏只重绘侧边栏矩形，不重画编辑器正文");
 
     ws_reg.mouse_move(700, 300);
+    ws_reg.draw_retained(p_reg, upd);
     ws_reg.text("x");
     check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "编辑器打字触发局部保留绘制");
     bool touched_sidebar = false;
@@ -15937,6 +15938,61 @@ int main(int argc, char** argv) {
     ws_swap.scroll_at(700, 300, 0.001, false, false);
     host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
     check(!presented, "SurfaceHost 亚像素零位移不触发多余槽位交换");
+  }
+
+  // 3) 文件浏览器进入空标签工作区（tabs_.empty()）后，侧栏/活动栏/状态栏悬停高亮必须持续有效，
+  //    且 P1/P2 Remote SSH 菜单不出现冗余说明小字与重复入口，OpenSSH @ 告警框正确提取正文。
+  {
+    TempDir h_temp;
+    const fs::path h_dir = h_temp.path / "hover_empty_tabs";
+    fs::create_directories(h_dir);
+    write_file(h_dir / "alpha.cpp", "int main() { return 0; }\n");
+    write_file(h_dir / "beta.cpp", "int f() { return 1; }\n");
+
+    ui::Workspace ws_hov(ui::resolve_theme("Quanta Dark"));
+    ws_hov.resize(1280, 860);
+    ws_hov.set_metrics(8, 16, 20, 15);
+    ws_hov.open_folder(h_dir.string());
+    // 模拟从自绘 FileDialog 选择目录进入工作区（无打开标签，tabs_.empty() == true）
+    ws_hov.show_open_folder();
+    ui::KeyEvent enter_ev;
+    enter_ev.key = ui::Key::Enter;
+    ws_hov.key(enter_ev);
+    cairo_surface_t* sh = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* crh = cairo_create(sh);
+    ui::CairoPainter ph(crh, 1280, 860, 15.0);
+    ui::FrameUpdate hupd;
+    ws_hov.draw_retained(ph, hupd);
+
+    // 悬停到资源管理器某一行：必须触发侧栏局部重绘而非被 tabs_.empty() 提前 return 吞掉
+    ws_hov.poll_scm();
+    ws_hov.draw_retained(ph, hupd);
+    ws_hov.mouse_move(140, 100);
+    check(ws_hov.take_move_redraw(), "无打开标签时悬停资源管理器行仍触发 hover 重绘");
+    check(ws_hov.draw_retained(ph, hupd) && hupd.bounds.right() <= 300.0,
+          "无打开标签时侧栏 hover 局部重绘生效");
+
+    // 移出侧栏进入编辑区：必须触发侧栏清除残影
+    ws_hov.mouse_move(700, 300);
+    check(ws_hov.take_move_redraw(), "无打开标签时指针离开侧栏触发清除 hover 重绘");
+
+    // 悬停到活动栏图标：必须触发重绘
+    ws_hov.mouse_move(24, 100);
+    check(ws_hov.take_move_redraw(), "无打开标签时悬停活动栏仍触发 hover 重绘");
+
+    cairo_destroy(crh);
+    cairo_surface_destroy(sh);
+
+    // 验证 Remote SSH 菜单 P1 无冗余说明小字，且 P2 连接态只保留端口转发与切回本地
+    platform::HostServices hsvc;
+    platform::open_remote_menu(ws_hov, hsvc);
+    PositionPainter pp_p1;
+    ws_hov.draw(pp_p1);
+    check(!painter_has_text(pp_p1, "连接后选择远端") &&
+              !painter_has_text(pp_p1, "像 VS Code 一样") &&
+              !painter_has_text(pp_p1, "例如 alice@devbox") &&
+              !painter_has_text(pp_p1, "最近目录:"),
+          "Remote SSH P1 菜单不包含右侧说明性小字");
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

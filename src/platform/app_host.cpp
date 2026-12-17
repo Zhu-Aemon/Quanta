@@ -754,34 +754,24 @@ void open_remote_menu(ui::Workspace& ws, HostServices& svc) {
     const std::string host = svc.active_remote->target_host();
     const bool ready = svc.active_remote->state() == RemoteConnState::Ready;
     if (ready) {
-      items.push_back({"选择或切换远端项目目录…", "从家目录子项 / 最近项目 / 文件树选择仓库",
-                       [&ws, &svc] { open_remote_repo_picker(ws, svc); }});
-      items.push_back({"打开远端文件浏览框…", "直接浏览远端文件系统并选择目录",
-                       [&ws] { ws.show_open_folder(); }});
-      items.push_back({"打开远程开发侧边栏", "查看主机列表、仓库历史与端口转发",
-                       [&ws] { ws.open_remote_sidebar(); }});
-      items.push_back({"转发远端端口 (ssh -N -L)…", "映射远端服务端口到 127.0.0.1",
+      items.push_back({"端口转发 (ssh -N -L)…", "",
                        [&ws, &svc] { open_port_forward_picker(ws, svc); }});
     } else {
-      items.push_back({"重新连接 SSH: " + host, "保留当前目录重新握手", [&ws, &svc, host] {
+      items.push_back({"重新连接 SSH: " + host, "", [&ws, &svc, host] {
                          start_remote_connect(ws, svc, host, ws.root_dir(),
                                               ws.root_dir().empty() ? RemoteOpenMode::SmartPicker
                                                                     : RemoteOpenMode::DirectFolder);
                        }});
     }
-    items.push_back({"断开 SSH 并切回本地", "当前远端主机: " + host,
+    items.push_back({"断开 SSH 并切回本地", "",
                      [&ws, &svc] { switch_to_local(ws, svc); }});
-    items.push_back({"切换到其他 SSH 主机…", "打开远程开发侧边栏", [&ws, &svc] {
-                       switch_to_local(ws, svc);
-                       ws.open_remote_sidebar();
-                     }});
     ws.open_picker("Remote SSH · " + host, std::move(items));
     return;
   }
 
-  items.push_back({"打开远程开发侧边栏", "像 VS Code 一样集中管理 SSH 主机与仓库目录",
+  items.push_back({"打开远程开发侧边栏", "",
                    [&ws] { ws.open_remote_sidebar(); }});
-  items.push_back({"+ 输入新的 SSH 主机…", "例如 alice@devbox 或 ~/.ssh/config 别名", [&ws, &svc] {
+  items.push_back({"+ 输入新的 SSH 主机…", "", [&ws, &svc] {
                      ws.open_prompt("连接到远端 Linux（user@host 或 ~/.ssh/config 别名）", "",
                                     [&ws, &svc](const std::string& host) {
                                       if (!host.empty())
@@ -792,7 +782,7 @@ void open_remote_menu(ui::Workspace& ws, HostServices& svc) {
   for (const RecentRemoteHost& rec : load_recent_remote_hosts()) {
     const std::string h = rec.host;
     const std::string f = rec.folder;
-    items.push_back({h, f.empty() ? "连接后选择远端项目目录" : ("最近目录: " + f),
+    items.push_back({h, f,
                      [&ws, &svc, h, f] {
                        start_remote_connect(ws, svc, h, f,
                                             f.empty() ? RemoteOpenMode::SmartPicker
@@ -803,14 +793,13 @@ void open_remote_menu(ui::Workspace& ws, HostServices& svc) {
     std::string detail = e.hostname;
     if (!e.user.empty()) detail = e.user + "@" + (detail.empty() ? e.alias : detail);
     if (!e.port.empty()) detail += ":" + e.port;
-    if (detail.empty()) detail = "~/.ssh/config";
     const std::string alias = e.alias;
-    items.push_back({alias, detail + "（连接后选择远端目录）",
+    items.push_back({alias, std::move(detail),
                      [&ws, &svc, alias] {
                        start_remote_connect(ws, svc, alias, "", RemoteOpenMode::SmartPicker);
                      }});
   }
-  ws.open_picker("Remote SSH · 选择主机（使用本机 OpenSSH）", std::move(items));
+  ws.open_picker("Remote SSH · 选择主机", std::move(items));
 }
 
 void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& files) {
