@@ -493,7 +493,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
     if (r.kind == Kind::Del || r.kind == Kind::Change)
       p.fill(left, t.syntax_error.with_alpha(0.16));
     if (r.kind == Kind::Add || r.kind == Kind::Change)
-      p.fill(right, t.syntax_type.with_alpha(0.16));
+      p.fill(right, t.syntax_string.with_alpha(0.16));
     if (draw_num) {
       const double base = y + pad_top + asc_;
       if (r.a >= 0) {
