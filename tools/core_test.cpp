@@ -1096,17 +1096,17 @@ void test_project_build_plan(const fs::path& dir) {
   write_bytes(cmake / "build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n");
   const core::ProjectBuild configured = core::plan_project_build(core::from_path(cmake), true);
   check(configured.command.find("-G Ninja") == std::string::npos &&
-            configured.command.find("cmake -S ") == std::string::npos &&
+            configured.command.find("cmake -S ") != std::string::npos &&
             configured.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos &&
             configured.command.find("--clean-first") == std::string::npos &&
             configured.command.find("cmake --build ") != std::string::npos &&
             configured.command.find("--parallel") != std::string::npos,
-        "已有 CMakeCache.txt 时普通构建只做增量构建，不重新 configure 覆盖用户缓存");
+        "已配置工程每次构建先按最新 CMakeLists 重新生成，但不覆盖生成器与构建类型");
   const core::ProjectBuild rebuild = core::plan_project_rebuild(core::from_path(cmake), true);
   check(rebuild.command.find("--clean-first") != std::string::npos &&
-            rebuild.command.find("cmake -S ") == std::string::npos &&
+            rebuild.command.find("cmake -S ") != std::string::npos &&
             rebuild.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos,
-        "已配置工程的重新构建只加 --clean-first，不重新 configure");
+        "已配置工程的重新构建按最新 CMakeLists 重新生成并加 --clean-first");
 
   // 容器里编出来的 cache（源码目录 /src、构建目录 /src/build）在宿主上没法直接用：
   // 必须识别为坏 cache，先清掉再重配，而不是直接 --build 报一条看不懂的错。
@@ -1127,8 +1127,25 @@ void test_project_build_plan(const fs::path& dir) {
               "CMAKE_CACHEFILE_DIR:INTERNAL=" + core::from_path(cmake / "build") + "\n");
   const core::ProjectBuild matched = core::plan_project_build(core::from_path(cmake), true);
   check(matched.command.find("cmake -E rm") == std::string::npos &&
-            matched.command.find("cmake -S ") == std::string::npos,
-        "源码目录与构建目录都匹配的 cache 仍然只做增量构建");
+            matched.command.find("cmake -S ") != std::string::npos,
+        "源码目录与构建目录都匹配的 cache 不清理，只按最新 CMakeLists 重新生成");
+
+  // CMakeLists 里的 option() 缓存项每次构建都要解绑，改了默认值才能生效。
+  write_bytes(cmake / "CMakeLists.txt",
+              "project(demo)\noption(DEMO_OPT \"x\" OFF)\nadd_subdirectory(sub)\n");
+  fs::create_directories(cmake / "sub");
+  write_bytes(cmake / "sub" / "CMakeLists.txt", "option(SUB_OPT \"y\" ON)\n");
+  write_bytes(cmake / "build" / "CMakeCache.txt",
+              "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+              "CMAKE_HOME_DIRECTORY:INTERNAL=" + core::from_path(cmake) + "\n"
+              "CMAKE_CACHEFILE_DIR:INTERNAL=" + core::from_path(cmake / "build") + "\n"
+              "DEMO_OPT:BOOL=ON\nSUB_OPT:BOOL=OFF\n");
+  const core::ProjectBuild with_opts = core::plan_project_build(core::from_path(cmake), true);
+  check(with_opts.command.find("-U " + core::shell::quote("DEMO_OPT")) != std::string::npos &&
+            with_opts.command.find("-U " + core::shell::quote("SUB_OPT")) != std::string::npos,
+        "每次构建都解绑 CMakeLists 里 option() 的缓存值，默认值改动会生效");
+  // 还原 CMakeLists，避免影响后续断言。
+  write_bytes(cmake / "CMakeLists.txt", "project(demo)\n");
 
   const fs::path make = dir / "build-make";
   fs::create_directories(make);
@@ -1175,10 +1192,10 @@ void test_configured_cmake_build_real(const fs::path& dir) {
 
   const core::ProjectBuild plan = core::plan_project_build(core::from_path(project), true);
   check(plan.kind == core::ProjectBuild::Kind::CMake &&
-            plan.command.find("cmake -S ") == std::string::npos &&
+            plan.command.find("cmake -S ") != std::string::npos &&
             plan.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos &&
             plan.command.find("cmake --build ") != std::string::npos,
-        "已配置工程生成的构建命令只调用 cmake --build");
+        "已配置工程先按最新 CMakeLists 重新生成再构建，且不改缓存里的 Release");
   const int build_rc = std::system(plan.command.c_str());
   check(build_rc == 0, "按 plan_project_build 命令实际构建成功");
   const std::string cache_after = read_bytes(build / "CMakeCache.txt");
@@ -2384,13 +2401,16 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
   write_bytes(proj / "custom-build" / "CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Ninja\n");
   core::ProjectBuild built = core::plan_project_build_at(lists, build_dir, true, false);
   check(built.error.empty() &&
-            built.command == "cmake --build " + core::shell::quote(build_dir) + " --parallel",
-        "plan_project_build_at 已配置时只增量构建指定目录");
+            built.command.find("cmake -S ") != std::string::npos &&
+            built.command.find("cmake --build " + core::shell::quote(build_dir) + " --parallel") !=
+                std::string::npos,
+        "plan_project_build_at 已配置时按最新 CMakeLists 重新生成后构建指定目录");
   core::ProjectBuild clean = core::plan_project_build_at(lists, build_dir, true, true);
   check(clean.error.empty() &&
-            clean.command == "cmake --build " + core::shell::quote(build_dir) +
-                                 " --clean-first --parallel",
-        "plan_project_build_at clean 使用 --clean-first 且不重配");
+            clean.command.find("cmake -S ") != std::string::npos &&
+            clean.command.find("cmake --build " + core::shell::quote(build_dir) +
+                               " --clean-first --parallel") != std::string::npos,
+        "plan_project_build_at clean 重新生成后使用 --clean-first");
   core::ProjectBuild missing =
       core::plan_project_build_at(core::from_path(proj / "missing" / "CMakeLists.txt"), "", true,
                                   false);
@@ -2420,12 +2440,12 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
   write_bytes(rel_build / "CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Release\n");
   core::ProjectBuild rel_same =
       core::plan_project_build_at(lists, core::from_path(rel_build), true, true, "Release", "app");
-  check(rel_same.command.find("cmake -S ") == std::string::npos &&
+  check(rel_same.command.find("cmake -S ") != std::string::npos &&
             rel_same.command.find("--clean-first") != std::string::npos &&
             rel_same.command.find("--target " + core::shell::quote("app")) != std::string::npos &&
             rel_same.command.find("--config " + core::shell::quote("Release")) !=
                 std::string::npos,
-        "buildType 与 cache 一致时不重配，clean 构建带 --clean-first 与 target/config");
+        "重新生成 + clean 构建仍带 target/config");
 }
 
 void test_launch_config_upsert(const fs::path& dir) {

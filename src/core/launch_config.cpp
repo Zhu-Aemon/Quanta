@@ -368,6 +368,35 @@ void scan_cmake_targets(const fs::path& file, int depth, std::set<std::string>& 
   }
 }
 
+void scan_cmake_options(const fs::path& file, int depth, std::set<std::string>& visited,
+                        std::vector<std::string>& names, std::set<std::string>& seen) {
+  if (depth > 6 || names.size() >= 200) return;
+  const std::string key = from_path(file.lexically_normal());
+  if (!visited.insert(key).second) return;
+  const std::string text = read_all(key);
+  if (text.empty()) return;
+  for (const auto& args : collect_cmake_commands(text, "option")) {
+    if (args.empty()) continue;
+    const std::string& name = args[0];
+    if (name.empty() || name.find("${") != std::string::npos) continue;
+    bool ident = true;
+    for (char c : name)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) {
+        ident = false;
+        break;
+      }
+    if (ident && seen.insert(name).second) names.push_back(name);
+  }
+  for (const auto& args : collect_cmake_commands(text, "add_subdirectory")) {
+    if (args.empty()) continue;
+    const std::string& sub = args[0];
+    if (sub.empty() || sub.find("${") != std::string::npos) continue;
+    fs::path dir = fs::path(sub);
+    if (dir.is_relative()) dir = file.parent_path() / dir;
+    scan_cmake_options(dir / "CMakeLists.txt", depth + 1, visited, names, seen);
+  }
+}
+
 Json setup_commands_json() {
   Json setup = Json::array();
   {
@@ -678,6 +707,19 @@ std::vector<std::string> discover_cmake_executables(const std::string& cmake_lis
   for (const std::string& target : targets)
     if (build_files_mention_target(makefile, ninja, target)) built.push_back(target);
   return built;
+}
+
+std::vector<std::string> discover_cmake_option_names(const std::string& cmake_lists) {
+  std::vector<std::string> names;
+  if (cmake_lists.empty()) return names;
+  std::string path = abs_normal(cmake_lists);
+  std::error_code ec;
+  if (fs::is_directory(to_path(path), ec) && !ec)
+    path = from_path(fs::path(to_path(path)) / "CMakeLists.txt");
+  std::set<std::string> visited;
+  std::set<std::string> seen;
+  scan_cmake_options(fs::path(to_path(path)), 0, visited, names, seen);
+  return names;
 }
 
 std::vector<std::string> find_cmake_projects(const std::string& root) {
