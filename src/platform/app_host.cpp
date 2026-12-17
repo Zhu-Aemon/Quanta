@@ -446,6 +446,7 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
     }
     ui::CairoPainter painter(cr, width, height, font_px, gm);
     ui::Workspace ws(theme);
+    ws.set_persist_enabled(false);
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
                    painter.ascent());
     ws.resize(width, height);
@@ -855,11 +856,16 @@ void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& f
     const std::string last = ws.last_workspace();
     if (!last.empty() && std::filesystem::is_directory(core::io_path(last), ec)) {
       ws.open_folder(last);
-    } else {
+      ws.restore_session();
+    } else if (ws.recent_workspaces().empty()) {
       const std::string cwd = core::from_path(std::filesystem::current_path(ec));
-      if (!ec) ws.open_folder(cwd);
+      const std::string home = core::local_vfs().home_dir();
+      // Finder / LaunchServices 启动进程 cwd 常为 "/" 或用户主目录；此时停在干净欢迎屏，不乱开根目录。
+      if (!ec && !cwd.empty() && cwd != "/" && cwd != home) {
+        ws.open_folder(cwd);
+        ws.restore_session();
+      }
     }
-    ws.restore_session();
   } else {
     ws.open_arguments(files);
   }

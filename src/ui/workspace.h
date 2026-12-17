@@ -141,6 +141,10 @@ class Workspace {
   std::string run_bin_dir_for(const std::string& dir) const { return single_file_bin_dir(dir); }
   /// 上次打开的工作区目录（全局记忆，存在 ~/.config/quanta/state.json）
   const std::string& last_workspace() const { return last_workspace_; }
+  const std::vector<std::string>& recent_workspaces() const { return recent_workspaces_; }
+  void set_persist_enabled(bool on) { persist_enabled_ = on; }
+  /// 关闭当前工作区文件夹并清掉自动重开记忆，回到干净欢迎屏。
+  void close_folder(bool force = false);
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) {
@@ -1317,6 +1321,7 @@ class Workspace {
   std::string last_workspace_;
   std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个
   std::vector<std::string> recent_files_;       // 最近文件，最多 20 个
+  bool persist_enabled_ = true;
   std::vector<std::pair<Rect, int>> welcome_hits_;
   int welcome_hover_ = -1;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id

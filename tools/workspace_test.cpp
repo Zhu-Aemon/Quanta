@@ -8885,6 +8885,25 @@ void test_command_arguments(const fs::path& root) {
             read_file(core::io_path(workspace.state_file_path())).find("argument-second") !=
                 std::string::npos,
         "目录与文件混合参数不会丢掉文件或新增根");
+
+  // 回归：单文件打开推断出的父目录不得覆盖 last_workspace_，close_folder() 会清掉自动重开目录。
+  const fs::path stray_dir = root / "stray-dir";
+  const fs::path stray_file = stray_dir / "solo.cpp";
+  write_file(stray_file, "int x = 1;\n");
+  {
+    ui::Workspace ws_solo(ui::Theme{});
+    ws_solo.resize(1280, 860);
+    ws_solo.open_path(stray_file.string());
+    check(ws_solo.last_workspace().find("stray-dir") == std::string::npos,
+          "单文件打开时不会污染 last_workspace 导致下次强行打开该子目录");
+    ws_solo.open_folder(first.string());
+    check(fs::equivalent(core::to_path(ws_solo.last_workspace()), first, ec) && !ec,
+          "显式 open_folder 会记录 last_workspace");
+    ws_solo.close_folder();
+    check(ws_solo.last_workspace().empty() && ws_solo.root_dir().empty() &&
+              ws_solo.tab_count() == 0,
+          "close_folder() 清空 last_workspace 与工作区状态并回到欢迎屏");
+  }
 }
 
 void test_similar_workspace_roots(const fs::path& root) {

@@ -447,6 +447,8 @@ void Workspace::init_commands() {
          });
        }},
       {"file.new", [this] { new_blank(); }},
+      {"file.openFolder", [this] { show_open_folder(); }},
+      {"file.closeFolder", [this] { close_folder(); }},
       {"file.save", [this] { save_active(); }},
       {"file.saveAll", [this] { save_all(); }},
       {"file.close", [this] { close_active(); }},
@@ -558,6 +560,7 @@ void Workspace::build_menus() {
                             dialog_.open_utf8(FileMode::Folder, start, "");
                           }});
   file.entries.push_back({"", "", {}, true});
+  file.entries.push_back({"关闭文件夹", "", [this] { close_folder(); }});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
   file.entries.push_back({"关闭全部标签", "Ctrl+K W", [this] {
                             std::vector<int> all;
@@ -986,7 +989,7 @@ void Workspace::ensure_root(const std::string& hint) {
   load_settings();
   layout_views();
   scm_refresh();
-  touch_workspace(root_dir_);  // 命令行打开单个文件时，工作区就是它的目录
+  // 单文件打开只临时推断根路径，不覆盖用户显式打开的 last_workspace_。
 }
 
 
@@ -1100,6 +1103,7 @@ void Workspace::load_global_state() {
 
 
 void Workspace::save_global_state() {
+  if (!persist_enabled_) return;
   const std::filesystem::path p = io_path(global_state_path());
   std::error_code ec;
   std::filesystem::create_directories(p.parent_path(), ec);
@@ -1365,6 +1369,7 @@ void Workspace::load_settings() {
 
 
 void Workspace::save_settings() {
+  if (!persist_enabled_) return;
   if (root_dir_.empty()) return;
   const std::string state_path = workspace_state_file();
   if (state_path.empty()) return;
@@ -2459,6 +2464,37 @@ void Workspace::apply_open_folder(const std::string& path) {
   lsp_dirty_ = true;
   if (is_remote() && on_remote_panel_open) on_remote_panel_open();
   if (!is_remote()) touch_workspace(root_dir_);
+}
+
+
+void Workspace::close_folder(bool force) {
+  if (!force && dirty()) {
+    pending_open_folder_.clear();
+    std::vector<ContextMenu::Item> items;
+    items.push_back({"先保存全部再关闭文件夹", [this] {
+                       save_all();
+                       if (!dirty()) close_folder(true);
+                     }});
+    items.push_back({"不保存，直接关闭文件夹", [this] {
+                       suppress_recovery_ = true;
+                       if (!root_dir_.empty()) save_settings();
+                       suppress_recovery_ = false;
+                       close_folder(true);
+                     }});
+    items.push_back({"取消", nullptr});
+    ctx_.open(editor_x_ + 20, menu_h() + 20, std::move(items));
+    return;
+  }
+  if (!force && !root_dir_.empty()) save_settings();
+  reset_for_remote_switch("");
+  if (!is_remote()) {
+    side_tab_ = SideTab::Explorer;
+    sidebar_open_ = false;
+    sync_side_visibility();
+    last_workspace_.clear();
+    save_global_state();
+  }
+  layout_views();
 }
 
 
