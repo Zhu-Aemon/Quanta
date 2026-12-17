@@ -1971,6 +1971,7 @@ bool Workspace::poll_process() {
     if (build_after_exit_) {
       build_after_exit_ = false;
       if (code == 0) {
+        panel_.append("\n构建成功\n");
         notify("构建成功");
       } else {
         panel_.append("\n构建失败：上面是 CMake/编译器的输出，修完再按 F7\n");
@@ -3254,6 +3255,12 @@ void Workspace::select_cmake_target(const std::string& cmake_lists,
   apply_cmake_target_context(cmake_lists, build_dir);
   if (active_cmake_lists_.empty()) {
     notify("CMakeLists.txt 路径无效");
+    return;
+  }
+  // launch.json 里还没有这个工程的 C++ 配置时顺手生成一条，右键设的目标才会落盘
+  // （多目标会弹 target 选择器，选完写入并同步 active_cpp_config_）。
+  if (active_cpp_config_.empty()) {
+    add_cpp_launch_config(active_cmake_lists_);
     return;
   }
   notify("当前 C++ 构建目标：" + active_cmake_lists_);

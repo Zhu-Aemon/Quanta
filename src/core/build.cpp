@@ -145,6 +145,49 @@ std::string normalize_cache_dir(const std::string& raw) {
   return text;
 }
 
+namespace {
+
+bool cmake_inputs_newer_than_cache(const std::string& source_dir, const std::string& build_dir,
+                                   const std::string& cmake_lists) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path cache = to_path(build_dir) / "CMakeCache.txt";
+  const auto cache_time = fs::last_write_time(cache, ec);
+  if (ec) return true;
+  const fs::path src = to_path(source_dir);
+  const fs::path bld = to_path(build_dir);
+  if (!fs::is_directory(src, ec) || ec) return false;
+  // 只看 CMakeLists.txt 与 *.cmake；跳过构建目录、.git 和隐藏目录，避免扫描出无关文件。
+  std::vector<fs::path> level{src};
+  for (int depth = 0; depth < 8 && !level.empty(); ++depth) {
+    std::vector<fs::path> next;
+    for (const fs::path& dir : level) {
+      for (const auto& de : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        const fs::path p = de.path();
+        const std::string name = from_path(p.filename());
+        if (name == ".git" || name == "CMakeFiles" || (!name.empty() && name[0] == '.')) continue;
+        if (de.is_directory(ec) && !ec) {
+          if (name == "build" || name == "build-release" || name == "build-tests" ||
+              (!bld.empty() && p.lexically_normal() == bld.lexically_normal()))
+            continue;
+          next.push_back(p);
+        } else if (!ec && (name == "CMakeLists.txt" ||
+                           (name.size() > 6 && name.compare(name.size() - 6, 6, ".cmake") == 0))) {
+          const auto t = fs::last_write_time(p, ec);
+          if (!ec && t > cache_time) return true;
+        }
+      }
+      ec.clear();
+    }
+    level = std::move(next);
+  }
+  (void)cmake_lists;
+  return false;
+}
+
+}  // namespace
+
 ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available, bool clean) {
   ProjectBuild plan;
   plan.kind = ProjectBuild::Kind::CMake;
@@ -167,6 +210,8 @@ ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available,
   const std::string qbuild = shell::quote(build_dir);
   const bool configured = is_file(to_path(build_dir) / "CMakeCache.txt");
   const std::string wanted_type = context.build_type;
+  const std::string cached_type =
+      configured ? read_cmake_cache_build_type(build_dir) : std::string();
   // 已有 cache 可能是在容器里编出来的（如 /src/build），源码目录和构建目录都对不上；
   // 此时直接 --build 只会得到一条难懂的 CMake 报错，得先清掉坏 cache 再重新配置。
   const std::string cached_home =
@@ -176,6 +221,14 @@ ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available,
   const bool stale_cache =
       (!cached_home.empty() && normalize_cache_dir(cached_home) != normalize_cache_dir(source_dir)) ||
       (!cached_dir.empty() && normalize_cache_dir(cached_dir) != normalize_cache_dir(build_dir));
+  // 只有 CMakeLists / *.cmake 比 CMakeCache 新、换了构建类型、或 cache 坏/缺失时才重新配置；
+  // 否则直接增量构建，避免每次 F7 都重配并重刷 C++20 dyndep。
+  const bool cmake_changed =
+      configured && !stale_cache &&
+      cmake_inputs_newer_than_cache(source_dir, build_dir, context.cmake_lists);
+  const bool type_changed =
+      configured && !wanted_type.empty() && !cached_type.empty() && cached_type != wanted_type;
+  const bool reconfigure = stale_cache || !configured || cmake_changed || type_changed;
   auto build_command = [&]() {
     std::string cmd = "cmake --build " + qbuild;
     if (clean) cmd += " --clean-first";
@@ -188,6 +241,10 @@ ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available,
     cmd += " --parallel";
     return cmd;
   };
+  if (!reconfigure) {
+    plan.command = build_command();
+    return plan;
+  }
   const std::string type_arg = wanted_type.empty() ? "Debug" : wanted_type;
   std::string configure;
   if (stale_cache) {

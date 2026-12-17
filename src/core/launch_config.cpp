@@ -493,11 +493,12 @@ LaunchLoadResult load_launch_config(const std::string& workspace_root) {
   const std::string legacy =
       from_path(fs::path(to_path(root)) / ".vscode" / "launch.json");
   std::error_code ec;
-  bool exists = fs::exists(io_path(primary), ec) && !ec;
+  // 空文件（0 字节占位）不当成有效配置：否则会卡在 JSON 解析失败，右键新增配置也写不进去。
+  bool exists = fs::is_regular_file(io_path(primary), ec) && !ec &&
+                !trim_copy(read_all(primary)).empty();
   std::string path = primary;
   if (!exists) {
     ec.clear();
-    // 空文件（比如 VS Code 留下的占位）不当成有效配置，避免阻断迁移到 .quanta。
     exists = fs::is_regular_file(io_path(legacy), ec) && !ec && !trim_copy(read_all(legacy)).empty();
     if (exists) {
       path = legacy;
@@ -540,6 +541,92 @@ LaunchLoadResult load_launch_config(const std::string& workspace_root) {
   return result;
 }
 
+namespace {
+
+bool path_looks_executable(const fs::path& p) {
+  std::error_code ec;
+  const fs::file_status st = fs::status(p, ec);
+  if (ec || !fs::is_regular_file(st)) return false;
+#ifdef _WIN32
+  return true;
+#else
+  const fs::perms pr = st.permissions();
+  return (pr & (fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec)) !=
+         fs::perms::none;
+#endif
+}
+
+/// 在构建目录里智能定位 add_executable 产物：CMake 可能把可执行文件写到 build/bin/
+/// （CMAKE_RUNTIME_OUTPUT_DIRECTORY）、多配置子目录或 add_subdirectory 子目录下。
+std::string find_cmake_target_binary(const std::string& build_dir, const std::string& target,
+                                     const std::string& build_type) {
+  if (build_dir.empty() || target.empty()) return {};
+  const std::string exe = shell::exe_name(target);
+  const fs::path bd = to_path(build_dir);
+  std::vector<fs::path> direct;
+  if (!build_type.empty()) {
+    direct.push_back(bd / build_type / exe);
+    direct.push_back(bd / "bin" / build_type / exe);
+  }
+  direct.push_back(bd / exe);
+  direct.push_back(bd / "bin" / exe);
+  for (const char* cfg : {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}) {
+    if (build_type == cfg) continue;
+    direct.push_back(bd / cfg / exe);
+    direct.push_back(bd / "bin" / cfg / exe);
+  }
+  // CMakeCache 里显式传过 -DCMAKE_RUNTIME_OUTPUT_DIRECTORY 时也认。
+  const std::string cache = read_all(from_path(bd / "CMakeCache.txt"));
+  if (!cache.empty()) {
+    std::istringstream iss(cache);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (line.rfind("CMAKE_RUNTIME_OUTPUT_DIRECTORY", 0) != 0) continue;
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      std::string dir = trim_copy(line.substr(eq + 1));
+      if (dir.empty() || dir.find("$<") != std::string::npos) continue;
+      fs::path out = to_path(dir);
+      if (out.is_relative()) out = bd / out;
+      direct.push_back(out / exe);
+      if (!build_type.empty()) direct.push_back(out / build_type / exe);
+    }
+  }
+  for (const fs::path& c : direct) {
+    if (path_looks_executable(c)) return from_path(c.lexically_normal());
+  }
+  // 递归找（限制深度、跳过 CMake 内部目录）；先找到的优先。
+  std::error_code ec;
+  std::vector<fs::path> level{bd};
+  for (int depth = 0; depth <= 4 && !level.empty(); ++depth) {
+    std::vector<fs::path> next;
+    for (const fs::path& dir : level) {
+      if (!fs::is_directory(dir, ec) || ec) continue;
+      for (const auto& de : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        const fs::path p = de.path();
+        const std::string name = from_path(p.filename());
+        if (de.is_directory(ec) && !ec) {
+          if (name == "CMakeFiles" || name == "CMakeTmp" || name == "CMakeScripts" ||
+              name == ".git" || name == "_deps" || name == "Testing" ||
+              (name.size() > 4 && name.compare(name.size() - 4, 4, ".dir") == 0))
+            continue;
+          next.push_back(p);
+        } else if (!ec && name == exe && path_looks_executable(p)) {
+          return from_path(p.lexically_normal());
+        }
+      }
+      ec.clear();
+    }
+    level = std::move(next);
+  }
+  // 还没构建：优先猜 build/bin/<exe>（存在 bin 目录时），否则 build/<exe>。
+  if (fs::is_directory(bd / "bin", ec) && !ec) return from_path((bd / "bin" / exe).lexically_normal());
+  return from_path((bd / exe).lexically_normal());
+}
+
+}  // namespace
+
 bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptions& opts,
                            ResolvedLaunch& out, std::string* error) {
   const auto fail = [&](const std::string& message) {
@@ -560,16 +647,23 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
   } else {
     const bool py = is_python_file(opts.active_file);
     const bool cpp = is_cpp_file(opts.active_file);
+    const LaunchConfig* fallback = nullptr;
     for (const LaunchConfig& cfg : doc.configs) {
       if (py && cfg.is_python()) {
         chosen = &cfg;
         break;
       }
       if (cpp && cfg.is_cpp()) {
-        chosen = &cfg;
-        break;
+        // 优先有明确 target 的 C++ 配置；没有 target/cmakeLists 的模板配置（如 VS Code 的
+        // "(gdb) 启动"）只当兜底，免得默认 F5 选中它再报缺 target。
+        if (!fallback) fallback = &cfg;
+        if (!trim_copy(cfg.target).empty()) {
+          chosen = &cfg;
+          break;
+        }
       }
     }
+    if (!chosen && cpp && fallback) chosen = fallback;
     if (!chosen && !doc.configs.empty()) chosen = &doc.configs.front();
   }
   if (!chosen) return fail("launch.json 没有可用配置");
@@ -598,8 +692,10 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
     if (targets.size() == 1) target = targets.front();
   }
   std::string target_path;
-  if (!target.empty() && !build_dir.empty())
-    target_path = from_path(fs::path(to_path(build_dir)) / shell::exe_name(target));
+  if (!target.empty() && !build_dir.empty()) {
+    std::string bt = expanded_basic(cfg.build_type);
+    target_path = find_cmake_target_binary(build_dir, target, trim_copy(bt));
+  }
 
   const bool wants_target_path = cfg.program.find("${command:cmake.launchTargetPath}") !=
                                  std::string::npos;
@@ -784,7 +880,8 @@ bool upsert_launch_config(const std::string& workspace_root, const LaunchAddRequ
   const std::string legacy =
       from_path(fs::path(to_path(root)) / ".vscode" / "launch.json");
   std::error_code ec;
-  bool exists = fs::exists(io_path(path), ec) && !ec;
+  bool exists = fs::is_regular_file(io_path(path), ec) && !ec &&
+                !trim_copy(read_all(path)).empty();
   std::string read_path = path;
   if (!exists) {
     ec.clear();
