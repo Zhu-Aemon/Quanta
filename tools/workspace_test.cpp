@@ -13577,6 +13577,7 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
   } guard{&shells};
   std::string output;
   std::string input_log;
+  std::string start_cmd_log;
   bool start_failed = false;
   const auto pump = [&] {
     const int ipy_id = ws.ipython_shell_id();
@@ -13591,6 +13592,8 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
       ws.ipython_set_running(false);
     }
     if (ws.ipython_wants_start(dir, cmd)) {
+      start_cmd_log += cmd;
+      start_cmd_log += '\n';
       if (!sh.start(dir, ws.ipython_cols(), ws.ipython_rows(), cmd)) start_failed = true;
       ws.ipython_set_running(sh.running());
     }
@@ -13655,8 +13658,9 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
         "真实 IPython 控制台：运行当前文件打开右侧面板且不抢编辑器焦点、不建底部标签");
   const int ipy_id = ws.ipython_shell_id();
   check(ipy_id > 0 && ws.ipython_running() &&
-            input_log.find(interpreter) != std::string::npos &&
-            input_log.find("-m IPython") != std::string::npos,
+            start_cmd_log.find(interpreter) != std::string::npos &&
+            start_cmd_log.find("-m IPython") != std::string::npos &&
+            input_log.find("-m IPython") == std::string::npos,
         "真实 IPython 控制台：启动命令使用项目解释器 -m IPython");
   const bool snapped = wait_for([&] {
     const auto& snap = ws.ipython_data_snapshot();
@@ -13703,6 +13707,7 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
 
   const size_t output_before_restart = output.size();
   const size_t input_before_restart = input_log.size();
+  const size_t start_before_restart = start_cmd_log.size();
   ws.run_file_in_ipython();
   const bool rerun = wait_for(
       [&] { return output.find("RUN_OK 42", output_before_restart) != std::string::npos; });
@@ -13710,11 +13715,12 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
   check(rerun && ws.ipython_shell_id() == ipy_id && ws.term_tab_count() == base_terms &&
             !ws.ipython_focused() && ws.ipython_panel_visible(),
         "真实 IPython 控制台：退出后再次运行自动重启同一控制台并保持编辑器焦点");
+  const std::string restart_cmd = start_cmd_log.substr(start_before_restart);
   const std::string restart_input = input_log.substr(input_before_restart);
-  const size_t launch_at = restart_input.find("-m IPython");
-  const size_t run_at = restart_input.find("%run -i");
-  check(restart_input.find(interpreter) != std::string::npos && launch_at != std::string::npos &&
-            run_at != std::string::npos && launch_at < run_at,
+  check(restart_cmd.find(interpreter) != std::string::npos &&
+            restart_cmd.find("-m IPython") != std::string::npos &&
+            restart_input.find("%run -i") != std::string::npos &&
+            restart_input.find("-m IPython") == std::string::npos,
         "真实 IPython 控制台：自动重启先执行项目解释器启动命令再送入 %run -i");
   if (!rerun) return;
 
