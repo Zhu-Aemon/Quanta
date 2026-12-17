@@ -1863,6 +1863,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (debug_out_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
     set_focus(FocusArea::DebugConsole);
+    debug_out_.mouse_down(x, y, shift);
     return;
   }
   // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
@@ -2309,8 +2310,13 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (ipython_selecting_ && ipython_term_) ipython_term_->mouse_move(x, y);
-  if (panel_.selecting()) {
+  if (panel_.selecting() || panel_.dragging_scrollbar()) {
     panel_.mouse_move(x, y);
+    move_redraw_ = true;
+    return;
+  }
+  if (debug_out_.selecting() || debug_out_.dragging_scrollbar()) {
+    debug_out_.mouse_move(x, y);
     move_redraw_ = true;
     return;
   }
@@ -2668,6 +2674,8 @@ void Workspace::cancel_drags() {
   ipython_selecting_ = false;
   debug_toolbar_drag_ = false;
   if (ipython_term_) ipython_term_->mouse_up();
+  panel_.mouse_up();
+  debug_out_.mouse_up();
   ed_scroll_drag_ = false;
   for (Tab& tb : tabs_) {
     if (tb.content) tb.content->mouse_up();
@@ -2711,8 +2719,10 @@ void Workspace::mouse_up(double x, double y) {
     ipython_term_->mouse_up();
     ipython_selecting_ = false;
   }
-  if (panel_.selecting()) {
+  if (panel_.selecting() || panel_.dragging_scrollbar() || debug_out_.selecting() ||
+      debug_out_.dragging_scrollbar()) {
     panel_.mouse_up();
+    debug_out_.mouse_up();
     return;
   }
   sidebar_.mouse_up();

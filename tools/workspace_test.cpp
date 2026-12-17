@@ -8343,6 +8343,14 @@ void test_panel_wheel_scroll(const fs::path& root) {
   check(!after_out.empty() && after_out != before_out,
         "滚轮在输出面板上滚动输出内容");
   check(code_y_after == code_y, "滚轮在输出面板上不会顺带滚动后台编辑区");
+  // 滚动条滑块可以按住拖：从底部拖到顶部应能看到第一行输出。
+  ws.mouse_down(1274, 820, false);
+  ws.mouse_move(1274, 660);
+  ws.mouse_up(1274, 660);
+  const auto dragged = snapshot();
+  const std::vector<std::string> drag_out = output_lines(dragged);
+  check(!drag_out.empty() && drag_out.front() == "out-line-0",
+        "拖动输出面板滚动条滑块能滚到顶部第一行");
 }
 
 void test_modal_scroll_isolation(const fs::path& root) {
