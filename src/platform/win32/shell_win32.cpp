@@ -91,9 +91,13 @@ bool Shell::has_output() const {
   return ::PeekNamedPipe(state_->out_read, nullptr, 0, nullptr, &avail, nullptr) && avail > 0;
 }
 
-bool Shell::start(const std::string& dir) { return start(dir, 100, 30); }
+bool Shell::start(const std::string& dir) { return start(dir, 100, 30, {}); }
 
 bool Shell::start(const std::string& dir, int cols, int rows) {
+  return start(dir, cols, rows, {});
+}
+
+bool Shell::start(const std::string& dir, int cols, int rows, const std::string& command) {
   State& s = *state_;
   stop();
   if (!conpty().available()) return false;
@@ -140,15 +144,16 @@ bool Shell::start(const std::string& dir, int cols, int rows) {
 
   const std::wstring shell_path = widen(default_shell());
   const std::wstring wcwd = widen(dir);
-  std::wstring cmdline = L"\"" + shell_path + L"\"";
+  std::wstring cmdline =
+      command.empty() ? (L"\"" + shell_path + L"\"") : (L"\"" + shell_path + L"\" /c " + widen(command));
   // 空的标准句柄阻止子进程继承父进程控制台；输入输出只能走 ConPTY。
   si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
   si.StartupInfo.hStdInput = nullptr;
   si.StartupInfo.hStdOutput = nullptr;
   si.StartupInfo.hStdError = nullptr;
   PROCESS_INFORMATION pi{};
-  const BOOL ok = ::CreateProcessW(shell_path.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
-                                   EXTENDED_STARTUPINFO_PRESENT,
+  const BOOL ok = ::CreateProcessW(command.empty() ? shell_path.c_str() : nullptr, cmdline.data(),
+                                   nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT,
                                    nullptr, wcwd.empty() ? nullptr : wcwd.c_str(), &si.StartupInfo, &pi);
   ::DeleteProcThreadAttributeList(si.lpAttributeList);
   std::free(si.lpAttributeList);

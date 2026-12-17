@@ -534,8 +534,9 @@ class AgentSession {
       const std::string dir = str_arg("dir");
       const int cols = int_arg("cols", 100);
       const int rows = int_arg("rows", 30);
+      const std::string command = str_arg("command");
       auto sh = std::make_unique<platform::Shell>();
-      const bool ok = sh->start(dir, cols, rows);
+      const bool ok = sh->start(dir, cols, rows, command);
       if (ok) {
         std::lock_guard<std::mutex> lk(streams_mu_);
         streams_[sid].shell = std::move(sh);

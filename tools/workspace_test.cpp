@@ -6702,9 +6702,12 @@ void test_ipython_completion_popup(const fs::path& root) {
   toggle.code = 'x';
   ws.key(toggle);
   check(ws.ipython_panel_visible(), "IPython 补全：打开右侧面板");
-  ws.ipython_set_running(true);
+  std::string launch_dir;
   std::string launch_input;
-  check(ws.ipython_take_input(launch_input), "IPython 补全：消费启动输入");
+  check(ws.ipython_wants_start(launch_dir, launch_input) &&
+            launch_input.find("-m IPython") != std::string::npos,
+        "IPython 补全：消费启动输入");
+  ws.ipython_set_running(true);
   check(!ws.ipython_bridge_dir().empty(), "IPython 补全：桥接目录可用");
   const fs::path bridge = core::to_path(ws.ipython_bridge_dir());
   ws.ipython_feed("\x1b[2J\x1b[HIn [1]: va");
@@ -11486,9 +11489,9 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     ws_set.show_settings();
     PositionPainter pp_set;
     ws_set.draw(pp_set);
-    ws_set.mouse_move(640, 220);
+    ws_set.mouse_move(640, 185);
     const bool moved_first = ws_set.take_move_redraw();
-    ws_set.mouse_move(642, 221);
+    ws_set.mouse_move(642, 186);
     const bool moved_same = ws_set.take_move_redraw();
     check(moved_first && !moved_same, "设置页同一卡片内微移鼠标不触发冗余全窗重绘");
   }
@@ -12622,12 +12625,12 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
         "右侧 IPython 面板：专用控制台不占用底部终端标签栏");
   const int shell_id = ws.ipython_shell_id();
   std::string start_dir;
-  check(ws.ipython_wants_start(start_dir) && fs::path(start_dir) == project &&
+  std::string launch;
+  check(ws.ipython_wants_start(start_dir, launch) && fs::path(start_dir) == project &&
             ws.ipython_cols() > 10 && ws.ipython_rows() > 2,
         "右侧 IPython 面板：shell 启动目录为工作区根且上报有效 PTY 尺寸");
   ws.ipython_set_running(true);
-  std::string launch;
-  check(ws.ipython_take_input(launch) && launch.find("-m IPython") != std::string::npos &&
+  check(launch.find("-m IPython") != std::string::npos &&
             launch.find("PYTHONIOENCODING=") != std::string::npos &&
             launch.find("IPYTHONDIR=") != std::string::npos &&
             launch.find("QUANTA_BRIDGE_DIR=") != std::string::npos &&
@@ -12636,6 +12639,9 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
             launch.find("--no-confirm-exit") != std::string::npos &&
             launch.find("--simple-prompt") == std::string::npos,
         "右侧 IPython 面板：启动命令重用项目解释器与桥接/IPython 参数");
+  std::string stdin_echo_check;
+  check(!ws.ipython_take_input(stdin_echo_check) || stdin_echo_check.empty(),
+        "右侧 IPython 面板：启动命令走 PTY 进程参数而非写入终端输入造成长串回显");
   {
     PositionPainter p;
     ws.draw(p);
@@ -12801,9 +12807,10 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
   }
   ws.ipython_feed("STILL_RUNNING\r\n");
   ws.right_click(console.x + 80, console.y + 40);
+  std::string restart_launch;
   check(click_text(ws, "重启 IPython（清空变量）", true) &&
             ws.ipython_shell_id() == shell_id && !ws.ipython_running() &&
-            ws.ipython_wants_start(start_dir),
+            ws.ipython_wants_start(start_dir, restart_launch),
         "右侧 IPython 面板：右键菜单重启复用同一 shell id 并重新排队启动");
   {
     PositionPainter p;
@@ -12811,10 +12818,9 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
     check(!painter_has_text(p, "STILL_RUNNING"),
           "右侧 IPython 面板：重启清空旧控制台屏幕");
     std::string restart_in;
-    check(ws.ipython_take_input(restart_in) &&
-              restart_in.find("-m IPython") != std::string::npos &&
-              restart_in.find("STILL_RUNNING") == std::string::npos,
-          "右侧 IPython 面板：重启丢弃旧 outbox 只注入新的启动命令");
+    check(restart_launch.find("-m IPython") != std::string::npos &&
+              (!ws.ipython_take_input(restart_in) || restart_in.find("STILL_RUNNING") == std::string::npos),
+          "右侧 IPython 面板：重启丢弃旧 outbox 只更新启动命令");
   }
   ws.ipython_set_running(true);
   ws.ipython_feed("AFTER_RESTART\r\n");
@@ -12995,16 +13001,13 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
         "IPython 右控制台：运行当前文件前先保存脏文档");
   const int ipy_id = ws.ipython_shell_id();
   std::string ipy_dir;
-  check(ipy_id > 0 && ws.ipython_wants_start(ipy_dir) && fs::path(ipy_dir) == project,
+  std::string launch_line;
+  check(ipy_id > 0 && ws.ipython_wants_start(ipy_dir, launch_line) && fs::path(ipy_dir) == project,
         "IPython 右控制台：请求平台按工作区根启动专用 shell");
   ws.ipython_set_running(true);
-  std::string queued;
-  check(ws.ipython_take_input(queued) && !queued.empty(),
-        "IPython 右控制台：启动命令与 %run payload 进入专用终端输入队列");
-  const size_t nl = queued.find('\n');
-  const std::string launch_line = nl == std::string::npos ? queued : queued.substr(0, nl);
-  const std::string payload_line =
-      nl == std::string::npos ? std::string() : queued.substr(nl + 1);
+  std::string payload_line;
+  check(ws.ipython_take_input(payload_line) && !payload_line.empty(),
+        "IPython 右控制台：%run payload 进入专用终端输入队列");
 #ifdef _WIN32
   check(launch_line.find(" & exit") != std::string::npos,
         "IPython 右控制台：Windows 启动命令以 & exit 跟随控制台退出");
@@ -13133,13 +13136,14 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   check(ws.ipython_shell_id() == ipy_id && ws.term_tab_count() == base_terms &&
             ws.ipython_panel_visible() && !ws.ipython_focused(),
         "IPython 右控制台：控制台退出后再次发送复用同一控制台且不新建标签");
-  check(ws.ipython_wants_start(ipy_dir),
+  std::string restart_cmd1;
+  check(ws.ipython_wants_start(ipy_dir, restart_cmd1),
         "IPython 右控制台：死控制台再次发送会重新请求启动 shell");
   ws.ipython_set_running(true);
   std::string restarted;
-  check(ws.ipython_take_input(restarted) &&
-            restarted.find(quoted_python) != std::string::npos &&
-            restarted.find("-m IPython") != std::string::npos &&
+  check(restart_cmd1.find(quoted_python) != std::string::npos &&
+            restart_cmd1.find("-m IPython") != std::string::npos &&
+            ws.ipython_take_input(restarted) &&
             restarted.find("alpha = 42") != std::string::npos &&
             restarted.find("stale_before_recovery") == std::string::npos,
         "IPython 右控制台：死控制台重启丢弃旧 outbox 并发送本次代码");
@@ -13156,13 +13160,14 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   check(ws.ipython_shell_id() == ipy_id && ws.term_tab_count() == base_terms &&
             !ws.ipython_focused(),
         "IPython 右控制台：死控制台上运行文件复用同一控制台且不抢焦点");
-  check(ws.ipython_wants_start(ipy_dir),
+  std::string restart_cmd2;
+  check(ws.ipython_wants_start(ipy_dir, restart_cmd2),
         "IPython 右控制台：死控制台上运行文件重新请求启动 shell");
   ws.ipython_set_running(true);
   std::string rerun;
-  check(ws.ipython_take_input(rerun) &&
-            rerun.find(quoted_python) != std::string::npos &&
-            rerun.find("-m IPython") != std::string::npos &&
+  check(restart_cmd2.find(quoted_python) != std::string::npos &&
+            restart_cmd2.find("-m IPython") != std::string::npos &&
+            ws.ipython_take_input(rerun) &&
             rerun.find("%run -i " + quoted_script) != std::string::npos &&
             rerun.find("stale_before_run") == std::string::npos,
         "IPython 右控制台：死控制台运行文件重启后先启动再送入 %run -i");
@@ -13174,8 +13179,9 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   check(ws.data_tick() && ws.ipython_data_snapshot().variables.size() == 1,
         "IPython 右控制台：测试前置写入旧快照");
   ws.restart_ipython();
+  std::string relaunch_cmd;
   check(ws.ipython_shell_id() == ipy_id && ws.ipython_panel_visible() &&
-            !ws.ipython_running() && ws.ipython_wants_start(ipy_dir),
+            !ws.ipython_running() && ws.ipython_wants_start(ipy_dir, relaunch_cmd),
         "IPython 右控制台：重启 IPython 复用同一 shell id 并重新排队启动");
   check(ws.ipython_data_snapshot().variables.empty(),
         "IPython 右控制台：重启 IPython 清空数据面板变量");
@@ -13187,10 +13193,9 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   }
   ws.ipython_set_running(true);
   std::string relaunch;
-  check(ws.ipython_take_input(relaunch) &&
-            relaunch.find("-m IPython") != std::string::npos &&
-            relaunch.find("OLD_SCREEN") == std::string::npos,
-        "IPython 右控制台：重启只注入新的启动命令");
+  check(relaunch_cmd.find("-m IPython") != std::string::npos &&
+            (!ws.ipython_take_input(relaunch) || relaunch.find("OLD_SCREEN") == std::string::npos),
+        "IPython 右控制台：重启只更新启动命令并清掉旧输入");
   ws.ipython_feed("\x1b[2J\x1b[HCLEAR_TARGET\r\n");
   ws.clear_ipython();
   {
@@ -13215,10 +13220,9 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
               fallback.focus_area() == ui::Workspace::FocusArea::Ipython,
           "IPython 右控制台：旧 REPL 入口迁移为打开右侧面板");
     std::string fdir;
-    fallback.ipython_wants_start(fdir);
-    fallback.ipython_set_running(true);
     std::string cmd;
-    fallback.ipython_take_input(cmd);
+    fallback.ipython_wants_start(fdir, cmd);
+    fallback.ipython_set_running(true);
     check(cmd.find("-m IPython") == std::string::npos &&
               (cmd.find("ipython3") != std::string::npos ||
                cmd.find("ipython") != std::string::npos) &&
@@ -13236,13 +13240,11 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
     check(plain.ipython_panel_visible() && !plain.ipython_focused(),
           "IPython 右控制台：纯 Python 回退运行文件不抢焦点");
     std::string pdir;
-    plain.ipython_wants_start(pdir);
+    std::string launch;
+    plain.ipython_wants_start(pdir, launch);
     plain.ipython_set_running(true);
-    std::string out;
-    plain.ipython_take_input(out);
-    const size_t pnl = out.find('\n');
-    const std::string launch = pnl == std::string::npos ? out : out.substr(0, pnl);
-    const std::string payload = pnl == std::string::npos ? std::string() : out.substr(pnl + 1);
+    std::string payload;
+    plain.ipython_take_input(payload);
     check(plain.ipython_bridge_dir().empty() && !plain.ipython_bridge_active(),
           "IPython 右控制台：纯 Python 回退不安装桥接");
     check(launch.find(quoted_python) != std::string::npos &&
@@ -13365,6 +13367,7 @@ void test_ipython_dock_commands(const fs::path& root) {
               ws.focus_area() == ui::Workspace::FocusArea::Ipython,
           "IPython 面板命令：view.ipython 键位打开右侧面板");
     std::string dir;
+    std::string relaunch_cmd;
     check(ws.ipython_wants_start(dir), "IPython 面板命令：打开后请求启动 shell");
     ws.ipython_set_running(true);
     std::string launch;
@@ -13390,17 +13393,15 @@ void test_ipython_dock_commands(const fs::path& root) {
       PositionPainter p;
       ws.draw(p);
       check(!painter_has_text(p, "CMD_RESTART_MARK") && !ws.ipython_running() &&
-                ws.ipython_shell_id() == shell_id && ws.ipython_wants_start(dir),
+                ws.ipython_shell_id() == shell_id && ws.ipython_wants_start(dir, relaunch_cmd),
             "IPython 面板命令：run.restartIpython 清屏同 id 并重新排队启动");
     }
     check(ws.ipython_data_snapshot().variables.empty() &&
               !fs::exists(bridge_path / "snapshot.json"),
           "IPython 面板命令：重启命令清空数据面板与旧快照");
     ws.ipython_set_running(true);
-    std::string relaunch;
-    check(ws.ipython_take_input(relaunch) &&
-              relaunch.find("-m IPython") != std::string::npos,
-          "IPython 面板命令：重启命令注入新的启动命令");
+    check(relaunch_cmd.find("-m IPython") != std::string::npos,
+          "IPython 面板命令：重启命令生成新的启动命令");
     ws.key(command_key('j'));
     check(!ws.ipython_panel_visible() && ws.ipython_running() &&
               ws.ipython_shell_id() == shell_id,
@@ -13516,12 +13517,13 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
     if (!slot) slot = std::make_unique<platform::Shell>();
     platform::Shell& sh = *slot;
     std::string dir;
+    std::string cmd;
     if (ws.ipython_wants_kill() && sh.running()) {
       sh.stop();
       ws.ipython_set_running(false);
     }
-    if (ws.ipython_wants_start(dir)) {
-      if (!sh.start(dir, ws.ipython_cols(), ws.ipython_rows())) start_failed = true;
+    if (ws.ipython_wants_start(dir, cmd)) {
+      if (!sh.start(dir, ws.ipython_cols(), ws.ipython_rows(), cmd)) start_failed = true;
       ws.ipython_set_running(sh.running());
     }
     if (sh.running()) {
@@ -13764,13 +13766,11 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
               send_ws.term_tab_count() == 1,
           "桥接启动注入：发送代码自动展开右侧 dock 且不抢编辑器焦点/不建底部标签");
     std::string dir;
-    check(send_ws.ipython_wants_start(dir), "桥接启动注入：发送代码触发专用 shell 启动");
+    std::string launch;
+    check(send_ws.ipython_wants_start(dir, launch), "桥接启动注入：发送代码触发专用 shell 启动");
     send_ws.ipython_set_running(true);
-    std::string queued;
-    check(send_ws.ipython_take_input(queued), "桥接启动注入：启动命令与代码进入输入队列");
-    const size_t nl = queued.find('\n');
-    const std::string launch = nl == std::string::npos ? queued : queued.substr(0, nl);
-    const std::string payload = nl == std::string::npos ? std::string() : queued.substr(nl + 1);
+    std::string payload;
+    check(send_ws.ipython_take_input(payload), "桥接启动注入：代码进入输入队列");
     check(launch.find(quoted_python) != std::string::npos &&
               launch.find("-m IPython") != std::string::npos &&
               payload == "alpha = 1\n",
@@ -13786,11 +13786,11 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
             ws.focus_area() == ui::Workspace::FocusArea::Ipython,
         "桥接启动注入：toggle_repl 打开右侧面板并聚焦控制台");
   std::string dir;
-  check(ws.ipython_wants_start(dir), "桥接启动注入：右侧专用控制台请求启动 shell");
+  std::string launch;
+  check(ws.ipython_wants_start(dir, launch), "桥接启动注入：右侧专用控制台请求启动 shell");
   const int ipy_id = ws.ipython_shell_id();
   ws.ipython_set_running(true);
-  std::string launch;
-  check(ws.ipython_take_input(launch) && launch.find(quoted_python) != std::string::npos &&
+  check(launch.find(quoted_python) != std::string::npos &&
             launch.find("-m IPython") != std::string::npos,
         "桥接启动注入：右侧控制台优先项目解释器 -m IPython");
   check(launch.find("QUANTA_BRIDGE_DIR=") != std::string::npos &&
@@ -13819,15 +13819,16 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
   check(!ws.ipython_panel_visible() && ws.ipython_shell_id() == ipy_id,
         "桥接启动注入：关闭面板只隐藏并保留控制台 shell id");
   ws.toggle_ipython_panel();  // 死控制台再次打开：重启并重新安装桥接
+  std::string restarted_cmd;
   check(ws.ipython_panel_visible() && ws.ipython_shell_id() == ipy_id &&
-            ws.ipython_wants_start(dir) && !ws.ipython_running(),
+            ws.ipython_wants_start(dir, restarted_cmd) && !ws.ipython_running(),
         "桥接启动注入：再次打开死控制台复用同一 shell id 并重新请求启动");
   ws.ipython_set_running(true);
   std::string restarted;
-  check(ws.ipython_take_input(restarted) &&
-            restarted.find(core::shell::env_prefix("QUANTA_BRIDGE_DIR", expected_bridge)) !=
+  check(restarted_cmd.find(core::shell::env_prefix("QUANTA_BRIDGE_DIR", expected_bridge)) !=
                 std::string::npos &&
-            restarted.find("stale_bridge_input") == std::string::npos,
+            (!ws.ipython_take_input(restarted) ||
+             restarted.find("stale_bridge_input") == std::string::npos),
         "桥接启动注入：重启重新注入桥接环境并丢弃旧 outbox");
   check(!fs::exists(bridge_path / "snapshot.json") &&
             !fs::exists(bridge_path / "figures" / "fig_0001.png"),
@@ -16354,6 +16355,155 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     check(status_calls.load() > st_before, "保存文件时同步刷新侧栏与 SCM Git 状态");
+
+    // 8) 底部终端开启时：设置页与右侧 IPython 面板滚动不被 can_term_incremental 吞掉；IPython Cmd+V 正常粘贴；
+    //    Sidebar 自动向祖先目录聚合 Git 修饰符并画圆点，且远端 Vfs 能安装 IPython 桥接脚本。
+    {
+      ui::Workspace ws_scroll_fix(ui::resolve_theme("Spyder"));
+      MemoryClipboard clip_ipy;
+      ws_scroll_fix.set_clipboard(&clip_ipy);
+      ws_scroll_fix.resize(1280, 760);
+      ws_scroll_fix.set_metrics(8, 16, 20, 15);
+      ws_scroll_fix.show_settings();
+      ws_scroll_fix.toggle_terminal();
+      ws_scroll_fix.toggle_ipython_panel();
+      cairo_surface_t* sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 760);
+      cairo_t* crf = cairo_create(sf);
+      ui::CairoPainter cpf(crf, 1280, 760, 15);
+      ui::FrameUpdate fu;
+      ws_scroll_fix.draw_retained(cpf, fu);  // 先稳定首帧 drawn_state_
+      const double set_before = ws_scroll_fix.active_scroll_pos();
+      ws_scroll_fix.scroll_at(500, 260, 3.0);
+      const bool drew_settings = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_settings && ws_scroll_fix.active_scroll_pos() > set_before,
+            "底部终端显示时滚动设置页不会被增量终端分支吞掉并流畅滚动");
+
+      // IPython 面板聚焦时支持 Cmd+V / Cmd+C，且在底部终端打开时滚轮能触发重绘。
+      ws_scroll_fix.ipython_set_running(true);
+      std::string dummy_in;
+      ws_scroll_fix.ipython_take_input(dummy_in);
+      const ui::Rect ipy_cons = ws_scroll_fix.ipython_console_rect();
+      ws_scroll_fix.mouse_down(ipy_cons.x + 30, ipy_cons.y + 30, false);
+      ws_scroll_fix.mouse_up(ipy_cons.x + 30, ipy_cons.y + 30);
+      clip_ipy.value = "a = 123";
+      ui::KeyEvent cmd_v;
+      cmd_v.super = true;
+      cmd_v.code = 'v';
+      ws_scroll_fix.key(cmd_v);
+      std::string pasted_ipy;
+      check(ws_scroll_fix.ipython_take_input(pasted_ipy) && pasted_ipy == "a = 123",
+            "IPython 控制台在 macOS 下支持 Cmd+V 粘贴");
+      for (int ln = 0; ln < 60; ++ln)
+        ws_scroll_fix.ipython_feed("line " + std::to_string(ln) + "\r\n");
+      ws_scroll_fix.draw_retained(cpf, fu);
+      ws_scroll_fix.scroll_at(ipy_cons.x + 30, ipy_cons.y + 30, -3.0);
+      const bool drew_ipy_scroll = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_ipy_scroll, "底部终端显示时滚动 IPython 控制台不被增量终端分支拦截");
+      cairo_destroy(crf);
+      cairo_surface_destroy(sf);
+    }
+    {
+      // Sidebar 目录树 Git 状态向上聚合到祖先目录并绘制彩色小圆点。
+      const fs::path sb_proj = h_temp.path / "sb_dir_git";
+      fs::create_directories(sb_proj / "factors" / "core");
+      write_file(sb_proj / "factors" / "core" / "alpha.py", "x = 1\n");
+      fs::create_directories(sb_proj / "server" / "new_mod");
+      write_file(sb_proj / "server" / "new_mod" / "a.py", "y = 2\n");
+      ui::Sidebar sb;
+      sb.set_metrics(8, 16, 20, 15);
+      sb.resize({0, 0, 260, 500});
+      sb.set_root(core::from_path(sb_proj));
+      std::map<std::string, char> marks;
+      marks[core::from_path(sb_proj / "factors" / "core" / "alpha.py")] = 'M';
+      marks[core::from_path(sb_proj / "server" / "new_mod") + "/"] = 'U';
+      sb.set_marks(std::move(marks));
+      PositionPainter spp;
+      sb.draw(spp, ui::resolve_theme("Quanta Light"), "", "");
+      const auto dot_count = std::count_if(
+          spp.entries.begin(), spp.entries.end(), [](const auto&) { return false; });
+      (void)dot_count;
+      // 使用 Mock/Cairo 或检查目录文字颜色：factors 应取修改色 0xB87514 而非普通灰色 text_secondary。
+      struct ColorCapturePainter : PositionPainter {
+        std::map<std::string, ui::Color> text_colors;
+        std::vector<ui::Rect> dots;
+        void text(double x, double y, std::string_view s, ui::Color c) override {
+          PositionPainter::text(x, y, s, c);
+          text_colors[std::string(s)] = c;
+        }
+        void fill_rounded(ui::Rect r, double rad, ui::Color c) override {
+          PositionPainter::fill_rounded(r, rad, c);
+          if (r.w == 6.0 && r.h == 6.0) dots.push_back(r);
+        }
+      } ccap;
+      sb.draw(ccap, ui::resolve_theme("Quanta Light"), "", "");
+      check(ccap.text_colors["factors"].r > 0.70 && ccap.text_colors["factors"].r < 0.74 &&
+                !ccap.dots.empty(),
+            "Sidebar 向祖先目录聚合 Git 修饰色并绘制目录圆点（含 ?? dir/）");
+    }
+    {
+      // 远端 VFS 下也能安装 IPython 桥接启动脚本并建立可写的 IPYTHONDIR / MPLCONFIGDIR。
+      struct MockRemoteBridgeVfs final : core::Vfs {
+        std::map<std::string, std::string> files;
+        std::vector<std::string> dirs;
+        bool is_remote() const override { return true; }
+        std::string target_label() const override { return "ssh://remote"; }
+        core::FileStat stat(const std::string& p) override {
+          core::FileStat st;
+          st.exists = files.count(p) > 0;
+          st.is_regular = st.exists;
+          return st;
+        }
+        bool read_file(const std::string& p, std::string& out, std::string*) override {
+          auto it = files.find(p);
+          if (it == files.end()) return false;
+          out = it->second;
+          return true;
+        }
+        bool write_file_atomic(const std::string& p, std::string_view d, std::string*) override {
+          files[p] = std::string(d);
+          return true;
+        }
+        std::vector<core::DirEntry> list_dir(const std::string&) override { return {}; }
+        bool mkdir_p(const std::string& p) override {
+          dirs.push_back(p);
+          return true;
+        }
+        bool remove_file(const std::string& p) override {
+          files.erase(p);
+          return true;
+        }
+        bool remove_tree(const std::string&) override { return true; }
+        bool copy_tree(const std::string&, const std::string&) override { return true; }
+        bool rename_path(const std::string&, const std::string&) override { return true; }
+        std::string normalize_path(const std::string& p, const std::string&) override {
+          return core::posix_normalize(p);
+        }
+        std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+        std::string filename(const std::string& p) override { return core::posix_filename(p); }
+        std::string join_path(const std::string& a, const std::string& b) override {
+          return core::posix_join(a, b);
+        }
+        std::string relative_path(const std::string& f, const std::string& r) override {
+          return core::posix_relative(f, r);
+        }
+        bool same_path(const std::string& a, const std::string& b) override { return a == b; }
+        bool path_inside(const std::string& c, const std::string& r) override {
+          return core::posix_path_inside(c, r);
+        }
+        std::string path_to_uri(const std::string& p) override { return core::posix_path_to_uri(p); }
+        std::string uri_to_path(const std::string& u) override { return core::posix_uri_to_path(u); }
+        std::string home_dir() override { return "/home/remote"; }
+      } rvfs;
+      std::string bdir, berr;
+      const bool ok = core::install_ipython_bridge(
+          "/home/remote/proj", "/home/remote/.cache/quanta/ipython", bdir, &berr, &rvfs);
+      check(ok &&
+                rvfs.files.count("/home/remote/.cache/quanta/ipython/profile_default/startup/"
+                                 "00_quanta_bridge.py") == 1 &&
+                std::find(rvfs.dirs.begin(), rvfs.dirs.end(),
+                          "/home/remote/.cache/quanta/matplotlib") != rvfs.dirs.end(),
+            "远端 SSH VFS 下同样创建 IPYTHONDIR/MPLCONFIGDIR 并写出 00_quanta_bridge.py");
+    }
   }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

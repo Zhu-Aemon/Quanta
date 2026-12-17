@@ -36,6 +36,7 @@ class DataPanel {
   void clear();
   const core::IpythonDataSnapshot& snapshot() const { return snapshot_; }
   bool has_data() const { return !snapshot_.variables.empty() || !snapshot_.figures.empty(); }
+  double scroll_pos() const { return scroll_.pos; }
 
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);

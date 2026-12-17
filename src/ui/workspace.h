@@ -209,7 +209,11 @@ class Workspace {
   bool ipython_completion_active() const { return ipy_comp_active_; }
   /// 专用 IPython 控制台的平台泵接口；shell id 与底部终端 terms_ 完全独立。
   int ipython_shell_id() const { return ipython_shell_id_; }
-  bool ipython_wants_start(std::string& dir);
+  bool ipython_wants_start(std::string& dir, std::string& command);
+  bool ipython_wants_start(std::string& dir) {
+    std::string cmd;
+    return ipython_wants_start(dir, cmd);
+  }
   void ipython_feed(std::string_view bytes);
   bool ipython_take_input(std::string& out);
   bool ipython_take_resize(int& cols, int& rows);
@@ -914,6 +918,7 @@ class Workspace {
   void close_ipython_completion();
   bool ipython_completion_key(const KeyEvent& ev);
   void ipython_completion_tick();
+  bool handle_terminal_key(Terminal& tm, const KeyEvent& ev, bool is_ipython);
   void accept_ipython_completion();
   void draw_ipython_completion(Painter& p);
   bool ipython_prompt_input(std::string& code) const;
@@ -1111,6 +1116,12 @@ class Workspace {
   std::vector<std::string> ipy_comp_items_;
   int ipy_comp_selected_ = 0;
   Rect ipy_comp_rect_{};
+  std::thread ipy_comp_thread_;
+  std::mutex ipy_comp_mu_;
+  std::atomic<bool> ipy_comp_async_running_{false};
+  std::atomic<bool> ipy_comp_async_ready_{false};
+  uint64_t ipy_comp_async_seq_ = 0;
+  std::string ipy_comp_async_body_;
   std::vector<std::pair<Rect, int>> ipy_comp_hits_;
   Rect ipython_dock_rect_{};
   Rect data_dock_rect_{};
@@ -1230,11 +1241,24 @@ class Workspace {
 
   ProcessHost* repl_ = nullptr;
   bool repl_ipython_ = false;  // 当前 REPL 是否跑在真实 IPython 上（决定 --simple-prompt / %run）
+  std::string ipython_launch_command_;
   std::string ipython_bridge_dir_;
   std::string data_tick_dir_;  // 上次轮询的桥接目录，目录变化时丢弃旧快照
   std::string data_tick_content_;  // 上次读到的 snapshot 原文，用于内容级比对
   bool data_tick_content_valid_ = false;
   bool data_tick_oversize_ = false;
+  std::thread data_poll_thread_;
+  std::mutex data_poll_mu_;
+  std::atomic<bool> data_poll_running_{false};
+  std::atomic<bool> data_poll_ready_{false};
+  bool data_poll_needed_ = true;
+  double data_poll_next_ms_ = 0.0;
+  uint64_t data_poll_gen_ = 0;
+  uint64_t data_poll_res_gen_ = 0;
+  std::string data_poll_res_dir_;
+  std::string data_poll_res_content_;
+  bool data_poll_res_ok_ = false;
+  bool data_poll_res_oversize_ = false;
   bool repl_on_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
@@ -1448,6 +1472,8 @@ class Workspace {
     double scroll = -1.0;
     double hscroll = -1;
     double split_scroll = -1.0;
+    double data_scroll = 0.0;
+    size_t ipython_scroll = 0;
     bool wrap = false;
     bool tab_wrap = false;
     int tab_rows = 1;

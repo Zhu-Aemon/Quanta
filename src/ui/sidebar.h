@@ -89,8 +89,8 @@ class Sidebar {
   };
   void set_timeline(std::vector<TimelineItem> items);
   void set_timeline_handler(std::function<void(const std::string&)> h) { on_timeline_ = std::move(h); }
-  /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪。
-  void set_marks(std::map<std::string, char> marks) { marks_ = std::move(marks); }
+  /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪（同步聚合到祖先目录）。
+  void set_marks(std::map<std::string, char> marks);
   /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
   void set_filter(std::string f);
   const std::string& filter() const { return filter_; }
@@ -113,6 +113,8 @@ class Sidebar {
 
  private:
   std::map<std::string, char> marks_;
+  std::map<std::string, char> file_marks_;
+  std::map<std::string, char> dir_marks_;
   std::function<void()> act_new_file_, act_new_folder_, act_refresh_, act_collapse_;
   std::function<void()> act_open_folder_, act_open_remote_;
   Rect action_boxes_[4];

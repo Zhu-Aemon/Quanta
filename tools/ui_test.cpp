@@ -4185,7 +4185,8 @@ void test_empty_sidebar_retina_image_and_dropdown() {
   const bool has_shortcut =
       std::find(mp.texts.begin(), mp.texts.end(), "F2") != mp.texts.end();
   const bool has_multi_shadow = mp.fills.size() >= 6;
-  check(has_shortcut && has_multi_shadow, "ContextMenu 展示分组分隔线、右对齐快捷键与多层方向投影");
+  check(has_shortcut && has_multi_shadow && has_empty_prompt && opened_folder && !opened_remote,
+        "空侧边栏与 ContextMenu 基础回归");
 }
 
 }  // namespace

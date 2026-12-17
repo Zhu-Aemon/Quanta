@@ -416,10 +416,10 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
                                  : core::cache_dir() + "/ipython";
   ipython_bridge_dir_.clear();
   // 纯 Python -i 回退没有 IPython 启动脚本可加载，不安装桥接也不留 bridge 目录给 UI 空等。
-  if (ipython && !is_remote()) {
+  if (ipython) {
     std::string bridge_dir;
     std::string bridge_error;
-    if (core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error)) {
+    if (core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error, &vfs_ref())) {
       ipython_bridge_dir_ = bridge_dir;
     } else {
       const std::string message = "IPython 数据桥接安装失败：" + bridge_error;
@@ -470,12 +470,15 @@ void Workspace::start_ipython_console(bool clear_terminal) {
   const ReplLaunch launch = repl_launch_command(false);
   repl_ipython_ = launch.ipython;
   // 重启会清掉桥接目录里的旧快照，界面上的旧变量和图不能继续留着。
+  ++data_poll_gen_;
+  data_poll_needed_ = true;
   data_panel_.clear();
   data_tick_content_.clear();
   data_tick_content_valid_ = false;
   data_tick_oversize_ = false;
   ipython_term_->feed("\x1b]0;IPython\x07");
-  ipython_term_->text(launch.command + "\n");
+  // 启动命令走 IShell::start(..., command) 直接以 /bin/sh -c 启动，避免交互式 shell 把整行命令与提示符回显两次。
+  ipython_launch_command_ = launch.command;
   ipython_term_->set_running(false);
   ipython_kill_ = true;  // 平台层先停掉可能仍在跑的旧 shell，再启动新会话
   ipython_pending_ = true;
@@ -558,10 +561,12 @@ void Workspace::toggle_ipython_data_panel() {
 }
 
 
-bool Workspace::ipython_wants_start(std::string& dir) {
+bool Workspace::ipython_wants_start(std::string& dir, std::string& command) {
   if (!ipython_pending_) return false;
   ipython_pending_ = false;
   dir = root_dir_.empty() ? "." : root_dir_;
+  command = std::move(ipython_launch_command_);
+  ipython_launch_command_.clear();
   return true;
 }
 
@@ -569,8 +574,9 @@ bool Workspace::ipython_wants_start(std::string& dir) {
 void Workspace::ipython_feed(std::string_view bytes) {
   if (!ipython_term_) return;
   ipython_term_->feed(bytes);
+  data_poll_needed_ = true;
   if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())
-    full_repaint_ = true;
+    mark_region(kRegIpython);
   std::string clip;
   if (clipboard_ && ipython_term_->take_clipboard_write(clip)) clipboard_->set(clip);
 }

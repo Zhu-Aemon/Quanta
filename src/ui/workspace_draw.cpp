@@ -620,14 +620,19 @@ void Workspace::draw_ipython_dock(Painter& p) {
     UiFontScope ui_font(p);
     p.text(hdr.x + 12, hdr.y + (hdr.h - p.line_height()) / 2 + p.ascent(), "IPython",
            t.text_primary);
-    const auto draw_btn = [&](const Rect& r, int id, std::string_view label) {
+    const auto draw_btn = [&](const Rect& r, int id, std::string_view label,
+                            bool active = false) {
       if (r.empty()) return;
-      if (hot_ipython_btn_ == id) p.fill_rounded(r, 4, ui_hover(t));
+      if (active)
+        p.fill_rounded(r, 4, ui_active_row(t));
+      else if (hot_ipython_btn_ == id)
+        p.fill_rounded(r, 4, ui_hover(t));
       const double tw = p.text_width(label);
       p.text(r.x + (r.w - tw) / 2, r.y + (r.h - p.line_height()) / 2 + p.ascent(), label,
-             hot_ipython_btn_ == id ? t.text_primary : t.text_secondary);
+             active ? t.accent
+                    : (hot_ipython_btn_ == id ? t.text_primary : t.text_secondary));
     };
-    draw_btn(ipython_data_toggle_btn_, 4, "数据");
+    draw_btn(ipython_data_toggle_btn_, 4, "数据", ipython_data_visible_);
     draw_btn(ipython_restart_btn_, 1, "重启");
     draw_btn(ipython_clear_btn_, 2, "清空");
     draw_btn(ipython_close_btn_, 3, "×");
@@ -973,6 +978,8 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
     s.split_scroll = st.content ? st.content->scroll_pos() : st.view->visual_scroll_pos();
   }
+  s.data_scroll = data_panel_.scroll_pos();
+  s.ipython_scroll = ipython_term_ ? ipython_term_->scroll_offset() : 0;
   s.hot_tab = hot_tab_;
   s.hot_breadcrumb = hot_breadcrumb_;
   s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
@@ -1012,17 +1019,22 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
   update_out = FrameUpdate{};
   const DrawnState cur = current_drawn_state();
   const bool can_term_incremental =
-      !full_repaint_ && !lsp_dirty_ && !zen_ && term().visible() && !term_split_on() &&
-      !cur.overlays_open && !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
+      !full_repaint_ && !lsp_dirty_ && dirty_regions_ == kRegNone && !zen_ &&
+      term().visible() && !term_split_on() && !cur.overlays_open &&
+      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
       cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
       cur.term_split == drawn_state_.term_split &&
       cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
       cur.panel_visible == drawn_state_.panel_visible &&
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
+      cur.ipython_open == drawn_state_.ipython_open &&
       cur.has_tab == drawn_state_.has_tab && cur.is_virtual == drawn_state_.is_virtual &&
       cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
       cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
+      cur.split_scroll == drawn_state_.split_scroll &&
+      cur.data_scroll == drawn_state_.data_scroll &&
+      cur.ipython_scroll == drawn_state_.ipython_scroll &&
       cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
       cur.hot_tab == drawn_state_.hot_tab && cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
       cur.hot_status_git == drawn_state_.hot_status_git &&
@@ -1121,6 +1133,10 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
       if (sidebar_open_ && side_tab_ == SideTab::Outline) regs |= kRegSidebar;
     }
     if (cur.split_scroll != drawn_state_.split_scroll) regs |= kRegSplit;
+    if (cur.data_scroll != drawn_state_.data_scroll ||
+        cur.ipython_scroll != drawn_state_.ipython_scroll) {
+      regs |= kRegIpython;
+    }
     if (cur.hot_tab != drawn_state_.hot_tab || cur.active_dirty != drawn_state_.active_dirty)
       regs |= kRegTabs;
     if (cur.hot_breadcrumb != drawn_state_.hot_breadcrumb) regs |= kRegBreadcrumbs;
@@ -2440,7 +2456,9 @@ void Workspace::draw_lsp_status(Painter& p) {
 
 double Workspace::active_scroll_pos() const {
   const Tab* t = active();
-  return t && t->view ? t->view->visual_scroll_pos() : 0.0;
+  if (!t) return 0.0;
+  return t->content ? t->content->scroll_pos()
+                    : (t->view ? t->view->visual_scroll_pos() : 0.0);
 }
 
 

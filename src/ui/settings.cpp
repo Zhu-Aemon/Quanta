@@ -145,10 +145,10 @@ void Settings::key(const KeyEvent& ev) {
       return;
     case Key::Up:
       index_ = (index_ + kItems - 1) % kItems;
-      return;
+      break;
     case Key::Down:
       index_ = (index_ + 1) % kItems;
-      return;
+      break;
     case Key::Left:
       cycle(index_, -1);
       return;
@@ -160,14 +160,32 @@ void Settings::key(const KeyEvent& ev) {
     default:
       return;
   }
+  const Rect card = row_boxes_[index_];
+  if (!card.empty() && !body_box_.empty()) {
+    if (card.y < body_box_.y + 8.0) {
+      scroll_.scroll_by(card.y - (body_box_.y + 8.0), static_cast<int>(std::ceil(last_total_h_)),
+                        last_body_h_);
+    } else if (card.bottom() > body_box_.bottom() - 8.0) {
+      scroll_.scroll_by(card.bottom() - (body_box_.bottom() - 8.0),
+                        static_cast<int>(std::ceil(last_total_h_)), last_body_h_);
+    }
+  }
 }
 
 void Settings::scroll(double rows) {
   if (!active_) return;
-  scroll_ = std::clamp(scroll_ + rows * 36.0, 0.0, std::max(0.0, max_scroll_));
+  const int total_px = static_cast<int>(std::ceil(std::max(last_total_h_, last_body_h_ + max_scroll_)));
+  scroll_.scroll_by(rows * 36.0, total_px, std::max(1.0, last_body_h_));
 }
 
 bool Settings::mouse_move(double x, double y) {
+  if (scroll_drag_ && !body_box_.empty() && max_scroll_ > 0.0) {
+    const double thumb_h = std::max(28.0, body_box_.h * body_box_.h / std::max(1.0, last_total_h_));
+    const double usable = std::max(1.0, body_box_.h - thumb_h);
+    const double frac = std::clamp((y - body_box_.y - thumb_h * 0.5) / usable, 0.0, 1.0);
+    scroll_.scroll_to(frac * max_scroll_, static_cast<int>(std::ceil(last_total_h_)), body_box_.h);
+    return true;
+  }
   const int prev_hot = hot_;
   const bool prev_close = hot_close_;
   hot_ = -1;
@@ -190,6 +208,12 @@ void Settings::mouse_down(double x, double y, double w, double h) {
   if (!active_) return;
   const Rect box = page_rect(w, h);
   if (!inside(box, x, y)) return;
+  if (max_scroll_ > 0.0 && !body_box_.empty() && x >= box.right() - 14.0 &&
+      y >= body_box_.y && y <= body_box_.bottom()) {
+    scroll_drag_ = true;
+    mouse_move(x, y);
+    return;
+  }
   // 缩进 2 / 4 / 8 分段按钮直接切换为对应宽度。
   static constexpr int kIndentVals[3] = {2, 4, 8};
   for (int s = 0; s < 3; ++s) {
@@ -307,10 +331,13 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     total_h += card_heights[i] + card_gap;
   }
   total_h += 24.0;
+  body_box_ = body;
+  last_body_h_ = std::max(1.0, body.h);
+  last_total_h_ = total_h;
   max_scroll_ = std::max(0.0, total_h - body.h);
-  scroll_ = std::clamp(scroll_, 0.0, max_scroll_);
+  scroll_.clamp(static_cast<int>(std::ceil(total_h)), last_body_h_);
 
-  double y = body.y + 18.0 - scroll_;
+  double y = body.y + 18.0 - scroll_.pos;
   p.text(col_x + 4, y + (intro_h - lh) / 2.0 + asc, "工作区配置 · 本地用户目录自动保存",
          t.text_tertiary);
   p.fill(Rect{col_x, y + intro_h - 2, col_w, 1}, t.hairline);
@@ -434,7 +461,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   // 右侧滚动条（页面高度不够时显示）
   if (max_scroll_ > 0 && body.h > 24) {
     const double thumb_h = std::max(28.0, body.h * body.h / total_h);
-    const double thumb_y = body.y + (body.h - thumb_h) * (scroll_ / max_scroll_);
+    const double thumb_y = body.y + (body.h - thumb_h) * (scroll_.pos / max_scroll_);
     p.fill_rounded(Rect{box.right() - 8, body.y + 4, 5, std::max(0.0, body.h - 8)}, 2.5,
                    t.text_tertiary.with_alpha(0.08));
     p.fill_rounded(Rect{box.right() - 8, thumb_y, 5, thumb_h}, 2.5,

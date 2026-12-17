@@ -1025,14 +1025,15 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     if (!slot) slot = svc.shell_factory ? svc.shell_factory() : std::make_unique<Shell>();
     IShell& sh = *slot;
     std::string dir;
+    std::string ipy_cmd;
     if (ws.ipython_wants_kill() && sh.running()) {
       sh.stop();
       ws.ipython_set_running(false);
       dirty = true;
       non_term_dirty = true;
     }
-    if (ws.ipython_wants_start(dir)) {
-      sh.start(dir, ws.ipython_cols(), ws.ipython_rows());
+    if (ws.ipython_wants_start(dir, ipy_cmd)) {
+      sh.start(dir, ws.ipython_cols(), ws.ipython_rows(), ipy_cmd);
       ws.ipython_set_running(sh.running());
       dirty = true;
       non_term_dirty = true;

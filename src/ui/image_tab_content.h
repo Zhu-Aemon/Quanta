@@ -17,6 +17,7 @@ class ImageTabContent final : public TabContent {
   TabKind kind() const override { return TabKind::Image; }
   std::string title() const override;
   IconStyle tab_icon(const Theme& t, const std::string& path_hint) const override;
+  double scroll_pos() const override { return zoom_ + pan_x_ * 1e-3 + pan_y_ * 1e-6; }
   void place(const Rect& pane) override { pane_ = pane; }
   void draw(Painter& p, const Theme& t, const Rect& pane, bool allow_scroll_blit) override;
 

@@ -771,8 +771,11 @@ struct RemoteSession::Impl {
     explicit RemoteShellImpl(std::weak_ptr<Impl> owner) : owner_(std::move(owner)) {}
     ~RemoteShellImpl() override { stop(); }
 
-    bool start(const std::string& dir) override { return start(dir, 100, 30); }
+    bool start(const std::string& dir) override { return start(dir, 100, 30, {}); }
     bool start(const std::string& dir, int cols, int rows) override {
+      return start(dir, cols, rows, {});
+    }
+    bool start(const std::string& dir, int cols, int rows, const std::string& command) override {
       stop();
       auto o = owner_.lock();
       if (!o || !o->alive()) return false;
@@ -784,6 +787,7 @@ struct RemoteSession::Impl {
       req.set("dir", core::Json(dir));
       req.set("cols", core::Json(cols));
       req.set("rows", core::Json(rows));
+      if (!command.empty()) req.set("command", core::Json(command));
       core::Json resp;
       std::string raw;
       if (!o->call_rpc(req, {}, resp, raw, 10000) ||

@@ -739,8 +739,11 @@ void Workspace::ipython_completion_tick() {
     const unsigned char last = static_cast<unsigned char>(code.back());
     const bool trigger = ipy_comp_force_ || std::isalnum(last) || last == '_' || last == '.' ||
                          last == ']' || last == ')' || last == '\'' || last == '"';
+    const bool force_now = ipy_comp_force_;
     ipy_comp_force_ = false;
     if (!trigger) return;
+    // 远端 SSH 下仅在显式 Tab 或显式点/属性后走异步请求，避免每次敲字都在网络往返。
+    if (is_remote() && !force_now && last != '.') return;
     ipy_comp_query_ = code;
     ++ipy_comp_seq_;
     core::Json req = core::Json::object();
@@ -748,23 +751,42 @@ void Workspace::ipython_completion_tick() {
     req.set("code", core::Json(code));
     req.set("cursor_pos",
             core::Json(static_cast<double>(core::codepoint_count(code, 0, code.size()))));
-    const std::filesystem::path dir = core::to_path(ipython_bridge_dir_);
-    const std::string req_path = core::from_path(dir / "complete_request.json");
-    const std::string tmp_path =
-        core::from_path(dir / ("complete_request.json." + std::to_string(ipy_comp_seq_) + ".tmp"));
-    {
-      std::ofstream out(core::io_path(tmp_path), std::ios::binary | std::ios::trunc);
-      if (out) {
-        out << req.dump();
-        out.close();
-      }
-      std::error_code ec;
-      std::filesystem::rename(core::io_path(tmp_path), core::io_path(req_path), ec);
-      if (ec) {
-        std::filesystem::remove(core::io_path(req_path), ec);
-        std::filesystem::rename(core::io_path(tmp_path), core::io_path(req_path), ec);
-        if (ec) std::filesystem::remove(core::io_path(tmp_path), ec);
-      }
+    const std::string req_path = vfs_ref().join_path(ipython_bridge_dir_, "complete_request.json");
+    if (is_remote()) {
+      if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
+      ipy_comp_async_running_ = true;
+      ipy_comp_async_ready_ = false;
+      const uint64_t seq = ipy_comp_seq_;
+      const std::string body = req.dump();
+      const std::string resp_path = vfs_ref().join_path(ipython_bridge_dir_, "complete_response.json");
+      core::Vfs* vfs_ptr = &vfs_ref();
+      ipy_comp_thread_ = std::thread([this, seq, req_path, resp_path, body, vfs_ptr]() {
+        vfs_ptr->write_file_atomic(req_path, body, nullptr);
+        std::string resp_body;
+        for (int k = 0; k < 25; ++k) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(30));
+          std::string tmp;
+          if (!vfs_ptr->read_file(resp_path, tmp, nullptr) || tmp.empty()) continue;
+          std::string perr;
+          const core::Json parsed = core::Json::parse(tmp, &perr);
+          const core::Json* id_j = parsed.find("id");
+          if (perr.empty() && parsed.is_object() && id_j && id_j->is_number() &&
+              static_cast<uint64_t>(id_j->number()) == seq) {
+            resp_body = std::move(tmp);
+            break;
+          }
+        }
+        {
+          std::lock_guard<std::mutex> lk(ipy_comp_mu_);
+          ipy_comp_async_seq_ = seq;
+          ipy_comp_async_body_ = std::move(resp_body);
+        }
+        ipy_comp_async_ready_ = true;
+        ipy_comp_async_running_ = false;
+        if (on_async_wake) on_async_wake();
+      });
+    } else {
+      vfs_ref().write_file_atomic(req_path, req.dump(), nullptr);
     }
     ipy_comp_waiting_ = true;
     ipy_comp_timeout_ = now + 2500.0;
@@ -775,14 +797,23 @@ void Workspace::ipython_completion_tick() {
     lsp_dirty_ = true;
     return;
   }
-  const std::string resp_path =
-      core::from_path(core::to_path(ipython_bridge_dir_) / "complete_response.json");
-  std::ifstream in(core::io_path(resp_path), std::ios::binary);
-  if (!in) return;
-  const std::string body((std::istreambuf_iterator<char>(in)),
-                         std::istreambuf_iterator<char>());
-  in.close();
-  if (body.empty()) return;
+  std::string body;
+  if (is_remote()) {
+    if (!ipy_comp_async_ready_.exchange(false)) return;
+    uint64_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lk(ipy_comp_mu_);
+      seq = ipy_comp_async_seq_;
+      body = std::move(ipy_comp_async_body_);
+    }
+    if (seq != ipy_comp_seq_ || body.empty()) {
+      ipy_comp_waiting_ = false;
+      return;
+    }
+  } else {
+    const std::string resp_path = vfs_ref().join_path(ipython_bridge_dir_, "complete_response.json");
+    if (!vfs_ref().read_file(resp_path, body, nullptr) || body.empty()) return;
+  }
   std::string err;
   const core::Json resp = core::Json::parse(body, &err);
   if (!err.empty() || !resp.is_object()) return;

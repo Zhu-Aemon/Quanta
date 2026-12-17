@@ -530,6 +530,8 @@ Workspace::~Workspace() {
   if (timeline_thread_.joinable()) timeline_thread_.join();
   if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
   if (ports_thread_.joinable()) ports_thread_.join();
+  if (data_poll_thread_.joinable()) data_poll_thread_.join();
+  if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
 }
 
 
@@ -1686,6 +1688,9 @@ bool Workspace::data_tick() {
   bool changed = false;
   if (data_tick_dir_ != ipython_bridge_dir_) {
     // 新桥接目录（新工作区或重启会话）不能沿用旧目录里的变量与图。
+    ++data_poll_gen_;
+    data_poll_needed_ = true;
+    data_poll_next_ms_ = 0.0;
     data_panel_.clear();
     data_tick_dir_ = ipython_bridge_dir_;
     data_tick_content_.clear();
@@ -1693,48 +1698,115 @@ bool Workspace::data_tick() {
     data_tick_oversize_ = false;
     changed = true;
   }
-  const std::string path = data_tick_dir_ + "/snapshot.json";
-  std::error_code ec;
-  const std::uintmax_t size = std::filesystem::file_size(io_path(path), ec);
-  if (ec) {
-    if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
-        !data_panel_.snapshot().error.empty()) {
-      data_panel_.clear();
-      data_tick_content_.clear();
-      data_tick_content_valid_ = false;
-      data_tick_oversize_ = false;
-      changed = true;
+  const std::string path = vfs_ref().join_path(data_tick_dir_, "snapshot.json");
+  auto apply_snapshot_body = [&](std::string content, bool exists, bool oversize) {
+    if (!exists) {
+      if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
+          !data_panel_.snapshot().error.empty()) {
+        data_panel_.clear();
+        data_tick_content_.clear();
+        data_tick_content_valid_ = false;
+        data_tick_oversize_ = false;
+        changed = true;
+      }
+      return;
+    }
+    if (oversize || content.size() > kMaxSnapshotBytes) {
+      if (set_oversize()) changed = true;
+      return;
+    }
+    data_tick_oversize_ = false;
+    if (data_tick_content_valid_ && content == data_tick_content_) return;
+    data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
+    data_tick_content_ = std::move(content);
+    data_tick_content_valid_ = true;
+    for (Tab& tab : tabs_) {
+      DataPreviewTabContent* preview = tab.content ? tab.content->as_data_preview() : nullptr;
+      if (!preview) continue;
+      for (const core::IpythonVariable& variable : data_panel_.snapshot().variables) {
+        if (preview->key() == "ipython-var:" + variable.name) {
+          preview->set_variable(variable);
+          break;
+        }
+      }
+    }
+    changed = true;
+  };
+
+  if (is_remote()) {
+    if (data_poll_ready_.exchange(false)) {
+      uint64_t rgen = 0;
+      std::string rdir;
+      std::string rbody;
+      bool rok = false;
+      bool rover = false;
+      {
+        std::lock_guard<std::mutex> lk(data_poll_mu_);
+        rgen = data_poll_res_gen_;
+        rdir = std::move(data_poll_res_dir_);
+        rbody = std::move(data_poll_res_content_);
+        rok = data_poll_res_ok_;
+        rover = data_poll_res_oversize_;
+      }
+      if (rgen == data_poll_gen_ && rdir == data_tick_dir_) {
+        apply_snapshot_body(std::move(rbody), rok, rover);
+      }
+    }
+    const double now = now_ms();
+    const bool active_shell = ipython_term_ && ipython_term_->running();
+    if (!data_poll_running_ && ipython_panel_open_ &&
+        (data_poll_needed_ || (active_shell && now >= data_poll_next_ms_))) {
+      data_poll_needed_ = false;
+      data_poll_next_ms_ = now + 450.0;
+      if (data_poll_thread_.joinable()) data_poll_thread_.join();
+      data_poll_running_ = true;
+      const uint64_t gen = data_poll_gen_;
+      const std::string dir = data_tick_dir_;
+      core::Vfs* vfs_ptr = &vfs_ref();
+      data_poll_thread_ = std::thread([this, gen, dir, path, vfs_ptr]() {
+        const core::FileStat st = vfs_ptr->stat(path);
+        std::string body;
+        bool ok = false;
+        bool over = false;
+        if (st.exists && st.is_regular) {
+          if (st.size > kMaxSnapshotBytes) {
+            ok = true;
+            over = true;
+          } else {
+            ok = vfs_ptr->read_file(path, body, nullptr);
+            if (ok && body.size() > kMaxSnapshotBytes) over = true;
+          }
+        }
+        {
+          std::lock_guard<std::mutex> lk(data_poll_mu_);
+          data_poll_res_gen_ = gen;
+          data_poll_res_dir_ = dir;
+          data_poll_res_content_ = std::move(body);
+          data_poll_res_ok_ = ok;
+          data_poll_res_oversize_ = over;
+        }
+        data_poll_ready_ = true;
+        data_poll_running_ = false;
+        if (on_async_wake) on_async_wake();
+      });
     }
     return changed;
   }
+
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(io_path(path), ec);
+  if (ec) {
+    apply_snapshot_body({}, false, false);
+    return changed;
+  }
   if (size > kMaxSnapshotBytes) {
-    if (set_oversize()) changed = true;
+    apply_snapshot_body({}, true, true);
     return changed;
   }
   // mtime/size 都可能被粗粒度文件系统或同长度改写骗过：每次读原文做字节比对，
   // 内容没变就不解析也不刷面板。
-  std::string content = core::read_all(path);
-  if (content.size() > kMaxSnapshotBytes) {
-    if (set_oversize()) changed = true;
-    return changed;
-  }
-  data_tick_oversize_ = false;
-  if (data_tick_content_valid_ && content == data_tick_content_) return changed;
-  data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
-  data_tick_content_ = std::move(content);
-  data_tick_content_valid_ = true;
-  // 已打开的变量预览标签跟着快照更新内容，但不切标签也不抢焦点。
-  for (Tab& tab : tabs_) {
-    DataPreviewTabContent* preview = tab.content ? tab.content->as_data_preview() : nullptr;
-    if (!preview) continue;
-    for (const core::IpythonVariable& variable : data_panel_.snapshot().variables) {
-      if (preview->key() == "ipython-var:" + variable.name) {
-        preview->set_variable(variable);
-        break;
-      }
-    }
-  }
-  return true;
+  apply_snapshot_body(core::read_all(path), true, false);
+  return changed;
 }
 
 
@@ -1779,9 +1851,8 @@ void Workspace::open_data_figure(int index) {
     return;
   }
   const std::string path =
-      ipython_bridge_dir_ + "/" + snap.figures[static_cast<size_t>(index)].file;
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(io_path(path), ec)) {
+      vfs_ref().join_path(ipython_bridge_dir_, snap.figures[static_cast<size_t>(index)].file);
+  if (!ws_stat(path).is_regular) {
     notify("图文件已不存在，可能已被新的图顶掉");
     return;
   }
@@ -2428,10 +2499,18 @@ void Workspace::apply_open_folder(const std::string& path) {
   recovery_sig_ = static_cast<size_t>(-1);
   // 旧工作区的 IPython 桥接快照不能带到新项目；下一次启动 REPL 会重新安装新桥。
   if (!ipython_bridge_dir_.empty()) {
-    std::error_code bridge_ec;
-    std::filesystem::remove(io_path(ipython_bridge_dir_ + "/snapshot.json"), bridge_ec);
+    vfs_ref().remove_file(vfs_ref().join_path(ipython_bridge_dir_, "snapshot.json"));
     ipython_bridge_dir_.clear();
   }
+  ++data_poll_gen_;
+  if (data_poll_thread_.joinable()) data_poll_thread_.join();
+  if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
+  data_poll_ready_ = false;
+  data_poll_running_ = false;
+  data_poll_needed_ = true;
+  ipy_comp_async_ready_ = false;
+  ipy_comp_async_running_ = false;
+  ipython_launch_command_.clear();
   data_panel_.clear();
   data_tick_dir_.clear();
   data_tick_content_.clear();

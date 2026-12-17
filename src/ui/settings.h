@@ -6,6 +6,7 @@
 #include "core/json.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
 
@@ -16,7 +17,7 @@ class Settings {
  public:
   void open() {
     if (!active_) {
-      scroll_ = 0;
+      scroll_.pos = 0;
       hot_ = -1;
     }
     active_ = true;
@@ -25,11 +26,13 @@ class Settings {
   bool active() const { return active_; }
   void place(Rect area) { area_ = area; }
   const Rect& area() const { return area_; }
+  double scroll_pos() const { return scroll_.pos; }
 
   void key(const KeyEvent& ev);
   void draw(Painter& p, const Theme& t, double w, double h);
   void mouse_down(double x, double y, double w, double h);
   bool mouse_move(double x, double y);
+  void mouse_up() { scroll_drag_ = false; }
   void scroll(double rows);
 
   /// 从 .quanta/settings.json 读回来的值覆盖当前设置（不触发保存）。
@@ -103,8 +106,12 @@ class Settings {
   bool active_ = false;
   bool changed_ = false;
   Rect area_;
-  double scroll_ = 0;
   double max_scroll_ = 0;
+  double last_body_h_ = 400.0;
+  double last_total_h_ = 0.0;
+  ScrollModel scroll_;
+  bool scroll_drag_ = false;
+  Rect body_box_{};
   Rect close_box_;
   bool hot_close_ = false;
   Rect row_boxes_[kItems]{};

@@ -9,6 +9,7 @@
 #include "core/file.h"
 #include "core/json.h"
 #include "core/paths.h"
+#include "core/vfs.h"
 
 namespace core {
 namespace {
@@ -98,14 +99,18 @@ bool figure_path_is_safe(const std::string& file) {
 
 }  // namespace
 
-std::string ipython_bridge_dir(const std::string& workspace_root) {
+std::string ipython_bridge_dir(const std::string& workspace_root, Vfs* vfs) {
+  if (vfs && vfs->is_remote()) {
+    const std::string norm = vfs->normalize_path(workspace_root.empty() ? "/" : workspace_root);
+    return vfs->join_path(vfs->home_dir(), ".cache/quanta/ipython-bridge/" + workspace_hash(norm));
+  }
   const fs::path root = fs::absolute(to_path(workspace_root.empty() ? "." : workspace_root))
                             .lexically_normal();
   return workspace_cache_dir("ipython-bridge", from_path(root));
 }
 
 bool install_ipython_bridge(const std::string& workspace_root, const std::string& ipython_dir,
-                            std::string& bridge_dir_out, std::string* error) {
+                            std::string& bridge_dir_out, std::string* error, Vfs* vfs) {
   bridge_dir_out.clear();
   if (error) error->clear();
   const auto fail = [&](const std::string& message) {
@@ -114,37 +119,35 @@ bool install_ipython_bridge(const std::string& workspace_root, const std::string
   };
   if (ipython_dir.empty()) return fail("IPYTHONDIR 为空");
 
-  const std::string bridge_dir = ipython_bridge_dir(workspace_root);
-  const std::string figures_dir = bridge_dir + "/figures";
-  std::error_code ec;
-  fs::create_directories(io_path(bridge_dir), ec);
-  if (ec) return fail("无法创建桥接目录 " + bridge_dir + ": " + ec.message());
-  ec.clear();
-  fs::create_directories(io_path(figures_dir), ec);
-  if (ec) return fail("无法创建图缓存目录 " + figures_dir + ": " + ec.message());
+  Vfs& v = vfs ? *vfs : local_vfs();
+  const std::string bridge_dir = ipython_bridge_dir(workspace_root, &v);
+  const std::string figures_dir = v.join_path(bridge_dir, "figures");
+  if (!v.mkdir_p(bridge_dir)) return fail("无法创建桥接目录 " + bridge_dir);
+  if (!v.mkdir_p(figures_dir)) return fail("无法创建图缓存目录 " + figures_dir);
 
   // 新会话必须从空状态开始，否则新进程会短暂显示上一次进程的变量与图。
-  ec.clear();
-  fs::remove(io_path(bridge_dir + "/snapshot.json"), ec);
-  if (ec) return fail("无法清理旧 snapshot.json: " + ec.message());
-  for (const DirEntry& entry : list_dir(figures_dir)) {
+  const std::string snap_file = v.join_path(bridge_dir, "snapshot.json");
+  if (v.stat(snap_file).exists && !v.remove_file(snap_file))
+    return fail("无法清理旧 snapshot.json");
+  for (const DirEntry& entry : v.list_dir(figures_dir)) {
     if (entry.dir) continue;
-    ec.clear();
-    fs::remove(io_path(figures_dir + "/" + entry.name), ec);
-    if (ec) return fail("无法清理旧图 " + entry.name + ": " + ec.message());
+    const std::string fpath = v.join_path(figures_dir, entry.name);
+    if (!v.remove_file(fpath)) return fail("无法清理旧图 " + entry.name);
   }
 
-  const std::string startup_dir = ipython_dir + "/profile_default/startup";
-  ec.clear();
-  fs::create_directories(io_path(startup_dir), ec);
-  if (ec) return fail("无法创建 IPython 启动目录 " + startup_dir + ": " + ec.message());
-  const std::string mpl_dir = cache_dir() + "/matplotlib";
-  ec.clear();
-  fs::create_directories(io_path(mpl_dir), ec);
-  if (ec) return fail("无法创建 matplotlib 配置目录 " + mpl_dir + ": " + ec.message());
-  const std::string script_path = startup_dir + "/00_quanta_bridge.py";
-  if (!write_all(script_path, ipython_bridge_startup_script()))
-    return fail("无法写入 IPython 启动脚本 " + script_path);
+  const std::string startup_dir =
+      v.join_path(v.join_path(ipython_dir, "profile_default"), "startup");
+  if (!v.mkdir_p(startup_dir)) return fail("无法创建 IPython 启动目录 " + startup_dir);
+  const std::string mpl_dir =
+      v.is_remote() ? v.join_path(v.home_dir(), ".cache/quanta/matplotlib")
+                    : cache_dir() + "/matplotlib";
+  if (!v.mkdir_p(mpl_dir)) return fail("无法创建 matplotlib 配置目录 " + mpl_dir);
+  const std::string script_path = v.join_path(startup_dir, "00_quanta_bridge.py");
+  std::string write_err;
+  if (!v.write_file_atomic(script_path, ipython_bridge_startup_script(), &write_err)) {
+    return fail("无法写入 IPython 启动脚本 " + script_path +
+                (write_err.empty() ? std::string() : ": " + write_err));
+  }
 
   bridge_dir_out = bridge_dir;
   return true;
@@ -297,35 +300,59 @@ def install(ip):
             to_string = getattr(value, "to_string", None)
         except BaseException:
             return ""
-        if not callable(head) or not callable(to_string):
-            return ""
-        try:
-            top = head(30)
-        except TypeError:
+        if callable(head) and callable(to_string):
             try:
-                top = head()
-            except BaseException:
-                return ""
-        except BaseException:
-            return ""
-        if top is None:
-            return ""
-        try:
-            render = getattr(top, "to_string", None)
-            if not callable(render):
-                return ""
-            try:
-                rendered = render(max_cols=30, max_colwidth=40)
+                top = head(30)
             except TypeError:
                 try:
-                    rendered = render()
+                    top = head()
                 except BaseException:
-                    return ""
-            if not isinstance(rendered, str):
-                rendered = str(rendered)
-            return text(rendered, 12000)
+                    top = None
+            except BaseException:
+                top = None
+            if top is not None:
+                try:
+                    render = getattr(top, "to_string", None)
+                    if callable(render):
+                        try:
+                            rendered = render(max_cols=30, max_colwidth=40)
+                        except TypeError:
+                            rendered = render()
+                        if not isinstance(rendered, str):
+                            rendered = str(rendered)
+                        return text(rendered, 12000)
+                except BaseException:
+                    pass
+        elif callable(head):
+            try:
+                top = head(30)
+                return text(str(top), 12000)
+            except BaseException:
+                pass
+        try:
+            if hasattr(value, "shape") and hasattr(value, "dtype"):
+                return text(repr(value), 12000)
+            if isinstance(value, dict):
+                lines = []
+                for idx, (k, v) in enumerate(value.items()):
+                    if idx >= 50:
+                        lines.append(f"... ({len(value)} items)")
+                        break
+                    lines.append(f"{k!r}: {v!r}")
+                return text("\n".join(lines), 12000)
+            if isinstance(value, (list, tuple, set)):
+                lines = []
+                for idx, item in enumerate(value):
+                    if idx >= 50:
+                        lines.append(f"... ({len(value)} items)")
+                        break
+                    lines.append(f"[{idx}] {item!r}")
+                return text("\n".join(lines), 12000)
+            if isinstance(value, str) and len(value) > 40:
+                return text(value, 12000)
         except BaseException:
-            return ""
+            pass
+        return ""
 
     def collect_vars(user_ns):
         try:
@@ -356,7 +383,8 @@ def install(ip):
             except BaseException:
                 type_name = ""
             try:
-                summary = text(repr(value), 200)
+                raw_summary = _q_re.sub(r"\s+", " ", repr(value)).strip()
+                summary = text(raw_summary, 200)
             except BaseException:
                 summary = ""
             variables.append({

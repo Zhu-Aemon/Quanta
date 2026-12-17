@@ -811,195 +811,18 @@ void Workspace::key(const KeyEvent& raw_ev) {
     toggle_term_split();  // Ctrl+Shift+5：终端左右分屏
     return;
   }
-  if (term_focused() && term().visible() && !picker_.active() && !find_.active() &&
-      !prompt_.active() && !ctx_.active() && !dialog_.active() && !menu_.open()) {
-    // 终端内搜索优先处理（支持 Ctrl+F 与 macOS Cmd+F/C/V/X/A）
-    if (input_term().search_open()) {
-      if ((ev.ctrl || ev.super) && (ev.code == 'f' || ev.code == 'F')) {
-        input_term().close_search();
-        key_eaten_ = true;
-        return;
-      }
-      KeyEvent sev = ev;
-      if (sev.super) sev.ctrl = true;
-      if (input_term().search_key(sev)) {
-        key_eaten_ = true;
-        return;
-      }
-    }
-    if (ev.super) {
-      if (ev.code == '`') {
-        if (ev.shift)
-          term_new_tab();
-        else
-          toggle_terminal();
-        key_eaten_ = true;
-        return;
-      }
-      if (ev.shift && ev.code == '5') {
-        toggle_term_split();
-        key_eaten_ = true;
-        return;
-      }
-      if (ev.code == 'c' || ev.code == 'C') {
-        const std::string sel = input_term().selection_text();
-        if (!sel.empty() && clipboard_) {
-          clipboard_->set(sel);
-          notify("已复制终端选区");
-        }
-        key_eaten_ = true;
-        return;  // Cmd+C 只复制选区，绝不当成 Ctrl+C 发 SIGINT 给 PTY
-      }
-      if (ev.code == 'v' || ev.code == 'V') {
-        if (clipboard_) input_term().send_paste(clipboard_->get());
-        key_eaten_ = true;
-        return;
-      }
-      if (ev.code == 'f' || ev.code == 'F') {
-        input_term().open_search();
-        key_eaten_ = true;
-        return;
-      }
-      if (ev.key == Key::Backspace) {
-        // macOS 终端下 Cmd+Delete：发送 Ctrl+U (0x15 / VKILL) 删除整行输入
-        input_term().text("\x15");
-        key_eaten_ = true;
-        return;
-      }
-      if (!input_term().alt_screen() && !ev.shift && !ev.alt) {
-        if (ev.key == Key::Left) {
-          input_term().text("\x01");  // Ctrl+A：跳到命令行首
-          key_eaten_ = true;
-          return;
-        }
-        if (ev.key == Key::Right) {
-          input_term().text("\x05");  // Ctrl+E：跳到命令行尾
-          key_eaten_ = true;
-          return;
-        }
-      }
-      // 防止 Cmd+Z/X/A/D/L 等编辑期按键在终端获焦时误改后台编辑器，
-      // 其余 Cmd+W/Q/P/B/J/S/,/=/+-/0 等映射为全局工作区快捷键放行。
-      const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ev.code)));
-      if (lc == 'z' || lc == 'y' || lc == 'x' || lc == 'a' || lc == 'd' || lc == 'l' ||
-          lc == '/') {
-        key_eaten_ = true;
-        return;
-      }
-      ev.ctrl = true;
-    } else {
-      if (ev.ctrl && ev.code == '`') {
-        if (ev.shift)
-          term_new_tab();  // Ctrl+Shift+`：新开终端标签
-        else
-          toggle_terminal();
-        key_eaten_ = true;
-        return;
-      }
-      if (ev.ctrl && ev.code == 'f') {
-        input_term().open_search();
-        key_eaten_ = true;
-        return;
-      }
-      // 终端里 Ctrl+Shift+V 是粘贴，不能当成控制字符发给 shell
-      if (ev.ctrl && ev.shift && ev.code == 'v') {
-        if (clipboard_) input_term().send_paste(clipboard_->get());
-        key_eaten_ = true;
-        return;
-      }
-      // Ctrl+Shift+C 复制终端选区（否则会被当成 Ctrl+C 发给 shell，直接 SIGINT）
-      if (ev.ctrl && ev.shift && ev.code == 'c') {
-        const std::string sel = input_term().selection_text();
-        if (!sel.empty() && clipboard_) clipboard_->set(sel);
-        key_eaten_ = true;
-        return;
-      }
-      // Escape 在终端内直接透传给 vim/less/btop；切出终端请用 F6 或点击编辑区。
-      // F1(命令面板) / F6(切焦点) / Ctrl+P / Ctrl+S 仍由工作区拦截；
-      // 在备用屏 TUI（btop/htop/vim）里 F2..F5/F8..F12 也透传给终端。
-      const bool keep_global_f =
-          (ev.key == Key::F1 || ev.key == Key::F6) ||
-          (!input_term().alt_screen() && ev.key >= Key::F1 && ev.key <= Key::F12);
-      const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
-      if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
-        input_term().key(ev);
-        if (ev.key != Key::Unknown || ev.ctrl || ev.alt) key_eaten_ = true;
-        return;
-      }
-    }
+  // 焦点在终端或右侧 IPython 控制台时统一走同一套终端按键与 Cmd/Ctrl 路由，避免两边语义分叉。
+  const bool term_modal = picker_.active() || find_.active() || prompt_.active() ||
+                          ctx_.active() || dialog_.active() || menu_.open();
+  if (!term_modal && term_focused() && term().visible()) {
+    if (handle_terminal_key(input_term(), ev, false)) return;
   }
-  if (ipython_focused() && ipython_panel_open_ && ipython_term_ && !picker_.active() &&
-      !find_.active() && !prompt_.active() && !ctx_.active() && !dialog_.active() &&
-      !menu_.open()) {
+  if (!term_modal && ipython_focused() && ipython_panel_open_ && ipython_term_) {
     if (ipython_completion_key(ev)) {
       key_eaten_ = true;
       return;
     }
-    // Esc 从右侧控制台回到编辑器；不把编辑区快捷键泄漏给后台文档。
-    if (ev.key == Key::Escape) {
-      if (ipython_term_->search_open()) ipython_term_->close_search();
-      set_focus(FocusArea::Editor);
-      key_eaten_ = true;
-      return;
-    }
-    if (ev.ctrl && ev.code == '`') {
-      if (ev.shift)
-        term_new_tab();
-      else
-        toggle_terminal();
-      key_eaten_ = true;
-      return;
-    }
-    if (ev.ctrl && ev.shift && (ev.code == 'x' || ev.code == 'X')) {
-      toggle_ipython_panel();
-      key_eaten_ = true;
-      return;
-    }
-    if (ev.ctrl && ev.shift && (ev.code == 'v' || ev.code == 'V')) {
-      if (clipboard_) ipython_term_->send_paste(clipboard_->get());
-      key_eaten_ = true;
-      return;
-    }
-    if (ev.ctrl && ev.shift && (ev.code == 'c' || ev.code == 'C')) {
-      const std::string sel = ipython_term_->selection_text();
-      if (!sel.empty() && clipboard_) clipboard_->set(sel);
-      key_eaten_ = true;
-      return;
-    }
-    if (ev.ctrl && (ev.code == 'f' || ev.code == 'F')) {
-      if (ipython_term_->search_open())
-        ipython_term_->close_search();
-      else
-        ipython_term_->open_search();
-      key_eaten_ = true;
-      return;
-    }
-    if (ipython_term_->search_open()) {
-      KeyEvent sev = ev;
-      if (sev.super) sev.ctrl = true;
-      if (ipython_term_->search_key(sev)) {
-        key_eaten_ = true;
-        return;
-      }
-    }
-    // Shift+Enter 执行当前 IPython 输入（Enter 仍保持终端默认发送行为）。
-    if (ev.key == Key::Enter && ev.shift && !ev.ctrl && !ev.alt) {
-      KeyEvent submit;
-      submit.key = Key::Enter;
-      close_ipython_completion();
-      ipython_term_->key(submit);
-      key_eaten_ = true;
-      return;
-    }
-    const bool keep_global_f = ev.key == Key::F1 || ev.key == Key::F6;
-    const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
-    if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
-      ipython_term_->key(ev);
-      if (ev.key == Key::Backspace) schedule_ipython_completion();
-      if (ev.key == Key::Enter) close_ipython_completion();
-      if (ev.key != Key::Unknown || ev.ctrl || ev.alt) key_eaten_ = true;
-      return;
-    }
+    if (handle_terminal_key(*ipython_term_, ev, true)) return;
   }
   if (ev.ctrl && ev.shift && !ev.alt && ev.code == '\\' && !picker_.active() &&
       !settings_tab_active()) {
@@ -1872,7 +1695,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       } else if (hit.kind == DataPanelHit::Kind::Figure) {
         open_data_figure(hit.index);
       } else {
-        set_focus(FocusArea::Editor);
+        set_focus(FocusArea::Ipython);
       }
       return;
     }
@@ -2790,16 +2613,6 @@ void Workspace::mouse_move(double x, double y) {
     move_redraw_ = true;
     return;
   }
-  if (any_settings_visible()) {
-    const bool settings_hot_changed = settings_.mouse_move(x, y);
-    if (inside(settings_.area(), x, y)) {
-      clear_panel_hover();
-      move_redraw_ = settings_hot_changed || prev_hover || prev_hot_tab != -1 ||
-                     prev_hot_act != hot_activity_ || cur != prev_cur;
-      return;
-    }
-    if (settings_hot_changed) move_redraw_ = true;
-  }
   if (!tree_drag_path_.empty() && !tree_drag_ &&
       (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
     tree_drag_ = true;
@@ -2875,10 +2688,13 @@ void Workspace::mouse_move(double x, double y) {
       bottom_h_ > 0 && prev_y >= work_bottom() - bottom_h_ && prev_y < work_bottom() &&
       !(y >= work_bottom() - bottom_h_ && y < work_bottom());
   const bool left_status = win_status_h() > 0 && prev_y >= work_bottom() && y < work_bottom();
+  const bool cursor_kind_changed = cur != prev_cur;
   move_redraw_ = move_redraw_ || git_hot_changed || any_drag || any_overlay || prev_hover ||
                  content_hot_changed || split_content_hot_changed ||
-                 welcome_hover_ != prev_welcome || cur == 1 || cur == 2 ||
-                 prev_cur == 1 || prev_cur == 2 || cur == 4 || prev_cur == 4 ||
+                 welcome_hover_ != prev_welcome ||
+                 (cursor_kind_changed &&
+                  (cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
+                   cur == 4 || prev_cur == 4)) ||
                  hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
                  hot_activity_ != prev_hot_act || hot_status_cmake_ != prev_hot_cmake ||
                  hot_bottom_hit_ != prev_hot_bottom || hot_term_row_ != prev_hot_term_row ||
@@ -2891,9 +2707,9 @@ void Workspace::mouse_move(double x, double y) {
                  (!status_cmake_debug_rect_.empty() && inside(status_cmake_debug_rect_, x, y)) ||
                  (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y));
   if (move_redraw_) {
-    if (any_overlay || prev_hover || any_drag || cur == 1 || cur == 2 ||
-        prev_cur == 1 || prev_cur == 2 ||
-        ((cur == 4 || prev_cur == 4) && !git_hot_changed && !nav_changed)) {
+    if (any_overlay || prev_hover || any_drag ||
+        (cursor_kind_changed && (cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2)) ||
+        (cursor_kind_changed && (cur == 4 || prev_cur == 4) && !git_hot_changed && !nav_changed)) {
       move_full = true;
     } else {
       if (dragging_ || git_hot_changed || nav_changed || welcome_hover_ != prev_welcome ||
@@ -3204,7 +3020,6 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (rows == 0) return;
   const bool in_editor_body =
       !picker_.active() && !ref_popup_.active() && !diff_peek_.active() &&
-      !(any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) &&
       !prompt_.active() && !dialog_.active() && !(!zen_ && menu_.open()) && !ctx_.active() &&
       !md_.visible() &&
       !(!zen_ && term().visible() && !panel_body().empty() && inside(panel_body(), last_x_, last_y_));
@@ -3265,13 +3080,6 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     full_repaint_ = true;
     const double dr = discrete_rows();
     if (dr != 0) picker_.scroll(dr);
-    return;
-  }
-  if (any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) {
-    if (!horizontal) {
-      mark_region(active() == &tabs_[static_cast<size_t>(active_)] ? kRegEditor : kRegSplit);
-      settings_.scroll(rows);
-    }
     return;
   }
   if (prompt_.active()) return;
@@ -3831,6 +3639,142 @@ void Workspace::focus_cycle(int dir) {
                                    : (next == 1 ? FocusArea::Sidebar : FocusArea::Editor)));
   if (next == 1) sidebar_.focus_row();
   lsp_dirty_ = true;
+}
+
+bool Workspace::handle_terminal_key(Terminal& tm, const KeyEvent& ev_in, bool is_ipython) {
+  KeyEvent ev = ev_in;
+  if (tm.search_open()) {
+    if ((ev.ctrl || ev.super) && !ev.shift && (ev.code == 'f' || ev.code == 'F')) {
+      tm.close_search();
+      key_eaten_ = true;
+      return true;
+    }
+    KeyEvent sev = ev;
+    if (sev.super) sev.ctrl = true;
+    if (tm.search_key(sev)) {
+      key_eaten_ = true;
+      return true;
+    }
+  }
+  if (is_ipython && ev.key == Key::Escape) {
+    if (tm.search_open()) tm.close_search();
+    set_focus(FocusArea::Editor);
+    key_eaten_ = true;
+    return true;
+  }
+  if (ev.super) {
+    if (ev.code == '`') {
+      if (ev.shift)
+        term_new_tab();
+      else
+        toggle_terminal();
+      key_eaten_ = true;
+      return true;
+    }
+    if (!is_ipython && ev.shift && ev.code == '5') {
+      toggle_term_split();
+      key_eaten_ = true;
+      return true;
+    }
+    if (ev.code == 'c' || ev.code == 'C') {
+      const std::string sel = tm.selection_text();
+      if (!sel.empty() && clipboard_) {
+        clipboard_->set(sel);
+        if (!is_ipython) notify("已复制终端选区");
+      }
+      key_eaten_ = true;
+      return true;  // Cmd+C 只复制选区，绝不当成 Ctrl+C 发 SIGINT 给 PTY
+    }
+    if (ev.code == 'v' || ev.code == 'V') {
+      if (clipboard_) tm.send_paste(clipboard_->get());
+      key_eaten_ = true;
+      return true;
+    }
+    if (ev.code == 'f' || ev.code == 'F') {
+      tm.open_search();
+      key_eaten_ = true;
+      return true;
+    }
+    if (ev.key == Key::Backspace) {
+      tm.text("\x15");  // Cmd+Delete -> Ctrl+U (VKILL) 删除整行输入
+      key_eaten_ = true;
+      return true;
+    }
+    if (!tm.alt_screen() && !ev.shift && !ev.alt) {
+      if (ev.key == Key::Left) {
+        tm.text("\x01");
+        key_eaten_ = true;
+        return true;
+      }
+      if (ev.key == Key::Right) {
+        tm.text("\x05");
+        key_eaten_ = true;
+        return true;
+      }
+    }
+    const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ev.code)));
+    if (lc == 'z' || lc == 'y' || lc == 'x' || lc == 'a' || lc == 'd' || lc == 'l' ||
+        lc == '/') {
+      key_eaten_ = true;
+      return true;
+    }
+    ev.ctrl = true;
+  }
+  if (ev.ctrl && ev.code == '`') {
+    if (ev.shift)
+      term_new_tab();
+    else
+      toggle_terminal();
+    key_eaten_ = true;
+    return true;
+  }
+  if (is_ipython && ev.ctrl && ev.shift && (ev.code == 'x' || ev.code == 'X')) {
+    toggle_ipython_panel();
+    key_eaten_ = true;
+    return true;
+  }
+  if (ev.ctrl && !ev.shift && (ev.code == 'f' || ev.code == 'F')) {
+    if (tm.search_open())
+      tm.close_search();
+    else
+      tm.open_search();
+    key_eaten_ = true;
+    return true;
+  }
+  if (ev.ctrl && ev.shift && (ev.code == 'v' || ev.code == 'V')) {
+    if (clipboard_) tm.send_paste(clipboard_->get());
+    key_eaten_ = true;
+    return true;
+  }
+  if (ev.ctrl && ev.shift && (ev.code == 'c' || ev.code == 'C')) {
+    const std::string sel = tm.selection_text();
+    if (!sel.empty() && clipboard_) clipboard_->set(sel);
+    key_eaten_ = true;
+    return true;
+  }
+  if (is_ipython && ev.key == Key::Enter && ev.shift && !ev.ctrl && !ev.alt) {
+    KeyEvent submit;
+    submit.key = Key::Enter;
+    close_ipython_completion();
+    tm.key(submit);
+    key_eaten_ = true;
+    return true;
+  }
+  const bool keep_global_f =
+      is_ipython ? (ev.key == Key::F1 || ev.key == Key::F6)
+                 : ((ev.key == Key::F1 || ev.key == Key::F6) ||
+                    (!tm.alt_screen() && ev.key >= Key::F1 && ev.key <= Key::F12));
+  const bool is_palette = ev.ctrl && (ev.code == 'p' || ev.code == 'P');
+  if (!keep_global_f && !is_palette && !(ev.ctrl && ev.code == 's')) {
+    tm.key(ev);
+    if (is_ipython) {
+      if (ev.key == Key::Backspace) schedule_ipython_completion();
+      if (ev.key == Key::Enter) close_ipython_completion();
+    }
+    if (ev.key != Key::Unknown || ev.ctrl || ev.alt) key_eaten_ = true;
+    return true;
+  }
+  return false;
 }
 
 }  // namespace ui

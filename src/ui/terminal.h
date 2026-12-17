@@ -54,6 +54,11 @@ class Terminal {
 
   int cols() const { return vt_.cols(); }
   int rows() const { return vt_.rows(); }
+  size_t scroll_offset() const {
+    size_t total = 0, off = 0, vis = 0;
+    vt_.scrollbar(total, off, vis);
+    return off;
+  }
   bool alt_screen() const { return vt_.alt_screen(); }
   bool mouse_tracking() const { return vt_.mouse_tracking(); }
   /// 终端是否正处于 DEC Mode 2026 同步更新锁定期（带超时兜底）。

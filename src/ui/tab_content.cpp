@@ -58,6 +58,7 @@ class SettingsTabContent final : public TabContent {
   std::string key() const override { return "settings"; }
   std::string title() const override { return "设置"; }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf3e5", 0}; }
+  double scroll_pos() const override { return settings_.scroll_pos(); }
   void place(const Rect& pane) override {
     pane_ = pane;
     settings_.place(pane);
@@ -75,12 +76,13 @@ class SettingsTabContent final : public TabContent {
     return true;
   }
   bool mouse_move_changed(int x, int y) override { return settings_.mouse_move(x, y); }
+  void mouse_up() override { settings_.mouse_up(); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     if (!horizontal) settings_.scroll(rows);
     return true;
   }
   bool key(const KeyEvent& ev) override {
-    if (ev.ctrl || ev.alt) return false;
+    if (ev.ctrl || ev.alt || ev.super) return false;
     settings_.key(ev);
     if (on_applied_) on_applied_();
     return true;

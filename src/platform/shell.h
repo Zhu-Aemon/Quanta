@@ -12,6 +12,13 @@ class IShell {
   virtual ~IShell() = default;
   virtual bool start(const std::string& dir) = 0;
   virtual bool start(const std::string& dir, int cols, int rows) = 0;
+  /// 直接在 PTY 中执行指定命令（不经过交互式 shell 回显与提示符）；为空时等同于 start(dir, cols, rows)。
+  virtual bool start(const std::string& dir, int cols, int rows, const std::string& command) {
+    if (command.empty()) return start(dir, cols, rows);
+    if (!start(dir, cols, rows)) return false;
+    write(command + "\n");
+    return true;
+  }
   virtual void stop() = 0;
   virtual bool running() const = 0;
   virtual int fd() const = 0;
@@ -31,6 +38,7 @@ class Shell final : public IShell {
 
   bool start(const std::string& dir) override;
   bool start(const std::string& dir, int cols, int rows) override;
+  bool start(const std::string& dir, int cols, int rows, const std::string& command) override;
   void stop() override;
   bool running() const override;
   /// POSIX 是可 poll 的 fd；Windows 没有 fd 概念，返回 -1。

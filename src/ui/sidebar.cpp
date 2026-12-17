@@ -35,9 +35,78 @@ std::string sidebar_path_key(const std::string& path, core::Vfs& vfs) {
   return out;
 }
 
+int git_mark_priority(char code) {
+  switch (code) {
+    case 'D': return 4;
+    case 'M': return 3;
+    case 'A': return 2;
+    case 'U': return 1;
+    default: return 0;
+  }
+}
+
+void merge_git_mark(std::map<std::string, char>& dst, const std::string& key, char code) {
+  const auto it = dst.find(key);
+  if (it == dst.end() || git_mark_priority(code) > git_mark_priority(it->second)) {
+    dst[key] = code;
+  }
+}
+
+Color git_mark_color(const Theme& t, char code) {
+  const bool light = is_light_theme(t);
+  switch (code) {
+    case 'M': return light ? Color::hex(0xB87514) : Color::hex(0xE2C08D);
+    case 'D': return t.syntax_error;
+    case 'A':
+    case 'U':
+    default: return light ? Color::hex(0x2E8540) : Color::hex(0x73C991);
+  }
+}
+
 }  // namespace
 
 core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
+
+void Sidebar::set_marks(std::map<std::string, char> marks) {
+  marks_ = std::move(marks);
+  file_marks_.clear();
+  dir_marks_.clear();
+  core::Vfs& v = vfs_ref();
+  std::vector<std::string> root_keys;
+  for (const std::string& r : roots_) {
+    const std::string rk = sidebar_path_key(r, v);
+    if (!rk.empty()) root_keys.push_back(rk);
+  }
+  if (root_keys.empty() && !root_.path.empty()) {
+    const std::string rk = sidebar_path_key(root_.path, v);
+    if (!rk.empty()) root_keys.push_back(rk);
+  }
+  auto is_root = [&](const std::string& k) {
+    return std::find(root_keys.begin(), root_keys.end(), k) != root_keys.end();
+  };
+  auto inside_any_root = [&](const std::string& k) {
+    if (root_keys.empty()) return true;
+    for (const std::string& rk : root_keys) {
+      if (v.path_inside(k, rk)) return true;
+    }
+    return false;
+  };
+  for (const auto& [raw_path, code] : marks_) {
+    std::string key = sidebar_path_key(raw_path, v);
+    while (key.size() > 1 && (key.back() == '/' || key.back() == '\\')) key.pop_back();
+    if (key.empty()) continue;
+    merge_git_mark(file_marks_, key, code);
+    // 若 git status 报出未跟踪目录自身（如 ?? server/factors/），目录本身也要带标。
+    if (!is_root(key)) merge_git_mark(dir_marks_, key, code);
+    std::string cur = key;
+    for (int guard = 0; guard < 64; ++guard) {
+      const std::string parent = sidebar_path_key(v.parent_path(cur), v);
+      if (parent.empty() || parent == cur || is_root(parent) || !inside_any_root(parent)) break;
+      merge_git_mark(dir_marks_, parent, code);
+      cur = parent;
+    }
+  }
+}
 
 void Sidebar::set_root(const std::string& path) {
   scroll_.pos = 0;
@@ -926,39 +995,51 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
     const double icon_x = x + std::max(18.0, icon_w + 4.0);
     const double name_x = icon_x + std::max(23.0, icon_w + 8.0);
     if (row.node->dir) {
+      const std::string dir_key = sidebar_path_key(row.node->path, v);
+      const auto dmark = dir_marks_.find(dir_key);
+      const bool has_dmark = dmark != dir_marks_.end();
+      const Color dcolor = has_dmark ? git_mark_color(t, dmark->second) : t.text_secondary;
+      const double text_right = has_dmark ? (mark_right - 14.0) : mark_right;
       p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(icon_x, baseline, "\uf3d1", Color::hex(0x7FA9C9));
       p.save();
-      p.clip(Rect{name_x, y, std::max(0.0, mark_right - name_x), rh});
-      p.text(name_x, baseline, row.node->name, t.text_secondary);
+      p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
+      p.text(name_x, baseline, row.node->name, dcolor);
       p.restore();
+      if (has_dmark) {
+        p.fill_rounded(Rect{mark_right - 6.0, y + (rh - 6.0) * 0.5, 6.0, 6.0}, 3.0, dcolor);
+      }
     } else {
       const IconStyle icon = icon_for(row.node->name);
       p.text(icon_x, baseline, icon.glyph, Color::hex(icon.color));
-      const auto mark = marks_.find(row.node->path);
+      const std::string file_key = sidebar_path_key(row.node->path, v);
+      char file_code = 0;
+      if (const auto it = file_marks_.find(file_key); it != file_marks_.end())
+        file_code = it->second;
+      else if (const auto it2 = marks_.find(row.node->path); it2 != marks_.end())
+        file_code = it2->second;
       double text_right = mark_right;
       double mark_x = mark_right;
       std::string letter;
-      if (mark != marks_.end()) {
-        letter.assign(1, mark->second);
+      if (file_code != 0) {
+        letter.assign(1, file_code);
         mark_x = mark_right - p.text_width(letter);
         text_right = mark_x - 8.0;
       }
+      const Color mark_col = file_code != 0 ? git_mark_color(t, file_code) : t.text_primary;
+      const Color name_col =
+          file_code != 0 ? mark_col
+                         : (is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
       p.save();
       p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
-      if (!emphasized_key.empty() && sidebar_path_key(row.node->path, v) == emphasized_key)
-        p.text_styled(name_x, baseline, row.node->name, t.text_primary, true, false);
+      if (!emphasized_key.empty() && file_key == emphasized_key)
+        p.text_styled(name_x, baseline, row.node->name, name_col, true, false);
       else
-        p.text(name_x, baseline, row.node->name,
-               is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
+        p.text(name_x, baseline, row.node->name, name_col);
       p.restore();
-      if (mark != marks_.end()) {
-        const Color color = mark->second == 'M' ? t.syntax_type
-                            : mark->second == 'D' ? t.syntax_error
-                            : mark->second == 'A' ? t.syntax_string
-                                                  : t.accent;
+      if (!letter.empty()) {
         // 徽标靠右内缩，与滚动条及右侧边线之间留足空隙，避免被半截裁掉或贴线。
-        p.text(mark_x, baseline, letter, color);
+        p.text(mark_x, baseline, letter, mark_col);
       }
     }
   }
