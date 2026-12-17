@@ -8,6 +8,7 @@
 #include "core/vt_terminal.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -21,10 +22,15 @@ class Terminal {
   Terminal() = default;
   explicit Terminal(size_t max_scrollback_bytes) : vt_(80, 24, max_scrollback_bytes) {}
 
-  void set_visible(bool v) { visible_ = v; }
+  void set_visible(bool v) {
+    if (visible_ == v) return;
+    visible_ = v;
+    ++ui_rev_;
+  }
   bool visible() const { return visible_; }
   void set_focused(bool v);
   bool focused() const { return focused_; }
+  uint64_t ui_revision() const { return rev_mix(ui_rev_, static_cast<uint64_t>(scroll_offset())); }
   /// 有底部标签栏时代管标题，隐藏自己那一条。
   void set_show_header(bool v) {
     show_header_ = v;
@@ -49,11 +55,20 @@ class Terminal {
   /// 若网格列数或行数变化，返回 true 并给出最新 PTY 尺寸。
   bool take_resize(int& cols, int& rows);
   void clear();
-  void set_running(bool v) { running_ = v; }
+  void set_running(bool v) {
+    if (running_ == v) return;
+    running_ = v;
+    ++ui_rev_;
+  }
   bool running() const { return running_; }
 
   int cols() const { return vt_.cols(); }
   int rows() const { return vt_.rows(); }
+  size_t scroll_offset() const {
+    size_t total = 0, off = 0, vis = 0;
+    vt_.scrollbar(total, off, vis);
+    return off;
+  }
   bool alt_screen() const { return vt_.alt_screen(); }
   bool mouse_tracking() const { return vt_.mouse_tracking(); }
   /// 终端是否正处于 DEC Mode 2026 同步更新锁定期（带超时兜底）。
@@ -93,8 +108,10 @@ class Terminal {
   bool has_selection() const { return vt_.has_selection(); }
   std::string selection_text() const { return vt_.selection_text(); }
   void clear_selection() {
+    if (!vt_.has_selection() && !selecting_) return;
     vt_.clear_selection();
     selecting_ = false;
+    ++ui_rev_;
   }
 
   void draw(Painter& p, const Theme& t);
@@ -184,6 +201,7 @@ class Terminal {
   std::vector<TextRun> text_runs_;
   std::string text_pool_;
   std::vector<core::VtSearchHighlight> search_highlights_;
+  uint64_t ui_rev_ = 0;
 };
 
 }  // namespace ui

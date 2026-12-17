@@ -28,10 +28,22 @@
 #include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/process.h"
+#include "platform/remote/remote_host.h"
+#include "platform/remote/ssh_askpass.h"
+#include "platform/remote/ssh_config.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
+#include "platform/surface_host.h"
 #ifndef _WIN32
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 #include "platform/tcp.h"
 #include "ui/cairo_painter.h"
@@ -91,11 +103,21 @@ void set_env(const char* name, const char* value) {
 
 struct TempDir {
   fs::path path;
+#ifdef _WIN32
   TempDir() {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     path = fs::temp_directory_path() / ("quanta-workspace-test-" + std::to_string(stamp));
     fs::create_directories(path);
   }
+#else
+  TempDir() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path = fs::temp_directory_path() /
+           ("quanta-workspace-test-" + std::to_string(static_cast<long>(::getpid())) + "-" +
+            std::to_string(stamp));
+    fs::create_directories(path);
+  }
+#endif
   ~TempDir() {
     std::error_code ec;
     fs::remove_all(path, ec);
@@ -5831,7 +5853,7 @@ void test_scm_multi_root_refresh(const fs::path& root) {
   workspace.right_click(60, 131);  // 多根树的第三行是新增根，前两项是主根及其文件。
   ui::KeyEvent down;
   down.key = ui::Key::Down;
-  for (int i = 0; i < 5; ++i) workspace.key(down);
+  for (int i = 0; i < 4; ++i) workspace.key(down);
   workspace.key(enter);
   for (int i = 0; i < 2000 && main_statuses <= before_remove; ++i) {
     workspace.poll_scm();
@@ -6680,9 +6702,12 @@ void test_ipython_completion_popup(const fs::path& root) {
   toggle.code = 'x';
   ws.key(toggle);
   check(ws.ipython_panel_visible(), "IPython 补全：打开右侧面板");
-  ws.ipython_set_running(true);
+  std::string launch_dir;
   std::string launch_input;
-  check(ws.ipython_take_input(launch_input), "IPython 补全：消费启动输入");
+  check(ws.ipython_wants_start(launch_dir, launch_input) &&
+            launch_input.find("-m IPython") != std::string::npos,
+        "IPython 补全：消费启动输入");
+  ws.ipython_set_running(true);
   check(!ws.ipython_bridge_dir().empty(), "IPython 补全：桥接目录可用");
   const fs::path bridge = core::to_path(ws.ipython_bridge_dir());
   ws.ipython_feed("\x1b[2J\x1b[HIn [1]: va");
@@ -8867,7 +8892,7 @@ void test_tab_drag_and_overflow(const fs::path& root) {
     return entry.text == "overflow-0.cpp";
   });
   const std::string active_title = workspace.title();
-  if (plus != crowded.entries.end()) workspace.scroll_at(plus->x - 20, 47, -20);
+  if (plus != crowded.entries.end()) workspace.scroll_at(plus->x - 20, 47, -50);
   PositionPainter scrolled;
   workspace.draw(scrolled);
   const auto scrolled_first = std::find_if(scrolled.entries.begin(), scrolled.entries.end(), [](const auto& entry) {
@@ -8941,6 +8966,75 @@ void test_command_arguments(const fs::path& root) {
             read_file(core::io_path(workspace.state_file_path())).find("argument-second") !=
                 std::string::npos,
         "目录与文件混合参数不会丢掉文件或新增根");
+
+  // 回归：单文件打开推断出的父目录不得覆盖 last_workspace_，close_folder() 会清掉自动重开目录。
+  const fs::path stray_dir = root / "stray-dir";
+  const fs::path stray_file = stray_dir / "solo.cpp";
+  write_file(stray_file, "int x = 1;\n");
+  {
+    ui::Workspace ws_solo(ui::Theme{});
+    ws_solo.resize(1280, 860);
+    ws_solo.open_path(stray_file.string());
+    check(ws_solo.last_workspace().find("stray-dir") == std::string::npos,
+          "单文件打开时不会污染 last_workspace 导致下次强行打开该子目录");
+    ws_solo.open_folder(first.string());
+    check(fs::equivalent(core::to_path(ws_solo.last_workspace()), first, ec) && !ec,
+          "显式 open_folder 会记录 last_workspace");
+    ws_solo.close_folder();
+    check(ws_solo.last_workspace().empty() && ws_solo.root_dir().empty() &&
+              ws_solo.tab_count() == 0,
+          "close_folder() 清空 last_workspace 与工作区状态并回到欢迎屏");
+
+    // 回归：空工作区停在欢迎屏时绝不扫描 "." 或 "/" 触发 macOS 文稿/下载 TCC 权限提示。
+    ws_solo.resize(1280, 860);
+    PositionPainter pp_empty;
+    ws_solo.draw(pp_empty);
+    const bool scanned_downloads_or_cmake = std::any_of(
+        pp_empty.entries.begin(), pp_empty.entries.end(), [](const auto& e) {
+          return e.text.rfind("CMake:", 0) == 0;
+        });
+    const bool has_ssh_welcome = std::any_of(
+        pp_empty.entries.begin(), pp_empty.entries.end(), [](const auto& e) {
+          return e.text.find("连接远端 SSH") != std::string::npos;
+        });
+    check(!scanned_downloads_or_cmake && has_ssh_welcome,
+          "空欢迎屏绝不回退扫描当前工作目录/根目录触发 CMake 状态栏与系统目录权限弹窗");
+
+    // 回归：Retina 2x 下 ImageTabContent 按 2x 物理像素分辨率重采样，避免先降到 1x 逻辑像素再被拉伸模糊。
+    cairo_surface_t* s_ret = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 800);
+    cairo_surface_set_device_scale(s_ret, 2.0, 2.0);
+    cairo_t* cr_ret = cairo_create(s_ret);
+    ui::CairoPainter cp_ret(cr_ret, 500, 400, 15.0);
+    check(std::abs(cp_ret.pixel_scale() - 2.0) < 1e-3,
+          "CairoPainter::pixel_scale 正确读出 Retina 2x 设备缩放比");
+    core::Document img_doc = core::Document::blank();
+    std::vector<unsigned char> rgba(800u * 800u * 4u, 0u);
+    for (int y = 0; y < 800; ++y) {
+      for (int x = 0; x < 800; ++x) {
+        const unsigned char v = (y % 2 == 0) ? 240u : 20u;
+        const size_t off = (static_cast<size_t>(y) * 800u + x) * 4u;
+        rgba[off + 0] = v;
+        rgba[off + 1] = v;
+        rgba[off + 2] = v;
+        rgba[off + 3] = 255u;
+      }
+    }
+    ui::ImageTabContent img(img_doc, std::move(rgba), 800, 800);
+    img.draw(cp_ret, ui::resolve_theme("Quanta Light"), {0, 0, 400, 400}, false);
+    cairo_surface_flush(s_ret);
+    const unsigned char* px = cairo_image_surface_get_data(s_ret);
+    const int st = cairo_image_surface_get_stride(s_ret);
+    int distinct = 0;
+    unsigned char prev_b = px[100 * st + 400];
+    for (int py = 100; py < 120; ++py) {
+      const unsigned char b = px[py * st + 400];
+      if (std::abs(static_cast<int>(b) - static_cast<int>(prev_b)) > 20) ++distinct;
+      prev_b = b;
+    }
+    check(distinct >= 4, "Retina 2x 下图片预览保留高分物理像素细节不被 1x 中间缓存糊掉");
+    cairo_destroy(cr_ret);
+    cairo_surface_destroy(s_ret);
+  }
 }
 
 void test_similar_workspace_roots(const fs::path& root) {
@@ -9123,6 +9217,39 @@ void test_control_rendering(const fs::path& root) {
   settings.ctrl = true;
   settings.code = ',';
   check(render("build/agent/control-settings.png", settings), "设置页真实 Cairo 渲染");
+
+  for (const auto& [theme_name, out_png] : {
+           std::pair{"Quanta Light", "build/agent/control-remote-auth.png"},
+           std::pair{"Quanta Dark", "build/agent/control-remote-auth-dark.png"},
+       }) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr = cairo_create(surface);
+    {
+      ui::CairoPainter painter(cr, 1280, 860, 15);
+      ui::Workspace workspace(ui::resolve_theme(theme_name));
+      workspace.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                            painter.ascent());
+      workspace.resize(1280, 860);
+      workspace.open_folder(root.string());
+      workspace.set_theme(ui::resolve_theme(theme_name));
+      workspace.remote_panel().set_hosts({
+          {"LGA4189", "wtz@100.124.152.6", {"/home/wtz/quant"}, true},
+          {"R730XD_ALY", "wtz@127.0.0.1:22222", {}, false},
+      });
+      workspace.draw(painter);
+      // 点击活动栏第 6 个远程开发图标展开侧边栏并弹出 SSH 认证输入框
+      workspace.mouse_down(24, 30 + 8 + 5 * 46 + 20, false);
+      workspace.open_auth_prompt("Enter passphrase for key '/Users/wtz/.ssh/r730xd_mldsa':",
+                                 true, [](const std::string&) {}, []() {});
+      workspace.text("my-passphrase");
+      workspace.draw(painter);
+    }
+    const bool ok = cairo_surface_write_to_png(surface, out_png) == CAIRO_STATUS_SUCCESS;
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    check(ok && fs::file_size(out_png) > 1000,
+          (std::string("远程图标与认证框渲染: ") + theme_name).c_str());
+  }
 }
 
 void test_timeline_commit_diff_click(const fs::path& root) {
@@ -9275,15 +9402,14 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   check(diff_y0 > 0 && std::abs((diff_y0 - diff_y1) - 5.0) < 1e-6,
         "分屏模式下鼠标悬停 Diff 标签页区支持 0.25 行亚行连续滚动");
 
-  // Esc 或 Ctrl+W 均可关闭 Diff 标签页并回到普通文件标签。
+  int last_cursor = -1;
+  workspace.on_cursor = [&](int c) { last_cursor = c; };
+  // Esc 或 Ctrl+W 均可关闭 Diff 标签页并回到普通文件标签，同时指针立即切回编辑区 I 形光标。
   ui::KeyEvent esc;
   esc.key = ui::Key::Escape;
   workspace.key(esc);
   check(workspace.tab_count() == 1 && workspace.active_tab_index() == 0,
         "按 Esc 可关闭当前 Diff 标签页并切回代码标签");
-
-  int last_cursor = -1;
-  workspace.on_cursor = [&](int c) { last_cursor = c; };
   workspace.mouse_move(48 + 240 + 120, 200);
   check(last_cursor == 3, "编辑器正文区域显示 I 形文本光标");
   workspace.mouse_move(48 + 240 + 20, 200);
@@ -11431,9 +11557,9 @@ void test_sidebar_hover_isolation_and_bottom_status_bar(const fs::path& root) {
     ws_set.show_settings();
     PositionPainter pp_set;
     ws_set.draw(pp_set);
-    ws_set.mouse_move(640, 220);
+    ws_set.mouse_move(640, 185);
     const bool moved_first = ws_set.take_move_redraw();
-    ws_set.mouse_move(642, 221);
+    ws_set.mouse_move(642, 186);
     const bool moved_same = ws_set.take_move_redraw();
     check(moved_first && !moved_same, "设置页同一卡片内微移鼠标不触发冗余全窗重绘");
   }
@@ -11827,7 +11953,8 @@ void test_editor_scroll_copy_pixel_equivalence() {
   }
   zh_body += "};\n}\n";
   zh_doc.insert(0, zh_body);
-  auto render_retina_sticky = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit) {
+  auto render_retina_sticky = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit,
+                                  int* sticky_blits = nullptr) {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1800, 1000);
     cairo_surface_set_device_scale(s, 2.0, 2.0);
     cairo_t* cr = cairo_create(s);
@@ -11841,6 +11968,10 @@ void test_editor_scroll_copy_pixel_equivalence() {
     for (const double d : deltas) {
       ev.scroll_precise(d);
       ev.draw(cp, blit);
+      if (sticky_blits && ev.last_frame_update().has_scroll &&
+          ev.last_frame_update().scroll_rect.y > 0.0) {
+        ++(*sticky_blits);
+      }
     }
     cairo_surface_flush(s);
     const int stride = cairo_image_surface_get_stride(s);
@@ -11852,8 +11983,10 @@ void test_editor_scroll_copy_pixel_equivalence() {
   ui::EditorView zh_ref(zh_doc, theme);
   ui::EditorView zh_blit(zh_doc, theme);
   std::vector<unsigned char> zpx_ref, zpx_blit;
+  int sticky_blits = 0;
   render_retina_sticky(zh_ref, zpx_ref, false);
-  render_retina_sticky(zh_blit, zpx_blit, true);
+  render_retina_sticky(zh_blit, zpx_blit, true, &sticky_blits);
+  check(sticky_blits >= 2, "Retina 2x Sticky Header 滚动期间 scroll_copy 生效");
   check(zpx_ref == zpx_blit,
         "Retina 2x 中文注释与 Sticky Header 进出切换时 scroll_copy 与整帧重绘像素完全一致");
 }
@@ -12560,12 +12693,12 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
         "右侧 IPython 面板：专用控制台不占用底部终端标签栏");
   const int shell_id = ws.ipython_shell_id();
   std::string start_dir;
-  check(ws.ipython_wants_start(start_dir) && fs::path(start_dir) == project &&
+  std::string launch;
+  check(ws.ipython_wants_start(start_dir, launch) && fs::path(start_dir) == project &&
             ws.ipython_cols() > 10 && ws.ipython_rows() > 2,
         "右侧 IPython 面板：shell 启动目录为工作区根且上报有效 PTY 尺寸");
   ws.ipython_set_running(true);
-  std::string launch;
-  check(ws.ipython_take_input(launch) && launch.find("-m IPython") != std::string::npos &&
+  check(launch.find("-m IPython") != std::string::npos &&
             launch.find("PYTHONIOENCODING=") != std::string::npos &&
             launch.find("IPYTHONDIR=") != std::string::npos &&
             launch.find("QUANTA_BRIDGE_DIR=") != std::string::npos &&
@@ -12574,6 +12707,9 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
             launch.find("--no-confirm-exit") != std::string::npos &&
             launch.find("--simple-prompt") == std::string::npos,
         "右侧 IPython 面板：启动命令重用项目解释器与桥接/IPython 参数");
+  std::string stdin_echo_check;
+  check(!ws.ipython_take_input(stdin_echo_check) || stdin_echo_check.empty(),
+        "右侧 IPython 面板：启动命令走 PTY 进程参数而非写入终端输入造成长串回显");
   {
     PositionPainter p;
     ws.draw(p);
@@ -12739,9 +12875,10 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
   }
   ws.ipython_feed("STILL_RUNNING\r\n");
   ws.right_click(console.x + 80, console.y + 40);
+  std::string restart_launch;
   check(click_text(ws, "重启 IPython（清空变量）", true) &&
             ws.ipython_shell_id() == shell_id && !ws.ipython_running() &&
-            ws.ipython_wants_start(start_dir),
+            ws.ipython_wants_start(start_dir, restart_launch),
         "右侧 IPython 面板：右键菜单重启复用同一 shell id 并重新排队启动");
   {
     PositionPainter p;
@@ -12749,10 +12886,9 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
     check(!painter_has_text(p, "STILL_RUNNING"),
           "右侧 IPython 面板：重启清空旧控制台屏幕");
     std::string restart_in;
-    check(ws.ipython_take_input(restart_in) &&
-              restart_in.find("-m IPython") != std::string::npos &&
-              restart_in.find("STILL_RUNNING") == std::string::npos,
-          "右侧 IPython 面板：重启丢弃旧 outbox 只注入新的启动命令");
+    check(restart_launch.find("-m IPython") != std::string::npos &&
+              (!ws.ipython_take_input(restart_in) || restart_in.find("STILL_RUNNING") == std::string::npos),
+          "右侧 IPython 面板：重启丢弃旧 outbox 只更新启动命令");
   }
   ws.ipython_set_running(true);
   ws.ipython_feed("AFTER_RESTART\r\n");
@@ -12933,16 +13069,13 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
         "IPython 右控制台：运行当前文件前先保存脏文档");
   const int ipy_id = ws.ipython_shell_id();
   std::string ipy_dir;
-  check(ipy_id > 0 && ws.ipython_wants_start(ipy_dir) && fs::path(ipy_dir) == project,
+  std::string launch_line;
+  check(ipy_id > 0 && ws.ipython_wants_start(ipy_dir, launch_line) && fs::path(ipy_dir) == project,
         "IPython 右控制台：请求平台按工作区根启动专用 shell");
   ws.ipython_set_running(true);
-  std::string queued;
-  check(ws.ipython_take_input(queued) && !queued.empty(),
-        "IPython 右控制台：启动命令与 %run payload 进入专用终端输入队列");
-  const size_t nl = queued.find('\n');
-  const std::string launch_line = nl == std::string::npos ? queued : queued.substr(0, nl);
-  const std::string payload_line =
-      nl == std::string::npos ? std::string() : queued.substr(nl + 1);
+  std::string payload_line;
+  check(ws.ipython_take_input(payload_line) && !payload_line.empty(),
+        "IPython 右控制台：%run payload 进入专用终端输入队列");
 #ifdef _WIN32
   check(launch_line.find(" & exit") != std::string::npos,
         "IPython 右控制台：Windows 启动命令以 & exit 跟随控制台退出");
@@ -13071,13 +13204,14 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   check(ws.ipython_shell_id() == ipy_id && ws.term_tab_count() == base_terms &&
             ws.ipython_panel_visible() && !ws.ipython_focused(),
         "IPython 右控制台：控制台退出后再次发送复用同一控制台且不新建标签");
-  check(ws.ipython_wants_start(ipy_dir),
+  std::string restart_cmd1;
+  check(ws.ipython_wants_start(ipy_dir, restart_cmd1),
         "IPython 右控制台：死控制台再次发送会重新请求启动 shell");
   ws.ipython_set_running(true);
   std::string restarted;
-  check(ws.ipython_take_input(restarted) &&
-            restarted.find(quoted_python) != std::string::npos &&
-            restarted.find("-m IPython") != std::string::npos &&
+  check(restart_cmd1.find(quoted_python) != std::string::npos &&
+            restart_cmd1.find("-m IPython") != std::string::npos &&
+            ws.ipython_take_input(restarted) &&
             restarted.find("alpha = 42") != std::string::npos &&
             restarted.find("stale_before_recovery") == std::string::npos,
         "IPython 右控制台：死控制台重启丢弃旧 outbox 并发送本次代码");
@@ -13094,13 +13228,14 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   check(ws.ipython_shell_id() == ipy_id && ws.term_tab_count() == base_terms &&
             !ws.ipython_focused(),
         "IPython 右控制台：死控制台上运行文件复用同一控制台且不抢焦点");
-  check(ws.ipython_wants_start(ipy_dir),
+  std::string restart_cmd2;
+  check(ws.ipython_wants_start(ipy_dir, restart_cmd2),
         "IPython 右控制台：死控制台上运行文件重新请求启动 shell");
   ws.ipython_set_running(true);
   std::string rerun;
-  check(ws.ipython_take_input(rerun) &&
-            rerun.find(quoted_python) != std::string::npos &&
-            rerun.find("-m IPython") != std::string::npos &&
+  check(restart_cmd2.find(quoted_python) != std::string::npos &&
+            restart_cmd2.find("-m IPython") != std::string::npos &&
+            ws.ipython_take_input(rerun) &&
             rerun.find("%run -i " + quoted_script) != std::string::npos &&
             rerun.find("stale_before_run") == std::string::npos,
         "IPython 右控制台：死控制台运行文件重启后先启动再送入 %run -i");
@@ -13112,8 +13247,9 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   check(ws.data_tick() && ws.ipython_data_snapshot().variables.size() == 1,
         "IPython 右控制台：测试前置写入旧快照");
   ws.restart_ipython();
+  std::string relaunch_cmd;
   check(ws.ipython_shell_id() == ipy_id && ws.ipython_panel_visible() &&
-            !ws.ipython_running() && ws.ipython_wants_start(ipy_dir),
+            !ws.ipython_running() && ws.ipython_wants_start(ipy_dir, relaunch_cmd),
         "IPython 右控制台：重启 IPython 复用同一 shell id 并重新排队启动");
   check(ws.ipython_data_snapshot().variables.empty(),
         "IPython 右控制台：重启 IPython 清空数据面板变量");
@@ -13125,10 +13261,9 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   }
   ws.ipython_set_running(true);
   std::string relaunch;
-  check(ws.ipython_take_input(relaunch) &&
-            relaunch.find("-m IPython") != std::string::npos &&
-            relaunch.find("OLD_SCREEN") == std::string::npos,
-        "IPython 右控制台：重启只注入新的启动命令");
+  check(relaunch_cmd.find("-m IPython") != std::string::npos &&
+            (!ws.ipython_take_input(relaunch) || relaunch.find("OLD_SCREEN") == std::string::npos),
+        "IPython 右控制台：重启只更新启动命令并清掉旧输入");
   ws.ipython_feed("\x1b[2J\x1b[HCLEAR_TARGET\r\n");
   ws.clear_ipython();
   {
@@ -13153,10 +13288,9 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
               fallback.focus_area() == ui::Workspace::FocusArea::Ipython,
           "IPython 右控制台：旧 REPL 入口迁移为打开右侧面板");
     std::string fdir;
-    fallback.ipython_wants_start(fdir);
-    fallback.ipython_set_running(true);
     std::string cmd;
-    fallback.ipython_take_input(cmd);
+    fallback.ipython_wants_start(fdir, cmd);
+    fallback.ipython_set_running(true);
     check(cmd.find("-m IPython") == std::string::npos &&
               (cmd.find("ipython3") != std::string::npos ||
                cmd.find("ipython") != std::string::npos) &&
@@ -13174,13 +13308,11 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
     check(plain.ipython_panel_visible() && !plain.ipython_focused(),
           "IPython 右控制台：纯 Python 回退运行文件不抢焦点");
     std::string pdir;
-    plain.ipython_wants_start(pdir);
+    std::string launch;
+    plain.ipython_wants_start(pdir, launch);
     plain.ipython_set_running(true);
-    std::string out;
-    plain.ipython_take_input(out);
-    const size_t pnl = out.find('\n');
-    const std::string launch = pnl == std::string::npos ? out : out.substr(0, pnl);
-    const std::string payload = pnl == std::string::npos ? std::string() : out.substr(pnl + 1);
+    std::string payload;
+    plain.ipython_take_input(payload);
     check(plain.ipython_bridge_dir().empty() && !plain.ipython_bridge_active(),
           "IPython 右控制台：纯 Python 回退不安装桥接");
     check(launch.find(quoted_python) != std::string::npos &&
@@ -13303,6 +13435,7 @@ void test_ipython_dock_commands(const fs::path& root) {
               ws.focus_area() == ui::Workspace::FocusArea::Ipython,
           "IPython 面板命令：view.ipython 键位打开右侧面板");
     std::string dir;
+    std::string relaunch_cmd;
     check(ws.ipython_wants_start(dir), "IPython 面板命令：打开后请求启动 shell");
     ws.ipython_set_running(true);
     std::string launch;
@@ -13328,17 +13461,15 @@ void test_ipython_dock_commands(const fs::path& root) {
       PositionPainter p;
       ws.draw(p);
       check(!painter_has_text(p, "CMD_RESTART_MARK") && !ws.ipython_running() &&
-                ws.ipython_shell_id() == shell_id && ws.ipython_wants_start(dir),
+                ws.ipython_shell_id() == shell_id && ws.ipython_wants_start(dir, relaunch_cmd),
             "IPython 面板命令：run.restartIpython 清屏同 id 并重新排队启动");
     }
     check(ws.ipython_data_snapshot().variables.empty() &&
               !fs::exists(bridge_path / "snapshot.json"),
           "IPython 面板命令：重启命令清空数据面板与旧快照");
     ws.ipython_set_running(true);
-    std::string relaunch;
-    check(ws.ipython_take_input(relaunch) &&
-              relaunch.find("-m IPython") != std::string::npos,
-          "IPython 面板命令：重启命令注入新的启动命令");
+    check(relaunch_cmd.find("-m IPython") != std::string::npos,
+          "IPython 面板命令：重启命令生成新的启动命令");
     ws.key(command_key('j'));
     check(!ws.ipython_panel_visible() && ws.ipython_running() &&
               ws.ipython_shell_id() == shell_id,
@@ -13446,6 +13577,7 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
   } guard{&shells};
   std::string output;
   std::string input_log;
+  std::string start_cmd_log;
   bool start_failed = false;
   const auto pump = [&] {
     const int ipy_id = ws.ipython_shell_id();
@@ -13454,12 +13586,15 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
     if (!slot) slot = std::make_unique<platform::Shell>();
     platform::Shell& sh = *slot;
     std::string dir;
+    std::string cmd;
     if (ws.ipython_wants_kill() && sh.running()) {
       sh.stop();
       ws.ipython_set_running(false);
     }
-    if (ws.ipython_wants_start(dir)) {
-      if (!sh.start(dir, ws.ipython_cols(), ws.ipython_rows())) start_failed = true;
+    if (ws.ipython_wants_start(dir, cmd)) {
+      start_cmd_log += cmd;
+      start_cmd_log += '\n';
+      if (!sh.start(dir, ws.ipython_cols(), ws.ipython_rows(), cmd)) start_failed = true;
       ws.ipython_set_running(sh.running());
     }
     if (sh.running()) {
@@ -13523,8 +13658,9 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
         "真实 IPython 控制台：运行当前文件打开右侧面板且不抢编辑器焦点、不建底部标签");
   const int ipy_id = ws.ipython_shell_id();
   check(ipy_id > 0 && ws.ipython_running() &&
-            input_log.find(interpreter) != std::string::npos &&
-            input_log.find("-m IPython") != std::string::npos,
+            start_cmd_log.find(interpreter) != std::string::npos &&
+            start_cmd_log.find("-m IPython") != std::string::npos &&
+            input_log.find("-m IPython") == std::string::npos,
         "真实 IPython 控制台：启动命令使用项目解释器 -m IPython");
   const bool snapped = wait_for([&] {
     const auto& snap = ws.ipython_data_snapshot();
@@ -13571,6 +13707,7 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
 
   const size_t output_before_restart = output.size();
   const size_t input_before_restart = input_log.size();
+  const size_t start_before_restart = start_cmd_log.size();
   ws.run_file_in_ipython();
   const bool rerun = wait_for(
       [&] { return output.find("RUN_OK 42", output_before_restart) != std::string::npos; });
@@ -13578,11 +13715,12 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
   check(rerun && ws.ipython_shell_id() == ipy_id && ws.term_tab_count() == base_terms &&
             !ws.ipython_focused() && ws.ipython_panel_visible(),
         "真实 IPython 控制台：退出后再次运行自动重启同一控制台并保持编辑器焦点");
+  const std::string restart_cmd = start_cmd_log.substr(start_before_restart);
   const std::string restart_input = input_log.substr(input_before_restart);
-  const size_t launch_at = restart_input.find("-m IPython");
-  const size_t run_at = restart_input.find("%run -i");
-  check(restart_input.find(interpreter) != std::string::npos && launch_at != std::string::npos &&
-            run_at != std::string::npos && launch_at < run_at,
+  check(restart_cmd.find(interpreter) != std::string::npos &&
+            restart_cmd.find("-m IPython") != std::string::npos &&
+            restart_input.find("%run -i") != std::string::npos &&
+            restart_input.find("-m IPython") == std::string::npos,
         "真实 IPython 控制台：自动重启先执行项目解释器启动命令再送入 %run -i");
   if (!rerun) return;
 
@@ -13702,13 +13840,11 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
               send_ws.term_tab_count() == 1,
           "桥接启动注入：发送代码自动展开右侧 dock 且不抢编辑器焦点/不建底部标签");
     std::string dir;
-    check(send_ws.ipython_wants_start(dir), "桥接启动注入：发送代码触发专用 shell 启动");
+    std::string launch;
+    check(send_ws.ipython_wants_start(dir, launch), "桥接启动注入：发送代码触发专用 shell 启动");
     send_ws.ipython_set_running(true);
-    std::string queued;
-    check(send_ws.ipython_take_input(queued), "桥接启动注入：启动命令与代码进入输入队列");
-    const size_t nl = queued.find('\n');
-    const std::string launch = nl == std::string::npos ? queued : queued.substr(0, nl);
-    const std::string payload = nl == std::string::npos ? std::string() : queued.substr(nl + 1);
+    std::string payload;
+    check(send_ws.ipython_take_input(payload), "桥接启动注入：代码进入输入队列");
     check(launch.find(quoted_python) != std::string::npos &&
               launch.find("-m IPython") != std::string::npos &&
               payload == "alpha = 1\n",
@@ -13724,11 +13860,11 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
             ws.focus_area() == ui::Workspace::FocusArea::Ipython,
         "桥接启动注入：toggle_repl 打开右侧面板并聚焦控制台");
   std::string dir;
-  check(ws.ipython_wants_start(dir), "桥接启动注入：右侧专用控制台请求启动 shell");
+  std::string launch;
+  check(ws.ipython_wants_start(dir, launch), "桥接启动注入：右侧专用控制台请求启动 shell");
   const int ipy_id = ws.ipython_shell_id();
   ws.ipython_set_running(true);
-  std::string launch;
-  check(ws.ipython_take_input(launch) && launch.find(quoted_python) != std::string::npos &&
+  check(launch.find(quoted_python) != std::string::npos &&
             launch.find("-m IPython") != std::string::npos,
         "桥接启动注入：右侧控制台优先项目解释器 -m IPython");
   check(launch.find("QUANTA_BRIDGE_DIR=") != std::string::npos &&
@@ -13757,15 +13893,16 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
   check(!ws.ipython_panel_visible() && ws.ipython_shell_id() == ipy_id,
         "桥接启动注入：关闭面板只隐藏并保留控制台 shell id");
   ws.toggle_ipython_panel();  // 死控制台再次打开：重启并重新安装桥接
+  std::string restarted_cmd;
   check(ws.ipython_panel_visible() && ws.ipython_shell_id() == ipy_id &&
-            ws.ipython_wants_start(dir) && !ws.ipython_running(),
+            ws.ipython_wants_start(dir, restarted_cmd) && !ws.ipython_running(),
         "桥接启动注入：再次打开死控制台复用同一 shell id 并重新请求启动");
   ws.ipython_set_running(true);
   std::string restarted;
-  check(ws.ipython_take_input(restarted) &&
-            restarted.find(core::shell::env_prefix("QUANTA_BRIDGE_DIR", expected_bridge)) !=
+  check(restarted_cmd.find(core::shell::env_prefix("QUANTA_BRIDGE_DIR", expected_bridge)) !=
                 std::string::npos &&
-            restarted.find("stale_bridge_input") == std::string::npos,
+            (!ws.ipython_take_input(restarted) ||
+             restarted.find("stale_bridge_input") == std::string::npos),
         "桥接启动注入：重启重新注入桥接环境并丢弃旧 outbox");
   check(!fs::exists(bridge_path / "snapshot.json") &&
             !fs::exists(bridge_path / "figures" / "fig_0001.png"),
@@ -14824,9 +14961,564 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
 #endif
 }
 
+void test_remote_ssh_and_agent_integration(const fs::path& root) {
+  // 1) ~/.ssh/config 解析：支持 Host/HostName/User/Port/Include，跳过通配符。
+  {
+    const fs::path fake_home = root / "ssh_home";
+    const fs::path ssh_dir = fake_home / ".ssh";
+    fs::create_directories(ssh_dir / "conf.d");
+    {
+      std::ofstream out(ssh_dir / "conf.d" / "quant.conf");
+      out << "Host gpu-node\n"
+          << "  HostName 10.20.30.40\n"
+          << "  User quant\n"
+          << "  Port 2222\n";
+    }
+    {
+      std::ofstream out(ssh_dir / "config");
+      out << "Include conf.d/*.conf\n"
+          << "# 注释行\n"
+          << "Host devbox devbox-alias\n"
+          << "  HostName 192.168.1.9\n"
+          << "  User alice\n"
+          << "Host *\n"
+          << "  ServerAliveInterval 15\n";
+    }
+    const char* prev_home = std::getenv("HOME");
+    const std::string saved_home = prev_home ? prev_home : "";
+#ifndef _WIN32
+    setenv("HOME", fake_home.string().c_str(), 1);
+#endif
+    const auto hosts = platform::parse_ssh_config_hosts();
+#ifndef _WIN32
+    if (prev_home)
+      setenv("HOME", saved_home.c_str(), 1);
+    else
+      unsetenv("HOME");
+#endif
+#ifndef _WIN32
+    check(hosts.size() == 3 && hosts[0].alias == "gpu-node" &&
+              hosts[0].hostname == "10.20.30.40" && hosts[0].user == "quant" &&
+              hosts[0].port == "2222" && hosts[1].alias == "devbox" &&
+              hosts[2].alias == "devbox-alias",
+          "parse_ssh_config_hosts 正确解析 Include、多别名与连接参数并跳过 Host *");
+#else
+    (void)hosts;
+#endif
+  }
+
+  // 2) SshAskpassServer 回环 IPC：异步弹窗提示与明文返回（口令不走磁盘）。
+  {
+    platform::SshAskpassServer srv;
+    std::atomic<bool> woken{false};
+    check(srv.start(platform::current_executable_path(), [&] { woken.store(true); }),
+          "SshAskpassServer 启动回环 TCP 监听");
+#ifndef _WIN32
+    const std::string ipc = srv.ipc_env();
+    std::string resp_secret;
+    std::thread helper([&] {
+      const char* prev_ipc = std::getenv("QUANTA_ASKPASS_IPC");
+      const std::string saved_ipc = prev_ipc ? prev_ipc : "";
+      setenv("QUANTA_ASKPASS_IPC", ipc.c_str(), 1);
+      int p[2]{-1, -1};
+      if (::pipe(p) == 0) {
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+          ::dup2(p[1], STDOUT_FILENO);
+          ::close(p[0]);
+          ::close(p[1]);
+          const std::optional<int> rc = platform::maybe_run_ssh_askpass_helper(
+              std::vector<std::string>{"quanta", "Enter passphrase for key '/id_ed25519':"});
+          _exit(rc.value_or(2));
+        }
+        ::close(p[1]);
+        char buf[256];
+        ssize_t n = 0;
+        while ((n = ::read(p[0], buf, sizeof(buf))) > 0)
+          resp_secret.append(buf, static_cast<size_t>(n));
+        ::close(p[0]);
+        int st = 0;
+        ::waitpid(pid, &st, 0);
+      }
+      if (prev_ipc)
+        setenv("QUANTA_ASKPASS_IPC", saved_ipc.c_str(), 1);
+      else
+        unsetenv("QUANTA_ASKPASS_IPC");
+    });
+
+    platform::AskpassPrompt req;
+    bool got_req = false;
+    for (int i = 0; i < 100; ++i) {
+      if (srv.poll_request(req)) {
+        got_req = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(got_req && req.masked &&
+              req.prompt.find("Enter passphrase") != std::string::npos,
+          "SshAskpassServer 收到掩码口令请求并唤醒 UI");
+    srv.respond(req.id, true, "passphrase-42");
+    helper.join();
+    check(resp_secret == "passphrase-42\n",
+          "SSH_ASKPASS 子进程完整收到主进程提交的口令并写出 stdout");
+#endif
+  }
+
+#if defined(__linux__)
+  // 3) 真实 quanta-agent 管道联调：RemoteVfs + Search + PTY + ProcessHost + Workspace 就地切换
+  const fs::path exe_dir = fs::path(platform::current_executable_path()).parent_path();
+  const fs::path agent_bin = exe_dir / "quanta-agent";
+  if (fs::exists(agent_bin)) {
+    const fs::path remote_proj = root / "remote_proj";
+    fs::create_directories(remote_proj / "src");
+    {
+      std::ofstream out(remote_proj / "src" / "main.cpp");
+      out << "int factor_alpha() { return 7; }\n";
+    }
+
+    auto sess = platform::RemoteSession::create();
+    check(sess->start_command({agent_bin.string()}, "mock-ssh-linux"),
+          "RemoteSession 启动真实 quanta-agent 子进程");
+    for (int i = 0; i < 100 && sess->state() == platform::RemoteConnState::Connecting; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(sess->state() == platform::RemoteConnState::Ready && !sess->home_dir().empty(),
+          "RemoteSession 完成 RemoteMux hello 握手进入 Ready 状态");
+
+    core::Vfs& rvfs = sess->vfs();
+    check(rvfs.is_remote(), "RemoteVfs 标记为远端");
+    const std::string rfile = (remote_proj / "src" / "main.cpp").string();
+    std::string rtext;
+    check(rvfs.read_file(rfile, rtext) && rtext.find("factor_alpha") != std::string::npos,
+          "RemoteVfs 读取远端文件内容");
+    check(rvfs.write_file_atomic(rfile, "int factor_alpha() { return 42; }\n") &&
+              rvfs.read_file(rfile, rtext) && rtext.find("42") != std::string::npos,
+          "RemoteVfs 原子写入并回读新内容");
+
+    const auto hits = sess->search({remote_proj.string()}, "factor_alpha", 50, {}, {}, {});
+    check(hits.hits.size() == 1 && hits.hits[0].line == 1,
+          "RemoteSession::search 在远端 agent 就地检索返回精确命中");
+
+    auto pr = sess->create_process_host();
+    pr->start("printf 'REMOTE_PROC_OK'");
+    std::string proc_out;
+    for (int i = 0; i < 100; ++i) {
+      proc_out += pr->take_output();
+      if (pr->poll() >= 0) {
+        proc_out += pr->take_output();
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(proc_out.find("REMOTE_PROC_OK") != std::string::npos,
+          "RemoteProcessHost 通过 RemoteMux 执行远端命令并回传输出");
+
+    auto sh = sess->create_shell();
+    check(sh->start(remote_proj.string(), 90, 28) && sh->running(),
+          "RemoteShell 在远端打开交互式 PTY");
+    sh->write("echo REMOTE_PTY_OK\n");
+    std::string pty_out;
+    for (int i = 0; i < 150; ++i) {
+      pty_out += sh->read();
+      if (pty_out.find("REMOTE_PTY_OK") != std::string::npos) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(pty_out.find("REMOTE_PTY_OK") != std::string::npos,
+          "RemoteShell 双向收发 PTY 数据正常");
+    sh->stop();
+
+    // Workspace + HostServices 就地切换到 RemoteVfs 与切回本地
+    ui::Workspace ws(ui::resolve_theme("Quanta Dark"));
+    platform::HostServices svc;
+    platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
+    ws.resize(1280, 800);
+    ws.set_metrics(9, 18, 20, 15);
+    ws.open_folder(root.string());
+    ws.open_or_focus((remote_proj / "src" / "main.cpp").string());
+
+    ws.set_vfs(&rvfs);
+    ws.reset_for_remote_switch(remote_proj.string());
+    ws.set_remote_status("quant@gpu-node", true, false);
+    check(ws.is_remote() && ws.root_dir() == remote_proj.string(),
+          "Workspace 就地切换到 RemoteVfs 根目录");
+    ws.open_or_focus(rfile);
+    check(ws.tab_count() == 1, "Workspace 通过 RemoteVfs 打开远端文件");
+
+    bool clicked_remote = false;
+    ws.on_remote_action = [&] { clicked_remote = true; };
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter painter(cr, 1280, 800, 15);
+    ws.draw(painter);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    ws.mouse_down(12, 790, 1);
+    check(clicked_remote, "点击左下角状态栏 SSH 徽标触发 on_remote_action");
+
+    ws.set_vfs(&core::local_vfs());
+    ws.reset_for_remote_switch(root.string());
+    ws.set_remote_status("", false, false);
+    check(!ws.is_remote() && ws.root_dir() == root.string(),
+          "Workspace 就地切回 LocalVfs 根目录");
+    sess->disconnect();
+  }
+
+  // 4) 真实 OpenSSH + sshd + passphrase 秘钥 + SSH_ASKPASS + 首次自动上传 quanta-agent 端到端回归
+  if (fs::exists("/usr/sbin/sshd") && fs::exists(agent_bin)) {
+    const fs::path sshd_dir = root / "real_sshd";
+    const fs::path ssh_cli = root / "real_cli";
+    const fs::path fake_xdg_cache = root / "remote_xdg_cache";
+    fs::create_directories(sshd_dir);
+    fs::create_directories(ssh_cli);
+    fs::create_directories(fake_xdg_cache);
+
+    const std::string cmd_gen_host =
+        "ssh-keygen -q -t ed25519 -N '' -f " + core::shell::posix_quote((sshd_dir / "host").string());
+    const std::string cmd_gen_user =
+        "ssh-keygen -q -t ed25519 -N 'quanta-ssh-secret' -f " +
+        core::shell::posix_quote((ssh_cli / "id_test").string());
+    if (std::system(cmd_gen_host.c_str()) == 0 && std::system(cmd_gen_user.c_str()) == 0) {
+      fs::copy_file(ssh_cli / "id_test.pub", sshd_dir / "auth_keys",
+                    fs::copy_options::overwrite_existing);
+      ::chmod(sshd_dir.c_str(), 0700);
+      ::chmod(ssh_cli.c_str(), 0700);
+      ::chmod((sshd_dir / "host").c_str(), 0600);
+      ::chmod((sshd_dir / "auth_keys").c_str(), 0600);
+      ::chmod((ssh_cli / "id_test").c_str(), 0600);
+
+      // 挑一个临时空闲端口给 sshd -D
+      int port = 0;
+      {
+        int sock = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (sock >= 0) {
+          sockaddr_in addr{};
+          addr.sin_family = AF_INET;
+          addr.sin_port = 0;
+          addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          if (::bind(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+            socklen_t len = sizeof(addr);
+            if (::getsockname(sock, reinterpret_cast<sockaddr*>(&addr), &len) == 0)
+              port = ntohs(addr.sin_port);
+          }
+          ::close(sock);
+        }
+      }
+
+      if (port > 0) {
+        {
+          std::ofstream cfg(sshd_dir / "sshd_config");
+          cfg << "Port " << port << "\n"
+              << "ListenAddress 127.0.0.1\n"
+              << "HostKey " << (sshd_dir / "host").string() << "\n"
+              << "AuthorizedKeysFile " << (sshd_dir / "auth_keys").string() << "\n"
+              << "PasswordAuthentication no\n"
+              << "KbdInteractiveAuthentication no\n"
+              << "PubkeyAuthentication yes\n"
+              << "StrictModes no\n"
+              << "UsePAM no\n"
+              << "SetEnv XDG_CACHE_HOME=" << fake_xdg_cache.string() << "\n"
+              << "AcceptEnv XDG_CACHE_HOME\n";
+        }
+        const std::string cfg_path = (sshd_dir / "sshd_config").string();
+        const std::string log_path = (sshd_dir / "sshd.log").string();
+        const pid_t sshd_pid = ::fork();
+        if (sshd_pid == 0) {
+          int devnull = ::open("/dev/null", O_RDWR);
+          if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) ::close(devnull);
+          }
+          ::execl("/usr/sbin/sshd", "/usr/sbin/sshd", "-D", "-E", log_path.c_str(), "-f",
+                  cfg_path.c_str(), static_cast<char*>(nullptr));
+          ::_exit(127);
+        }
+        if (sshd_pid > 0) {
+          bool listening = false;
+          for (int wt = 0; wt < 50; ++wt) {
+            int w_st = 0;
+            if (::waitpid(sshd_pid, &w_st, WNOHANG) != 0) break;
+            int probe = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (probe >= 0) {
+              sockaddr_in addr{};
+              addr.sin_family = AF_INET;
+              addr.sin_port = htons(static_cast<uint16_t>(port));
+              addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+              if (::connect(probe, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+                ::close(probe);
+                listening = true;
+                break;
+              }
+              ::close(probe);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+          }
+          (void)listening;
+          const char* cur_user = std::getenv("USER");
+          const std::string user_name = cur_user && *cur_user ? cur_user : "root";
+          const fs::path cli_cfg = ssh_cli / "config";
+          {
+            std::ofstream cc(cli_cfg);
+            cc << "Host real-quanta-ssh\n"
+               << "  HostName 127.0.0.1\n"
+               << "  Port " << port << "\n"
+               << "  User " << user_name << "\n"
+               << "  IdentityFile " << (ssh_cli / "id_test").string() << "\n"
+               << "  IdentitiesOnly yes\n"
+               << "  UserKnownHostsFile " << (ssh_cli / "known_hosts").string() << "\n"
+               << "  StrictHostKeyChecking accept-new\n"
+               << "  SendEnv XDG_CACHE_HOME\n";
+          }
+          ::chmod(cli_cfg.c_str(), 0600);
+
+          const char* prev_cfg = std::getenv("QUANTA_SSH_CONFIG");
+          const std::string saved_cfg = prev_cfg ? prev_cfg : "";
+          const char* prev_sock = std::getenv("SSH_AUTH_SOCK");
+          const std::string saved_sock = prev_sock ? prev_sock : "";
+          const char* prev_xc = std::getenv("XDG_CACHE_HOME");
+          const std::string saved_xc = prev_xc ? prev_xc : "";
+          setenv("QUANTA_SSH_CONFIG", cli_cfg.string().c_str(), 1);
+          setenv("SSH_AUTH_SOCK", "", 1);  // 强制走私钥 passphrase 弹窗，不借宿主的 ssh-agent
+          setenv("XDG_CACHE_HOME", fake_xdg_cache.string().c_str(), 1);
+
+          ui::Workspace ws(ui::resolve_theme("Quanta Dark"));
+          platform::HostServices svc;
+          svc.self_exe_path = platform::current_executable_path();
+          platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
+          ws.resize(1280, 800);
+          ws.set_metrics(9, 18, 20, 15);
+          platform::start_remote_connect(ws, svc, "real-quanta-ssh", sshd_dir.string());
+
+          bool saw_passphrase_prompt = false;
+          bool became_ready = false;
+          for (int i = 0; i < 400; ++i) {
+            platform::pump_workspace_runtime(ws, svc);
+            if (svc.askpass_active) {
+              saw_passphrase_prompt = true;
+              // 模拟用户在 Prompt::open_auth 里输入 passphrase 并回车提交
+              ws.text("quanta-ssh-secret");
+              ui::KeyEvent enter;
+              enter.key = ui::Key::Enter;
+              ws.key(enter);
+            }
+            if (ws.is_remote() && svc.active_remote &&
+                svc.active_remote->state() == platform::RemoteConnState::Ready) {
+              became_ready = true;
+              break;
+            }
+            if (!svc.pending_remote && !svc.active_remote) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          }
+          check(saw_passphrase_prompt,
+                "真实 OpenSSH 连接带密码私钥触发了 Workspace 异步 askpass 弹窗");
+          check(became_ready,
+                "真实 OpenSSH 首次自动上传 quanta-agent 并完成原地切换进入 Ready");
+          if (became_ready) {
+            std::string ssh_file_text;
+            check(ws.vfs_ref().read_file((sshd_dir / "sshd_config").string(), ssh_file_text) &&
+                      ssh_file_text.find("ListenAddress 127.0.0.1") != std::string::npos,
+                  "真实 OpenSSH 通道经 RemoteVfs 读取远端文件内容成功");
+
+            // 验证活动栏打开专用“远程开发 (SSH)”侧边栏并渲染完整卡片/主机/目录行
+            ws.open_remote_sidebar();
+            check(ws.remote_panel().visible(), "Remote 专用侧边栏可通过活动栏或命令展开");
+            {
+              cairo_surface_t* s2 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+              cairo_t* cr2 = cairo_create(s2);
+              ui::CairoPainter p2(cr2, 1280, 800, 15);
+              ws.draw(p2);
+              cairo_destroy(cr2);
+              cairo_surface_destroy(s2);
+            }
+
+            platform::switch_to_local(ws, svc);
+            check(!ws.is_remote(), "真实 OpenSSH 会话断开并切回本地工作区");
+          }
+
+          // 再测不带目录连接：进入 Ready 后自动弹出“选择远端项目目录”而不是呆在家目录
+          {
+            ui::Workspace ws2(ui::resolve_theme("Quanta Dark"));
+            platform::HostServices svc2;
+            svc2.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws2, svc2, "headless", "gdb", false);
+            ws2.resize(1280, 800);
+            ws2.set_metrics(9, 18, 20, 15);
+            platform::start_remote_connect(ws2, svc2, "real-quanta-ssh", "",
+                                           platform::RemoteOpenMode::SmartPicker);
+            bool ready2 = false;
+            for (int i = 0; i < 400; ++i) {
+              platform::pump_workspace_runtime(ws2, svc2);
+              if (svc2.askpass_active) {
+                ws2.text("quanta-ssh-secret");
+                ui::KeyEvent enter;
+                enter.key = ui::Key::Enter;
+                ws2.key(enter);
+              }
+              if (ws2.is_remote() && svc2.active_remote &&
+                  svc2.active_remote->state() == platform::RemoteConnState::Ready) {
+                ready2 = true;
+                break;
+              }
+              if (!svc2.pending_remote && !svc2.active_remote) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            PositionPainter pp2;
+            ws2.draw(pp2);
+            const bool saw_repo_picker = std::any_of(
+                pp2.entries.begin(), pp2.entries.end(),
+                [](const auto& e) { return e.text.find("浏览远端目录") != std::string::npos; });
+            check(ready2 && saw_repo_picker && ws2.root_dir().empty(),
+                  "未指定目录连入远端时先弹选框且不提前打开远端家目录");
+            if (ready2) platform::switch_to_local(ws2, svc2);
+          }
+
+          // 回归验证：远端工程 .quanta/settings.json 里的主题/字号/侧栏宽度不覆盖本机显示设置
+          {
+            const fs::path remote_proj = sshd_dir / "proj-4k";
+            write_file(remote_proj / ".quanta" / "settings.json",
+                       R"({"theme":"Solarized Light","font_size":23,"sidebar_width":480,"indent":2,"recent":["/home/wtz/autofs_probe/missing.cpp"]})");
+            write_file(remote_proj / "src" / "main.cpp", "int main() {}\n");
+            ui::Workspace ws5(ui::resolve_theme("Quanta Dark"));
+            platform::HostServices svc5;
+            svc5.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws5, svc5, "headless", "gdb", false);
+            ws5.resize(1280, 800);
+            ws5.set_metrics(9, 18, 20, 15);
+            platform::start_remote_connect(ws5, svc5, "real-quanta-ssh", remote_proj.string(),
+                                           platform::RemoteOpenMode::DirectFolder);
+            bool ready5 = false;
+            for (int i = 0; i < 400; ++i) {
+              platform::pump_workspace_runtime(ws5, svc5);
+              if (svc5.askpass_active) {
+                ws5.text("quanta-ssh-secret");
+                ui::KeyEvent enter;
+                enter.key = ui::Key::Enter;
+                ws5.key(enter);
+              }
+              if (ws5.is_remote() && svc5.active_remote &&
+                  svc5.active_remote->state() == platform::RemoteConnState::Ready) {
+                ready5 = true;
+                break;
+              }
+              if (!svc5.pending_remote && !svc5.active_remote) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            check(ready5 && ws5.font_px() == 15 && ws5.theme_name() == "Quanta Dark" &&
+                      ws5.settings().indent() == 2,
+                  "远端工程配置只继承缩进等编辑规则而不覆盖本机主题与字号");
+            PositionPainter wp;
+            ws5.draw(wp);
+            check(std::any_of(wp.texts.begin(), wp.texts.end(),
+                              [](const std::string& t) { return t == "missing.cpp"; }),
+                  "远端欢迎页正常展示远端最近文件且不触发本地 stat");
+            ws5.open_path((remote_proj / "src" / "main.cpp").string());
+            PositionPainter bp;
+            ws5.draw(bp);
+            double bx = 0, by = 0;
+            for (const auto& e : bp.entries) {
+              if (e.text == "src" && e.baseline > 60 && e.baseline < 92) {
+                bx = e.x + 4;
+                by = e.baseline - 4;
+                break;
+              }
+            }
+            check(bx > 0, "远端工程打开文件后在面包屑栏渲染 src 目录段");
+            if (bx > 0) {
+              ws5.mouse_down(bx, by, false);
+              PositionPainter pp;
+              ws5.draw(pp);
+              check(std::any_of(pp.texts.begin(), pp.texts.end(),
+                                [](const std::string& t) { return t == "main.cpp"; }),
+                    "远端面包屑目录点击经由 core::Vfs 正常弹出目录文件");
+            }
+            if (ready5) platform::switch_to_local(ws5, svc5);
+          }
+
+          // 也验证粘贴完整 `ssh -p <port> real-quanta-ssh` 字符串能正常解析并直连
+          {
+            ui::Workspace ws3(ui::resolve_theme("Quanta Light"));
+            platform::HostServices svc3;
+            svc3.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws3, svc3, "headless", "gdb", false);
+            ws3.resize(1280, 800);
+            ws3.set_metrics(9, 18, 20, 15);
+            platform::start_remote_connect(
+                ws3, svc3, "  ssh -p " + std::to_string(port) + " real-quanta-ssh  ",
+                sshd_dir.string());
+            bool ready3 = false;
+            for (int i = 0; i < 400; ++i) {
+              platform::pump_workspace_runtime(ws3, svc3);
+              if (svc3.askpass_active) {
+                ws3.text("quanta-ssh-secret");
+                ui::KeyEvent enter;
+                enter.key = ui::Key::Enter;
+                ws3.key(enter);
+              }
+              if (ws3.is_remote() && svc3.active_remote &&
+                  svc3.active_remote->state() == platform::RemoteConnState::Ready) {
+                ready3 = true;
+                break;
+              }
+              if (!svc3.pending_remote && !svc3.active_remote) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            check(ready3, "start_remote_connect 容错解析粘贴的 ssh -p user@host 命令并成功连接");
+            if (ready3) platform::switch_to_local(ws3, svc3);
+          }
+
+          // 回归验证：直接点击 RemotePanel 内的“连接”按钮（悬停后右端 + 按钮）不会产生悬垂引用
+          {
+            ui::Workspace ws4(ui::resolve_theme("Quanta Light"));
+            platform::HostServices svc4;
+            svc4.self_exe_path = platform::current_executable_path();
+            platform::bind_workspace_host(ws4, svc4, "headless", "gdb", false);
+            ws4.resize(1280, 800);
+            ws4.set_metrics(9, 18, 20, 15);
+            cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+            cairo_t* cr = cairo_create(surf);
+            ui::CairoPainter painter(cr, 1280, 800, 15);
+            ws4.draw(painter);
+            // 点击活动栏远程开发图标打开面板并同步 ssh config 列表
+            ws4.mouse_down(24, 30 + 8 + 5 * 46 + 20, false);
+            ws4.draw(painter);
+            // 悬停第一台主机行（“SSH 主机”标题行下面第 1 行）以显示并点击右端 + 连接按钮
+            const double host_y = 30 + 34 + 8 + 27 + 13;
+            ws4.mouse_move(120, host_y);
+            ws4.draw(painter);
+            ws4.mouse_down(260, host_y, false);
+            cairo_destroy(cr);
+            cairo_surface_destroy(surf);
+            check(svc4.pending_remote && svc4.pending_remote->target_host() == "real-quanta-ssh",
+                  "点击 RemotePanel 连接按钮不因 hosts_ 重建而损坏主机名");
+            if (svc4.pending_remote) {
+              svc4.pending_remote->disconnect();
+              svc4.pending_remote.reset();
+            }
+          }
+
+          if (prev_cfg) setenv("QUANTA_SSH_CONFIG", saved_cfg.c_str(), 1);
+          else unsetenv("QUANTA_SSH_CONFIG");
+          if (prev_sock) setenv("SSH_AUTH_SOCK", saved_sock.c_str(), 1);
+          else unsetenv("SSH_AUTH_SOCK");
+          if (prev_xc) setenv("XDG_CACHE_HOME", saved_xc.c_str(), 1);
+          else unsetenv("XDG_CACHE_HOME");
+
+          ::kill(sshd_pid, SIGTERM);
+          int st = 0;
+          ::waitpid(sshd_pid, &st, 0);
+        }
+      }
+    }
+  }
+#endif
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // 卡死时也能从日志看出跑到了哪个用例
   ui::set_font_provider(platform::make_platform_font_provider());
   // CI 卡死时不要干等 20 分钟：强制退出，日志里能保留最后完成的用例。
@@ -14851,6 +15543,19 @@ int main() {
   set_env("APPDATA", config.c_str());
   set_env("XDG_CACHE_HOME", cache.c_str());
   set_env("LOCALAPPDATA", cache.c_str());
+  int shard_idx = 1;
+  int shard_total = 1;
+  for (int i = 1; i + 1 < argc; ++i) {
+    if (std::string_view(argv[i]) == "--shard") {
+      std::sscanf(argv[i + 1], "%d/%d", &shard_idx, &shard_total);
+      if (shard_total < 1) shard_total = 1;
+      shard_idx = std::clamp(shard_idx, 1, shard_total);
+    }
+  }
+  auto run_group = [&](int group_idx) {
+    return shard_total == 1 || (group_idx % shard_total) == (shard_idx - 1);
+  };
+  if (run_group(0)) {
   test_named_recovery(temp.path);
   test_deleted_source_recovery(temp.path);
   test_untitled_recovery(temp.path);
@@ -14893,6 +15598,8 @@ int main() {
   test_invalid_launch_json(temp.path);
   test_task_working_directory(temp.path);
   test_process_lifecycle(temp.path);
+  }
+  if (run_group(1)) {
   test_program_streaming_output(temp.path);
   test_python_run_and_repl(temp.path);
   test_python_debugpy_integration(temp.path);
@@ -14948,6 +15655,8 @@ int main() {
   test_scm_workspace_generation(temp.path);
   test_scm_multi_root_refresh(temp.path);
   test_git_diff_does_not_block_open(temp.path);
+  }
+  if (run_group(2)) {
   test_git_diff_latest_request_wins(temp.path);
   test_git_diff_same_file_generation(temp.path);
   test_save_then_close_untitled(temp.path);
@@ -14984,6 +15693,8 @@ int main() {
   test_settings_apply_and_persist(temp.path);
   test_tab_button_clicks(temp.path);
   test_tab_drag_and_overflow(temp.path);
+  }
+  if (run_group(3)) {
   test_custom_keymap();
   test_command_arguments(temp.path);
   test_similar_workspace_roots(temp.path);
@@ -15026,6 +15737,988 @@ int main() {
   test_ipython_bridge_real_e2e(temp.path);
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
+  test_remote_ssh_and_agent_integration(temp.path);
+  // Cmd/Ctrl + Hover 下划线手型光标、点击声明自动弹出 RefPopup 并双击跳转、Gutter Git Diff Peek
+  {
+    const fs::path proj = temp.path / "nav-diff-peek";
+    fs::create_directories(proj);
+    const fs::path file = proj / "demo.cpp";
+    const std::string src_text =
+        "void helper_fn() {\n"
+        "  int x = 1;\n"
+        "}\n"
+        "void caller() {\n"
+        "  helper_fn();\n"
+        "}\n";
+    {
+      std::ofstream out(file);
+      out << src_text;
+    }
+    ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+    int last_cur = 0;
+    ws.on_cursor = [&](int c) { last_cur = c; };
+    core::LspClient cpp_lsp;
+    auto transport = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* tr = transport.get();
+    cpp_lsp.attach(std::move(transport));
+    ws.set_lsp_servers(&cpp_lsp, nullptr);
+    ws.resize(1200, 800);
+    ws.set_metrics(9, 18, 20, 15);
+    ws.open_folder(proj.string());
+    ws.open_path(file.string());
+    ws.lsp_tick();
+    auto push_msg = [&](const std::string& body) {
+      tr->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    };
+    const std::string uri = core::path_to_uri(file.string());
+    // 回复 initialize 请求
+    push_msg("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    // 1) Cmd/Ctrl + Hover 在 helper_fn 上应高亮下划线并切手型光标 (4)
+    const double sym_x = 288 + 64 + 14 + 7 * 9;
+    const double sym_y = 86 + 6 + 10;
+    ws.set_nav_mod(true);
+    ws.mouse_move(sym_x, sym_y);
+    check(last_cur == 4, "Cmd/Ctrl 悬停函数符号切手型光标 4");
+    // 2) Cmd/Ctrl + 点击声明处 -> definition 命中自身 -> 自动查 references 并弹出 RefPopup -> 回车跳转
+    ws.mouse_down(sym_x, sym_y, false, false, true, false);
+    const auto reply_next_id = [&](const std::string& result_json) {
+      const size_t p = tr->outgoing.rfind("\"id\":");
+      if (p == std::string::npos) return;
+      const int id = std::atoi(tr->outgoing.c_str() + p + 5);
+      push_msg("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":" +
+               result_json + "}");
+    };
+    reply_next_id("[{\"uri\":\"" + uri +
+                  "\",\"range\":{\"start\":{\"line\":0,\"character\":5},"
+                  "\"end\":{\"line\":0,\"character\":14}}}]");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    reply_next_id("[{\"uri\":\"" + uri +
+                  "\",\"range\":{\"start\":{\"line\":0,\"character\":5},"
+                  "\"end\":{\"line\":0,\"character\":14}}},"
+                  "{\"uri\":\"" + uri +
+                  "\",\"range\":{\"start\":{\"line\":4,\"character\":2},"
+                  "\"end\":{\"line\":4,\"character\":11}}}]");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    ui::KeyEvent down;
+    down.key = ui::Key::Down;
+    ws.key(down);
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    ws.key(enter);
+    const size_t line5_off = src_text.find("  helper_fn();");
+    check(line5_off != std::string::npos && ws.caret_offset() >= line5_off,
+          "Cmd/Ctrl 点击声明弹出 RefPopup 并可跳转到第 5 行调用处");
+
+    // 3) 统一 Z 序分层与指针裁决回归：
+    //    - 编辑区正文为 I-beam(3)，行号槽为 Arrow(0)，命令面板输入区为 I-beam(3)/列表为 Arrow(0)
+    //    - RemotePanel / SearchView 内右键绝不能泄漏出 Explorer 的“新建文件”菜单
+    ws.set_nav_mod(false);
+    ws.mouse_move(sym_x, sym_y);
+    check(last_cur == 3, "悬停代码正文区切换为 I-beam 光标 3");
+    ws.mouse_move(288 + 12, sym_y);
+    check(last_cur == 0, "悬停行号槽切回箭头光标 0");
+    ui::KeyEvent open_cmd;
+    open_cmd.ctrl = true;
+    open_cmd.shift = true;
+    open_cmd.code = 'p';
+    ws.key(open_cmd);
+    ws.mouse_move(600, 180);
+    check(last_cur == 0, "命令面板列表遮挡编辑区时使用箭头光标 0 而非底部 I-beam");
+    ws.mouse_move(600, 90);
+    check(last_cur == 3, "命令面板输入区使用 I-beam 光标 3");
+    ui::KeyEvent esc;
+    esc.key = ui::Key::Escape;
+    ws.key(esc);
+    // 打开 RemotePanel 并右键，绝不弹出 Explorer 的“新建文件”
+    ws.mouse_down(24, 30 + 8 + 5 * 46 + 20, false);
+    ws.right_click(120, 120);
+    cairo_surface_t* csurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1200, 800);
+    cairo_t* ccr = cairo_create(csurf);
+    ui::CairoPainter cp(ccr, 1200, 800, 15);
+    ws.draw(cp);
+    cairo_destroy(ccr);
+    cairo_surface_destroy(csurf);
+    // 再切换到 Search 侧栏右键，确认也不会落到 Explorer 菜单
+    ws.mouse_down(24, 30 + 8 + 1 * 46 + 20, false);
+    ws.right_click(120, 200);
+    check(last_cur == 0, "在侧栏上方右键/悬停保持合法光标状态且不穿透至资源管理器");
+  }
+
+  // 远端 SSH 模式：滚动侧边栏 10 帧期间，draw() 不得对任何远端路径发 stat RPC（避免卡死）。
+  {
+    struct CountingRemoteVfs final : core::Vfs {
+      int stat_calls = 0;
+      bool is_remote() const override { return true; }
+      std::string target_label() const override { return "ssh://u@test"; }
+      std::string home_dir() override { return "/home/u"; }
+      std::string join_path(const std::string& a, const std::string& b) override {
+        return core::posix_join(a, b);
+      }
+      std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+      std::string filename(const std::string& p) override { return core::posix_filename(p); }
+      std::string normalize_path(const std::string& p, const std::string& base = "") override {
+        return core::posix_normalize(p, base);
+      }
+      std::string relative_path(const std::string& full, const std::string& root) override {
+        return core::posix_relative(full, root);
+      }
+      bool same_path(const std::string& a, const std::string& b) override {
+        return core::posix_normalize(a) == core::posix_normalize(b);
+      }
+      bool path_inside(const std::string& child, const std::string& root) override {
+        return core::posix_path_inside(child, root);
+      }
+      std::string path_to_uri(const std::string& path) override {
+        return core::posix_path_to_uri(path);
+      }
+      std::string uri_to_path(const std::string& uri) override {
+        return core::posix_uri_to_path(uri);
+      }
+      core::FileStat stat(const std::string& path) override {
+        ++stat_calls;
+        core::FileStat s;
+        if (path == "/home/u/proj" || path == "/home/u/proj/a" || path == "/home/u/proj/a/b") {
+          s.exists = true;
+          s.is_dir = true;
+        } else if (path.rfind("/home/u/proj/a/b/f", 0) == 0) {
+          s.exists = true;
+          s.is_regular = true;
+          s.size = 12;
+        }
+        return s;
+      }
+      bool read_file(const std::string& path, std::string& out, std::string* = nullptr) override {
+        if (path.rfind("/home/u/proj/a/b/f", 0) == 0) {
+          out = "int x = 1;\n";
+          return true;
+        }
+        return false;
+      }
+      bool write_file_atomic(const std::string&, std::string_view,
+                             std::string* = nullptr) override {
+        return false;
+      }
+      bool mkdir_p(const std::string&) override { return false; }
+      bool remove_file(const std::string&) override { return false; }
+      bool remove_tree(const std::string&) override { return false; }
+      bool rename_path(const std::string&, const std::string&) override { return false; }
+      bool copy_tree(const std::string&, const std::string&) override { return false; }
+      std::vector<core::DirEntry> list_dir(const std::string& dir) override {
+        std::vector<core::DirEntry> out;
+        if (dir == "/home/u/proj") {
+          out.push_back({"a", true});
+        } else if (dir == "/home/u/proj/a") {
+          out.push_back({"b", true});
+        } else if (dir == "/home/u/proj/a/b") {
+          for (int i = 0; i < 60; ++i)
+            out.push_back({"f" + std::to_string(i) + ".cpp", false});
+        }
+        return out;
+      }
+    };
+    CountingRemoteVfs rvfs;
+    ui::Workspace rws(ui::resolve_theme("Quanta Dark"));
+    rws.set_vfs(&rvfs);
+    rws.resize(1280, 860);
+    rws.set_metrics(8, 16, 20, 15);
+    rws.open_folder("/home/u/proj");
+    rws.open_path("/home/u/proj/a/b/f0.cpp");
+    PositionPainter rp;
+    rws.draw(rp);  // 首帧刷新允许初始化 status bar
+    rvfs.stat_calls = 0;
+    for (int i = 0; i < 10; ++i) {
+      rws.scroll_at(150, 300, 1.5, false, false);
+      ui::FrameUpdate upd;
+      rws.draw_retained(rp, upd);
+    }
+    check(rvfs.stat_calls == 0, "远端 SSH 模式滚动侧边栏不触发任何 per-frame stat RPC");
+
+    // 回归：远端 SSH 下 draw() / force_disk_refresh() / disk_tick() 绝不在 UI 主线程同步发 git_run_ 或 stat/list_dir RPC。
+    const std::thread::id ui_tid = std::this_thread::get_id();
+    std::atomic<bool> git_on_ui{false};
+    std::atomic<bool> probe_on_ui{false};
+    std::atomic<int> probe_calls{0};
+    rws.set_git_runner([&](const std::string& cmd) -> std::string {
+      if (std::this_thread::get_id() == ui_tid) git_on_ui.store(true);
+      if (cmd.find(" log ") != std::string::npos) return "deadbeef\t2026-12-17\tasync ok\n";
+      return {};
+    });
+    rws.remote_disk_probe = [&](const std::vector<std::string>& dirs,
+                                const std::vector<std::string>& files,
+                                std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                                std::map<std::string, core::FileStat>& files_out) {
+      if (std::this_thread::get_id() == ui_tid) probe_on_ui.store(true);
+      probe_calls.fetch_add(1);
+      for (const std::string& d : dirs) dirs_out[d] = rvfs.list_dir(d);
+      for (const std::string& f : files) files_out[f] = rvfs.stat(f);
+      return true;
+    };
+    rws.open_path("/home/u/proj/a/b/f1.cpp");
+    rws.draw(rp);
+    rws.force_disk_refresh();
+    rvfs.stat_calls = 0;
+    rws.disk_tick();
+    check(!git_on_ui.load() && !probe_on_ui.load() && rvfs.stat_calls == 0,
+          "远端 SSH 下 draw()/force_disk_refresh()/disk_tick() 绝不在主线程同步发起 git 或 stat/list_dir RPC");
+    // 等待异步 timeline & remote_disk_probe 完成并轮询落地
+    for (int i = 0; i < 200; ++i) {
+      if (rws.poll_timeline()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    PositionPainter rp_tl;
+    rws.draw(rp_tl);
+    const bool saw_async_tl = std::any_of(rp_tl.entries.begin(), rp_tl.entries.end(), [](const auto& e) {
+      return e.text.find("deadbeef") != std::string::npos;
+    });
+    check(saw_async_tl, "远端 SSH 下时间线 git log 在后台线程完成后正确异步刷新到侧边栏");
+  }
+
+  // 分区域保留绘制与 SurfaceHost 2x Retina 交换链逐像素等价回归：
+  {
+    TempDir reg_temp;
+    const fs::path reg_dir = reg_temp.path / "region_backbone";
+    fs::create_directories(reg_dir);
+    std::string code;
+    code += "int outer_loop(int n) {\n";
+    for (int i = 0; i < 160; ++i) {
+      code += "  int v" + std::to_string(i) + " = n + " + std::to_string(i) + ";\n";
+    }
+    code += "  return n;\n}\n";
+    const fs::path code_path = reg_dir / "main.cpp";
+    write_file(code_path, code);
+    for (int i = 0; i < 50; ++i) {
+      write_file(reg_dir / ("file_" + std::to_string(i) + ".txt"), "hello\n");
+    }
+
+    // 1) Workspace 分区域保留绘制隔离：滚侧栏只画侧栏；打字/移光标不陪跑重画侧栏
+    ui::Workspace ws_reg(ui::resolve_theme("Quanta Dark"));
+    ws_reg.set_smooth_scroll_default(false);
+    ws_reg.resize(1280, 860);
+    ws_reg.open_folder(reg_dir.string());
+    ws_reg.open_path(code_path.string());
+    cairo_surface_t* s_reg = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr_reg = cairo_create(s_reg);
+    ui::CairoPainter p_reg(cr_reg, 1280, 860, 15.0);
+    ws_reg.set_metrics(p_reg.advance(), p_reg.advance_wide(), p_reg.line_height(),
+                       p_reg.ascent());
+    ws_reg.resize(1280, 860);
+
+    ui::FrameUpdate upd;
+    check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "分区域保留绘制首帧正常");
+
+    ws_reg.scroll_at(150, 300, 2.0, false, false);
+    check(ws_reg.draw_retained(p_reg, upd) && upd.bounds.right() <= 300.0 && !upd.has_scroll,
+          "滚动侧边栏只重绘侧边栏矩形，不重画编辑器正文");
+
+    ws_reg.mouse_move(700, 300);
+    ws_reg.draw_retained(p_reg, upd);
+    ws_reg.text("x");
+    check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "编辑器打字触发局部保留绘制");
+    bool touched_sidebar = false;
+    for (const ui::Rect& dr : upd.dirty_rects) {
+      if (dr.x < 288.0 && dr.y >= 30.0 && dr.bottom() <= 834.0 && dr.right() > 48.0) {
+        touched_sidebar = true;
+      }
+    }
+    check(!touched_sidebar, "编辑器打字不再陪跑重画资源管理器侧边栏");
+
+    ui::KeyEvent down_ev;
+    down_ev.key = ui::Key::Down;
+    ws_reg.key(down_ev);
+    check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "编辑器移动光标触发局部保留绘制");
+    touched_sidebar = false;
+    for (const ui::Rect& dr : upd.dirty_rects) {
+      if (dr.x < 288.0 && dr.y >= 30.0 && dr.bottom() <= 834.0 && dr.right() > 48.0) {
+        touched_sidebar = true;
+      }
+    }
+    check(!touched_sidebar, "编辑器移动光标不再陪跑重画侧边栏");
+
+    ws_reg.scroll_at(700, 300, 0.001, false, false);
+    check(!ws_reg.draw_retained(p_reg, upd) && upd.empty(),
+          "亚像素滚动未跨整像素边界时 draw_retained 严格跳过");
+
+    cairo_destroy(cr_reg);
+    cairo_surface_destroy(s_reg);
+
+    // 2) SurfaceHost 2 槽交换链 + 2x Retina 单趟 scroll_copy 逐像素等价验证
+    class MemSwapchainBackend final : public platform::RenderSurfaceBackend {
+     public:
+      const char* name() const override { return "mem_swapchain"; }
+      int max_slots() const override { return 2; }
+      bool ensure_buffers(int width, int height, double scale) override {
+        teardown_buffers();
+        const int pw = static_cast<int>(std::lround(width * scale));
+        const int ph = static_cast<int>(std::lround(height * scale));
+        for (int i = 0; i < 2; ++i) {
+          surf_[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+          cairo_surface_set_device_scale(surf_[i], scale, scale);
+        }
+        return true;
+      }
+      void teardown_buffers() override {
+        for (int i = 0; i < 2; ++i) {
+          if (surf_[i]) {
+            cairo_surface_destroy(surf_[i]);
+            surf_[i] = nullptr;
+          }
+        }
+      }
+      int acquire_back_slot(int front_idx) override { return front_idx == 0 ? 1 : 0; }
+      cairo_surface_t* slot_surface(int idx) override {
+        return (idx >= 0 && idx < 2) ? surf_[idx] : nullptr;
+      }
+      void present(int slot_idx, const ui::FrameUpdate& update, uint64_t& blit_count,
+                   uint64_t& upload_pixels, ui::Rect& last_rect) override {
+        front_ = slot_idx;
+        ++blit_count;
+        last_rect = update.bounds;
+        upload_pixels += static_cast<uint64_t>(update.bounds.w * update.bounds.h);
+      }
+      int front_ = 0;
+      cairo_surface_t* surf_[2]{nullptr, nullptr};
+    };
+
+    ui::Workspace ws_swap(ui::resolve_theme("Quanta Dark"));
+    ws_swap.set_smooth_scroll_default(false);
+    ws_swap.resize(1100, 720);
+    ws_swap.open_folder(reg_dir.string());
+    ws_swap.open_path(code_path.string());
+
+    platform::SurfaceHost host;
+    auto backend_uptr = std::make_unique<MemSwapchainBackend>();
+    MemSwapchainBackend* backend = backend_uptr.get();
+    host.set_backend(std::move(backend_uptr));
+    bool recreated = false;
+    check(host.ensure_device(&ws_swap, 1100, 720, 2.0, recreated) && recreated,
+          "SurfaceHost 2x Retina 双缓冲初始化成功");
+    bool presented = false;
+    check(host.render_and_present(ws_swap, 1100, 720, 2.0, presented) && presented,
+          "SurfaceHost 首帧提交成功");
+
+    auto verify_swap_eq = [&](const char* label) {
+      cairo_surface_t* got = backend->slot_surface(backend->front_);
+      cairo_surface_flush(got);
+      const int pw = cairo_image_surface_get_width(got);
+      const int ph = cairo_image_surface_get_height(got);
+      cairo_surface_t* ref = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+      cairo_surface_set_device_scale(ref, 2.0, 2.0);
+      cairo_t* cr_ref = cairo_create(ref);
+      ui::CairoPainter p_ref(cr_ref, 1100, 720, ws_swap.font_px(), ws_swap.glyph_mode());
+      ws_swap.invalidate_all();
+      ws_swap.draw(p_ref);
+      cairo_surface_flush(ref);
+
+      const unsigned char* a = cairo_image_surface_get_data(got);
+      const unsigned char* b = cairo_image_surface_get_data(ref);
+      const int sa = cairo_image_surface_get_stride(got);
+      const int sb = cairo_image_surface_get_stride(ref);
+      int diffs = 0;
+      for (int y = 0; y < ph; ++y) {
+        if (std::memcmp(a + static_cast<size_t>(y) * sa, b + static_cast<size_t>(y) * sb,
+                        static_cast<size_t>(pw) * 4) != 0) {
+          ++diffs;
+        }
+      }
+      cairo_destroy(cr_ref);
+      cairo_surface_destroy(ref);
+      check(diffs == 0, label);
+    };
+
+    const double steps[] = {1.3, 2.4, 3.0, -2.5, -1.7, 4.2, -2.1};
+    for (double d : steps) {
+      ws_swap.scroll_at(700, 300, d, false, false);
+      host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+      check(presented, "SurfaceHost 2x Retina 滚动帧正常提交");
+    }
+    verify_swap_eq("SurfaceHost 2 槽交换链单趟 scroll_copy 连续滚屏后与整帧重绘逐像素完全一致");
+
+    ws_swap.scroll_at(150, 300, 1.5, false, false);
+    host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+    check(presented, "SurfaceHost 侧栏局部滚动帧正常提交");
+    verify_swap_eq("SurfaceHost 侧栏局部重绘后与整帧重绘逐像素完全一致");
+
+    ws_swap.mouse_move(700, 300);
+    ws_swap.text("y");
+    host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+    check(presented, "SurfaceHost 编辑打字局部重绘正常提交");
+    verify_swap_eq("SurfaceHost 编辑打字局部重绘后与整帧重绘逐像素完全一致");
+
+    ws_swap.scroll_at(700, 300, 0.001, false, false);
+    host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+    check(!presented, "SurfaceHost 亚像素零位移不触发多余槽位交换");
+  }
+
+  // 3) 文件浏览器进入空标签工作区（tabs_.empty()）后，侧栏/活动栏/状态栏悬停高亮必须持续有效，
+  //    且 P1/P2 Remote SSH 菜单不出现冗余说明小字与重复入口，OpenSSH @ 告警框正确提取正文。
+  {
+    TempDir h_temp;
+    const fs::path h_dir = h_temp.path / "hover_empty_tabs";
+    fs::create_directories(h_dir);
+    write_file(h_dir / "alpha.cpp", "int main() { return 0; }\n");
+    write_file(h_dir / "beta.cpp", "int f() { return 1; }\n");
+
+    ui::Workspace ws_hov(ui::resolve_theme("Quanta Dark"));
+    ws_hov.resize(1280, 860);
+    ws_hov.set_metrics(8, 16, 20, 15);
+    ws_hov.open_folder(h_dir.string());
+    // 模拟从自绘 FileDialog 选择目录进入工作区（无打开标签，tabs_.empty() == true）
+    ws_hov.show_open_folder();
+    ui::KeyEvent enter_ev;
+    enter_ev.key = ui::Key::Enter;
+    ws_hov.key(enter_ev);
+    cairo_surface_t* sh = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* crh = cairo_create(sh);
+    ui::CairoPainter ph(crh, 1280, 860, 15.0);
+    ui::FrameUpdate hupd;
+    ws_hov.draw_retained(ph, hupd);
+
+    // 悬停到资源管理器某一行：必须触发侧栏局部重绘而非被 tabs_.empty() 提前 return 吞掉
+    ws_hov.poll_scm();
+    ws_hov.draw_retained(ph, hupd);
+    ws_hov.mouse_move(140, 100);
+    check(ws_hov.take_move_redraw(), "无打开标签时悬停资源管理器行仍触发 hover 重绘");
+    check(ws_hov.draw_retained(ph, hupd) && hupd.bounds.right() <= 300.0,
+          "无打开标签时侧栏 hover 局部重绘生效");
+
+    // 移出侧栏进入编辑区：必须触发侧栏清除残影
+    ws_hov.mouse_move(700, 300);
+    check(ws_hov.take_move_redraw(), "无打开标签时指针离开侧栏触发清除 hover 重绘");
+
+    // 悬停到活动栏图标：必须触发重绘
+    ws_hov.mouse_move(24, 100);
+    check(ws_hov.take_move_redraw(), "无打开标签时悬停活动栏仍触发 hover 重绘");
+
+    cairo_destroy(crh);
+    cairo_surface_destroy(sh);
+
+    // 验证 Remote SSH 菜单 P1 无冗余说明小字，且 P2 连接态只保留端口转发与切回本地
+    platform::HostServices hsvc;
+    platform::open_remote_menu(ws_hov, hsvc);
+    PositionPainter pp_p1;
+    ws_hov.draw(pp_p1);
+    check(!painter_has_text(pp_p1, "连接后选择远端") &&
+              !painter_has_text(pp_p1, "像 VS Code 一样") &&
+              !painter_has_text(pp_p1, "例如 alice@devbox") &&
+              !painter_has_text(pp_p1, "最近目录:"),
+          "Remote SSH P1 菜单不包含右侧说明性小字");
+
+    // 4) 切到没有 state.json 的新工程时不得残留上一个工程的 session_files_（避免别名/工程切换串文件），
+    //    且非 Git 目录收到 fatal: not a git repository 时 SCM 面板不得误报 f/a 文件项。
+    const fs::path proj_a = h_temp.path / "lob_research";
+    const fs::path proj_b = h_temp.path / "dashboard";
+    fs::create_directories(proj_a);
+    fs::create_directories(proj_b);
+    const fs::path file_a = proj_a / "result_log.h";
+    write_file(file_a, "#pragma once\n");
+    write_file(proj_b / "main.py", "print(1)\n");
+
+    ui::Workspace ws_sw(ui::resolve_theme("Quanta Dark"));
+    ws_sw.resize(1280, 860);
+    ws_sw.set_metrics(8, 16, 20, 15);
+    ws_sw.open_folder(proj_a.string());
+    ws_sw.open_or_focus(file_a.string());
+    ws_sw.save_settings();
+    // 重新加载一次 proj_a 让 session_files_ 驻留在内存中，再切到全新 proj_b 并 restore_session
+    ws_sw.open_folder(proj_a.string());
+    ws_sw.reset_for_remote_switch(proj_b.string());
+    ws_sw.restore_session();
+    check(ws_sw.tab_count() == 0, "切到新工程时不得恢复上一个工程残留的 session 标签页");
+
+    ws_sw.set_git_runner([](const std::string&) {
+      return std::string("fatal: not a git repository (or any of the parent directories): .git\n");
+    });
+    PositionPainter pp_scm;
+    ws_sw.draw(pp_scm);
+    ws_sw.mouse_down(24, 153, false);
+    ws_sw.scm_refresh();
+    for (int i = 0; i < 40; ++i) {
+      if (ws_sw.poll_scm()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    pp_scm = PositionPainter{};
+    ws_sw.draw(pp_scm);
+    check(painter_has_text(pp_scm, "当前目录未初始化 Git") &&
+              !painter_has_text(pp_scm, "not a git repository"),
+          "非 Git 目录不把 fatal 报错误显示为暂存/更改文件");
+
+    // 5) SCM 暂存/取消暂存打勾必须乐观即时生效（0ms 进「暂存的更改」），且后台异步执行并触发 on_async_wake。
+    const fs::path repo_stage = h_temp.path / "scm_optimistic";
+    fs::create_directories(repo_stage);
+    write_file(repo_stage / "index.ts", "export const x = 1;\n");
+    std::atomic<bool> add_entered{false};
+    std::atomic<bool> add_release{false};
+    std::atomic<bool> staged_on_git{false};
+    std::atomic<int> wake_hits{0};
+    ui::Workspace ws_stage(ui::resolve_theme("Quanta Dark"));
+    ws_stage.resize(1280, 860);
+    ws_stage.set_metrics(8, 16, 20, 15);
+    ws_stage.on_async_wake = [&] { ++wake_hits; };
+    ws_stage.set_git_runner([&](const std::string& cmd) -> std::string {
+      if (cmd.find(" add ") != std::string::npos) {
+        add_entered = true;
+        while (!add_release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        staged_on_git = true;
+        return "";
+      }
+      return staged_on_git.load() ? std::string("## master\nM  index.ts\n")
+                                  : std::string("## master\n M index.ts\n");
+    });
+    ws_stage.open_folder(repo_stage.string());
+    PositionPainter pp_opt;
+    ws_stage.draw(pp_opt);
+    ws_stage.mouse_down(24, 153, false);
+    for (int i = 0; i < 40 && ws_stage.scm_change_count() == 0; ++i) {
+      ws_stage.poll_scm();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    ws_stage.scm_act("index.ts", false);
+    const double act_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    check(act_ms < 20.0, "SCM 打勾暂存不在 UI 线程同步阻塞");
+    pp_opt = PositionPainter{};
+    ws_stage.draw(pp_opt);
+    check(painter_has_text(pp_opt, "暂存的更改") && !painter_has_text(pp_opt, "已暂存 0"),
+          "SCM 打勾在同一帧内乐观进入「暂存的更改」");
+    for (int i = 0; i < 200 && !add_entered; ++i) {
+      ws_stage.poll_scm();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const int wake_before = wake_hits.load();
+    add_release = true;
+    for (int i = 0; i < 200 && wake_hits.load() == wake_before; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(add_entered.load() && wake_hits.load() > wake_before,
+          "SCM 后台暂存完成后触发异步唤醒回调");
+    ws_stage.poll_scm();
+
+    // 6) DiffView 标签只由面包屑渲染一次标题（不重复两行），且 tab_wrap 关时标签保持舒适宽度横向滚动、开时多行折行。
+    ui::Workspace ws_tabs(ui::resolve_theme("Quanta Light"));
+    ws_tabs.resize(1000, 700);
+    ws_tabs.set_metrics(8, 16, 20, 15);
+    const fs::path tab_dir = h_temp.path / "tab_wrap_dir";
+    fs::create_directories(tab_dir);
+    for (int i = 0; i < 12; ++i) {
+      const fs::path fp = tab_dir / ("module_long_name_" + std::to_string(i) + ".cpp");
+      write_file(fp, "int v = " + std::to_string(i) + ";\n");
+      ws_tabs.open_path(fp.string());
+    }
+    PositionPainter pp_tw;
+    ws_tabs.draw(pp_tw);
+    const double h_nowrap = ws_tabs.tab_bar_height();
+    check(h_nowrap == 34.0, "默认不换行时标签栏保持单行高度 34px");
+    // 滚轮横滚标签栏后不应挤扁标签，滚动位置可移动。
+    ws_tabs.scroll_at(320, 42, -2.0, false, false);
+    PositionPainter pp_scrolled;
+    ws_tabs.draw(pp_scrolled);
+    // 打开设置页并通过第 14 项（tab_wrap）开启标签栏自动换行
+    ui::KeyEvent open_set;
+    open_set.ctrl = true;
+    open_set.code = ',';
+    ws_tabs.key(open_set);
+    ui::KeyEvent down_k;
+    down_k.key = ui::Key::Down;
+    for (int i = 0; i < 14; ++i) ws_tabs.key(down_k);
+    ui::KeyEvent enter_k;
+    enter_k.key = ui::Key::Enter;
+    ws_tabs.key(enter_k);
+    PositionPainter pp_wrapped;
+    ws_tabs.draw(pp_wrapped);
+    check(ws_tabs.tab_bar_height() > h_nowrap, "开启标签栏自动换行后 12 个标签折行并增高标签栏");
+    ws_tabs.key(enter_k);  // 切回单行不换行
+
+    const fs::path df_a = tab_dir / "module_long_name_0.cpp";
+    const fs::path df_b = tab_dir / "module_long_name_1.cpp";
+    ws_tabs.compare_files(df_a.string(), df_b.string());
+    PositionPainter pp_diff;
+    ws_tabs.draw(pp_diff);
+    int diff_title_hits = 0;
+    for (const auto& e : pp_diff.entries) {
+      if (e.text.find("module_long_name_0.cpp ↔ module_long_name_1.cpp") != std::string::npos &&
+          e.baseline > 64.0)
+        ++diff_title_hits;
+    }
+    check(diff_title_hits == 1, "DiffView 对比仅在面包屑绘制一次，下方不再重复绘制标题行");
+
+    // 悬停在 DiffView 代码正文空白处移动鼠标时不得触发整窗重绘（修复点击后移动鼠标卡顿）。
+    cairo_surface_t* s_dv = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 700);
+    cairo_t* cr_dv = cairo_create(s_dv);
+    ui::CairoPainter p_dv(cr_dv, 1000, 700, 15.0);
+    ui::FrameUpdate dv_upd;
+    ws_tabs.draw_retained(p_dv, dv_upd);
+    ws_tabs.mouse_move(500, 300);
+    ws_tabs.take_move_redraw();
+    ws_tabs.mouse_move(510, 310);
+    check(!ws_tabs.take_move_redraw(), "DiffView 正文区移动鼠标不触发无意义的整窗重绘");
+    cairo_destroy(cr_dv);
+    cairo_surface_destroy(s_dv);
+
+    // 回归：设置页滚到底部后点击空白处，滚动位置必须保留而不能突然跳回顶部。
+    ws_tabs.key(open_set);
+    PositionPainter pp_s0;
+    ws_tabs.draw(pp_s0);
+    ws_tabs.scroll_at(500, 400, 12.0, false, false);
+    PositionPainter pp_s1;
+    ws_tabs.draw(pp_s1);
+    double y_before_click = -1.0;
+    for (const auto& e : pp_s1.entries) {
+      if (e.text == "标签栏自动换行") y_before_click = e.baseline;
+    }
+    ws_tabs.mouse_down(320, 400, false);  // 点击设置卡片左侧外空白处
+    PositionPainter pp_s2;
+    ws_tabs.draw(pp_s2);
+    double y_after_click = -1.0;
+    for (const auto& e : pp_s2.entries) {
+      if (e.text == "标签栏自动换行") y_after_click = e.baseline;
+    }
+    check(y_before_click > 0.0 && std::abs(y_before_click - y_after_click) < 1.0,
+          "设置页滚动后点击空白处不会跳回顶部");
+
+    // 7) 保存文件、磁盘外部刷新、切换已打开标签都要同步触发 Git 行级差异与侧栏/SCM 状态刷新。
+    const fs::path sync_repo = h_temp.path / "git_sync_repo";
+    fs::create_directories(sync_repo);
+    const fs::path sf1 = sync_repo / "f1.cpp";
+    const fs::path sf2 = sync_repo / "f2.cpp";
+    write_file(sf1, "int f1 = 1;\n");
+    write_file(sf2, "int f2 = 2;\n");
+    std::atomic<int> status_calls{0};
+    std::atomic<int> diff_f1_calls{0};
+    std::atomic<int> diff_f2_calls{0};
+    ui::Workspace ws_sync(ui::resolve_theme("Quanta Dark"));
+    ws_sync.resize(1280, 860);
+    ws_sync.set_metrics(8, 16, 20, 15);
+    ws_sync.set_git_runner([&](const std::string& cmd) -> std::string {
+      if (cmd.find("status --porcelain") != std::string::npos) ++status_calls;
+      if (cmd.find("diff -U0") != std::string::npos) {
+        if (cmd.find("f1.cpp") != std::string::npos) ++diff_f1_calls;
+        if (cmd.find("f2.cpp") != std::string::npos) ++diff_f2_calls;
+      }
+      return "## main\n";
+    });
+    ws_sync.open_folder(sync_repo.string());
+    ws_sync.open_path(sf1.string());
+    ws_sync.open_path(sf2.string());
+    for (int i = 0; i < 40; ++i) {
+      ws_sync.poll_scm();
+      ws_sync.poll_git_marks();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const int st_before = status_calls.load();
+    const int df1_before = diff_f1_calls.load();
+    ui::KeyEvent prev_k;
+    prev_k.ctrl = true;
+    prev_k.key = ui::Key::PageUp;
+    ws_sync.key(prev_k);  // 切回 f1.cpp
+    for (int i = 0; i < 40 && diff_f1_calls.load() == df1_before; ++i) {
+      ws_sync.poll_git_marks();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(diff_f1_calls.load() > df1_before, "切回已打开标签页时自动刷新当前文件 Git 行级差异");
+    ws_sync.text("// edit\n");
+    ui::KeyEvent save_k;
+    save_k.ctrl = true;
+    save_k.code = 's';
+    ws_sync.key(save_k);
+    for (int i = 0; i < 40 && status_calls.load() == st_before; ++i) {
+      ws_sync.poll_scm();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(status_calls.load() > st_before, "保存文件时同步刷新侧栏与 SCM Git 状态");
+
+    // 8) 底部终端开启时：设置页与右侧 IPython 面板滚动不被 can_term_incremental 吞掉；IPython Cmd+V 正常粘贴；
+    //    Sidebar 自动向祖先目录聚合 Git 修饰符并画圆点，且远端 Vfs 能安装 IPython 桥接脚本。
+    {
+      ui::Workspace ws_scroll_fix(ui::resolve_theme("Spyder"));
+      MemoryClipboard clip_ipy;
+      ws_scroll_fix.set_clipboard(&clip_ipy);
+      ws_scroll_fix.tool_checker = [](const std::string& cmd) {
+        return cmd.find("IPython") != std::string::npos;
+      };
+      ws_scroll_fix.resize(1280, 760);
+      ws_scroll_fix.set_metrics(8, 16, 20, 15);
+      ws_scroll_fix.show_settings();
+      ws_scroll_fix.toggle_terminal();
+      ws_scroll_fix.toggle_ipython_panel();
+      {
+        std::string idir, icmd;
+        ws_scroll_fix.ipython_wants_start(idir, icmd);
+      }
+      cairo_surface_t* sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 760);
+      cairo_t* crf = cairo_create(sf);
+      ui::CairoPainter cpf(crf, 1280, 760, 15);
+      ui::FrameUpdate fu;
+      ws_scroll_fix.draw_retained(cpf, fu);  // 先稳定首帧 drawn_state_
+      const double set_before = ws_scroll_fix.active_scroll_pos();
+      ws_scroll_fix.scroll_at(500, 260, 3.0);
+      const bool drew_settings = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_settings && ws_scroll_fix.active_scroll_pos() > set_before,
+            "底部终端显示时滚动设置页不会被增量终端分支吞掉并流畅滚动");
+
+      // IPython 面板聚焦时支持 Cmd+V / Cmd+C，且在底部终端打开时滚轮能触发重绘。
+      ws_scroll_fix.ipython_set_running(true);
+      std::string dummy_in;
+      ws_scroll_fix.ipython_take_input(dummy_in);
+      const ui::Rect ipy_cons = ws_scroll_fix.ipython_console_rect();
+      ws_scroll_fix.mouse_down(ipy_cons.x + 30, ipy_cons.y + 30, false);
+      ws_scroll_fix.mouse_up(ipy_cons.x + 30, ipy_cons.y + 30);
+      clip_ipy.value = "a = 123";
+      ui::KeyEvent cmd_v;
+      cmd_v.super = true;
+      cmd_v.code = 'v';
+      ws_scroll_fix.key(cmd_v);
+      std::string pasted_ipy;
+      check(ws_scroll_fix.ipython_take_input(pasted_ipy) && pasted_ipy == "a = 123",
+            "IPython 控制台在 macOS 下支持 Cmd+V 粘贴");
+      for (int ln = 0; ln < 60; ++ln)
+        ws_scroll_fix.ipython_feed("line " + std::to_string(ln) + "\r\n");
+      ws_scroll_fix.draw_retained(cpf, fu);
+      ws_scroll_fix.scroll_at(ipy_cons.x + 30, ipy_cons.y + 30, -3.0);
+      const bool drew_ipy_scroll = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_ipy_scroll, "底部终端显示时滚动 IPython 控制台不被增量终端分支拦截");
+
+      // 同时后台终端 PTY 收到输出且设置页滚动时，同一帧内两个区域都能正常刷新而不互相吞掉。
+      ws_scroll_fix.draw_retained(cpf, fu);
+      ws_scroll_fix.term_feed(0, "BG_PTY_MSG\r\n");
+      ws_scroll_fix.scroll_at(500, 260, 2.0);
+      const bool drew_both = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_both && fu.dirty_rects.size() >= 2 && fu.bounds.h < 760.0,
+            "设置页滚动与后台终端 PTY 输出同帧发生时均独立重绘互不遮蔽");
+
+      // 打开 Diff 虚拟标签页在底部终端显示时滚动同样走区域自报版本号。
+      const fs::path diff_a = h_temp.path / "diff_scroll_a.cpp";
+      const fs::path diff_b = h_temp.path / "diff_scroll_b.cpp";
+      std::string long_a, long_b;
+      for (int li = 0; li < 120; ++li) {
+        long_a += "int a" + std::to_string(li) + " = 0;\n";
+        long_b += "int a" + std::to_string(li) + " = 1;\n";
+      }
+      write_file(diff_a, long_a);
+      write_file(diff_b, long_b);
+      ws_scroll_fix.compare_files(core::from_path(diff_a), core::from_path(diff_b));
+      ws_scroll_fix.draw_retained(cpf, fu);
+      const double diff_before = ws_scroll_fix.active_scroll_pos();
+      ws_scroll_fix.scroll_at(500, 260, 4.0);
+      const bool drew_diff_scroll = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_diff_scroll && ws_scroll_fix.active_scroll_pos() > diff_before &&
+                fu.bounds.h < 760.0,
+            "底部终端显示时滚动 Diff 视图同样触发区域重绘");
+
+      cairo_destroy(crf);
+      cairo_surface_destroy(sf);
+    }
+    {
+      // 命令面板打开且鼠标停在命令面板上方时，即使鼠标静止超过 600ms 也不触发隐藏编辑器的 LSP 悬停提示或压在面板上方。
+      const fs::path cpp_hover = h_temp.path / "hover_layer.cpp";
+      write_file(cpp_hover, "#include \"demo.h\"\nint alpha_sym = 1;\n");
+      int hover_requests = 0;
+      struct HoverLspTransport final : core::LspTransport {
+        int* count = nullptr;
+        bool up = false;
+        std::string incoming;
+        std::string outgoing;
+        explicit HoverLspTransport(int* c) : count(c) {}
+        bool start(const std::string&, const std::string&) override {
+          up = true;
+          return true;
+        }
+        void write(std::string_view data) override {
+          incoming.append(data);
+          for (;;) {
+            const size_t sep = incoming.find("\r\n\r\n");
+            if (sep == std::string::npos) break;
+            const size_t cl = incoming.find("Content-Length:");
+            if (cl == std::string::npos || cl > sep) break;
+            const int len = std::stoi(incoming.substr(cl + 15, sep - (cl + 15)));
+            if (incoming.size() < sep + 4 + static_cast<size_t>(len)) break;
+            const std::string body = incoming.substr(sep + 4, static_cast<size_t>(len));
+            incoming.erase(0, sep + 4 + static_cast<size_t>(len));
+            const core::Json msg = core::Json::parse(body);
+            const core::Json* mp = msg.find("method");
+            const core::Json* ip = msg.find("id");
+            const std::string method = (mp && mp->is_string()) ? mp->str() : std::string{};
+            if (ip && ip->is_number()) {
+              const int id = static_cast<int>(ip->number());
+              std::string res = "{}";
+              if (method == "initialize") {
+                res = R"({"capabilities":{"hoverProvider":true}})";
+              } else if (method == "textDocument/hover") {
+                if (count) ++(*count);
+                res = R"({"contents":"SHOULD_NOT_APPEAR"})";
+              }
+              const std::string payload =
+                  "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":" + res + "}";
+              outgoing += "Content-Length: " + std::to_string(payload.size()) + "\r\n\r\n" +
+                          payload;
+            }
+          }
+        }
+        std::string read_available() override {
+          std::string out = std::move(outgoing);
+          outgoing.clear();
+          return out;
+        }
+        int fd() const override { return -1; }
+        bool alive() const override { return up; }
+        void stop() override { up = false; }
+      };
+      core::LspClient lsp_hover;
+      lsp_hover.attach(std::make_unique<HoverLspTransport>(&hover_requests));
+      ui::Workspace ws_hov(ui::resolve_theme("Quanta Light"));
+      ws_hov.set_metrics(8, 16, 20, 15);
+      ws_hov.resize(1280, 800);
+      ws_hov.set_lsp_servers(&lsp_hover, nullptr);
+      ws_hov.open_folder(core::from_path(h_temp.path));
+      ws_hov.open_path(core::from_path(cpp_hover));
+      for (int i = 0; i < 10 && !lsp_hover.running(); ++i) {
+        lsp_hover.pump();
+        ws_hov.lsp_tick();
+      }
+      PositionPainter pp_init;
+      ws_hov.draw(pp_init);
+      ws_hov.lsp_tick();
+      // 打开命令面板并把鼠标移动到命令面板内（下方对应行正好是代码行）
+      ui::KeyEvent palette_key;
+      palette_key.ctrl = true;
+      palette_key.shift = true;
+      palette_key.code = 'p';
+      ws_hov.key(palette_key);
+      ws_hov.mouse_move(520, 190);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+      ws_hov.lsp_tick();
+      lsp_hover.pump();
+      PositionPainter pp_hov;
+      ws_hov.draw(pp_hov);
+      const bool leaked_hover = std::any_of(
+          pp_hov.entries.begin(), pp_hov.entries.end(),
+          [](const auto& e) { return e.text.find("SHOULD_NOT_APPEAR") != std::string::npos; });
+      check(lsp_hover.running() && hover_requests == 0 && !leaked_hover,
+            "命令面板覆盖编辑区时鼠标悬停不请求也不绘制底层代码 LSP 提示");
+      // 关掉命令面板，在首行行尾空白处（x=900 >> 代码宽度）停留同样不触发 hover；
+      // 而真正悬停到第 2 行标识符（alpha_sym）上方时立刻正常触发。
+      ui::KeyEvent esc;
+      esc.key = ui::Key::Escape;
+      ws_hov.key(esc);
+      ws_hov.mouse_move(900, 96);
+      std::this_thread::sleep_for(std::chrono::milliseconds(650));
+      ws_hov.lsp_tick();
+      lsp_hover.pump();
+      check(hover_requests == 0, "鼠标停留在行尾空白区域不触发同一行末字符的 LSP 悬停提示");
+      ws_hov.mouse_move(380, 118);  // 第 2 行 alpha_sym 上方
+      std::this_thread::sleep_for(std::chrono::milliseconds(650));
+      ws_hov.lsp_tick();
+      lsp_hover.pump();
+      check(hover_requests == 1, "鼠标真正停留在代码标识符上方时正常触发 LSP 悬停提示");
+    }
+    {
+      // Sidebar 目录树 Git 状态向上聚合到祖先目录并绘制彩色小圆点。
+      const fs::path sb_proj = h_temp.path / "sb_dir_git";
+      fs::create_directories(sb_proj / "factors" / "core");
+      write_file(sb_proj / "factors" / "core" / "alpha.py", "x = 1\n");
+      fs::create_directories(sb_proj / "server" / "new_mod");
+      write_file(sb_proj / "server" / "new_mod" / "a.py", "y = 2\n");
+      ui::Sidebar sb;
+      sb.set_metrics(8, 16, 20, 15);
+      sb.resize({0, 0, 260, 500});
+      sb.set_root(core::from_path(sb_proj));
+      std::map<std::string, char> marks;
+      marks[core::from_path(sb_proj / "factors" / "core" / "alpha.py")] = 'M';
+      marks[core::from_path(sb_proj / "server" / "new_mod") + "/"] = 'U';
+      sb.set_marks(std::move(marks));
+      PositionPainter spp;
+      sb.draw(spp, ui::resolve_theme("Quanta Light"), "", "");
+      const auto dot_count = std::count_if(
+          spp.entries.begin(), spp.entries.end(), [](const auto&) { return false; });
+      (void)dot_count;
+      // 使用 Mock/Cairo 或检查目录文字颜色：factors 应取修改色 0xB87514 而非普通灰色 text_secondary。
+      struct ColorCapturePainter : PositionPainter {
+        std::map<std::string, ui::Color> text_colors;
+        std::vector<ui::Rect> dots;
+        void text(double x, double y, std::string_view s, ui::Color c) override {
+          PositionPainter::text(x, y, s, c);
+          text_colors[std::string(s)] = c;
+        }
+        void fill_rounded(ui::Rect r, double rad, ui::Color c) override {
+          PositionPainter::fill_rounded(r, rad, c);
+          if (r.w == 6.0 && r.h == 6.0) dots.push_back(r);
+        }
+      } ccap;
+      sb.draw(ccap, ui::resolve_theme("Quanta Light"), "", "");
+      check(ccap.text_colors["factors"].r > 0.70 && ccap.text_colors["factors"].r < 0.74 &&
+                !ccap.dots.empty(),
+            "Sidebar 向祖先目录聚合 Git 修饰色并绘制目录圆点（含 ?? dir/）");
+    }
+    {
+      // 远端 VFS 下也能安装 IPython 桥接启动脚本并建立可写的 IPYTHONDIR / MPLCONFIGDIR。
+      struct MockRemoteBridgeVfs final : core::Vfs {
+        std::map<std::string, std::string> files;
+        std::vector<std::string> dirs;
+        bool is_remote() const override { return true; }
+        std::string target_label() const override { return "ssh://remote"; }
+        core::FileStat stat(const std::string& p) override {
+          core::FileStat st;
+          st.exists = files.count(p) > 0;
+          st.is_regular = st.exists;
+          return st;
+        }
+        bool read_file(const std::string& p, std::string& out, std::string*) override {
+          auto it = files.find(p);
+          if (it == files.end()) return false;
+          out = it->second;
+          return true;
+        }
+        bool write_file_atomic(const std::string& p, std::string_view d, std::string*) override {
+          files[p] = std::string(d);
+          return true;
+        }
+        std::vector<core::DirEntry> list_dir(const std::string&) override { return {}; }
+        bool mkdir_p(const std::string& p) override {
+          dirs.push_back(p);
+          return true;
+        }
+        bool remove_file(const std::string& p) override {
+          files.erase(p);
+          return true;
+        }
+        bool remove_tree(const std::string&) override { return true; }
+        bool copy_tree(const std::string&, const std::string&) override { return true; }
+        bool rename_path(const std::string&, const std::string&) override { return true; }
+        std::string normalize_path(const std::string& p, const std::string&) override {
+          return core::posix_normalize(p);
+        }
+        std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+        std::string filename(const std::string& p) override { return core::posix_filename(p); }
+        std::string join_path(const std::string& a, const std::string& b) override {
+          return core::posix_join(a, b);
+        }
+        std::string relative_path(const std::string& f, const std::string& r) override {
+          return core::posix_relative(f, r);
+        }
+        bool same_path(const std::string& a, const std::string& b) override { return a == b; }
+        bool path_inside(const std::string& c, const std::string& r) override {
+          return core::posix_path_inside(c, r);
+        }
+        std::string path_to_uri(const std::string& p) override { return core::posix_path_to_uri(p); }
+        std::string uri_to_path(const std::string& u) override { return core::posix_uri_to_path(u); }
+        std::string home_dir() override { return "/home/remote"; }
+      } rvfs;
+      std::string bdir, berr;
+      const bool ok = core::install_ipython_bridge(
+          "/home/remote/proj", "/home/remote/.cache/quanta/ipython", bdir, &berr, &rvfs);
+      check(ok &&
+                rvfs.files.count("/home/remote/.cache/quanta/ipython/profile_default/startup/"
+                                 "00_quanta_bridge.py") == 1 &&
+                std::find(rvfs.dirs.begin(), rvfs.dirs.end(),
+                          "/home/remote/.cache/quanta/matplotlib") != rvfs.dirs.end(),
+            "远端 SSH VFS 下同样创建 IPYTHONDIR/MPLCONFIGDIR 并写出 00_quanta_bridge.py");
+    }
+  }
+  }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

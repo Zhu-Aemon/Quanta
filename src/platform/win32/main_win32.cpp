@@ -29,13 +29,14 @@
 #include "platform/file_ops.h"
 #include "platform/ports.h"
 #include "platform/process.h"
+#include "platform/remote/ssh_askpass.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
 #include "platform/tcp.h"
 #include "platform/win32/clipboard_win32.h"
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
-#include "ui/cairo_painter.h"
+#include "platform/win32/win32_surface.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -131,20 +132,11 @@ bool is_modifier_vk(WPARAM vk) {
 
 struct App {
   HWND hwnd = nullptr;
-  HDC dc = nullptr;
-  HDC mem_dc = nullptr;
-  HBITMAP bitmap = nullptr;
-  HBITMAP old_bitmap = nullptr;
-  void* bits = nullptr;
-  cairo_surface_t* surface = nullptr;
-  cairo_t* cr = nullptr;
-  std::unique_ptr<ui::CairoPainter> painter;
+  platform::Win32SurfacePresenter surf;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardWin32 clipboard;
   platform::HostServices svc;
   core::FramePacer pacer;
-  int width = 0;
-  int height = 0;
   bool fullscreen = false;
   bool dirty = true;
   bool interactive_dirty = false;
@@ -162,81 +154,18 @@ struct App {
 };
 
 void teardown_device(App& app) {
-  if (app.cr) {
-    cairo_destroy(app.cr);
-    app.cr = nullptr;
-  }
-  if (app.surface) {
-    cairo_surface_destroy(app.surface);
-    app.surface = nullptr;
-  }
-  app.painter.reset();
-  if (app.mem_dc && app.old_bitmap) ::SelectObject(app.mem_dc, app.old_bitmap);
-  if (app.bitmap) {
-    ::DeleteObject(app.bitmap);
-    app.bitmap = nullptr;
-  }
-  if (app.mem_dc) {
-    ::DeleteDC(app.mem_dc);
-    app.mem_dc = nullptr;
-  }
-  app.bits = nullptr;
+  app.surf.teardown_device();
 }
 
-/// 用一个与窗口等大的 DIBSection 做 cairo 目标：画完 BitBlt 上去，省掉一次拷贝。
 void make_device(App& app, int width, int height) {
-  teardown_device(app);
-  if (width <= 0 || height <= 0) return;
-
-  BITMAPINFO bi{};
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = width;
-  bi.bmiHeader.biHeight = -height;  // 负数 = 自顶向下，和 cairo 的行序一致
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-
-  if (!app.dc) app.dc = ::GetDC(app.hwnd);
-  app.mem_dc = ::CreateCompatibleDC(app.dc);
-  app.bitmap = ::CreateDIBSection(app.dc, &bi, DIB_RGB_COLORS, &app.bits, nullptr, 0);
-  if (!app.bitmap || !app.bits) return;
-  // DIBSection 初始是全 0（= 全透明黑）。32 位 DIB 走 BitBlt 时 Windows 会认 alpha，
-  // 透明区就露出窗口底色（黑）。先把 alpha 全部置成不透明，任何没画到的地方也不会发黑。
-  std::memset(app.bits, 0xFF, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
-  app.old_bitmap = static_cast<HBITMAP>(::SelectObject(app.mem_dc, app.bitmap));
-
-  // BitBlt 要求预乘 alpha 的 32 位位图用 BI_RGB；cairo 默认就是预乘 ARGB32
-  app.surface = cairo_image_surface_create_for_data(static_cast<unsigned char*>(app.bits),
-                                                    CAIRO_FORMAT_ARGB32, width, height, width * 4);
-  app.cr = cairo_create(app.surface);
-  app.width = width;
-  app.height = height;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px(),
-                                                   app.ws->glyph_mode());
-  app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
-                      app.painter->ascent());
-  app.ws->resize(width, height);
+  if (!app.ws) return;
+  app.surf.make_device(app.hwnd, *app.ws, width, height);
   app.pacer.reset();
 }
 
 void render(App& app) {
-  if (!app.painter || !app.mem_dc) return;
-  ui::FrameUpdate upd;
-  if (!app.ws->draw_retained(*app.painter, upd) || upd.empty()) return;
-  cairo_surface_flush(app.surface);
-  auto blit_rect = [&](const ui::Rect& r) {
-    const int dx = std::clamp(static_cast<int>(std::floor(r.x)), 0, app.width);
-    const int dy = std::clamp(static_cast<int>(std::floor(r.y)), 0, app.height);
-    const int dw = std::clamp(static_cast<int>(std::ceil(r.right())) - dx, 0, app.width - dx);
-    const int dh = std::clamp(static_cast<int>(std::ceil(r.bottom())) - dy, 0, app.height - dy);
-    if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
-  };
-  if (!upd.has_scroll && !upd.dirty_rects.empty()) {
-    for (const ui::Rect& dr : upd.dirty_rects) blit_rect(dr);
-  } else {
-    blit_rect(upd.bounds);
-  }
-  app.pacer.mark_presented(std::chrono::steady_clock::now());
+  if (!app.ws) return;
+  if (app.surf.render(*app.ws)) app.pacer.mark_presented(std::chrono::steady_clock::now());
 }
 
 void set_title(App& app, const std::string& text) {
@@ -249,6 +178,7 @@ LPCWSTR cursor_name(int kind) {
   return kind == 1 ? reinterpret_cast<LPCWSTR>(IDC_SIZEWE)
          : kind == 2 ? reinterpret_cast<LPCWSTR>(IDC_SIZENS)
          : kind == 3 ? reinterpret_cast<LPCWSTR>(IDC_IBEAM)
+         : kind == 4 ? reinterpret_cast<LPCWSTR>(IDC_HAND)
                      : reinterpret_cast<LPCWSTR>(IDC_ARROW);
 }
 
@@ -368,6 +298,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_MOUSEMOVE:
       // 只记录，不立即重绘：主循环每帧取最新位置处理一次
+      app->ws->set_nav_mod((wparam & MK_CONTROL) != 0);
       app->mouse_x = static_cast<double>(GET_X_LPARAM(lparam));
       app->mouse_y = static_cast<double>(GET_Y_LPARAM(lparam));
       app->mouse_moved = true;
@@ -423,11 +354,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         app->shift_latched = false;
       } else if (wparam == VK_SHIFT && (::GetKeyState(VK_MENU) & 0x8000) == 0) {
         app->shift_latched = false;
+      } else if (wparam == VK_CONTROL) {
+        app->ws->set_nav_mod(false);
+        if (app->ws->take_move_redraw()) app->interactive_dirty = true;
       }
       return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+      if (wparam == VK_CONTROL) {
+        app->ws->set_nav_mod(true);
+        if (app->ws->take_move_redraw()) app->interactive_dirty = true;
+      }
       bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
       const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
       if (wparam == VK_SHIFT) app->shift_latched = true;
@@ -468,6 +406,19 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
+  int argc = 0;
+  wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+  std::vector<std::string> full_args;
+  std::vector<std::string> raw_args;
+  for (int i = 0; i < argc && argv; ++i) {
+    std::string s = to_utf8(argv[i]);
+    if (i > 0) raw_args.push_back(s);
+    full_args.push_back(std::move(s));
+  }
+  if (argv) ::LocalFree(argv);
+
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(full_args)) return *ask_rc;
+
   const auto profile_start = std::chrono::steady_clock::now();
   auto profile_previous = profile_start;
   const bool profile_enabled = std::getenv("QUANTA_PROFILE_STARTUP") != nullptr;
@@ -482,12 +433,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   locate_assets();
   profile("资源定位");
 
-  int argc = 0;
-  wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-  std::vector<std::string> raw_args;
-  for (int i = 1; i < argc && argv; ++i) raw_args.push_back(to_utf8(argv[i]));
-  if (argv) ::LocalFree(argv);
-
   const platform::CliArgs cli = platform::parse_cli_args(raw_args, core::app_version());
   if (cli.exited) return cli.exit_code;
 
@@ -501,11 +446,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   std::setlocale(LC_ALL, "");
 
   App app;
+  app.svc.self_exe_path = platform::current_executable_path();
+  app.svc.on_remote_wake = [&app] {
+    if (app.hwnd) ::PostMessageW(app.hwnd, WM_APP + 1, 0, 0);
+  };
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Win32 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
   profile("工作区对象初始化");
-  app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
+  app.ws->on_zoom = [&app] { make_device(app, app.surf.width(), app.surf.height()); };
   app.ws->on_fullscreen = [&app] {
     if (!app.hwnd) return;
     app.fullscreen = !app.fullscreen;
@@ -632,6 +581,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   }
 
   ::KillTimer(app.hwnd, kTickId);
+  app.ws.reset();
+  app.svc.shutdown();
   teardown_device(app);
   return 0;
 }

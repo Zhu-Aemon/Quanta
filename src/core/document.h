@@ -11,6 +11,9 @@
 
 namespace core {
 
+struct FileStat;
+class Vfs;
+
 /// 一次批量替换中的一个非重叠区间 [begin, end) → text。
 /// 用于「全部替换」和多光标：只重建一次行索引，也只占一步撤销。
 struct Edit {
@@ -28,14 +31,19 @@ struct Change {
   bool valid = false;
 };
 
+class Vfs;
+
 /// 一个打开的文件：整块 UTF-8 缓冲 + 行首索引。
 /// 编辑是一次 O(n) 的重建行索引，对几十万字符的源码足够；
 /// 撤销用整块快照，不做增量日志（M0 阶段够用）。
 class Document {
  public:
   Document() { record_saved_baseline(); }
-  static Document open(const std::string& path);
+  static Document open(const std::string& path, Vfs* vfs = nullptr);
   static Document blank();
+
+  void set_vfs(Vfs* vfs) { vfs_ = vfs; }
+  Vfs* vfs() const { return vfs_; }
 
   const std::string& text() const { return text_; }
   const std::string& path() const { return path_; }
@@ -102,8 +110,12 @@ class Document {
   void save_as(const std::string& path);  // 另存：先写新路径，成功后才改 path_
   /// 磁盘上的文件被别人改过了吗（用来在编辑器里自动重载）。
   bool disk_changed() const;
+  /// 使用预先查好的 stat 结果判断磁盘变化（避免在远端主线程同步发 RPC）。
+  bool disk_changed(const FileStat& st) const;
   /// 已打开的文件是否被外部删除；删除时保留内存内容，由用户决定是否重建。
   bool disk_missing() const;
+  /// 使用预先查好的 stat 结果判断磁盘删除（避免在远端主线程同步发 RPC）。
+  bool disk_missing(const FileStat& st) const;
   /// 丢掉内存里的内容，按磁盘当前文本重来；撤销栈和脏标记一并清掉。
   void reload();
 
@@ -155,8 +167,10 @@ class Document {
   std::string encoding_ = "UTF-8";
   std::string saved_encoding_ = "UTF-8";
   static Codec codec_;
+  Vfs* vfs_ = nullptr;
   std::string history_dir_;
   std::filesystem::file_time_type mtime_{};
+  int64_t remote_mtime_ns_ = 0;
   unsigned version_ = 0;
   Change last_change_;
   bool typing_group_ = false;

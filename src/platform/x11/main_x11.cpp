@@ -7,6 +7,7 @@
 #include <glib.h>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@
 #include "platform/process.h"
 #include "platform/exec.h"
 #include "platform/path_alias.h"
+#include "platform/remote/ssh_askpass.h"
 #include "platform/shell.h"
 #include "platform/encoding.h"
 #include "platform/subprocess.h"
@@ -68,6 +70,7 @@ struct App {
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardX11 clipboard;
   platform::HostServices svc;
+  int wake_pipe[2] = {-1, -1};
   core::FramePacer pacer;
   // 文件拖放（XDND）：源窗口把 URI 列表塞进来，我们转成 open_path
   Atom xdnd_aware = 0;
@@ -366,6 +369,7 @@ Display* open_x_display() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
   // 语言服务器/调试适配器退出后继续写管道会收到 SIGPIPE；默认动作会直接杀进程。
   std::signal(SIGPIPE, SIG_IGN);
   locate_assets();
@@ -383,6 +387,19 @@ int main(int argc, char** argv) {
   std::setlocale(LC_ALL, "");  // XIM 要求进程 locale 生效，否则打不开输入法
 
   App app;
+  app.svc.self_exe_path = platform::current_executable_path(argc > 0 ? argv[0] : nullptr);
+  if (::pipe(app.wake_pipe) == 0) {
+    for (int fd : app.wake_pipe) {
+      const int f = ::fcntl(fd, F_GETFL, 0);
+      if (f >= 0) ::fcntl(fd, F_SETFL, f | O_NONBLOCK);
+    }
+    const int wfd = app.wake_pipe[1];
+    app.svc.on_remote_wake = [wfd] {
+      const char b = 1;
+      const ssize_t r = ::write(wfd, &b, 1);
+      (void)r;
+    };
+  }
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
@@ -564,11 +581,16 @@ int main(int argc, char** argv) {
     const Cursor horiz = XCreateFontCursor(app.dpy, XC_sb_h_double_arrow);
     const Cursor vert = XCreateFontCursor(app.dpy, XC_sb_v_double_arrow);
     const Cursor text = XCreateFontCursor(app.dpy, XC_xterm);
-    app.ws->on_cursor = [&app, arrow, horiz, vert, text](int kind) {
+    const Cursor hand = XCreateFontCursor(app.dpy, XC_hand2);
+    app.ws->on_cursor = [&app, arrow, horiz, vert, text, hand](int kind) {
       if (kind == app.last_cursor) return;
       app.last_cursor = kind;
       XDefineCursor(app.dpy, app.win,
-                    kind == 1 ? horiz : kind == 2 ? vert : kind == 3 ? text : arrow);
+                    kind == 1 ? horiz
+                    : kind == 2 ? vert
+                    : kind == 3 ? text
+                    : kind == 4 ? hand
+                                : arrow);
       XFlush(app.dpy);
     };
   }
@@ -700,6 +722,10 @@ int main(int argc, char** argv) {
             // 把按键（含 Alt+M / Ctrl+Space / Super+Space / 独立 Shift 等输入法热键）交给 fcitx5；
             // 仅保留 Ctrl+` 给编辑器开关终端，避免被 Rime 方案选单劫持。
             const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+            if (keysym == XK_Control_L || keysym == XK_Control_R) {
+              app.ws->set_nav_mod(true);
+              if (app.ws->take_move_redraw()) move_redraw = true;
+            }
             const bool ctrl_grave = keysym == XK_grave && (ev.xkey.state & ControlMask) != 0;
             if (app.fim && app.fim->available() && !ctrl_grave) {
               if (app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, false, ev.xkey.time)) {
@@ -711,9 +737,13 @@ int main(int argc, char** argv) {
             break;
           }
           case KeyRelease: {
+            const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
+            if (keysym == XK_Control_L || keysym == XK_Control_R) {
+              app.ws->set_nav_mod(false);
+              if (app.ws->take_move_redraw()) move_redraw = true;
+            }
             // 独立修饰键切换（如 Shift_L）依赖 KeyPress + KeyRelease 配对才触发。
             if (app.fim && app.fim->available()) {
-              const unsigned keysym = XLookupKeysym(&ev.xkey, 0);
               app.fim->process_key(keysym, ev.xkey.keycode, ev.xkey.state, true, ev.xkey.time);
             }
             break;
@@ -790,6 +820,7 @@ int main(int argc, char** argv) {
             // 就是上次在窗口外松手丢了 ButtonRelease，先清掉再动，否则拖到窗口外
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
+            app.ws->set_nav_mod((ev.xmotion.state & ControlMask) != 0);
             app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
             if (app.ws->take_move_redraw()) move_redraw = true;
             break;
@@ -898,6 +929,10 @@ int main(int argc, char** argv) {
     }
     if (!running) break;
 
+    if (app.wake_pipe[0] >= 0) {
+      char buf[64];
+      while (::read(app.wake_pipe[0], buf, sizeof(buf)) > 0) {}
+    }
     if (platform::pump_workspace_runtime(*app.ws, app.svc)) dirty = true;
     if (app.im_dirty) {
       dirty = true;
@@ -944,6 +979,10 @@ int main(int argc, char** argv) {
       if (lfd >= 0) fds[nfds++] = {lfd, POLLIN, 0};
     for (const auto& kv : app.svc.shells)
       if (kv.second->fd() >= 0 && nfds < 64) fds[nfds++] = {kv.second->fd(), POLLIN, 0};
+    if (const int rwfd = app.svc.remote_wake_fd(); rwfd >= 0 && nfds < 64)
+      fds[nfds++] = {rwfd, POLLIN, 0};
+    if (app.wake_pipe[0] >= 0 && nfds < 64)
+      fds[nfds++] = {app.wake_pipe[0], POLLIN, 0};
     int wait_ms = dec.next_wake_ms >= 0 ? dec.next_wake_ms : 200;
     GPollFD gpfds[16]{};
     gint max_prio = 0;
@@ -1003,10 +1042,14 @@ int main(int argc, char** argv) {
     }
   }
 
+  app.ws.reset();
+  app.svc.shutdown();
   app.surf.teardown_device();
   app.surf.release_gc();
   if (app.ic) XDestroyIC(app.ic);
   if (app.im) XCloseIM(app.im);
+  if (app.wake_pipe[0] >= 0) ::close(app.wake_pipe[0]);
+  if (app.wake_pipe[1] >= 0) ::close(app.wake_pipe[1]);
   XDestroyWindow(app.dpy, app.win);
   XCloseDisplay(app.dpy);
   return 0;

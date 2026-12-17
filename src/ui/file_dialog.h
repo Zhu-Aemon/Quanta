@@ -7,7 +7,12 @@
 
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
+
+namespace core {
+class Vfs;
+}
 
 namespace ui {
 
@@ -16,11 +21,17 @@ class Clipboard;
 enum class FileMode { Open, Save, Folder };
 
 /// 自绘的打开/另存对话框：目录列表 + 文件名输入。
-/// 不链 GTK，跨平台只靠 std::filesystem，和编辑器共用同一套字体与配色。
+/// 经由 core::Vfs 枚举和校验路径，本地与远端 SSH 目录共用同一套字体与交互。
 class FileDialog {
  public:
+  void set_vfs(core::Vfs* vfs) { vfs_ = vfs; }
   void open(FileMode mode, const std::filesystem::path& start, const std::string& name);
+  void open_utf8(FileMode mode, const std::string& start, const std::string& name);
   bool active() const { return active_; }
+  bool hit_input(double x, double y) const {
+    return active_ && input_.w > 0 && x >= input_.x && x <= input_.right() && y >= input_.y &&
+           y <= input_.bottom();
+  }
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
 
   void draw(Painter& p, const Theme& t, int win_w, int win_h);
@@ -34,6 +45,7 @@ class FileDialog {
 
   bool has_result() const { return has_result_; }
   std::filesystem::path take_result();
+  std::string take_result_utf8();
   void clear_result() { has_result_ = false; }
 
  private:
@@ -41,10 +53,17 @@ class FileDialog {
     std::string name;
     bool dir = false;
   };
+  struct Crumb {
+    Rect rect;
+    std::string label;
+    std::string path;
+  };
 
+  core::Vfs& vfs_ref() const;
+  double row_h() const;
   void layout(int win_w, int win_h);
   void reload();
-  void enter(const std::filesystem::path& p);
+  void enter(const std::string& p);
   void up_dir();
   void confirm();
   void move_selection(int delta);
@@ -61,18 +80,24 @@ class FileDialog {
   bool active_ = false;
   bool has_result_ = false;
   bool input_dragging_ = false;
+  bool show_hidden_ = false;
+  int hot_btn_ = 0;    // 0=无, 1=确认, 2=取消, 3=上级, 4=隐藏文件, 5=主目录
+  int hot_crumb_ = -1;
+  int hot_row_ = -1;
   FileMode mode_ = FileMode::Open;
+  core::Vfs* vfs_ = nullptr;
   Clipboard* clipboard_ = nullptr;
-  std::filesystem::path cwd_;
-  std::filesystem::path result_;
+  std::string cwd_;
+  std::string result_;
   std::vector<Entry> entries_;
+  std::vector<Crumb> crumbs_;
   std::string typed_;
   size_t cursor_ = 0;
   size_t anchor_ = 0;
   double input_scroll_ = 0;
   std::string error_;
   int sel_ = 0;
-  int scroll_ = 0;
+  ScrollModel scroll_;
   int rows_ = 1;
   double adv_ = 8;
   double adv_wide_ = 16;
@@ -80,6 +105,10 @@ class FileDialog {
   double asc_ = 14;
 
   Rect box_;
+  Rect home_btn_;
+  Rect up_btn_;
+  Rect hidden_btn_;
+  Rect path_bar_;
   Rect list_;
   Rect input_;
   Rect ok_;

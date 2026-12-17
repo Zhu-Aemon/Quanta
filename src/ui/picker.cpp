@@ -63,7 +63,8 @@ void Picker::open(std::string title, std::vector<Item> items) {
   dragging_ = false;
   input_scroll_ = 0;
   selected_ = 0;
-  first_ = 0;
+  scroll_.pos = 0;
+  ++scroll_.rev;
   hot_ = -1;
   last_mouse_x_ = -1.0;
   last_mouse_y_ = -1.0;
@@ -91,15 +92,15 @@ void Picker::set_metrics(double advance, double advance_wide, double line_height
 }
 
 double Picker::row_h() const {
-  return lh_ <= 21.0 ? 20.0 : std::round(lh_ + 8.0);
+  return lh_ <= 21.0 ? 30.0 : std::round(lh_ + 13.0);
 }
 
 double Picker::input_h() const {
-  return lh_ <= 21.0 ? 30.0 : std::round(lh_ + 14.0);
+  return std::max(46.0, std::round(lh_ + 24.0));
 }
 
 double Picker::box_w() const {
-  return lh_ <= 21.0 ? 660.0 : std::round(lh_ * 28.0);
+  return lh_ <= 21.0 ? 720.0 : std::round(lh_ * 31.0);
 }
 
 int Picker::max_rows() const {
@@ -121,19 +122,19 @@ double Picker::measure(std::string_view text) const {
 bool Picker::caret_view_rect(double& x, double& y, double& h) const {
   if (!active_) return false;
   const Rect b = box();
-  const double qx = b.x + 12 + measure(title_) + 10;
+  const double qx = b.x + 18 + measure(title_) + 12;
   const std::string shown = needle();
   const size_t prefix = query_.size() - shown.size();
   const size_t pos = cursor_ <= prefix ? 0 : std::min(cursor_ - prefix, shown.size());
   const double caret = measure(std::string_view(shown).substr(0, pos));
-  const double view_w = std::max(1.0, b.w - (qx - b.x) - 16);
+  const double view_w = std::max(1.0, b.w - (qx - b.x) - 22);
   double scroll = input_scroll_;
   if (caret < scroll) scroll = caret;
   if (caret > scroll + view_w - 2) scroll = caret - view_w + 2;
   scroll = std::clamp(scroll, 0.0, std::max(0.0, measure(shown) - view_w + 2));
   x = qx - scroll + caret + 1;
-  y = b.y + 8;
-  h = input_h() - 16;
+  y = b.y + 11;
+  h = input_h() - 22;
   return true;
 }
 
@@ -198,7 +199,8 @@ void Picker::refilter() {
   hits_.reserve(scored.size());
   for (const auto& s : scored) hits_.push_back(s.second);
   selected_ = 0;
-  first_ = 0;
+  scroll_.pos = 0;
+  ++scroll_.rev;
   hot_ = -1;
 }
 
@@ -207,22 +209,20 @@ Rect Picker::box() const {
   const double ih = input_h();
   const double bw = box_w();
   const int rows = std::min<int>(max_rows(), static_cast<int>(hits_.size()));
-  const double height = ih + 6 + std::max(1, rows) * rh + 6;
-  const double width = area_.w > 16 ? std::min(bw, area_.w - 16) : bw;
+  const double height = ih + 8 + std::max(1, rows) * rh + 8;
+  const double width = area_.w > 28 ? std::min(bw, area_.w - 24) : bw;
   double x = area_.x + (area_.w - width) / 2;
-  if (x < area_.x + 8) x = area_.x + 8;
+  if (x < area_.x + 12) x = area_.x + 12;
   return Rect{x, area_.y + 44, width, height};
 }
 
 int Picker::row_at(double y) const {
   const Rect b = box();
   const double rh = row_h();
-  const double top = b.y + input_h() + 6;
-  if (y < top) return -1;
-  const int row = static_cast<int>((y - top) / rh);
+  const double top = b.y + input_h() + 8;
   const int visible = std::min<int>(max_rows(), static_cast<int>(hits_.size()));
-  if (row < 0 || row >= visible) return -1;
-  return first_ + row;
+  if (y < top || y >= top + visible * rh) return -1;
+  return scroll_.hit_row(y - top, rh, static_cast<int>(hits_.size()));
 }
 
 int Picker::row_at(double x, double y) const {
@@ -242,14 +242,19 @@ void Picker::draw(Painter& p, const Theme& t) {
   p.fill_rounded(b, 10, t.elevated);
   p.frame_rounded(b, 10, t.border, 1);
 
+  // 内嵌微凹搜索框，增强面板的现代纵深层次与可输入聚焦感
+  const Rect input_pill{b.x + 10, b.y + 7, b.w - 20, ih - 14};
+  p.fill_rounded(input_pill, 7, t.window);
+  p.frame_rounded(input_pill, 7, t.border, 1);
+
   // 输入行：左侧是模式名，右侧是输入的查询串和竖线光标
   const double in_y = b.y + (ih - lh_) / 2 + asc_;
-  double x = b.x + 12;
-  p.text(x, in_y, title_, t.text_tertiary);
-  x += p.text_width(title_) + 10;
+  double x = b.x + 18;
+  p.text(x, in_y, title_, t.accent);
+  x += p.text_width(title_) + 12;
   const double qx = x;
   p.save();
-  const Rect clip{qx, b.y + 2, std::max(1.0, b.w - (qx - b.x) - 14), ih - 4};
+  const Rect clip{qx, b.y + 8, std::max(1.0, b.w - (qx - b.x) - 20), ih - 16};
   p.clip(clip);
   const std::string shown = needle();
   const size_t prefix = query_.size() - shown.size();
@@ -271,61 +276,68 @@ void Picker::draw(Painter& p, const Theme& t) {
     begin = shown_pos(begin);
     end = shown_pos(end);
     const double sx = text_x + p.text_width(text.substr(0, begin));
-    p.fill(Rect{sx, b.y + 5, p.text_width(text.substr(begin, end - begin)), ih - 10},
+    p.fill(Rect{sx, b.y + 11, p.text_width(text.substr(begin, end - begin)), ih - 22},
            t.selection);
   }
   p.text(text_x, in_y, shown, t.text_primary);
-  p.fill(Rect{text_x + caret + 1, b.y + 8, 1.5, ih - 16}, t.accent);
+  p.fill(Rect{text_x + caret + 1, b.y + 12, 1.5, ih - 24}, t.accent);
   p.restore();
   p.fill(Rect{b.x + 1, b.y + ih, b.w - 2, 1}, t.hairline);
 
-  const int visible = std::min<int>(mr, static_cast<int>(hits_.size()));
+  const int total = static_cast<int>(hits_.size());
+  const int visible = std::min<int>(mr, total);
   if (hits_.empty()) {
-    p.text(b.x + 12, b.y + ih + 6 + (rh - lh_) / 2 + asc_,
+    p.text(b.x + 18, b.y + ih + 8 + (rh - lh_) / 2 + asc_,
            items_.empty() ? (prompt_.empty() ? "输入关键字后回车" : prompt_) : "没有匹配项",
            t.text_tertiary);
     return;
   }
-  const bool need_scroll = static_cast<int>(hits_.size()) > visible;
-  const double scroll_pad = need_scroll ? 10.0 : 0.0;
-  const double top = b.y + ih + 6;
+  scroll_.clamp(total, static_cast<double>(visible));
+  const bool need_scroll = total > visible;
+  const double scroll_pad = need_scroll ? 12.0 : 0.0;
+  const double top = b.y + ih + 8;
+  const double list_h = visible * rh;
   if (need_scroll) {
-    const double track_x = b.right() - 6;
+    const double track_x = b.right() - 8;
     const double track_y = top + 2;
-    const double track_h = std::max(1.0, visible * rh - 4);
+    const double track_h = std::max(1.0, list_h - 4);
     const double thumb_h =
-        std::max(18.0, track_h * static_cast<double>(visible) / static_cast<double>(hits_.size()));
-    const int max_f = std::max(1, static_cast<int>(hits_.size()) - visible);
-    const double frac = static_cast<double>(std::clamp(first_, 0, max_f)) / max_f;
+        std::max(18.0, track_h * static_cast<double>(visible) / static_cast<double>(total));
+    const double frac = scroll_.ratio(total, static_cast<double>(visible));
     p.fill_rounded(Rect{track_x, track_y, 3, track_h}, 1.5, t.text_tertiary.with_alpha(0.12));
     p.fill_rounded(Rect{track_x, track_y + (track_h - thumb_h) * frac, 3, thumb_h}, 1.5,
                    t.text_tertiary.with_alpha(0.45));
   }
-  for (int i = 0; i < visible; ++i) {
-    const size_t index = hits_[static_cast<size_t>(first_ + i)];
-    const double ry = top + i * rh;
-    const int abs_row = first_ + i;
+  const int first = scroll_.first_row(total);
+  const int end = scroll_.end_row(total, static_cast<double>(visible));
+  const double frac_y = scroll_.frac_y(rh);
+  p.save();
+  p.clip(Rect{b.x + 1, top, b.w - 2 - scroll_pad, list_h});
+  for (int abs_row = first; abs_row < end; ++abs_row) {
+    const size_t index = hits_[static_cast<size_t>(abs_row)];
+    const double ry = top + (abs_row - first) * rh - frac_y;
     if (abs_row == hot_ && abs_row != selected_) {
-      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10 - scroll_pad, rh - 2}, 5, ui_hover(t));
+      p.fill_rounded(Rect{b.x + 8, ry + 1, b.w - 16 - scroll_pad, rh - 2}, 6, ui_hover(t));
     }
     if (abs_row == selected_) {
-      p.fill_rounded(Rect{b.x + 5, ry + 1, b.w - 10 - scroll_pad, rh - 2}, 5,
+      p.fill_rounded(Rect{b.x + 8, ry + 1, b.w - 16 - scroll_pad, rh - 2}, 6,
                      ui_active_row(t));
     }
     const Item& item = items_[index];
     const double baseline = ry + (rh - lh_) / 2 + asc_;
-    double label_w = b.w - 24 - scroll_pad;
+    double label_w = b.w - 36 - scroll_pad;
     if (!item.detail.empty()) {
       const double dw = p.text_width(item.detail);
-      label_w = std::max(20.0, label_w - dw - 16);
-      p.text(b.x + b.w - 12 - scroll_pad - dw, baseline, item.detail,
-             (first_ + i == selected_) ? t.text_primary : t.text_tertiary);
+      label_w = std::max(20.0, label_w - dw - 24);
+      p.text(b.x + b.w - 18 - scroll_pad - dw, baseline, item.detail,
+             (abs_row == selected_) ? t.text_primary : t.text_tertiary);
     }
     p.save();
-    p.clip(Rect{b.x + 10, ry, label_w, rh});
-    p.text(b.x + 12, baseline, item.label, t.text_primary);
+    p.clip(Rect{b.x + 16, ry, label_w, rh});
+    p.text(b.x + 18, baseline, item.label, t.text_primary);
     p.restore();
   }
+  p.restore();
 }
 
 bool Picker::key(const KeyEvent& ev) {
@@ -390,24 +402,31 @@ bool Picker::key(const KeyEvent& ev) {
     case Key::Up:
       hot_ = -1;
       if (selected_ > 0) --selected_;
-      if (selected_ < first_) first_ = selected_;
+      scroll_.ensure_visible(
+          selected_, static_cast<int>(hits_.size()),
+          static_cast<double>(std::min<int>(max_rows(), static_cast<int>(hits_.size()))));
       return true;
     case Key::Down:
       hot_ = -1;
       if (selected_ + 1 < static_cast<int>(hits_.size())) ++selected_;
-      if (selected_ >= first_ + max_rows()) first_ = selected_ - max_rows() + 1;
+      scroll_.ensure_visible(
+          selected_, static_cast<int>(hits_.size()),
+          static_cast<double>(std::min<int>(max_rows(), static_cast<int>(hits_.size()))));
       return true;
     case Key::PageUp:
       hot_ = -1;
       selected_ = std::max(0, selected_ - max_rows());
-      first_ = std::max(0, first_ - max_rows());
+      scroll_.ensure_visible(
+          selected_, static_cast<int>(hits_.size()),
+          static_cast<double>(std::min<int>(max_rows(), static_cast<int>(hits_.size()))));
       return true;
     case Key::PageDown:
       hot_ = -1;
       if (!hits_.empty()) {
         const int mr = max_rows();
         selected_ = std::min<int>(static_cast<int>(hits_.size()) - 1, selected_ + mr);
-        first_ = std::max(0, selected_ - mr + 1);
+        const double vis = static_cast<double>(std::min<int>(mr, static_cast<int>(hits_.size())));
+        scroll_.ensure_visible(selected_, static_cast<int>(hits_.size()), vis);
       }
       return true;
     case Key::Left:
@@ -465,13 +484,9 @@ void Picker::scroll(double rows) {
   hot_ = -1;
   last_mouse_x_ = -1.0;
   last_mouse_y_ = -1.0;
-  const int mr = max_rows();
-  const int max_f = std::max(0, static_cast<int>(hits_.size()) - mr);
-  const int step = rows > 0 ? 3 : -3;
-  if (step < 0 && first_ > 0) first_ = std::max(0, first_ + step);
-  selected_ = std::clamp(selected_ + step, 0, static_cast<int>(hits_.size()) - 1);
-  if (selected_ < first_) first_ = selected_;
-  if (selected_ >= first_ + mr) first_ = std::min(max_f, selected_ - mr + 1);
+  const int total = static_cast<int>(hits_.size());
+  const int visible = std::min<int>(max_rows(), total);
+  scroll_.scroll_by(rows, total, static_cast<double>(visible));
 }
 
 void Picker::text(std::string_view s) {
@@ -482,7 +497,7 @@ void Picker::text(std::string_view s) {
 
 size_t Picker::offset_at(double x) const {
   const Rect b = box();
-  const double qx = b.x + 12 + measure(title_) + 10;
+  const double qx = b.x + 18 + measure(title_) + 12;
   const std::string shown = needle();
   const size_t prefix = query_.size() - shown.size();
   const double target = x - (qx - input_scroll_);
@@ -525,6 +540,13 @@ bool Picker::mouse_move(double x, double y) {
   return true;
 }
 
+bool Picker::hit_input(double x, double y) const {
+  if (!active_) return false;
+  const Rect b = box();
+  const double qx = b.x + 18 + measure(title_) + 12;
+  return x >= qx && x <= b.right() && y >= b.y && y <= b.y + input_h();
+}
+
 void Picker::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
   const Rect b = box();
@@ -533,7 +555,7 @@ void Picker::mouse_down(double x, double y, bool shift) {
     return;
   }
   dragging_ = false;
-  const double qx = b.x + 12 + measure(title_) + 10;
+  const double qx = b.x + 18 + measure(title_) + 12;
   if (x >= qx && x <= b.right() && y >= b.y && y <= b.y + input_h()) {
     move_cursor(offset_at(x), shift);
     dragging_ = true;

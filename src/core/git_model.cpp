@@ -104,6 +104,11 @@ std::string unquote_git_path(std::string_view raw) {
   return std::string(raw);
 }
 
+bool is_porcelain_code(char c) {
+  return c == ' ' || c == 'M' || c == 'T' || c == 'A' || c == 'D' || c == 'R' || c == 'C' ||
+         c == 'U' || c == '?' || c == '!';
+}
+
 }  // namespace
 
 GitStatus parse_git_status(std::string_view raw) {
@@ -152,7 +157,10 @@ GitStatus parse_git_status(std::string_view raw) {
       }
       continue;
     }
-    if (line.size() < 4) continue;
+    if (line.size() < 4 || line[2] != ' ' || !is_porcelain_code(line[0]) ||
+        !is_porcelain_code(line[1])) {
+      continue;
+    }
     GitStatusFile f;
     f.x = line[0];
     f.y = line[1];

@@ -447,20 +447,83 @@ std::unique_ptr<X11PresentBackend> create_x11_present_backend(Display* dpy) {
   return create_x11_shm_backend();
 }
 
+class X11RenderBackend final : public RenderSurfaceBackend {
+ public:
+  X11RenderBackend(Display* dpy, Window win, X11SurfacePresenter::BackendFactory factory)
+      : dpy_(dpy), win_(win), factory_(std::move(factory)) {}
+  ~X11RenderBackend() override { teardown_buffers(); }
+
+  const char* name() const override { return impl_ ? impl_->name() : "none"; }
+  int max_slots() const override { return 1; }
+  bool using_shm() const { return impl_ && impl_->using_shm(); }
+  bool ready() const { return surface_ != nullptr && impl_ != nullptr; }
+
+  bool ensure_buffers(int width, int height, double scale) override {
+    (void)scale;
+    teardown_buffers();
+    std::unique_ptr<X11PresentBackend> chosen =
+        factory_ ? factory_(dpy_) : create_x11_present_backend(dpy_);
+    if (!chosen || !chosen->create(dpy_, win_, width, height, surface_)) {
+      if (chosen) chosen->destroy(dpy_);
+      chosen = create_x11_remote_copy_backend();
+      if (!chosen->create(dpy_, win_, width, height, surface_)) {
+        chosen->destroy(dpy_);
+        chosen = create_x11_pixmap_backend();
+        if (!chosen->create(dpy_, win_, width, height, surface_)) {
+          chosen->destroy(dpy_);
+          return false;
+        }
+      }
+    }
+    impl_ = std::move(chosen);
+    return surface_ != nullptr;
+  }
+
+  void teardown_buffers() override {
+    if (impl_) {
+      impl_->destroy(dpy_);
+      impl_.reset();
+    }
+    if (surface_) {
+      cairo_surface_destroy(surface_);
+      surface_ = nullptr;
+    }
+  }
+
+  int acquire_back_slot(int front_idx) override {
+    (void)front_idx;
+    return 0;
+  }
+
+  cairo_surface_t* slot_surface(int idx) override { return idx == 0 ? surface_ : nullptr; }
+
+  void begin_write(int idx) override {
+    (void)idx;
+    if (impl_) impl_->sync_before_draw(dpy_);
+  }
+
+  void present(int slot_idx, const ui::FrameUpdate& update, uint64_t& blit_count,
+               uint64_t& upload_pixels, ui::Rect& last_rect) override {
+    (void)slot_idx;
+    if (impl_) impl_->present(dpy_, win_, update, blit_count, upload_pixels, last_rect);
+  }
+
+  void blit_rect(int x, int y, int w, int h, uint64_t& blit_count, uint64_t& upload_pixels,
+                 ui::Rect& last_rect) {
+    if (impl_) impl_->blit_rect(dpy_, win_, x, y, w, h, blit_count, upload_pixels, last_rect);
+  }
+
+ private:
+  Display* dpy_ = nullptr;
+  Window win_ = 0;
+  X11SurfacePresenter::BackendFactory factory_;
+  std::unique_ptr<X11PresentBackend> impl_;
+  cairo_surface_t* surface_ = nullptr;
+};
+
 void X11SurfacePresenter::teardown_device() {
-  if (cr_) {
-    cairo_destroy(cr_);
-    cr_ = nullptr;
-  }
-  if (backend_) {
-    backend_->destroy(dpy_);
-    backend_.reset();
-  }
-  if (surface_) {
-    cairo_surface_destroy(surface_);
-    surface_ = nullptr;
-  }
-  painter_.reset();
+  host_.set_backend(nullptr);
+  raw_backend_ = nullptr;
 }
 
 void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& ws, int width,
@@ -469,42 +532,39 @@ void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& w
   win_ = win;
   width = std::max(1, width);
   height = std::max(1, height);
-  teardown_device();
-
-  std::unique_ptr<X11PresentBackend> chosen =
-      backend_factory_ ? backend_factory_(dpy_) : create_x11_present_backend(dpy_);
-  if (!chosen || !chosen->create(dpy_, win_, width, height, surface_)) {
-    if (chosen) chosen->destroy(dpy_);
-    chosen = create_x11_remote_copy_backend();
-    if (!chosen->create(dpy_, win_, width, height, surface_)) {
-      chosen->destroy(dpy_);
-      chosen = create_x11_pixmap_backend();
-      chosen->create(dpy_, win_, width, height, surface_);
-    }
+  if (!raw_backend_) {
+    auto b = std::make_unique<X11RenderBackend>(dpy_, win_, backend_factory_);
+    raw_backend_ = b.get();
+    host_.set_backend(std::move(b));
+  } else {
+    host_.teardown();
   }
-  backend_ = std::move(chosen);
-  cr_ = cairo_create(surface_);
-  width_ = width;
-  height_ = height;
-  painter_ = std::make_unique<ui::CairoPainter>(cr_, width, height, ws.font_px(), ws.glyph_mode());
-  ws.set_metrics(painter_->advance(), painter_->advance_wide(), painter_->line_height(),
-                 painter_->ascent());
-  ws.resize(width, height);
+  bool recreated = false;
+  host_.ensure_device(&ws, width, height, 1.0, recreated);
+}
+
+bool X11SurfacePresenter::has_backbuffer() const {
+  return raw_backend_ && raw_backend_->ready() && host_.has_surface();
+}
+
+bool X11SurfacePresenter::using_shm() const {
+  return raw_backend_ && raw_backend_->using_shm();
+}
+
+const char* X11SurfacePresenter::backend_name() const {
+  return raw_backend_ ? raw_backend_->name() : "none";
 }
 
 void X11SurfacePresenter::blit(int x, int y, int w, int h) {
-  if (!backend_ || !dpy_ || !win_) return;
-  backend_->blit_rect(dpy_, win_, x, y, w, h, blit_count_, upload_pixels_, last_blit_rect_);
+  if (!raw_backend_ || !dpy_ || !win_) return;
+  raw_backend_->blit_rect(x, y, w, h, blit_count_, upload_pixels_, last_blit_rect_);
+  has_manual_blit_ = true;
 }
 
 bool X11SurfacePresenter::render(ui::Workspace& ws) {
-  if (!painter_ || !has_backbuffer() || !backend_) return false;
-  backend_->sync_before_draw(dpy_);
-  ui::FrameUpdate upd;
-  if (!ws.draw_retained(*painter_, upd) || upd.empty()) return false;
-  cairo_surface_flush(surface_);
-  backend_->present(dpy_, win_, upd, blit_count_, upload_pixels_, last_blit_rect_);
-  return true;
+  if (!has_backbuffer()) return false;
+  has_manual_blit_ = false;
+  return host_.render_current(ws);
 }
 
 void set_x11_window_icon(Display* dpy, Window win) {

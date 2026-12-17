@@ -16,13 +16,17 @@ void Outline::resize(Rect area) { area_ = area; }
 void Outline::set_entries(std::vector<Entry> entries) {
   entries_ = std::move(entries);
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_row_ = -1;
+  ++ui_rev_;
 }
 
 void Outline::clear() {
   entries_.clear();
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_row_ = -1;
+  ++ui_rev_;
 }
 
 int Outline::row_at(double y) const {
@@ -32,11 +36,13 @@ int Outline::row_at(double y) const {
 }
 
 void Outline::mouse_move(double x, double y) {
+  const int prev = hot_row_;
   if (!visible_ || x < area_.x || x >= area_.right() || y < area_.y || y >= area_.bottom()) {
     hot_row_ = -1;
-    return;
+  } else {
+    hot_row_ = row_at(y);
   }
-  hot_row_ = row_at(y);
+  if (hot_row_ != prev) ++ui_rev_;
 }
 
 void Outline::scroll(double rows) {

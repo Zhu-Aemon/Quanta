@@ -1,6 +1,7 @@
 #include "ui/popup.h"
 
 #include <algorithm>
+#include <cctype>
 
 #include "core/text.h"
 #include "ui/clipboard.h"
@@ -8,8 +9,8 @@
 namespace ui {
 namespace {
 
-constexpr double kPadX = 14;
-constexpr double kPadY = 4;
+constexpr double kPadX = 16;
+constexpr double kPadY = 6;
 
 double run_width(std::string_view s, double adv, double adv_wide) {
   double w = 0;
@@ -19,6 +20,25 @@ double run_width(std::string_view s, double adv, double adv_wide) {
     i += std::max<size_t>(1, core::utf8_len(lead));
   }
   return w;
+}
+
+bool inside_box(const Rect& r, double x, double y) {
+  return r.w > 0 && r.h > 0 && x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+}
+
+std::string clip_ui_text(Painter& p, const std::string& text, double max_w) {
+  if (max_w <= 8.0 || text.empty()) return {};
+  if (p.text_width(text) <= max_w) return text;
+  if (p.text_width("…") >= max_w) return "…";
+  size_t pos = 0;
+  std::string out;
+  while (pos < text.size()) {
+    const size_t next = core::utf8_next(text, pos);
+    if (p.text_width(text.substr(0, next) + "…") > max_w) break;
+    out = text.substr(0, next);
+    pos = next;
+  }
+  return out + "…";
 }
 
 }  // namespace
@@ -78,53 +98,62 @@ void ContextMenu::set_metrics(double advance, double advance_wide, double line_h
 int ContextMenu::last_visible(int start) const {
   const int count = static_cast<int>(items_.size());
   if (area_.h <= 0) return count;  // 未注入窗口区域时保留原来的无界行为。
-  double used = kPadY * 2.0;
-  int i = start;
+  const double avail = std::max(0.0, area_.h - kPadY * 2);
+  const int first = std::clamp(start, 0, std::max(0, count - 1));
+  double used = 0;
+  int i = first;
   for (; i < count; ++i) {
-    const double h = item_h(items_[static_cast<size_t>(i)]);
-    if (i > start && used + h > area_.h) break;
-    used += h;
+    const double ih = item_h(items_[static_cast<size_t>(i)]);
+    if (i > first && used + ih > avail) break;
+    if (ih > avail && i == first) break;
+    used += ih;
   }
   return i;
 }
 
 int ContextMenu::max_first() const {
   const int count = static_cast<int>(items_.size());
-  if (area_.h <= 0) return 0;
-  const int fit = last_visible(0);
-  return std::max(0, count - std::max(1, fit));
-}
-
-double ContextMenu::total_height() const {
-  double h = kPadY * 2.0;
-  for (const Item& item : items_) h += item_h(item);
-  return h;
+  if (area_.h <= 0 || count == 0) return 0;
+  const double avail = std::max(0.0, area_.h - kPadY * 2);
+  double sum = 0;
+  int first = count;
+  while (first > 0) {
+    const double ih = item_h(items_[static_cast<size_t>(first - 1)]);
+    if (sum + ih > avail && first < count) break;
+    sum += ih;
+    --first;
+  }
+  return first;
 }
 
 Rect ContextMenu::box() const {
   double w = 0;
-  for (const Item& it : items_) w = std::max(w, run_width(it.label, adv_, adv_wide_));
-  w = std::max(140.0, w + kPadX * 2 + 40);
-  if (area_.w > 0) w = std::min(w, area_.w);
-  double h = total_height();
-  if (area_.h > 0 && h > area_.h) {
-    const int end = last_visible(first_);
-    h = kPadY * 2.0;
-    for (int i = first_; i < end; ++i) h += item_h(items_[static_cast<size_t>(i)]);
+  for (const Item& it : items_) {
+    if (it.separator) continue;
+    double row_w = run_width(it.label, adv_, adv_wide_);
+    if (!it.shortcut.empty()) row_w += 32.0 + run_width(it.shortcut, adv_, adv_wide_);
+    w = std::max(w, row_w);
   }
+  w = std::max(220.0, w + kPadX * 2 + 20.0);
+  if (area_.w > 0) w = std::min(w, area_.w);
+  const int first = std::clamp(first_, 0, max_first());
+  const int end = last_visible(first);
+  double h = kPadY * 2;
+  for (int i = first; i < end; ++i) h += item_h(items_[static_cast<size_t>(i)]);
+  if (area_.h > 0 && h > area_.h) h = area_.h;
   return {x_, y_, w, h};
 }
 
 int ContextMenu::row_at(double x, double y) const {
   const Rect b = box();
-  if (x < b.x || x > b.right() || y < b.y + kPadY || y > b.bottom()) return -1;
+  if (x < b.x || x > b.right() || y < b.y + kPadY || y > b.bottom() - kPadY) return -1;
   const int first = std::clamp(first_, 0, max_first());
-  double top = b.y + kPadY;
-  for (int i = first; i < static_cast<int>(items_.size()); ++i) {
-    const double h = item_h(items_[static_cast<size_t>(i)]);
-    if (y < top + h) return y >= top ? i : -1;
-    top += h;
-    if (top > b.bottom()) break;
+  const int end = last_visible(first);
+  double cur = b.y + kPadY;
+  for (int i = first; i < end; ++i) {
+    const double ih = item_h(items_[static_cast<size_t>(i)]);
+    if (y >= cur && y < cur + ih) return i;
+    cur += ih;
   }
   return -1;
 }
@@ -135,23 +164,33 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
   const Rect b = box();
   first_ = std::clamp(first_, 0, max_first());
   p.save();
-  draw_soft_shadow(p, b, 8);
-  p.fill_rounded(b, 8, t.elevated);
-  p.frame_rounded(b, 8, t.border, 1);
+  draw_soft_shadow(p, b, 9);
+  p.fill_rounded(b, 9, t.elevated);
+  p.frame_rounded(b, 9, t.border, 1);
   p.clip(b);
   const int end = last_visible(first_);
   double y = b.y + kPadY;
   for (int i = first_; i < end; ++i) {
     const Item& item = items_[static_cast<size_t>(i)];
-    const double h = item_h(item);
+    const double ih = item_h(item);
     if (item.separator) {
-      p.fill({b.x + kPadX, y + h / 2.0, b.w - kPadX * 2, 1}, t.hairline);
-    } else {
-      if (i == hot_) p.fill_rounded({b.x + 5, y + 1, b.w - 10, h - 2}, 5, ui_active_row(t));
-      p.text(b.x + kPadX, y + (h - lh_) / 2 + asc_, item.label,
-             i == hot_ ? t.text_primary : t.text_secondary);
+      p.fill({b.x + 12.0, y + ih / 2.0, b.w - 24.0, 1.0}, t.hairline);
+      y += ih;
+      continue;
     }
-    y += h;
+    if (i == hot_) p.fill_rounded({b.x + 6, y + 1, b.w - 12, ih - 2}, 6, ui_active_row(t));
+    const double base = y + (ih - lh_) / 2.0 + asc_;
+    double max_lbl = b.w - kPadX * 2;
+    if (!item.shortcut.empty()) {
+      const double sw = p.text_width(item.shortcut);
+      p.text(b.right() - kPadX - sw, base, item.shortcut, t.text_tertiary);
+      max_lbl = std::max(24.0, max_lbl - sw - 24.0);
+    }
+    p.save();
+    p.clip({b.x + kPadX, y, max_lbl, ih});
+    p.text(b.x + kPadX, base, item.label, i == hot_ ? t.text_primary : t.text_secondary);
+    p.restore();
+    y += ih;
   }
   if (max_first() > 0) {
     const double track_h = std::max(1.0, b.h - 12);
@@ -223,22 +262,101 @@ void Prompt::open(std::string title, std::string value, std::function<void(const
   title_ = std::move(title);
   value_ = std::move(value);
   submit_ = std::move(submit);
+  cancel_ = nullptr;
   active_ = true;
+  auth_mode_ = false;
+  masked_ = false;
+  allow_empty_ = false;
   dragging_ = false;
+  hot_btn_ = 0;
   cursor_ = value_.size();
   anchor_ = value_.empty() ? cursor_ : 0;  // 重命名时保留原文本，但首次输入可整体替换。
   scroll_x_ = 0;
 }
 
-void Prompt::close() {
-  active_ = false;
-  title_.clear();
+void Prompt::open_auth(std::string title, bool masked,
+                       std::function<void(const std::string&)> submit,
+                       std::function<void()> cancel) {
+  title_ = std::move(title);
   value_.clear();
-  submit_ = nullptr;
+  submit_ = std::move(submit);
+  cancel_ = std::move(cancel);
+  active_ = true;
+  auth_mode_ = true;
+  masked_ = masked;
+  allow_empty_ = true;
   dragging_ = false;
+  hot_btn_ = 0;
   cursor_ = 0;
   anchor_ = 0;
   scroll_x_ = 0;
+}
+
+void Prompt::close() {
+  active_ = false;
+  auth_mode_ = false;
+  title_.clear();
+  value_.clear();
+  submit_ = nullptr;
+  cancel_ = nullptr;
+  masked_ = false;
+  allow_empty_ = false;
+  dragging_ = false;
+  hot_btn_ = 0;
+  cursor_ = 0;
+  anchor_ = 0;
+  scroll_x_ = 0;
+}
+
+void Prompt::submit_and_close() {
+  const std::string v = value_;
+  const bool allow_empty = allow_empty_;
+  std::function<void(const std::string&)> submit = submit_;
+  std::function<void()> cancel = cancel_;
+  close();
+  if (submit && (allow_empty || !v.empty()))
+    submit(v);
+  else if (cancel)
+    cancel();
+}
+
+void Prompt::cancel_and_close() {
+  std::function<void()> cancel = cancel_;
+  close();
+  if (cancel) cancel();
+}
+
+std::string Prompt::display_text(size_t max_bytes) const {
+  const size_t limit = std::min(max_bytes, value_.size());
+  if (!masked_) return value_.substr(0, limit);
+  std::string out;
+  for (size_t pos = 0; pos < limit; pos = core::next_codepoint(value_, pos)) out += "•";
+  return out;
+}
+
+std::string Prompt::auth_headline() const {
+  std::string low;
+  low.reserve(title_.size());
+  for (unsigned char c : title_) low.push_back(static_cast<char>(std::tolower(c)));
+  if (low.find("passphrase") != std::string::npos) {
+    const size_t q1 = title_.find('\'');
+    const size_t q2 = q1 != std::string::npos ? title_.find('\'', q1 + 1) : std::string::npos;
+    if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1) {
+      const std::string full_key = title_.substr(q1 + 1, q2 - q1 - 1);
+      const size_t slash = full_key.find_last_of("/\\");
+      const std::string base = slash == std::string::npos ? full_key : full_key.substr(slash + 1);
+      return "输入私钥口令：" + base;
+    }
+    return "输入 SSH 私钥口令";
+  }
+  if (low.find("yes/no") != std::string::npos || low.find("fingerprint") != std::string::npos) {
+    return "确认远端主机密钥指纹";
+  }
+  if (low.find("password") != std::string::npos) return "输入远端服务器密码";
+  if (low.find("verification") != std::string::npos || low.find("otp") != std::string::npos) {
+    return "输入二次验证码";
+  }
+  return "SSH 身份验证";
 }
 
 void Prompt::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -249,6 +367,17 @@ void Prompt::set_metrics(double advance, double advance_wide, double line_height
 }
 
 Rect Prompt::box() const {
+  if (auth_mode_) {
+    const double w = std::min(500.0, std::max(300.0, area_.w - 80.0));
+    const double pad = 20.0;
+    const double head_h = lh_ + 8.0;
+    const double sub_h = lh_ + 8.0;
+    const double in_h = std::max(34.0, lh_ + 14.0);
+    const double btn_h = std::max(28.0, lh_ + 8.0);
+    const double total_h = pad + head_h + sub_h + 6.0 + in_h + 14.0 + btn_h + pad;
+    const double top = area_.y + std::clamp(area_.h * 0.16, 48.0, 120.0);
+    return {area_.x + (area_.w - w) / 2.0, top, w, total_h};
+  }
   if (lh_ <= 21.0) {
     const double w = std::min(520.0, std::max(240.0, area_.w - 120));
     return {area_.x + (area_.w - w) / 2, area_.y + 110, w, 78};
@@ -261,16 +390,43 @@ Rect Prompt::box() const {
 
 Rect Prompt::input_box() const {
   const Rect b = box();
+  if (auth_mode_) {
+    const double pad = 20.0;
+    const double head_h = lh_ + 8.0;
+    const double sub_h = lh_ + 8.0;
+    const double in_h = std::max(34.0, lh_ + 14.0);
+    return {b.x + pad, b.y + pad + head_h + sub_h + 6.0, b.w - pad * 2.0, in_h};
+  }
   if (lh_ <= 21.0) return {b.x + 16, b.y + 38, b.w - 32, 30};
   const double title_h = std::round(lh_ + 14.0);
   const double in_h = std::round(lh_ + 12.0);
   return {b.x + 16, b.y + title_h, b.w - 32, in_h};
 }
 
+Rect Prompt::ok_btn_box() const {
+  if (!auth_mode_) return {};
+  const Rect b = box();
+  const double pad = 20.0;
+  const double btn_h = std::max(28.0, lh_ + 8.0);
+  const double btn_w = std::max(84.0, lh_ * 4.2);
+  return {b.right() - pad - btn_w, b.bottom() - pad - btn_h, btn_w, btn_h};
+}
+
+Rect Prompt::cancel_btn_box() const {
+  if (!auth_mode_) return {};
+  const Rect ok = ok_btn_box();
+  return {ok.x - 10.0 - ok.w, ok.y, ok.w, ok.h};
+}
+
 bool Prompt::hit(double x, double y) const {
   if (!active_) return false;
   const Rect b = box();
   return x >= b.x && x <= b.right() && y >= b.y && y <= b.bottom();
+}
+
+bool Prompt::hit_input(double x, double y) const {
+  if (!active_) return false;
+  return inside_box(input_box(), x, y);
 }
 
 size_t Prompt::offset_at(double x) const {
@@ -280,8 +436,8 @@ size_t Prompt::offset_at(double x) const {
   size_t pos = 0;
   while (pos < value_.size()) {
     const size_t next = core::next_codepoint(value_, pos);
-    const double width = run_width(std::string_view(value_).substr(pos, next - pos),
-                                   adv_, adv_wide_);
+    const double width =
+        masked_ ? adv_ : run_width(std::string_view(value_).substr(pos, next - pos), adv_, adv_wide_);
     if (target < pen + width / 2) return pos;
     pen += width;
     pos = next;
@@ -291,8 +447,24 @@ size_t Prompt::offset_at(double x) const {
 
 void Prompt::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
+  if (auth_mode_) {
+    if (inside_box(ok_btn_box(), x, y)) {
+      submit_and_close();
+      return;
+    }
+    if (inside_box(cancel_btn_box(), x, y)) {
+      cancel_and_close();
+      return;
+    }
+    // SSH 认证弹窗不因点外部误关闭，防止失手打断认证流程
+    const Rect input = input_box();
+    if (!inside_box(input, x, y)) return;
+    move_cursor(offset_at(x), shift);
+    dragging_ = true;
+    return;
+  }
   if (!hit(x, y)) {
-    close();
+    cancel_and_close();
     return;
   }
   const Rect input = input_box();
@@ -301,8 +473,14 @@ void Prompt::mouse_down(double x, double y, bool shift) {
   dragging_ = true;
 }
 
-void Prompt::mouse_move(double x, double) {
-  if (active_ && dragging_) move_cursor(offset_at(x), true);
+void Prompt::mouse_move(double x, double y) {
+  if (!active_) return;
+  if (auth_mode_) {
+    if (inside_box(ok_btn_box(), x, y)) hot_btn_ = 1;
+    else if (inside_box(cancel_btn_box(), x, y)) hot_btn_ = 2;
+    else hot_btn_ = 0;
+  }
+  if (dragging_) move_cursor(offset_at(x), true);
 }
 
 void Prompt::mouse_up() { dragging_ = false; }
@@ -310,14 +488,13 @@ void Prompt::mouse_up() { dragging_ = false; }
 bool Prompt::caret_view_rect(double& x, double& y, double& h) const {
   if (!active_) return false;
   const Rect input = input_box();
-  const double caret = run_width(std::string_view(value_).substr(0, cursor_), adv_, adv_wide_);
+  const double caret = run_width(display_text(cursor_), adv_, adv_wide_);
   const double view_w = std::max(1.0, input.w - 20);
   // IME 可能先于下一帧查询位置，因此用局部滚动值计算，不等 draw() 更新状态。
   double scroll_x = scroll_x_;
   if (caret < scroll_x) scroll_x = caret;
   if (caret > scroll_x + view_w - 2) scroll_x = caret - view_w + 2;
-  const double max_scroll =
-      std::max(0.0, run_width(value_, adv_, adv_wide_) - view_w + 2);
+  const double max_scroll = std::max(0.0, run_width(display_text(), adv_, adv_wide_) - view_w + 2);
   scroll_x = std::clamp(scroll_x, 0.0, max_scroll);
   x = input.x + 10 - scroll_x + caret + 1;
   y = input.y + 4;
@@ -355,31 +532,69 @@ void Prompt::draw(Painter& p, const Theme& t) {
   if (!active_) return;
   const Rect b = box();
   p.save();
-  p.fill({b.x + 3, b.y + 4, b.w, b.h}, t.window.with_alpha(0.4));
-  p.fill(b, t.elevated);
-  p.frame(b, t.hairline, 1);
-  {
+  draw_soft_shadow(p, b, 10.0);
+  p.fill_rounded(b, 10.0, t.elevated);
+  p.frame_rounded(b, 10.0, t.border, 1.0);
+
+  if (auth_mode_) {
     UiFontScope ui_font(p);
-    p.text(b.x + 18, b.y + 8 + asc_, title_, t.text_secondary);
+    const double pad = 20.0;
+    const std::string badge = "SSH";
+    const double badge_w = p.text_width(badge) + 14.0;
+    const double badge_h = lh_ + 2.0;
+    const Rect badge_r{b.x + pad, b.y + pad, badge_w, badge_h};
+    p.fill_rounded(badge_r, 5.0, t.accent.with_alpha(0.16));
+    p.text(badge_r.x + 7.0, badge_r.y + (badge_h - lh_) / 2.0 + asc_, badge, t.accent);
+
+    const std::string head = auth_headline();
+    const double head_x = badge_r.right() + 10.0;
+    p.text(head_x, badge_r.y + (badge_h - lh_) / 2.0 + asc_,
+           clip_ui_text(p, head, std::max(40.0, b.right() - pad - head_x)), t.text_primary);
+
+    const double sub_y = b.y + pad + lh_ + 10.0;
+    {
+      UiCompactScope compact(p);
+      p.text(b.x + pad, sub_y + p.compact_ascent(),
+             clip_ui_text(p, title_, b.w - pad * 2.0), t.text_tertiary);
+    }
+  } else {
+    UiFontScope ui_font(p);
+    const std::string hint = "Enter 确认 · Esc 取消";
+    const double hint_w = p.text_width(hint);
+    const double title_avail = std::max(40.0, b.w - 36.0 - hint_w - 12.0);
+    p.text(b.x + 16.0, b.y + 10.0 + asc_, clip_ui_text(p, title_, title_avail),
+           t.text_primary);
+    {
+      UiCompactScope compact(p);
+      p.text(b.right() - 16.0 - p.text_width(hint), b.y + 12.0 + p.compact_ascent(), hint,
+             t.text_tertiary);
+    }
   }
+
   const Rect input = input_box();
-  p.fill(input, t.window);
-  p.frame(input, t.accent, 1);
+  p.fill_rounded(input, 7.0, t.window);
+  p.frame_rounded(input, 7.0, t.accent, 1.5);
   p.save();
   p.clip({input.x + 6, input.y, input.w - 12, input.h});
 
-  const std::string_view text = value_;
+  const std::string shown = display_text();
   const auto width_to = [&](size_t pos) {
-    return run_width(text.substr(0, pos), adv_, adv_wide_);
+    return run_width(display_text(pos), adv_, adv_wide_);
   };
   const double view_w = std::max(1.0, input.w - 20);
   const double caret_offset = width_to(cursor_);
   if (caret_offset < scroll_x_) scroll_x_ = caret_offset;
   if (caret_offset > scroll_x_ + view_w - 2) scroll_x_ = caret_offset - view_w + 2;
-  const double max_scroll = std::max(0.0, run_width(text, adv_, adv_wide_) - view_w + 2);
+  const double max_scroll = std::max(0.0, run_width(shown, adv_, adv_wide_) - view_w + 2);
   scroll_x_ = std::clamp(scroll_x_, 0.0, max_scroll);
   const double text_x = input.x + 10 - scroll_x_;
 
+  if (value_.empty()) {
+    UiFontScope ui_font(p);
+    const std::string ph =
+        auth_mode_ ? (masked_ ? "请输入密钥口令 / 密码…" : "输入 yes 或 no…") : "输入内容…";
+    p.text(input.x + 10.0, input.y + (input.h - lh_) / 2.0 + asc_, ph, t.text_tertiary);
+  }
   if (has_selection()) {
     size_t begin = 0;
     size_t end = 0;
@@ -388,9 +603,28 @@ void Prompt::draw(Painter& p, const Theme& t) {
     p.fill({selection_x, input.y + 4, width_to(end) - width_to(begin), input.h - 8},
            t.accent.with_alpha(0.35));
   }
-  p.text(text_x, input.y + (input.h - lh_) / 2 + asc_, value_, t.text_primary);
+  if (!shown.empty()) {
+    p.text(text_x, input.y + (input.h - lh_) / 2 + asc_, shown, t.text_primary);
+  }
   p.fill({text_x + caret_offset + 1, input.y + 6, 1.5, input.h - 12}, t.accent);
   p.restore();
+
+  if (auth_mode_) {
+    UiFontScope ui_font(p);
+    const Rect ok_r = ok_btn_box();
+    const Rect can_r = cancel_btn_box();
+    p.fill_rounded(can_r, 6.0, hot_btn_ == 2 ? ui_hover(t) : t.panel);
+    p.frame_rounded(can_r, 6.0, t.border, 1.0);
+    const std::string clbl = "取消";
+    p.text(can_r.x + (can_r.w - p.text_width(clbl)) / 2.0,
+           can_r.y + (can_r.h - lh_) / 2.0 + asc_, clbl,
+           hot_btn_ == 2 ? t.text_primary : t.text_secondary);
+
+    p.fill_rounded(ok_r, 6.0, hot_btn_ == 1 ? t.accent.with_alpha(0.88) : t.accent);
+    const std::string olbl = "确认";
+    p.text(ok_r.x + (ok_r.w - p.text_width(olbl)) / 2.0,
+           ok_r.y + (ok_r.h - lh_) / 2.0 + asc_, olbl, Color::hex(0xFFFFFF));
+  }
   p.restore();
 }
 
@@ -401,7 +635,7 @@ void Prompt::text(std::string_view s) {
 bool Prompt::key(const KeyEvent& ev) {
   if (!active_) return false;
   if (ev.key == Key::Escape) {
-    close();
+    cancel_and_close();
     return true;
   }
   if (ev.ctrl && !ev.alt) {
@@ -411,7 +645,7 @@ bool Prompt::key(const KeyEvent& ev) {
       cursor_ = value_.size();
       return true;
     }
-    if ((code == 'c' || code == 'x') && clipboard_ && has_selection()) {
+    if ((code == 'c' || code == 'x') && clipboard_ && has_selection() && !masked_) {
       clipboard_->set(selected_text());
       if (code == 'x') replace_selection("");
       return true;
@@ -463,10 +697,7 @@ bool Prompt::key(const KeyEvent& ev) {
     return true;
   }
   if (ev.key == Key::Enter) {
-    const std::string v = value_;
-    std::function<void(const std::string&)> submit = submit_;
-    close();
-    if (submit && !v.empty()) submit(v);
+    submit_and_close();
     return true;
   }
   return true;

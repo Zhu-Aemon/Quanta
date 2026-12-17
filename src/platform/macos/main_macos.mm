@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -28,6 +29,7 @@
 #include "platform/macos/dialogs.h"
 #include "platform/macos/macos_menu.h"
 #include "platform/macos/macos_surface.h"
+#include "platform/remote/ssh_askpass.h"
 #include "ui/embedded_assets.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
@@ -91,6 +93,18 @@ char code_from_event(NSEvent* event) {
   return 0;
 }
 
+void apply_macos_cursor(int kind) {
+  if (kind == 1)
+    [[NSCursor resizeLeftRightCursor] set];
+  else if (kind == 2)
+    [[NSCursor resizeUpDownCursor] set];
+  else if (kind == 3)
+    [[NSCursor IBeamCursor] set];
+  else if (kind == 4)
+    [[NSCursor pointingHandCursor] set];
+  else
+    [[NSCursor arrowCursor] set];
+}
 }  // namespace
 
 @interface QuantaView : NSView <NSTextInputClient>
@@ -114,7 +128,12 @@ struct MacApp {
   std::string last_title;
   int last_cursor = 0;
   bool dirty = true;
+  bool interactive_dirty = false;
+  bool presented_this_vsync = false;
   bool wake_armed = false;
+  int idle_vsyncs = 0;
+  id display_link = nil;
+  CFRunLoopObserverRef runloop_observer = nullptr;
   bool mouse_dragging = false;
   double mouse_x = 0;
   double mouse_y = 0;
@@ -152,6 +171,7 @@ static void update_watched_fds(MacApp& app) {
   for (const auto& kv : app.svc.shells) {
     if (kv.second->fd() >= 0) fds.push_back(kv.second->fd());
   }
+  if (const int rwfd = app.svc.remote_wake_fd(); rwfd >= 0) fds.push_back(rwfd);
   bool changed = false;
   {
     std::lock_guard<std::mutex> lock(app.fd_mu);
@@ -184,6 +204,27 @@ static void stop_app_loop() {
 static void render_frame(MacApp& app);
 static void pump_all(MacApp& app, bool interactive = false);
 
+static void request_interactive_render(MacApp& app) {
+  app.dirty = true;
+  app.interactive_dirty = true;
+  app.idle_vsyncs = 0;
+  if (@available(macOS 14.0, *)) {
+    CADisplayLink* dl = static_cast<CADisplayLink*>(app.display_link);
+    if (dl && dl.paused) dl.paused = NO;
+  }
+}
+
+static void flush_runloop_pass(MacApp& app) {
+  if (!app.ws || (!app.dirty && !app.interactive_dirty)) return;
+  if (app.interactive_dirty) {
+    if (app.presented_this_vsync && app.display_link) return;
+    app.interactive_dirty = false;
+    pump_all(app, true);
+  } else if (app.dirty) {
+    pump_all(app, false);
+  }
+}
+
 static void schedule_pacer_wake(MacApp& app, int delay_ms) {
   if (delay_ms < 0 || app.wake_armed) return;
   app.wake_armed = true;
@@ -209,6 +250,7 @@ static void render_frame(MacApp& app) {
   }
   app.dirty = false;
   if (presented) {
+    app.presented_this_vsync = true;
     sync_title(app);
     app.pacer.mark_presented(std::chrono::steady_clock::now());
   }
@@ -269,8 +311,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
       out.code <= 'z') {
     const char ch = static_cast<char>(out.code - 'a' + 1);
     app.ws->text(std::string_view(&ch, 1));
-    app.dirty = true;
-    pump_all(app, true);
+    request_interactive_render(app);
     return true;
   }
 
@@ -294,8 +335,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     stop_app_loop();
     return true;
   }
-  app.dirty = true;
-  pump_all(app, true);
+  request_interactive_render(app);
   return true;
 }
 
@@ -388,10 +428,35 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   }
   tracking_area_ = [[NSTrackingArea alloc]
       initWithRect:self.bounds
-           options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+           options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                   NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow |
+                   NSTrackingInVisibleRect
              owner:self
           userInfo:nil];
   [self addTrackingArea:tracking_area_];
+}
+
+- (void)cursorUpdate:(NSEvent*)event {
+  (void)event;
+  if (!g_app) return;
+  apply_macos_cursor(g_app->last_cursor);
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+  if (!g_app || !g_app->ws) return;
+  const NSPoint p = [self viewPoint:event];
+  const NSEventModifierFlags flags = [event modifierFlags];
+  g_app->last_cursor = -1;
+  g_app->ws->set_nav_mod((flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
+  g_app->ws->mouse_move(p.x, p.y);
+  apply_macos_cursor(g_app->last_cursor);
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  (void)event;
+  if (!g_app) return;
+  g_app->last_cursor = -1;
+  [[NSCursor arrowCursor] set];
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -406,8 +471,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
                         ((flags & NSEventModifierFlagControl) != 0) ||
                             ((flags & NSEventModifierFlagCommand) != 0),
                         [event clickCount] >= 2);
-  g_app->dirty = true;
-  pump_all(*g_app, true);
+  request_interactive_render(*g_app);
 }
 
 - (void)mouseDragged:(NSEvent*)event {
@@ -416,20 +480,25 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
-  g_app->dirty = true;
-  pump_all(*g_app, true);
+  request_interactive_render(*g_app);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
   const NSPoint p = [self viewPoint:event];
+  const NSEventModifierFlags flags = [event modifierFlags];
+  g_app->ws->set_nav_mod((flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
-  if (g_app->ws->take_move_redraw()) {
-    g_app->dirty = true;
-    render_frame(*g_app);
-  }
+  if (g_app->ws->take_move_redraw()) request_interactive_render(*g_app);
+}
+
+- (void)flagsChanged:(NSEvent*)event {
+  if (!g_app || !g_app->ws) return;
+  const NSEventModifierFlags flags = [event modifierFlags];
+  g_app->ws->set_nav_mod((flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
+  if (g_app->ws->take_move_redraw()) request_interactive_render(*g_app);
 }
 
 - (void)mouseUp:(NSEvent*)event {
@@ -437,24 +506,21 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   const NSPoint p = [self viewPoint:event];
   g_app->mouse_dragging = false;
   g_app->ws->mouse_up(p.x, p.y);
-  g_app->dirty = true;
-  pump_all(*g_app, true);
+  request_interactive_render(*g_app);
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
   const NSPoint p = [self viewPoint:event];
   g_app->ws->right_click(p.x, p.y);
-  g_app->dirty = true;
-  pump_all(*g_app, true);
+  request_interactive_render(*g_app);
 }
 
 - (void)otherMouseDown:(NSEvent*)event {
   if (!g_app || !g_app->ws || [event buttonNumber] != 2) return;
   const NSPoint p = [self viewPoint:event];
   g_app->ws->middle_click(p.x, p.y);
-  g_app->dirty = true;
-  pump_all(*g_app, true);
+  request_interactive_render(*g_app);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
@@ -467,27 +533,53 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   const double dx = [event scrollingDeltaX];
   // 触控板精准滚动与惯性（momentumPhase）直接转成连续亚行偏移，不走整数行累加器也
   // 不叠加 90ms 缓动，消除松手后尾段像素攒够一行才跳动造成的 stutter。
+  bool scrolled = false;
   if ([event hasPreciseScrollingDeltas]) {
     const double lh = g_app->surface.current_line_height();
+    // 纵向触控板滚动时总是伴随极小的横向手指微漂移；屏蔽它避免不断触发水平滚动而废掉 scroll_copy。
+    const bool ignore_micro_dx =
+        !shift && std::abs(dy) >= std::abs(dx) * 2.5 && std::abs(dx) < 4.0;
     if (std::abs(dy) > 1e-4) {
       g_app->ws->scroll_at(p.x, p.y, -dy / lh, shift, shift);
-      g_app->dirty = true;
+      scrolled = true;
     }
-    if (std::abs(dx) > 1e-4) {
+    if (!ignore_micro_dx && std::abs(dx) > 1e-4) {
       g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true, false);
-      g_app->dirty = true;
+      scrolled = true;
     }
   } else {
     if (std::abs(dy) > 0.01) {
       g_app->ws->scroll_at(p.x, p.y, dy > 0 ? -3.0 : 3.0, shift, shift);
-      g_app->dirty = true;
+      scrolled = true;
     }
     if (std::abs(dx) > 0.01) {
       g_app->ws->scroll_at(p.x, p.y, dx > 0 ? -3.0 : 3.0, true, false);
-      g_app->dirty = true;
+      scrolled = true;
     }
   }
-  if (g_app->dirty) pump_all(*g_app, true);
+  // 不在回调里同步直画：只标脏并交给 RunLoop BeforeWaiting + CADisplayLink 对齐硬件 VSync 出帧。
+  if (scrolled) request_interactive_render(*g_app);
+}
+
+- (void)onDisplayLink:(id)sender {
+  if (!g_app) return;
+  g_app->presented_this_vsync = false;
+  if (g_app->ws && g_app->ws->animating()) {
+    g_app->dirty = true;
+    g_app->interactive_dirty = true;
+  }
+  if (g_app->dirty || g_app->interactive_dirty) {
+    const bool inter = g_app->interactive_dirty;
+    g_app->interactive_dirty = false;
+    pump_all(*g_app, inter);
+    g_app->idle_vsyncs = 0;
+  } else if (!g_app->ws || (!g_app->ws->animating() && !g_app->pacer.has_pending())) {
+    if (++g_app->idle_vsyncs >= 3) {
+      if (@available(macOS 14.0, *)) {
+        static_cast<CADisplayLink*>(sender).paused = YES;
+      }
+    }
+  }
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
@@ -524,8 +616,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   if (probe.code != 0) {
     g_app->ws->key(probe);
     if (g_app->ws->take_key_eaten()) {
-      g_app->dirty = true;
-      pump_all(*g_app);
+      request_interactive_render(*g_app);
       return;
     }
   }
@@ -544,8 +635,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     const char* utf8 = [ns UTF8String];
     if (utf8 && *utf8) g_app->ws->text(utf8);
   }
-  g_app->dirty = true;
-  pump_all(*g_app, true);
+  request_interactive_render(*g_app);
 }
 
 - (void)setMarkedText:(id)string
@@ -567,8 +657,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   }
   g_app->marked_text = preedit;
   g_app->ws->set_ime_preedit(preedit, caret_bytes);
-  g_app->dirty = true;
-  render_frame(*g_app);
+  request_interactive_render(*g_app);
 }
 
 - (void)unmarkText {
@@ -669,6 +758,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 @end
 
 int main(int argc, char** argv) {
+  if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
   if (const char* lang = std::getenv("LANG"); !lang || !*lang) setenv("LANG", "en_US.UTF-8", 1);
   if (const char* path = std::getenv("PATH")) {
     const std::string p(path);
@@ -698,6 +788,17 @@ int main(int argc, char** argv) {
       if (f1 >= 0) ::fcntl(app.wake_pipe[1], F_SETFL, f1 | O_NONBLOCK);
     }
 
+    app.svc.self_exe_path = platform::current_executable_path(argc > 0 ? argv[0] : nullptr);
+    app.svc.on_remote_wake = [&app] {
+      // 只在主队列触发泵循环，绝不在 SSH reader_thread 里直接读 app.ws / app.svc.shells。
+      std::lock_guard<std::mutex> lock(app.poll_mu);
+      if (!app.pump_scheduled && !app.stop_poller.load()) {
+        app.pump_scheduled = true;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (g_app) pump_all(*g_app);
+        });
+      }
+    };
     app.ws = std::make_unique<ui::Workspace>(theme);
     app.ws->set_native_menu(true);
     platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Cocoa 原生窗口",
@@ -793,14 +894,7 @@ int main(int argc, char** argv) {
     app.ws->on_cursor = [&app](int kind) {
       if (kind == app.last_cursor) return;
       app.last_cursor = kind;
-      if (kind == 1)
-        [[NSCursor resizeLeftRightCursor] set];
-      else if (kind == 2)
-        [[NSCursor resizeUpDownCursor] set];
-      else if (kind == 3)
-        [[NSCursor IBeamCursor] set];
-      else
-        [[NSCursor arrowCursor] set];
+      apply_macos_cursor(kind);
     };
 
     sync_title(app);
@@ -855,6 +949,23 @@ int main(int argc, char** argv) {
       }
     });
 
+    if (@available(macOS 14.0, *)) {
+      CADisplayLink* dl = [app.view displayLinkWithTarget:app.view selector:@selector(onDisplayLink:)];
+      dl.paused = YES;
+      [dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+      app.display_link = [dl retain];
+    }
+    CFRunLoopObserverContext obs_ctx{};
+    app.runloop_observer = CFRunLoopObserverCreate(
+        kCFAllocatorDefault, kCFRunLoopBeforeWaiting, true, 0,
+        [](CFRunLoopObserverRef, CFRunLoopActivity, void*) {
+          if (g_app) flush_runloop_pass(*g_app);
+        },
+        &obs_ctx);
+    if (app.runloop_observer) {
+      CFRunLoopAddObserver(CFRunLoopGetMain(), app.runloop_observer, kCFRunLoopCommonModes);
+    }
+
     NSTimer* timer = [NSTimer scheduledTimerWithTimeInterval:0.15
                                                      repeats:YES
                                                        block:^(NSTimer*) {
@@ -863,6 +974,19 @@ int main(int argc, char** argv) {
     [NSApp run];
     [timer invalidate];
 
+    if (app.runloop_observer) {
+      CFRunLoopRemoveObserver(CFRunLoopGetMain(), app.runloop_observer, kCFRunLoopCommonModes);
+      CFRunLoopObserverInvalidate(app.runloop_observer);
+      CFRelease(app.runloop_observer);
+      app.runloop_observer = nullptr;
+    }
+    if (@available(macOS 14.0, *)) {
+      CADisplayLink* dl = static_cast<CADisplayLink*>(app.display_link);
+      [dl invalidate];
+      [dl release];
+      app.display_link = nil;
+    }
+
     app.stop_poller.store(true);
     app.poll_cv.notify_all();
     if (app.wake_pipe[1] >= 0) {
@@ -870,6 +994,9 @@ int main(int argc, char** argv) {
       (void)::write(app.wake_pipe[1], &b, 1);
     }
     if (app.poller.joinable()) app.poller.join();
+    // 先释放工作区与远端会话的后台线程，确保在 MacApp 成员（如 poll_mu）析构前全部 join 结束。
+    app.ws.reset();
+    app.svc.shutdown();
     if (app.wake_pipe[0] >= 0) ::close(app.wake_pipe[0]);
     if (app.wake_pipe[1] >= 0) ::close(app.wake_pipe[1]);
     app.surface.teardown_device(app.view);

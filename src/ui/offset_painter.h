@@ -13,6 +13,7 @@ class OffsetPainter : public Painter {
 
   int width() const override { return inner_.width(); }
   int height() const override { return inner_.height(); }
+  double pixel_scale() const override { return inner_.pixel_scale(); }
 
   void save() override { inner_.save(); }
   void restore() override { inner_.restore(); }

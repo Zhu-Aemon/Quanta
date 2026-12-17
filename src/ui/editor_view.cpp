@@ -191,16 +191,43 @@ void EditorView::resize(int width, int height) {
 
 void EditorView::layout() {
   const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
-  // 折叠箭头单独占一列，行号整体右移，避免箭头和行号贴在一起；折叠关掉时不占空列。
+  // 折叠箭头单独占一列，Git diff 提示贴在行号左侧（留足与最左边界和行号之间的呼吸空间）。
   constexpr double kFoldCol = 14;
   blame_w_ = (blame_visible_ && !blame_lines_.empty())
                  ? std::clamp(adv_ * 23.0, 140.0, std::max(140.0, static_cast<double>(w_) * 0.26))
                  : 0.0;
-  gutter_ = (show_numbers_ ? digits * adv_ + 26 : 10) + (folds_on_ ? kFoldCol : 0) + blame_w_;
+  gutter_ = (show_numbers_ ? digits * adv_ + 34 : 16) + (folds_on_ ? kFoldCol : 0) + blame_w_;
   const double top_pad = lh_ <= 21 ? kTopPad : 8.0;
   rows_ = std::max(1, static_cast<int>((h_ - status_h_ - top_pad) / lh_));
   text_x_ = gutter_ + kPadLeft;
   top_ = top_pad;
+}
+
+double EditorView::git_bar_x() const {
+  const double num_edge = gutter_ - blame_w_;
+  if (!show_numbers_) return std::max(4.0, num_edge - 8.0);
+  const int digits = static_cast<int>(std::to_string(std::max(1, doc_.line_count())).size());
+  return std::max(folds_on_ ? 19.0 : 6.0, num_edge - 14.0 - digits * adv_ - 9.0);
+}
+
+bool EditorView::git_mark_at(double lx, double ly, int& out_row) const {
+  if (git_marks_.empty()) return false;
+  const double bx = git_bar_x();
+  if (lx < bx - 4.0 || lx > bx + 8.0) return false;
+  const int r = line_at_y(ly);
+  if (r < 0 || !git_marks_.count(r)) return false;
+  out_row = r;
+  return true;
+}
+
+bool EditorView::word_span_at(size_t off, size_t& begin, size_t& end) const {
+  const std::string& t = doc_.text();
+  if (off >= t.size() || !ident_char(t[off])) return false;
+  begin = off;
+  while (begin > 0 && ident_char(t[begin - 1])) --begin;
+  end = off + 1;
+  while (end < t.size() && ident_char(t[end])) ++end;
+  return end > begin;
 }
 
 int EditorView::line_at_y(double y) const {
@@ -317,6 +344,7 @@ void EditorView::set_lang(core::Lang lang) {
   lang_set_ = true;
   lang_ = lang;
   spans_version_ = static_cast<unsigned>(-1);  // 语言变了，着色必须重算
+  bump_ui();
 }
 
 namespace {
@@ -771,11 +799,15 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const double pos = lh_ > 0.0 ? snapped_px / lh_ : raw_pos;
   const int top_i = static_cast<int>(std::floor(pos));
   const double sub = pos - static_cast<double>(top_i);
-  const int shown = std::min(rows_ + 1, total_v - top_i);
+  const int cover_rows =
+      lh_ > 0.0 ? std::max(rows_ + 1, static_cast<int>(std::ceil((editor_h - (top_ - sub * lh_)) / lh_)))
+                : (rows_ + 1);
+  const int shown = std::min(cover_rows, total_v - top_i);
 
   const std::vector<int> sticky = sticky_rows(pos);
+  const double sticky_h = static_cast<double>(sticky.size()) * lh_;
   const bool state_unchanged =
-      scroll_cache_valid_ && status_h_ <= 0.0 && sticky.empty() && !cached_sticky_ &&
+      scroll_cache_valid_ && status_h_ <= 0.0 && sticky == cached_sticky_rows_ &&
       cached_w_ == w_ && cached_h_ == h_ && cached_doc_ver_ == doc_.version() &&
       cached_spans_ver_ == spans_version_ && cached_folds_ver_ == folds_version_ &&
       cached_fold_rev_ == fold_rev_ && cached_cursor_ == cur && cached_anchor_ == anchor_ &&
@@ -783,7 +815,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       cached_wrap_ == wrap_ && cached_scroll_x_ == scroll_x_ &&
       cached_debug_row_ == debug_row_ && cached_inline_row_ == inline_row_ &&
       cached_preedit_ == !preedit_text_.empty() && cached_marks_count_ == marks_.size() &&
-      cached_git_count_ == git_marks_.size() && cached_finds_count_ == matches_.size() &&
+      cached_git_count_ == git_marks_.size() && cached_hot_git_row_ == hot_git_row_ &&
+      cached_nav_begin_ == nav_link_begin_ && cached_nav_end_ == nav_link_end_ &&
+      cached_finds_count_ == matches_.size() &&
       cached_find_cur_ == match_cur_ && cached_bps_ == breakpoints_.size() &&
       cached_render_ws_ == render_ws_ && cached_indent_guides_ == indent_guides_ &&
       cached_mm_ == mm && cached_total_v_ == total_v;
@@ -793,17 +827,19 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const double dy_px = cached_scroll_px_ - snapped_px;
   bool blit_mode = false;
   Rect dirty_strip{};
-  if (allow_scroll_blit && state_unchanged && std::abs(dy_px) < editor_h - 4.0) {
+  const Rect scroll_box{0, sticky_h, scroll_x_end, std::max(0.0, editor_h - sticky_h)};
+  if (allow_scroll_blit && state_unchanged && scroll_box.h > 4.0 &&
+      std::abs(dy_px) < scroll_box.h - 4.0) {
     if (dy_px == 0.0) {
-      // 不足半像素的尾段收敛帧：只更新缩略图视口框和滚动条（不重清 3000px 背景）。
-      blit_mode = true;
-      dirty_strip = Rect{};
-    } else if (p.scroll_copy(Rect{0, 0, scroll_x_end, editor_h}, dy_px)) {
+      // 亚像素滚动尚未跨越整像素边界（pos/minimap/scrollbar 与上一帧完全一致），零绘制零交换。
+      last_frame_update_ = FrameUpdate{};
+      return;
+    } else if (p.scroll_copy(scroll_box, dy_px)) {
       blit_mode = true;
       // 脏条带按整行边界外扩，绝不从文字字形腰部横切（避免半新半旧像素拼接割裂）。
-      const double sh = std::min(editor_h, std::abs(dy_px) + top_ + 2.0);
       const double y_base = top_ - sub * lh_;
       if (dy_px < 0.0) {
+        const double sh = std::min(editor_h, std::abs(dy_px) + top_ + 2.0);
         const double raw_top = std::max(0.0, editor_h - sh);
         const int first_i =
             std::max(0, static_cast<int>(std::floor((raw_top - y_base) / lh_)));
@@ -811,11 +847,19 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
             raw_top, std::max(0.0, std::floor(y_base + static_cast<double>(first_i) * lh_)));
         dirty_strip = Rect{0, snap_top, scroll_x_end, editor_h - snap_top};
       } else {
-        const int last_i = std::max(0, static_cast<int>(std::floor((sh - y_base) / lh_)));
+        const double raw_top = sticky_h;
+        const double raw_bot = std::min(editor_h, sticky_h + std::abs(dy_px) + top_ + 2.0);
+        const int first_i =
+            std::max(0, static_cast<int>(std::floor((raw_top - y_base) / lh_)));
+        const int last_i =
+            std::max(first_i, static_cast<int>(std::floor((raw_bot - y_base) / lh_)));
+        const double snap_top = sticky_h <= 0.0
+                                    ? 0.0
+                                    : std::min(raw_top,
+                                               std::max(0.0, std::floor(y_base + first_i * lh_)));
         const double snap_bot = std::max(
-            sh,
-            std::min(editor_h, std::ceil(y_base + static_cast<double>(last_i + 1) * lh_)));
-        dirty_strip = Rect{0, 0, scroll_x_end, snap_bot};
+            raw_bot, std::min(editor_h, std::ceil(y_base + static_cast<double>(last_i + 1) * lh_)));
+        dirty_strip = Rect{0, snap_top, scroll_x_end, std::max(0.0, snap_bot - snap_top)};
       }
     }
   }
@@ -828,7 +872,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     p.fill({0, 0, gutter_, editor_h}, t.sidebar);
     p.fill({gutter_, 0, 1, editor_h}, t.hairline);
   } else {
-    const double blank_top = dy_px < 0.0 ? std::max(0.0, top_ - sub * lh_) : 0.0;
+    const double blank_top = (dy_px < 0.0 && sticky_h <= 0.0) ? std::max(0.0, top_ - sub * lh_) : 0.0;
     if (blank_top > 0.0) {
       const double gw = std::min(gutter_, scroll_x_end);
       const double bt_px = std::ceil(blank_top);
@@ -895,10 +939,38 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
              folded_.count(r) ? t.accent : t.text_tertiary);
     }
     if (const auto git = git_marks_.find(r); git != git_marks_.end()) {
-      const Color bar = git->second == '+' ? Color::hex(0x81B88B)
+      const Color bar = git->second == '+' ? Color::hex(0x2DA44E)
                         : git->second == '-' ? Color::hex(0xDC322F)
                                              : Color::hex(0x268BD2);
-      p.fill({0, y, 3, lh_}, bar);
+      bool hot = false;
+      if (hot_git_row_ >= 0 && git_marks_.count(hot_git_row_)) {
+        if (r == hot_git_row_) {
+          hot = true;
+        } else if (r < hot_git_row_) {
+          hot = true;
+          for (int k = r + 1; k <= hot_git_row_; ++k) {
+            if (!git_marks_.count(k)) {
+              hot = false;
+              break;
+            }
+          }
+        } else {
+          hot = true;
+          for (int k = hot_git_row_; k <= r; ++k) {
+            if (!git_marks_.count(k)) {
+              hot = false;
+              break;
+            }
+          }
+        }
+      }
+      const double bx = git_bar_x();
+      if (hot) {
+        p.fill({bx - 2.0, y, 8.0, lh_}, bar.with_alpha(0.18));
+        p.fill_rounded({bx - 0.5, y, 5.5, lh_}, 1.5, bar);
+      } else {
+        p.fill_rounded({bx, y, 4.0, lh_}, 1.0, bar.with_alpha(0.85));
+      }
     }
     const std::string num = std::to_string(r + 1);
     const double nw = static_cast<double>(num.size()) * adv_;
@@ -986,13 +1058,16 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     bool preedit_visible = false;
     double preedit_x = 0;
     double preedit_w = 0;
-    // 配对括号不在同一行时，用一条竖线把开括号连到闭括号（VS Code 的 bracketPairGuides）
+    // 配对括号不在同一行时，用一条竖线连接块左边界（std::min(b1_x, b2_x)），绝不从行尾 '{' 垂直穿插代码块正文。
     if (b1_seg >= top_i && b2_seg > b1_seg && b2_seg < top_i + shown) {
-      const double gy1 =
-          top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
-      const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
-      if (gy2 > gy1) {
-        p.fill({b1_x + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.4));
+      const double min_bx = std::min(b1_x, b2_x);
+      if (min_bx >= content_x + adv_ * 0.5) {
+        const double gy1 =
+            top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
+        const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+        if (gy2 > gy1) {
+          p.fill({min_bx + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.35));
+        }
       }
     }
     for (int i = 0; i < shown; ++i) {
@@ -1109,6 +1184,17 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
         p.text(ix, y + asc_, inline_text_, t.text_secondary);
     }
 
+    // Cmd/Ctrl 悬停跳转下划线
+    if (nav_link_end_ > nav_link_begin_ && nav_link_end_ > lb && nav_link_begin_ < le) {
+      const size_t b = std::clamp(nav_link_begin_, lb, le);
+      const size_t e = std::clamp(nav_link_end_, lb, le);
+      if (e > b) {
+        const double x1 = content_x + width_between(lb, b);
+        const double x2 = content_x + width_between(lb, e);
+        p.fill({x1, baseline + 2.0, std::max(adv_ * 0.5, x2 - x1), 1.2}, t.accent);
+      }
+    }
+
     // 诊断下划线：错误红、警告黄、提示蓝
     for (const Mark& m : marks_) {
       if (m.row != r) continue;
@@ -1145,6 +1231,26 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     p.restore();
   }
 
+  // 增量平移帧中，滚动条与缩略图区域必须自己清底再画，避免旧滑块残影；
+  // 同时把落在滚动条带内的当前行/调试行高光尾段补齐，与整帧重绘像素完全一致。
+  if (blit_mode && scroll_x_end < static_cast<double>(w_)) {
+    p.fill({scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h}, t.window);
+    const double band_w = static_cast<double>(w_) - mm - scroll_x_end;
+    if (band_w > 0.0) {
+      p.save();
+      p.clip({scroll_x_end, 0, band_w, editor_h});
+      for (int i = 0; i < shown; ++i) {
+        const int r = segs_[static_cast<size_t>(top_i + i)].row;
+        if (r != row_ && r != debug_row_) continue;
+        const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
+        if (r == row_) p.fill({scroll_x_end, y, band_w, lh_}, t.elevated);
+        if (r == debug_row_)
+          p.fill({scroll_x_end, y, band_w, lh_}, t.syntax_type.with_alpha(0.22));
+      }
+      p.restore();
+    }
+  }
+
   // 粘性滚动：把外层作用域的起始行固定在顶部（最多 3 行），连同左侧行号一起冻结。
   if (!sticky.empty()) {
     const double sw = static_cast<double>(w_) - gutter_ - 1 - mm;
@@ -1171,26 +1277,6 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       sy += lh_;
     }
     p.restore();
-  }
-
-  // 增量平移帧中，滚动条与缩略图区域必须自己清底再画，避免旧滑块残影；
-  // 同时把落在滚动条带内的当前行/调试行高光尾段补齐，与整帧重绘像素完全一致。
-  if (blit_mode && scroll_x_end < static_cast<double>(w_)) {
-    p.fill({scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h}, t.window);
-    const double band_w = static_cast<double>(w_) - mm - scroll_x_end;
-    if (band_w > 0.0) {
-      p.save();
-      p.clip({scroll_x_end, 0, band_w, editor_h});
-      for (int i = 0; i < shown; ++i) {
-        const int r = segs_[static_cast<size_t>(top_i + i)].row;
-        if (r != row_ && r != debug_row_) continue;
-        const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
-        if (r == row_) p.fill({scroll_x_end, y, band_w, lh_}, t.elevated);
-        if (r == debug_row_)
-          p.fill({scroll_x_end, y, band_w, lh_}, t.syntax_type.with_alpha(0.22));
-      }
-      p.restore();
-    }
   }
 
   // 缩略图：短文件静止铺开；超长文件按比例同步滚动缩略图内容与视口框，避免框滑出屏幕。
@@ -1278,11 +1364,15 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   last_frame_update_.dirty_rects.clear();
   if (blit_mode) {
     last_frame_update_.has_scroll = (dy_px != 0.0);
-    last_frame_update_.scroll_rect = Rect{0, 0, scroll_x_end, editor_h};
+    last_frame_update_.scroll_rect = scroll_box;
     last_frame_update_.scroll_dy = dy_px;
-    const double blank_top = dy_px < 0.0 ? std::max(0.0, top_ - sub * lh_) : 0.0;
+    const double blank_top =
+        (dy_px < 0.0 && sticky_h <= 0.0) ? std::max(0.0, top_ - sub * lh_) : 0.0;
     if (blank_top > 0.0 && scroll_x_end > 0.0) {
       last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, blank_top});
+    }
+    if (sticky_h > 0.0 && scroll_x_end > 0.0) {
+      last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, sticky_h});
     }
     if (!dirty_strip.empty()) {
       last_frame_update_.dirty_rects.push_back(dirty_strip);
@@ -1298,8 +1388,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     last_frame_update_.dirty_rects.push_back(last_frame_update_.bounds);
   }
 
-  scroll_cache_valid_ = (status_h_ <= 0.0 && sticky.empty());
+  scroll_cache_valid_ = (status_h_ <= 0.0);
   cached_sticky_ = !sticky.empty();
+  cached_sticky_rows_ = sticky;
   cached_w_ = w_;
   cached_h_ = h_;
   cached_doc_ver_ = doc_.version();
@@ -1318,6 +1409,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   cached_preedit_ = !preedit_text_.empty();
   cached_marks_count_ = marks_.size();
   cached_git_count_ = git_marks_.size();
+  cached_hot_git_row_ = hot_git_row_;
+  cached_nav_begin_ = nav_link_begin_;
+  cached_nav_end_ = nav_link_end_;
   cached_finds_count_ = matches_.size();
   cached_find_cur_ = match_cur_;
   cached_bps_ = breakpoints_.size();
@@ -2923,6 +3017,37 @@ bool EditorView::offset_at_point(double x, double y, size_t& offset) const {
   return true;
 }
 
+bool EditorView::text_offset_at_point(double x, double y, size_t& offset) const {
+  auto* self = const_cast<EditorView*>(this);
+  self->refresh_folds();
+  self->rebuild_segs();
+  if (segs_.empty() || y < top_ || y >= body_height() || x < text_x_ || lh_ <= 0) return false;
+  const int segi = scroll_ + static_cast<int>(std::floor((y - top_) / lh_));
+  if (segi < 0 || segi >= static_cast<int>(segs_.size())) return false;
+  const Seg& seg = segs_[static_cast<size_t>(segi)];
+  if (seg.end <= seg.begin) return false;
+  const double line_x0 = text_x_ - (wrap_ ? 0.0 : scroll_x_);
+  const double line_x1 = line_x0 + width_between(seg.begin, seg.end);
+  if (x < line_x0 || x >= line_x1) return false;
+  const std::string& t = doc_.text();
+  double acc = line_x0;
+  size_t pos = seg.begin;
+  while (pos < seg.end) {
+    const size_t next = std::min(core::emoji_grapheme_end(t, pos), seg.end);
+    double w = 0;
+    for (size_t part = pos; part < next; part = core::next_codepoint(t, part))
+      w += advance_at(t, part);
+    if (x < acc + w) {
+      if (t[pos] == ' ' || t[pos] == '\t') return false;
+      offset = pos;
+      return true;
+    }
+    acc += w;
+    pos = next;
+  }
+  return false;
+}
+
 size_t EditorView::column_at(int row, double x) const {
   return offset_at(doc_.line_begin(row), doc_.line_end(row), x) - doc_.line_begin(row);
 }
@@ -3180,13 +3305,16 @@ void EditorView::set_matches(std::vector<size_t> starts, std::vector<size_t> len
   match_lens_ = std::move(lens);
   match_len_ = match_lens_.empty() ? 0 : match_lens_.front();
   match_cur_ = current;
+  bump_ui();
 }
 
 void EditorView::clear_matches() {
+  if (matches_.empty() && match_cur_ == static_cast<size_t>(-1)) return;
   matches_.clear();
   match_lens_.clear();
   match_len_ = 0;
   match_cur_ = static_cast<size_t>(-1);
+  bump_ui();
 }
 
 void EditorView::replace_range(size_t begin, size_t end, std::string_view with) {
@@ -3286,17 +3414,24 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
       ++pos;
       continue;
     }
+    const bool in_link =
+        nav_link_end_ > nav_link_begin_ && pos >= nav_link_begin_ && pos < nav_link_end_;
     size_t end = pos;
     double width = 0;
     while (end < le && tok_at(end) == tok &&
            !(bare && (is_open(text[end]) || is_close(text[end])))) {
+      if (nav_link_end_ > nav_link_begin_) {
+        if (!in_link && end == nav_link_begin_) break;
+        if (in_link && end == nav_link_end_) break;
+      }
       width += advance_at(text, end);
       end += core::utf8_len(static_cast<unsigned char>(text[end]));
       if (origin + pen + width >= right) break;
     }
+    const Color run_color = in_link ? t.accent : tok_color(t, tok);
     const std::string_view part = slice(text, pos, end);
     if (part.find('\t') == std::string_view::npos) {
-      p.text(origin + pen, baseline, part, tok_color(t, tok));
+      p.text(origin + pen, baseline, part, run_color);
     } else {
       std::string expanded;
       expanded.reserve(part.size() * static_cast<size_t>(std::max(1, indent_width_)));
@@ -3306,7 +3441,7 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
         else
           expanded.push_back(c);
       }
-      p.text(origin + pen, baseline, expanded, tok_color(t, tok));
+      p.text(origin + pen, baseline, expanded, run_color);
     }
     pen += width;
     pos = end;

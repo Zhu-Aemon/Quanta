@@ -11,7 +11,9 @@
 
 #include "core/file.h"
 #include "core/json.h"
+#include "core/vfs.h"
 #include "ui/clipboard.h"
+#include "ui/diff_peek.h"
 #include "ui/diff_view.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
@@ -23,7 +25,9 @@
 #include "ui/picker.h"
 #include "ui/popup.h"
 #include "ui/problems.h"
+#include "ui/ref_popup.h"
 #include "ui/rebase_view.h"
+#include "ui/remote_panel.h"
 #include "ui/scm.h"
 #include "ui/search_view.h"
 #include "ui/settings.h"
@@ -51,6 +55,7 @@ class RecordingPainter : public ui::Painter {
  public:
   int width() const override { return 800; }
   int height() const override { return 600; }
+  double pixel_scale() const override { return dpr; }
   void save() override {}
   void restore() override {}
   void clip(ui::Rect r) override { clips.push_back(r); }
@@ -83,6 +88,7 @@ class RecordingPainter : public ui::Painter {
     char32_t cp;
     ui::Color c;
   };
+  double dpr = 1.0;
   std::vector<ui::Rect> fills;
   std::vector<ui::Color> fill_colors;
   std::vector<PowerlineCall> powerlines;
@@ -146,14 +152,14 @@ void test_separator_mouse_click_is_inert() {
   f.open();
   f.menu.mouse_down(20, 20);  // 第一条分隔线
   check(f.menu.active() && f.first == 0 && f.second == 0, "点击分隔线不执行也不关闭菜单");
-  f.menu.mouse_down(20, 35);  // First 所在行（分隔线变矮后行位置上移）
+  f.menu.mouse_down(20, 32);  // First 所在行（kPadY=6 + sep=9）
   check(!f.menu.active() && f.first == 1, "点击实际命令仍正常执行");
 }
 
 void test_hover_separator_cannot_submit() {
   MenuFixture f;
   f.open();
-  f.menu.mouse_move(20, 58);  // 第二条分隔线
+  f.menu.mouse_move(20, 58);  // 第二条分隔线（kPadY=6 + sep=9 + row=29）
   f.menu.key(key(ui::Key::Enter));
   check(f.menu.active() && f.first == 0 && f.second == 0, "悬停分隔线时回车不会误执行");
   f.menu.key(key(ui::Key::Escape));
@@ -731,14 +737,16 @@ void test_picker_wheel_selection() {
   RecordingPainter painter;
   picker.draw(painter, ui::Theme{});
   const double initial_y = painter.fills.back().y;
-  picker.scroll(1);
+  picker.scroll(0.5);
   picker.draw(painter, ui::Theme{});
-  const double selected_y = painter.fills.back().y;
-  check(selected_y == initial_y + 60 &&
+  const double scrolled_y = painter.fills.back().y;
+  check(scrolled_y == initial_y - 15.0 &&
             std::all_of(calls.begin(), calls.end(), [](int count) { return count == 0; }),
-        "候选滚轮移动选择且不执行命令");
-  picker.mouse_down(100, selected_y + 10);
-  check(calls[3] == 1 && !picker.active(), "滚轮选择后点击仍执行对应候选");
+        "候选滚轮支持亚行平滑滚动且不擅自改选或执行命令");
+  picker.scroll(0.5);
+  picker.draw(painter, ui::Theme{});
+  picker.mouse_down(100, initial_y + 2 * 30.0 + 10.0);
+  check(calls[3] == 1 && !picker.active(), "平滑滚动后点击仍命中对应候选");
   picker.open("测试", {});
   picker.scroll(-1);
   check(picker.active(), "空候选滚轮不会改变面板状态");
@@ -832,7 +840,7 @@ void test_picker_clipboard_shortcuts() {
   ui::Theme theme{};
   picker.draw(painter, theme);
   const auto selected = std::find_if(painter.fills.begin(), painter.fills.end(), [](const ui::Rect& r) {
-    return r.w == 32 && r.h == 20;
+    return r.w == 32 && r.h == 24;
   });
   check(selected != painter.fills.end(), "选择器高亮不包含隐藏模式前缀");
 
@@ -1081,7 +1089,7 @@ void test_picker_find_mouse_selection() {
   open_picker();
   picker.text(">A中BC");
   picker.draw(painter, theme);
-  picker.mouse_down(150, 59);  // 可见文本原点 124，点击「中」之后的边界。
+  picker.mouse_down(128, 62);  // box_w=720 时可见文本原点 102，点击「中」之后的边界。
   picker.text("X");
   picker.key(key(ui::Key::Enter));
   check(submitted == ">A中XBC", "选择器鼠标定位扣除隐藏前缀并按 UTF-8 中点命中");
@@ -1089,11 +1097,11 @@ void test_picker_find_mouse_selection() {
   open_picker();
   picker.text(">A中BC");
   picker.draw(painter, theme);
-  picker.mouse_down(126, 59);
-  picker.mouse_move(150, 59);
+  picker.mouse_down(104, 62);
+  picker.mouse_move(128, 62);
   picker.mouse_up();
   picker.text("X");
-  picker.mouse_move(180, 59);
+  picker.mouse_move(160, 62);
   picker.key(key(ui::Key::Backspace));
   picker.key(key(ui::Key::Enter));
   check(submitted == ">BC", "选择器拖选可替换且释放后停止框选");
@@ -1102,7 +1110,7 @@ void test_picker_find_mouse_selection() {
   picker.text("abc");
   picker.draw(painter, theme);
   picker.key(key(ui::Key::Home));
-  picker.mouse_down(134, 59, true);
+  picker.mouse_down(112, 62, true);
   picker.text("X");
   picker.key(key(ui::Key::Enter));
   check(submitted == "Xbc", "选择器 Shift 点击扩展文本选区");
@@ -1613,6 +1621,49 @@ void test_settings_editor_display_toggles() {
   check(settings.glyph_mode() == "auto" &&
             settings.resolved_glyph_mode() == ui::GlyphRasterMode::SubpixelQuantized,
         "glyph_mode=auto 遵循平台注入默认值");
+
+  check(!settings.tab_wrap(), "默认关闭标签栏自动换行（与 VS Code 一致走横向滚动）");
+  core::Json jtw = core::Json::object();
+  jtw.set("tab_wrap", core::Json(true));
+  settings.load(jtw);
+  check(settings.tab_wrap() && settings.save().find("tab_wrap")->boolean(),
+        "设置加载与保存 tab_wrap 开关");
+
+  ui::DiffView diff_tab;
+  diff_tab.set_metrics(8, 16, 20, 14);
+  diff_tab.place({0, 0, 800, 300});
+  diff_tab.set_show_title(false);
+  diff_tab.open("9e5b094  demo.cpp  (提交对比)", "old\n", "new\n");
+  RecordingPainter dp_notitle;
+  diff_tab.draw(dp_notitle, theme);
+  bool has_before = false, has_after = false, has_dup_title = false;
+  for (const std::string& txt : dp_notitle.texts) {
+    if (txt == "修改前") has_before = true;
+    if (txt == "修改后") has_after = true;
+    if (txt.find("9e5b094") != std::string::npos) has_dup_title = true;
+  }
+  check(has_before && has_after && !has_dup_title,
+        "DiffView 托管标签时不再重复渲染标题文字而改标修改前/修改后");
+  check(!diff_tab.mouse_move_changed(120, 120),
+        "DiffView 鼠标在代码区空闲移动时不触发无效悬停重绘");
+  check(diff_tab.mouse_move_changed(782, 14) && !diff_tab.mouse_move_changed(783, 14),
+        "DiffView 悬停关闭按钮只在进入/离开瞬间触发重绘");
+
+  ui::DiffView diff_inline;
+  diff_inline.set_metrics(8, 16, 20, 14);
+  diff_inline.place({0, 0, 800, 300});
+  diff_inline.open("inline", "int alpha = 1;\n", "int beta = 1;\n");
+  RecordingPainter dp_inline;
+  diff_inline.draw(dp_inline, theme);
+  bool has_green_bar = false, has_red_bar = false;
+  for (size_t i = 0; i < dp_inline.fills.size(); ++i) {
+    if (std::abs(dp_inline.fills[i].w - 3.0) < 0.1) {
+      if (dp_inline.fill_colors[i].g > dp_inline.fill_colors[i].r) has_green_bar = true;
+      if (dp_inline.fill_colors[i].r > dp_inline.fill_colors[i].g) has_red_bar = true;
+    }
+  }
+  check(has_green_bar && has_red_bar,
+        "DiffView 采用 Rebased/VS Code 风格红删绿增 3px 边条与配色");
   core::Json j2 = core::Json::object();
   j2.set("glyph_mode", core::Json("default"));
   settings.load(j2);
@@ -2248,6 +2299,9 @@ void test_editor_horizontal_scroll() {
   size_t hit = 0;
   check(view.offset_at_point(x, y, hit) && hit == 999,
         "水平滚动后的鼠标命中映射到原文字节偏移");
+  check(!view.text_offset_at_point(x + 200, y, hit) && !view.text_offset_at_point(4, y, hit) &&
+            !view.text_offset_at_point(x - 4, y + 60, hit),
+        "text_offset_at_point 在行尾空白/行号槽/文末空区不触发虚构代码命中");
   double screen_x = 0;
   double screen_y = 0;
   view.cursor_screen(screen_x, screen_y);
@@ -3555,12 +3609,13 @@ void test_picker_scroll_not_hijacked_by_mouse_move() {
     items.push_back({"Cmd " + std::to_string(i), "", [&, i] { ++calls[static_cast<size_t>(i)]; }});
   picker.place({0, 0, 1000, 700});
   picker.open("命令", std::move(items));
-  for (int i = 0; i < 6; ++i) picker.scroll(1);
-  // 滚轮滚动后，即使鼠标落在面板内其它行或抖动，也不能抢回键盘/滚轮焦点 selected_。
+  for (int i = 0; i < 3; ++i) picker.key(key(ui::Key::Down));
+  for (int i = 0; i < 6; ++i) picker.scroll(1.0);
+  // 滚轮平滑滚动后，即使鼠标落在面板内其它行或抖动，也不能抢回键盘/滚轮焦点 selected_。
   picker.mouse_move(300, 95);
   picker.mouse_move(320, 115);
   picker.key(key(ui::Key::Enter));
-  check(calls[18] == 1 && calls[0] == 0 && calls[1] == 0,
+  check(calls[3] == 1 && calls[0] == 0 && calls[1] == 0,
         "命令面板滚轮滚动后 mouse_move 悬停不会把焦点拉回鼠标所在行");
 }
 
@@ -3611,12 +3666,13 @@ void test_git_log_and_scm_views() {
       "补充长正文自动折行检查\x1e");
   core::compute_git_graph(long_commits);
   log.set_commits(std::move(long_commits), false, "main");
+  log.place({0, 0, 820, 640});
   RecordingPainter cp_wrap;
   log.draw(cp_wrap, light);
   std::string joined_detail;
   int subj_rows = 0;
   for (size_t i = 0; i < cp_wrap.texts.size(); ++i) {
-    if (cp_wrap.text_xs[i] > 500.0) {
+    if (cp_wrap.text_ys[i] > 380.0 && cp_wrap.text_xs[i] < 450.0) {
       joined_detail += cp_wrap.texts[i];
       if (cp_wrap.texts[i].find("修复") != std::string::npos ||
           cp_wrap.texts[i].find("导致闪退") != std::string::npos ||
@@ -3627,7 +3683,19 @@ void test_git_log_and_scm_views() {
   }
   check(subj_rows >= 2 && joined_detail.find("导致闪退的缺陷") != std::string::npos &&
             joined_detail.find("补充长正文自动折行检查") != std::string::npos,
-        "GitLogView 右侧详情区长 commit message 自动折行完整显示不截断");
+        "GitLogView 详情区长 commit message 自动折行完整显示不截断");
+  log.place({0, 0, 1100, 640});
+
+  log.set_selected_files("h9", {core::GitCommitFile{'A', "", "factors/factors/PassiveWaveSizeCohesion.h", 378, 0}});
+  RecordingPainter cp_tree;
+  log.draw(cp_tree, light);
+  bool has_dir_hdr = false, has_leaf_name = false;
+  for (const std::string& txt : cp_tree.texts) {
+    if (txt == "factors / factors") has_dir_hdr = true;
+    if (txt == "PassiveWaveSizeCohesion.h") has_leaf_name = true;
+  }
+  check(has_dir_hdr && has_leaf_name,
+        "GitLogView 详情区按目录聚合展示完整文件名而非截断长路径");
 
   // 2) Scm：冲突/暂存/更改分组 + 内联提交框输入与 Ctrl+Enter 提交
   ui::Scm scm;
@@ -3751,6 +3819,402 @@ void test_editor_sticky_scroll_and_gutter() {
   }
 }
 
+void test_prompt_auth_mode() {
+  ui::Prompt prompt;
+  prompt.place({0, 0, 800, 600});
+  std::string submitted;
+  bool cancelled = false;
+  prompt.open_auth("Enter passphrase for key '/home/alice/.ssh/id_ed25519':", true,
+                   [&](const std::string& sec) { submitted = sec; },
+                   [&]() { cancelled = true; });
+  check(prompt.active(), "open_auth 后 Prompt 处于激活态");
+  prompt.text("my-secret");
+  RecordingPainter p;
+  ui::Theme theme;
+  prompt.draw(p, theme);
+  bool saw_masked = false;
+  bool saw_plain = false;
+  for (const std::string& txt : p.texts) {
+    if (txt.find("my-secret") != std::string::npos) saw_plain = true;
+    if (txt.find("•••••••••") != std::string::npos) saw_masked = true;
+  }
+  check(saw_masked && !saw_plain, "open_auth 掩码模式绘制圆点且不回显明文口令");
+  prompt.key(key(ui::Key::Enter));
+  check(!prompt.active() && submitted == "my-secret" && !cancelled,
+        "open_auth 回车提交口令并关闭弹窗");
+
+  prompt.open_auth("Host key verification (yes/no)?", false,
+                   [&](const std::string&) {}, [&]() { cancelled = true; });
+  prompt.key(key(ui::Key::Escape));
+  check(!prompt.active() && cancelled, "open_auth Esc 取消触发取消回调");
+}
+
+class MockRemoteVfs final : public core::Vfs {
+ public:
+  bool is_remote() const override { return true; }
+  std::string target_label() const override { return "ssh://mock-linux"; }
+  core::FileStat stat(const std::string& path) override {
+    core::FileStat st;
+    const std::string p = core::posix_normalize(path);
+    if (p == "/" || p == "/remote" || p == "/remote/proj" || p == "/remote/proj/src") {
+      st.exists = st.is_dir = true;
+    } else if (p == "/remote/proj/README.md") {
+      st.exists = st.is_regular = true;
+      st.size = 12;
+    }
+    return st;
+  }
+  bool read_file(const std::string&, std::string&, std::string*) override { return false; }
+  bool write_file_atomic(const std::string&, std::string_view, std::string*) override {
+    return false;
+  }
+  std::vector<core::DirEntry> list_dir(const std::string& path) override {
+    const std::string p = core::posix_normalize(path);
+    if (p == "/remote/proj") {
+      return {{"src", true}, {"README.md", false}};
+    }
+    if (p == "/remote/proj/src") return {{"main.cpp", false}};
+    return {};
+  }
+  bool mkdir_p(const std::string&) override { return true; }
+  bool remove_file(const std::string&) override { return true; }
+  bool remove_tree(const std::string&) override { return true; }
+  bool copy_tree(const std::string&, const std::string&) override { return true; }
+  bool rename_path(const std::string&, const std::string&) override { return true; }
+  std::string normalize_path(const std::string& path, const std::string& base) override {
+    return core::posix_normalize(path, base.empty() ? "/remote/proj" : base);
+  }
+  std::string parent_path(const std::string& path) override { return core::posix_parent(path); }
+  std::string filename(const std::string& path) override { return core::posix_filename(path); }
+  std::string join_path(const std::string& a, const std::string& b) override {
+    return core::posix_join(a, b);
+  }
+  std::string relative_path(const std::string& full, const std::string& root) override {
+    return core::posix_relative(full, root);
+  }
+  bool same_path(const std::string& a, const std::string& b) override {
+    return core::posix_normalize(a) == core::posix_normalize(b);
+  }
+  bool path_inside(const std::string& child, const std::string& root) override {
+    return core::posix_path_inside(child, root);
+  }
+  std::string path_to_uri(const std::string& path) override {
+    return core::posix_path_to_uri(path);
+  }
+  std::string uri_to_path(const std::string& uri) override {
+    return core::posix_uri_to_path(uri);
+  }
+  std::string home_dir() override { return "/remote/proj"; }
+};
+
+void test_file_dialog_mock_vfs() {
+  MockRemoteVfs rvfs;
+  ui::FileDialog dlg;
+  dlg.set_vfs(&rvfs);
+  dlg.open_utf8(ui::FileMode::Open, "/remote/proj", "README.md");
+  check(dlg.active(), "FileDialog 使用 MockRemoteVfs 打开远端目录");
+  dlg.key(key(ui::Key::Enter));
+  check(!dlg.active() && dlg.take_result_utf8() == "/remote/proj/README.md",
+        "FileDialog 通过 MockRemoteVfs 返回远端 POSIX 路径");
+
+  dlg.open_utf8(ui::FileMode::Folder, "/remote/proj", "");
+  dlg.key(key(ui::Key::Enter));
+  check(!dlg.active() && dlg.take_result_utf8() == "/remote/proj",
+        "FileDialog 文件夹模式通过 MockRemoteVfs 选择远端目录");
+}
+
+void test_remote_panel_interactions() {
+  ui::RemotePanel rp;
+  rp.set_metrics(9, 18, 20, 15);
+  rp.set_visible(true);
+  rp.resize({0, 30, 260, 600});
+
+  bool added = false;
+  bool refreshed = false;
+  bool disconnected = false;
+  std::string got_host;
+  std::string got_folder;
+  std::string browsed_host;
+  std::string removed_folder;
+  int connect_count = 0;
+  ui::RemotePanel::Actions act;
+  act.on_add_host = [&] { added = true; };
+  act.on_refresh = [&] { refreshed = true; };
+  act.on_disconnect = [&] { disconnected = true; };
+  act.on_connect_host = [&](const std::string& h, const std::string& f) {
+    ++connect_count;
+    got_host = h;
+    got_folder = f;
+  };
+  act.on_browse_folder = [&](const std::string& h) { browsed_host = h; };
+  act.on_remove_folder = [&](const std::string&, const std::string& f) { removed_folder = f; };
+  rp.set_actions(std::move(act));
+
+  rp.set_connection("gpu-node", "/home/alice/envs/Quanta", true, false);
+  rp.set_hosts({{"gpu-node", "alice@10.0.0.5", {"/home/alice/envs/Quanta", "/home/alice/proj"},
+                 true},
+                {"cpu-node", "bob@10.0.0.6", {}, false}});
+  rp.set_forwards({{8888, 51234}});
+
+  RecordingPainter p;
+  ui::Theme theme;
+  rp.draw(p, theme);
+
+  auto find_text_pos = [&](std::string_view needle, double& ox, double& oy) {
+    for (size_t i = 0; i < p.texts.size(); ++i) {
+      if (p.texts[i].find(needle) != std::string::npos) {
+        ox = p.text_xs[i] + 4;
+        oy = p.text_ys[i] - 6;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  double cx = 0, cy = 0;
+  check(std::none_of(p.texts.begin(), p.texts.end(),
+                     [](const std::string& t) {
+                       return t.find("alice@10.0.0.5") != std::string::npos ||
+                              t.find("已连接") != std::string::npos ||
+                              t.find("浏览远端目录") != std::string::npos;
+                     }),
+        "RemotePanel 不展示冗余状态卡片、user@ip 与“浏览远端目录”行");
+  check(find_text_pos("proj", cx, cy) && rp.mouse_down(cx, cy) && got_host == "gpu-node" &&
+            got_folder == "/home/alice/proj",
+        "RemotePanel 点击主机下历史仓库直接带路径连接");
+  const int count_after_single = connect_count;
+  check(rp.mouse_down(cx, cy, true) && connect_count == count_after_single,
+        "RemotePanel 双击仓库行不再重复触发第二次连接");
+  browsed_host.clear();
+  bool clicked_active_plus = false;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == "+" && p.text_ys[i] > 80) {
+      clicked_active_plus = rp.mouse_down(p.text_xs[i] + 2, p.text_ys[i] - 6);
+      break;
+    }
+  }
+  check(clicked_active_plus && browsed_host == "gpu-node",
+        "RemotePanel 已连接主机行点击 + 按钮打开远端目录选择");
+  // 验证主机行高亮规则：展开且激活目录可见时仅高亮目录行(>120)且不包住左侧竖线；折叠隐藏后高亮主机行(<120)
+  double expanded_active_y = -1;
+  double expanded_active_x = -1;
+  double guide_x_seen = -1;
+  int expanded_row_fills = 0;
+  for (const ui::Rect& f : p.fills) {
+    if (f.w <= 2.0 && f.h >= 24 && f.h <= 30 && f.y > 70) guide_x_seen = f.x;
+    if (f.w > 200 && f.h >= 24 && f.h <= 30 && f.y > 70) {
+      ++expanded_row_fills;
+      expanded_active_y = f.y;
+      expanded_active_x = f.x;
+    }
+  }
+  check(guide_x_seen > 0 && expanded_active_x > guide_x_seen + 2.0,
+        "RemotePanel 文件夹高亮左边界避开树状引导竖线");
+  // 收起 gpu-node 并刷新：此时激活目录被折叠隐藏，应高亮 gpu-node 主机行
+  check(find_text_pos("gpu-node", cx, cy) && rp.mouse_down(cx, cy),
+        "RemotePanel 点击展开主机行可收起目录列表");
+  p.fills.clear();
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  rp.draw(p, theme);
+  double collapsed_active_y = -1;
+  int collapsed_row_fills = 0;
+  for (const ui::Rect& f : p.fills) {
+    if (f.w > 200 && f.h >= 24 && f.h <= 30 && f.y > 70) {
+      ++collapsed_row_fills;
+      collapsed_active_y = f.y;
+    }
+  }
+  check(expanded_row_fills == 1 && collapsed_row_fills == 1 &&
+            expanded_active_y > collapsed_active_y + 20.0,
+        "RemotePanel 展开时仅高亮激活目录行，折叠隐藏后改为高亮主机行");
+  // 悬停未连接主机 cpu-node 时应显示 hover 特效与连接 + 按钮，点击 + 触发连接
+  check(find_text_pos("cpu-node", cx, cy), "RemotePanel 渲染未连接主机 cpu-node");
+  rp.mouse_move(cx, cy);
+  p.fills.clear();
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  rp.draw(p, theme);
+  bool hover_plus_clicked = false;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == "+" && p.text_xs[i] > 200 &&
+        std::abs((p.text_ys[i] - 6) - cy) < 14.0) {
+      hover_plus_clicked = rp.mouse_down(p.text_xs[i] + 2, p.text_ys[i] - 6);
+      break;
+    }
+  }
+  check(hover_plus_clicked && got_host == "cpu-node",
+        "RemotePanel 悬停未连接主机显示 + 按钮，点击触发 SSH 连接");
+  check(find_text_pos("+", cx, cy) && rp.mouse_down(cx, cy) && added,
+        "RemotePanel 点击标题栏 + 触发新建主机");
+  check(find_text_pos("\uf116", cx, cy) && rp.mouse_down(cx, cy) && refreshed,
+        "RemotePanel 点击刷新触发重新加载主机列表");
+  (void)disconnected;
+  (void)removed_folder;
+}
+
+void test_ref_popup_diff_peek_and_gutter() {
+  // 1) RefPopup：列表、单击切换预览不跳转、双击直接跳转并关闭
+  ui::RefPopup ref;
+  ref.set_metrics(8, 16, 20, 14);
+  ref.place({0, 30, 1100, 720});
+  std::vector<ui::RefPopup::Item> refs;
+  for (int i = 0; i < 3; ++i) {
+    ui::RefPopup::Item it;
+    it.path = "/tmp/a.cpp";
+    it.rel_path = "src/a.cpp";
+    it.line = 10 + i * 5;
+    it.col = 4;
+    it.preview_line = "  release_unused_memory();";
+    it.context_start_line = it.line - 1;
+    it.context_lines = {"void f() {", "  release_unused_memory();", "}"};
+    it.lang = core::Lang::Cpp;
+    refs.push_back(std::move(it));
+  }
+  int jumped_line = -1;
+  ref.open("release_unused_memory", std::move(refs),
+           [&](const ui::RefPopup::Item& chosen) { jumped_line = chosen.line; });
+  RecordingPainter p;
+  ui::Theme theme = ui::resolve_theme("Quanta Light");
+  ref.draw(p, theme);
+  double rx = 0, ry = 0;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == ":16") {
+      rx = p.text_xs[i] - 10.0;
+      ry = p.text_ys[i] - 6.0;
+      break;
+    }
+  }
+  check(rx > 0 && ref.mouse_down(rx, ry, false) && ref.active() && jumped_line == -1,
+        "RefPopup 单击第 2 条仅切换预览而不直接关闭跳转");
+  check(ref.mouse_down(rx, ry, true) && !ref.active() && jumped_line == 15,
+        "RefPopup 双击调用条目直接跳转并关闭");
+
+  // 2) DiffPeek：Hunk 展示、还原此块与完整对比回调
+  ui::DiffPeek peek;
+  peek.set_metrics(8, 16, 20, 14);
+  peek.place({60, 80, 960, 620});
+  core::GitDiffHunk hk;
+  hk.old_start = 10;
+  hk.old_count = 1;
+  hk.new_start = 10;
+  hk.new_count = 2;
+  hk.lines = {"-int x = 1;", "+int x = 2;", "+int y = 3;"};
+  bool reverted = false;
+  bool opened_full = false;
+  ui::DiffPeek::Actions pact;
+  pact.on_revert_hunk = [&](const core::GitDiffHunk&) { reverted = true; };
+  pact.on_open_full_diff = [&] { opened_full = true; };
+  peek.open("a.cpp", core::Lang::Cpp, {hk}, 0, 160.0, pact);
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  peek.draw(p, theme);
+  double rev_x = 0, rev_y = 0, full_x = 0, full_y = 0;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i] == "还原此块") {
+      rev_x = p.text_xs[i] + 4.0;
+      rev_y = p.text_ys[i] - 6.0;
+    } else if (p.texts[i] == "完整对比") {
+      full_x = p.text_xs[i] + 4.0;
+      full_y = p.text_ys[i] - 6.0;
+    }
+  }
+  check(rev_x > 0 && peek.mouse_down(rev_x, rev_y) && reverted && !peek.active(),
+        "DiffPeek 点击“还原此块”触发局部还原并关闭");
+  peek.open("a.cpp", core::Lang::Cpp, {hk}, 0, 160.0, pact);
+  check(full_x > 0 && peek.mouse_down(full_x, full_y) && opened_full && !peek.active(),
+        "DiffPeek 点击“完整对比”触发打开完整 DiffView");
+
+  // 3) EditorView Git diff 提示条位置与 Cmd/Ctrl 悬停下划线
+  core::Document doc;
+  doc.insert(0, "void release_unused_memory() {\n  release_unused_memory();\n}\n");
+  ui::EditorView view(doc, theme);
+  view.set_metrics(9, 18, 20, 15);
+  view.resize(800, 300);
+  view.set_git_marks({{1, '+'}});
+  const double bx = view.git_bar_x();
+  check(bx >= 6.0 && bx + 6.0 < view.gutter_width(),
+        "EditorView Git diff 提示条离开最左边缘并紧贴行号左侧");
+  int hit_row = -1;
+  check(view.git_mark_at(bx + 1.0, 20.0 + 10.0, hit_row) && hit_row == 1,
+        "EditorView git_mark_at 准确命中 Git diff 提示条");
+  view.set_hot_git_row(1);
+  view.set_nav_link(5, 26);
+  p.fills.clear();
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  view.draw(p, false);
+  const bool has_underline = std::any_of(p.fills.begin(), p.fills.end(), [](const ui::Rect& r) {
+    return r.h > 0.8 && r.h < 2.0 && r.w > 100.0;
+  });
+  check(has_underline, "EditorView Cmd/Ctrl 悬停时在目标标识符下方画出下划线");
+
+  // 4) 行尾 '{' 到第 0 列 '}' 的函数块不能从行尾 '{' 处垂直拉一条竖线穿插代码正文
+  core::Document guide_doc;
+  guide_doc.insert(0,
+                   "void lock_root(const fs::path& root) {\n"
+                   "  throw std::runtime_error(std::format(\"cannot open\"));\n"
+                   "}\n");
+  ui::EditorView guide_view(guide_doc, theme);
+  guide_view.set_metrics(9, 18, 20, 15);
+  guide_view.resize(800, 300);
+  guide_view.goto_position(0, 37);  // 光标落在行尾 '{' 上
+  p.fills.clear();
+  guide_view.draw(p, false);
+  const bool sliced_middle = std::any_of(p.fills.begin(), p.fills.end(), [&](const ui::Rect& r) {
+    return r.w == 1.0 && r.h > 18.0 && r.h < 200.0 &&
+           r.x > guide_view.gutter_width() + 20.0 && r.x < 600.0;
+  });
+  check(!sliced_middle, "EditorView 括号配对竖线不再从行尾 { 垂直贯穿代码块正文");
+}
+
+void test_empty_sidebar_retina_image_and_dropdown() {
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  // 1) 空工作区侧边栏展示“打开文件夹 / 连接远端 SSH…”引导按钮而非整片空白
+  ui::Sidebar sb;
+  sb.set_metrics(8, 16, 20, 14);
+  sb.resize({0, 30, 240, 600});
+  sb.set_root("");
+  bool opened_folder = false;
+  bool opened_remote = false;
+  sb.set_empty_actions([&] { opened_folder = true; }, [&] { opened_remote = true; });
+  RecordingPainter rp;
+  sb.draw(rp, light, "", "");
+  double btn_x = -1, btn_y = -1;
+  bool has_empty_prompt = false;
+  for (size_t i = 0; i < rp.texts.size(); ++i) {
+    if (rp.texts[i].find("尚未打开") != std::string::npos) has_empty_prompt = true;
+    if (rp.texts[i] == "打开文件夹") {
+      btn_x = rp.text_xs[i] + 4;
+      btn_y = rp.text_ys[i] - 4;
+    }
+  }
+  std::string out_path;
+  check(has_empty_prompt && btn_x > 0 && sb.mouse_down(btn_x, btn_y, out_path, false, false, false) &&
+            opened_folder && !opened_remote,
+        "空文件夹侧边栏展示引导文案与打开文件夹主按钮");
+
+  // 2) ContextMenu 支持分组分隔线与右对齐快捷键提示，并带多层底部投影
+  ui::ContextMenu cm;
+  cm.place({0, 0, 800, 600});
+  cm.open(40, 40, {
+                      {"新建文件", [] {}},
+                      {"", nullptr, true},
+                      {"重命名", [] {}, false, "F2"},
+                  });
+  RecordingPainter mp;
+  cm.draw(mp, light);
+  const bool has_shortcut =
+      std::find(mp.texts.begin(), mp.texts.end(), "F2") != mp.texts.end();
+  const bool has_multi_shadow = mp.fills.size() >= 6;
+  check(has_shortcut && has_multi_shadow && has_empty_prompt && opened_folder && !opened_remote,
+        "空侧边栏与 ContextMenu 基础回归");
+}
+
 }  // namespace
 
 int main() {
@@ -3835,6 +4299,11 @@ int main() {
   test_picker_scroll_not_hijacked_by_mouse_move();
   test_git_log_and_scm_views();
   test_editor_sticky_scroll_and_gutter();
+  test_prompt_auth_mode();
+  test_file_dialog_mock_vfs();
+  test_remote_panel_interactions();
+  test_ref_popup_diff_peek_and_gutter();
+  test_empty_sidebar_retina_image_and_dropdown();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

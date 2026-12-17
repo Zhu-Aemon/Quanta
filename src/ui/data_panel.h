@@ -30,12 +30,18 @@ class DataPanel {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area) { area_ = area; }
   bool visible() const { return visible_; }
-  void set_visible(bool v) { visible_ = v; }
+  void set_visible(bool v) {
+    if (visible_ == v) return;
+    visible_ = v;
+    ++ui_rev_;
+  }
 
   void set_snapshot(core::IpythonDataSnapshot snapshot);
   void clear();
   const core::IpythonDataSnapshot& snapshot() const { return snapshot_; }
   bool has_data() const { return !snapshot_.variables.empty() || !snapshot_.figures.empty(); }
+  double scroll_pos() const { return scroll_.pos; }
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
@@ -66,6 +72,7 @@ class DataPanel {
   core::IpythonDataSnapshot snapshot_;
   Rect area_;
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
   ScrollModel scroll_;
   DataPanelHit hot_;
   double adv_ = 9;
@@ -86,6 +93,8 @@ class DataPreviewTabContent final : public TabContent {
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf7f5", 0}; }
   bool is_virtual() const override { return true; }
   double scroll_pos() const override { return scroll_.pos; }
+  uint64_t content_revision() const override { return ui_rev_; }
+  uint64_t scroll_revision() const override { return scroll_.rev; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent) override;
   void place(const Rect& pane) override { pane_ = pane; }
   void draw(Painter& p, const Theme& t, const Rect& pane, bool allow_scroll_blit) override;
@@ -109,6 +118,7 @@ class DataPreviewTabContent final : public TabContent {
   std::string key_;
   std::string title_;
   std::vector<Line> lines_;
+  uint64_t ui_rev_ = 0;
   ScrollModel scroll_;
   Rect pane_{};
   double adv_ = 9;

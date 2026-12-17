@@ -43,6 +43,7 @@ void Workspace::set_metrics(double advance, double advance_wide, double line_hei
   adv_wide_ = advance_wide;
   lh_ = line_height;
   asc_ = ascent;
+  for (Tab& t : tabs_) t.cached_tab_w = 0;
   metrics_ready_ = true;
   full_repaint_ = true;
   layout_views();
@@ -240,12 +241,67 @@ void Workspace::sync_side_visibility() {
   scm_.set_visible(show && side_tab_ == SideTab::Scm);
   debug_panel_.set_visible(show && side_tab_ == SideTab::Debug);
   outline_.set_visible(show && side_tab_ == SideTab::Outline);
+  remote_panel_.set_visible(show && side_tab_ == SideTab::Remote);
+}
+
+
+void Workspace::update_tab_rows() {
+  if (!tab_wrap_ || zen_ || tabs_.empty()) {
+    tab_rows_ = 1;
+    return;
+  }
+  const double act_w = (zen_ || activity_hidden_) ? 0.0 : kActivityW;
+  const double side_w_now =
+      sidebar_open_ ? std::clamp(side_w_, Sidebar::kMinWidth, Sidebar::kMaxWidth) : 0.0;
+  const double ex = sidebar_right_ ? 0.0 : act_w + side_w_now;
+  const double base_right = sidebar_right_ ? static_cast<double>(w_) - act_w - side_w_now
+                                           : static_cast<double>(w_);
+  double dock_w = 0.0;
+  if (ipython_panel_open_) {
+    const double wanted = std::clamp(ipython_panel_w_, 280.0, ipython_dock_max_width());
+    const double room = std::max(0.0, base_right - ex - 80.0);
+    dock_w = std::min(wanted, room);
+    if (dock_w < 1.0) dock_w = 0.0;
+  }
+  const double cw = std::max(0.0, base_right - dock_w - ex);
+  const double actions_w = split_on() ? 72.0 : 40.0;
+  const double avail_row0 = std::max(120.0, cw - actions_w - 36.0);
+  const double avail_full = std::max(120.0, cw - 36.0);
+  const double icon_gap = std::max(23.0, std::max(15.0, std::ceil(asc_ * 0.9)) + 8.0);
+
+  int rows = 1;
+  double rx = 0.0;
+  for (const Tab& t : tabs_) {
+    double w = t.cached_tab_w;
+    if (w <= 0.0) {
+      std::string nm = t.content ? t.content->title() : "未命名";
+      if (nm.empty()) nm = "未命名";
+      double tw = 0.0;
+      for (size_t i = 0; i < nm.size();) {
+        const unsigned char c = static_cast<unsigned char>(nm[i]);
+        const size_t step = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+        tw += c < 0x80 ? adv_ : adv_wide_;
+        i = std::min(nm.size(), i + step);
+      }
+      w = std::clamp(tw + kTabPad + icon_gap + 34.0, kTabMin, kTabMax);
+    }
+    const double cap = (rows == 1) ? avail_row0 : avail_full;
+    if (rx > 0.0 && rx + w > cap) {
+      ++rows;
+      rx = w;
+    } else {
+      rx += w;
+    }
+  }
+  tab_rows_ = std::clamp(rows, 1, 6);
 }
 
 
 void Workspace::layout_views() {
   full_repaint_ = true;
+  dirty_regions_ = kRegAll;
   ++layout_gen_;
+  update_tab_rows();
   const double top_menu_h = zen_ ? 0.0 : menu_h();
   editor_top_ = zen_ ? 0.0 : menu_h() + tab_h() + breadcrumb_h();
   sync_side_visibility();
@@ -417,6 +473,13 @@ void Workspace::layout_views() {
   data_panel_.set_metrics(adv_, adv_wide_, lh_, asc_);
   data_panel_.resize(data_dock_rect_);
   layout_side(outline_);
+  layout_side(remote_panel_);
+  ref_popup_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  ref_popup_.place(Rect{0, top_menu_h, static_cast<double>(w_),
+                        std::max(0.0, work_bottom() - top_menu_h)});
+  diff_peek_.set_metrics(adv_, adv_wide_, lh_, asc_);
+  diff_peek_.place(Rect{editor_x_, editor_top_, content_w(),
+                        std::max(0.0, work_bottom() - editor_top_ - bottom_h_)});
   md_.set_metrics(adv_, adv_wide_, lh_, asc_);
   md_.resize(Rect{editor_x_, editor_top_, content_right_ - editor_x_,
                   static_cast<double>(editor_h)});
@@ -572,14 +635,19 @@ void Workspace::draw_ipython_dock(Painter& p) {
     UiFontScope ui_font(p);
     p.text(hdr.x + 12, hdr.y + (hdr.h - p.line_height()) / 2 + p.ascent(), "IPython",
            t.text_primary);
-    const auto draw_btn = [&](const Rect& r, int id, std::string_view label) {
+    const auto draw_btn = [&](const Rect& r, int id, std::string_view label,
+                            bool active = false) {
       if (r.empty()) return;
-      if (hot_ipython_btn_ == id) p.fill_rounded(r, 4, ui_hover(t));
+      if (active)
+        p.fill_rounded(r, 4, ui_active_row(t));
+      else if (hot_ipython_btn_ == id)
+        p.fill_rounded(r, 4, ui_hover(t));
       const double tw = p.text_width(label);
       p.text(r.x + (r.w - tw) / 2, r.y + (r.h - p.line_height()) / 2 + p.ascent(), label,
-             hot_ipython_btn_ == id ? t.text_primary : t.text_secondary);
+             active ? t.accent
+                    : (hot_ipython_btn_ == id ? t.text_primary : t.text_secondary));
     };
-    draw_btn(ipython_data_toggle_btn_, 4, "数据");
+    draw_btn(ipython_data_toggle_btn_, 4, "数据", ipython_data_visible_);
     draw_btn(ipython_restart_btn_, 1, "重启");
     draw_btn(ipython_clear_btn_, 2, "清空");
     draw_btn(ipython_close_btn_, 3, "×");
@@ -589,7 +657,7 @@ void Workspace::draw_ipython_dock(Painter& p) {
 }
 
 
-void Workspace::draw(Painter& p) {
+std::string Workspace::sync_draw_pre_state(bool check_layout) {
   poll_scm();
   poll_git_marks();
   poll_git_log();
@@ -597,8 +665,10 @@ void Workspace::draw(Painter& p) {
     settings_.set_expanded(sidebar_.expanded_paths());
     save_settings();
   }
-  // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
-  layout_views();
+  if (check_layout) {
+    // 面板的显隐会改变编辑区高度，绘制前重排一次，省得每处 set_visible 都记得补 layout
+    layout_views();
+  }
   {
     size_t sig = tabs_.size() * 131 + static_cast<size_t>(active_);
     for (const auto& t : tabs_) sig = sig * 131 + std::hash<std::string>{}(t.doc->path());
@@ -607,7 +677,6 @@ void Workspace::draw(Painter& p) {
       save_settings();  // 标签变了就把会话记下来，下次启动能接着打开
     }
   }
-  p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
 
   if (outline_.visible()) {
     Tab* t = active();
@@ -665,80 +734,101 @@ void Workspace::draw(Painter& p) {
       refresh_timeline();
     }
   }
-  if (!zen_ && !activity_hidden_) draw_activity(p);
-  // 当前构建工程的 CMakeLists.txt 在文件树里加粗；多工程时跟随状态栏选中的项目。
   refresh_cmake_bar();
+  scm_.set_log_active(act && act->is_git_log());
+  panel_.set_exit(last_exit_);
+  return active_path;
+}
+
+void Workspace::draw_sidebar_region(Painter& p, const std::string& active_path) {
   const std::string emphasized_cmake =
       (!zen_ && cmake_bar_.visible) ? cmake_bar_.cmake_lists : std::string();
   sidebar_.draw(p, *theme_, active_path, emphasized_cmake);
-  const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
   search_view_.draw(p, *theme_);
-  scm_.set_log_active(act && act->is_git_log());
   scm_.draw(p, *theme_);
   debug_panel_.draw(p, *theme_);
   outline_.draw(p, *theme_);
-  if (problems_view_.visible()) {
-    refresh_problems();
-    problems_view_.draw(p, *theme_);
-  }
-  if (ports_view_.visible()) ports_view_.draw(p, *theme_);
-  if (chrome) {
-    draw_tabs(p);
-    draw_breadcrumbs(p, active());
-  }
+  remote_panel_.draw(p, *theme_);
+}
 
+void Workspace::draw_editor_area_region(Painter& p, bool allow_scroll_blit) {
   if (split_on() && split_h_ && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
     const double bot_h = std::max(0.0, body_h - top_h - 2);
     draw_tab_pane(p, tabs_[static_cast<size_t>(active_)],
-                  Rect{editor_x_, editor_top_, content_w(), top_h});
+                  Rect{editor_x_, editor_top_, content_w(), top_h}, allow_scroll_blit);
     const bool hot = split_drag_ || std::abs(last_y_ - split_y_) <= 6;
     p.fill({editor_x_, split_y_ - 1, content_w(), 4},
            hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
     draw_tab_pane(p, tabs_[static_cast<size_t>(split_tab_)],
-                  Rect{editor_x_, split_y_ + 1, content_w(), bot_h});
+                  Rect{editor_x_, split_y_ + 1, content_w(), bot_h}, allow_scroll_blit);
   } else if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
     const double left_w = split_x_ - editor_x_ - 1;
     draw_tab_pane(p, tabs_[static_cast<size_t>(active_)],
-                  Rect{editor_x_, editor_top_, left_w, body_h});
+                  Rect{editor_x_, editor_top_, left_w, body_h}, allow_scroll_blit);
     const bool hot = split_drag_ || std::abs(last_x_ - split_x_) <= 6;
     p.fill({split_x_ - 1, editor_top_, 4, body_h},
            hot ? theme_->accent.with_alpha(0.55) : theme_->hairline);
     const double right_w = std::max(0.0, content_right_ - (split_x_ + 1));
     draw_tab_pane(p, tabs_[static_cast<size_t>(split_tab_)],
-                  Rect{split_x_ + 1, editor_top_, right_w, body_h});
+                  Rect{split_x_ + 1, editor_top_, right_w, body_h}, allow_scroll_blit);
   } else if (Tab* t = active()) {
     const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
-    draw_tab_pane(p, *t, Rect{editor_x_, editor_top_, content_w(), body_h});
+    draw_tab_pane(p, *t, Rect{editor_x_, editor_top_, content_w(), body_h}, allow_scroll_blit);
   } else {
+    const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
+    p.fill(Rect{editor_x_, editor_top_, content_w(), body_h}, theme_->window);
     draw_welcome(p);
   }
+}
 
+void Workspace::draw_bottom_region(Painter& p) {
+  if (zen_) return;
+  if (term().visible()) {
+    sync_term_focus();
+    for (auto& tm : terms_)
+      if (tm->visible()) tm->draw(p, *theme_);
+    if (term_split_on()) {
+      const Rect& left = term().area();
+      p.fill(Rect{left.right(), left.y, 1, left.h}, theme_->hairline);
+    }
+    draw_term_sidebar(p, *theme_);
+  } else {
+    term_list_hits_.clear();
+    panel_.draw(p, *theme_, last_exit_);
+  }
+  if (debug_out_.visible()) {
+    debug_out_.draw(p, *theme_, 0);
+    draw_debug_console_input(p);
+  }
+  if (problems_view_.visible()) {
+    refresh_problems();
+    problems_view_.draw(p, *theme_);
+  }
+  if (ports_view_.visible()) ports_view_.draw(p, *theme_);
+  draw_repl_input(p);
+  draw_bottom_tabs(p, *theme_);
+}
+
+void Workspace::draw(Painter& p) {
+  const std::string active_path = sync_draw_pre_state(true);
+  p.fill(Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)}, theme_->window);
+
+  const bool chrome = !zen_;  // 禅模式不画菜单栏/标签栏/面包屑/面板
+  if (!zen_ && !activity_hidden_) draw_activity(p);
+  draw_sidebar_region(p, active_path);
+  if (chrome) {
+    draw_tabs(p);
+    draw_breadcrumbs(p, active());
+  }
+
+  draw_editor_area_region(p, false);
   if (md_.visible()) md_.draw(p, *theme_);
 
-  panel_.set_exit(last_exit_);
+  draw_bottom_region(p);
   if (!zen_) {
-    if (term().visible()) {
-      sync_term_focus();
-      for (auto& tm : terms_)
-        if (tm->visible()) tm->draw(p, *theme_);
-      if (term_split_on()) {
-        const Rect& left = term().area();
-        p.fill(Rect{left.right(), left.y, 1, left.h}, theme_->hairline);
-      }
-      draw_term_sidebar(p, *theme_);
-    } else {
-      term_list_hits_.clear();
-      panel_.draw(p, *theme_, last_exit_);
-    }
-    if (debug_out_.visible()) {
-      debug_out_.draw(p, *theme_, 0);
-      draw_debug_console_input(p);
-    }
-    draw_repl_input(p);
-    draw_bottom_tabs(p, *theme_);
     draw_ipython_dock(p);
     draw_ipython_completion(p);
   }
@@ -746,6 +836,8 @@ void Workspace::draw(Painter& p) {
   draw_status_bar(p);
   find_.draw(p, *theme_);
   draw_completion(p);
+  diff_peek_.draw(p, *theme_);
+  ref_popup_.draw(p, *theme_);
   picker_.draw(p, *theme_);
   ctx_.draw(p, *theme_);
 
@@ -753,9 +845,10 @@ void Workspace::draw(Painter& p) {
   if (chrome && !native_menu_)
     menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
   if (chrome) draw_activity_tip(p);
-  if (scm_.visible() && !dialog_.active()) {
+  if ((scm_.visible() || remote_panel_.visible()) && !dialog_.active()) {
     Rect tip_anchor;
-    const std::string tip = scm_.hover_tip(tip_anchor);
+    const std::string tip =
+        scm_.visible() ? scm_.hover_tip(tip_anchor) : remote_panel_.hover_tip(tip_anchor);
     if (!tip.empty() && !tip_anchor.empty()) {
       UiFontScope ui_font(p);
       const double tlh = p.line_height();
@@ -776,27 +869,38 @@ void Workspace::draw(Painter& p) {
   draw_toasts(p);
   prompt_.draw(p, *theme_);
   if (dialog_.active()) dialog_.draw(p, *theme_, w_, h_);
-  if (!ime_preedit_.empty() && !ed_ime) {
-    int cx = 0, cy = 0, ch = 0;
-    if (ime_caret_rect(cx, cy, ch)) {
-      const double pw = p.text_width(ime_preedit_) + 8;
-      const double ph = lh_;
-      const double px = std::clamp(static_cast<double>(cx), 2.0, std::max(2.0, w_ - pw - 2.0));
-      const double py =
-          std::clamp(static_cast<double>(cy - ch), 2.0, std::max(2.0, h_ - ph - 2.0));
-      p.fill({px, py, pw, ph}, theme_->elevated);
-      p.frame({px, py, pw, ph}, theme_->border, 1);
-      p.text(px + 4, py + asc_, ime_preedit_, theme_->text_primary);
-      p.fill({px + 4, py + ph - 2, pw - 8, 1.5}, theme_->accent);
-      const size_t pc =
-          std::min(ime_preedit_.size(), static_cast<size_t>(std::max(0, ime_preedit_cursor_)));
-      const double pc_x = px + 4 + p.text_width(std::string_view(ime_preedit_).substr(0, pc));
-      p.fill({pc_x, py + 2, 2.0, ph - 4}, theme_->accent);
+  if (!ime_preedit_.empty()) {
+    const Tab* act = active();
+    const bool ed_ime = act && !act->is_virtual() && !picker_.active() && !find_.active() &&
+                        !prompt_.active() && !dialog_.active() && !ctx_.active() &&
+                        !menu_.open() && focus_area_ == FocusArea::Editor && !zen_;
+    if (!ed_ime) {
+      int cx = 0, cy = 0, ch = 0;
+      if (ime_caret_rect(cx, cy, ch)) {
+        const double pw = p.text_width(ime_preedit_) + 8;
+        const double ph = lh_;
+        const double px = std::clamp(static_cast<double>(cx), 2.0, std::max(2.0, w_ - pw - 2.0));
+        const double py =
+            std::clamp(static_cast<double>(cy - ch), 2.0, std::max(2.0, h_ - ph - 2.0));
+        p.fill({px, py, pw, ph}, theme_->elevated);
+        p.frame({px, py, pw, ph}, theme_->border, 1);
+        p.text(px + 4, py + asc_, ime_preedit_, theme_->text_primary);
+        p.fill({px + 4, py + ph - 2, pw - 8, 1.5}, theme_->accent);
+        const size_t pc =
+            std::min(ime_preedit_.size(), static_cast<size_t>(std::max(0, ime_preedit_cursor_)));
+        const double pc_x = px + 4 + p.text_width(std::string_view(ime_preedit_).substr(0, pc));
+        p.fill({pc_x, py + 2, 2.0, ph - 4}, theme_->accent);
+      }
     }
   }
 
-  // 悬停提示压在最上面（但别盖住模态框）
-  if (!hover_text_.empty() && !dialog_.active()) {
+  // 悬停提示仅在编辑区未被命令面板/菜单/浮层遮挡时显示（签名与跳转快捷键提示除外）。
+  const bool hover_blocked = dialog_.active() || picker_.active() || prompt_.active() ||
+                             ctx_.active() || menu_.open() || ref_popup_.active() ||
+                             diff_peek_.active();
+  const bool hover_on_editor =
+      sig_box_ || peek_show_ || hit_layer_at(last_x_, last_y_) == UiLayer::EditorPane;
+  if (!hover_text_.empty() && !hover_blocked && hover_on_editor) {
     UiFontScope ui_font(p);
     std::vector<std::string> lines;
     size_t pos = 0;
@@ -815,8 +919,9 @@ void Workspace::draw(Painter& p) {
     }
     double bw = 0;
     for (const std::string& l : lines) bw = std::max(bw, p.text_width(l));
-    bw += 20;
-    const double bh = static_cast<double>(lines.size()) * lh_ + 14;
+    bw += 24;
+    const double extra_gap = lines.size() > 1 ? 6.0 : 0.0;
+    const double bh = static_cast<double>(lines.size()) * lh_ + 16 + extra_gap;
     double bx = last_x_ + 14;
     double by = last_y_ + 20;
     if (sig_box_ || peek_show_) {
@@ -831,17 +936,30 @@ void Workspace::draw(Painter& p) {
     bx = std::clamp(bx, editor_x_ + 4, std::max(editor_x_ + 4, w_ - bw - 8));
     by = std::clamp(by, static_cast<double>(menu_h()) + 4, std::max(menu_h() + 4.0, h_ - bh - 8));
     hover_box_ = Rect{bx, by, bw, bh};
-    p.fill(hover_box_, theme_->elevated);
-    p.frame(hover_box_, theme_->hairline, 1);
-    double ty = by + 7 + asc_;
-    for (const std::string& l : lines) {
-      p.text(bx + 10, ty, l, theme_->text_secondary);
+    // 亮色主题下 elevated 常与白色编辑器同色，弹出说明框抬升成浅灰蓝卡片并加柔和阴影以示区分
+    const bool light = is_light_theme(*theme_);
+    const int d = std::abs(theme_->elevated.r - theme_->window.r) +
+                  std::abs(theme_->elevated.g - theme_->window.g) +
+                  std::abs(theme_->elevated.b - theme_->window.b);
+    const Color card_bg = d < 18 ? (light ? Color::hex(0xF3F6FA) : Color::hex(0x252932))
+                                 : theme_->elevated;
+    draw_soft_shadow(p, hover_box_, 8.0);
+    p.fill_rounded(hover_box_, 8.0, card_bg);
+    p.frame_rounded(hover_box_, 8.0, theme_->border, 1.0);
+    double ty = by + 8 + asc_;
+    for (size_t i = 0; i < lines.size(); ++i) {
+      p.text(bx + 12, ty, lines[i], i == 0 ? theme_->text_primary : theme_->text_secondary);
       ty += lh_;
+      if (i == 0 && lines.size() > 1) {
+        p.fill(Rect{bx + 10, ty - asc_ + 2, bw - 20, 1.0}, theme_->hairline);
+        ty += extra_gap;
+      }
     }
   }
   drawn_state_ = current_drawn_state();
   full_repaint_ = false;
   lsp_dirty_ = false;
+  dirty_regions_ = kRegNone;
 }
 
 
@@ -858,34 +976,176 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.side_tab = static_cast<int>(side_tab_);
   s.panel_visible = panel_visible_;
   s.bottom_tab = (term().visible() ? 1 : 0) | (panel_.visible() ? 2 : 0) |
-                 (problems_view_.visible() ? 4 : 0) | (ports_view_.visible() ? 8 : 0);
+                 (problems_view_.visible() ? 4 : 0) | (ports_view_.visible() ? 8 : 0) |
+                 (debug_out_.visible() ? 16 : 0);
   s.ipython_open = ipython_panel_open_;
   s.term_visible = term().visible();
-  if (const Tab* t = active()) {
-    s.has_tab = true;
-    s.is_virtual = t->is_virtual();
-    s.doc_ver = t->doc->version();
-    s.cursor = t->view->cursor_offset();
-    s.scroll = t->content ? t->content->scroll_pos() : t->view->visual_scroll_pos();
-    s.hscroll = t->view->horizontal_scroll();
-    s.wrap = t->content ? t->content->word_wrap() : t->view->word_wrap();
-    s.animating = t->view->animating();
-  }
-  s.hot_tab = hot_tab_;
-  s.hot_breadcrumb = hot_breadcrumb_;
-  s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
-  s.hot_status_cmake = hot_status_cmake_ != 0;
-  s.hot_activity = hot_activity_;
-  s.hot_bottom = hot_bottom_hit_;
+
+  std::string hot_scm_tip;
   {
     Rect dummy;
-    s.hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy) : std::string();
+    hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy)
+                                 : (remote_panel_.visible() ? remote_panel_.hover_tip(dummy)
+                                                            : std::string());
   }
   s.overlays_open =
-      menu_.open() || ctx_.active() || picker_.active() || prompt_.active() || find_.active() ||
-      dialog_.active() || md_.visible() || comp_.active || ipy_comp_active_ ||
-      !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ ||
-      git_op_ready_ || git_diff_ready_ || git_log_ready_ || !s.hot_scm_tip.empty();
+      menu_.open() || ctx_.active() || picker_.active() || ref_popup_.active() ||
+      diff_peek_.active() || prompt_.active() || find_.active() || dialog_.active() ||
+      md_.visible() || comp_.active || ipy_comp_active_ || !hover_text_.empty() ||
+      !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ || git_op_ready_ ||
+      git_diff_ready_ || git_log_ready_ || !hot_scm_tip.empty();
+
+  // 各区域完全自报版本号，Workspace 不再探测或枚举子控件私有字段，避免新旧面板状态漏记。
+  {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_activity_));
+    h = rev_mix(h, scm_.change_count());
+    h = rev_mix(h, remote_connected_ ? 1u : 0u);
+    h = rev_mix(h, sidebar_open_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(side_tab_));
+    h = rev_mix(h, ipython_panel_open_ ? 1u : 0u);
+    h = rev_mix(h, term().visible() ? 1u : 0u);
+    s.activity_rev = h;
+  }
+
+  {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(side_tab_));
+    h = rev_mix(h, sidebar_focused() ? 1u : 0u);
+    switch (side_tab_) {
+      case SideTab::Explorer:
+        h = rev_mix(h, sidebar_.revision());
+        if (const Tab* t = active(); t && t->doc) h = rev_mix_str(h, t->doc->path());
+        h = rev_mix_str(h, active_cmake_lists_);
+        break;
+      case SideTab::Search:
+        h = rev_mix(h, search_view_.revision());
+        break;
+      case SideTab::Scm:
+        h = rev_mix(h, scm_.revision());
+        break;
+      case SideTab::Debug:
+        h = rev_mix(h, debug_panel_.revision());
+        break;
+      case SideTab::Outline:
+        h = rev_mix(h, outline_.revision());
+        break;
+      case SideTab::Remote:
+        h = rev_mix(h, remote_panel_.revision());
+        break;
+    }
+    s.sidebar_rev = h;
+  }
+
+  {
+    uint64_t h = rev_mix(0, tabs_.size());
+    h = rev_mix(h, static_cast<uint64_t>(active_));
+    h = rev_mix(h, static_cast<uint64_t>(split_tab_));
+    h = rev_mix(h, focus_right_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(hot_tab_));
+    h = rev_mix(h, tab_wrap_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(tab_rows_));
+    h = rev_mix_double(h, tab_scroll_);
+    for (const Tab& tb : tabs_) {
+      if (tb.content) {
+        h = rev_mix_str(h, tb.content->title());
+        h = rev_mix(h, tb.content->is_dirty() ? 1u : 0u);
+      }
+      if (tb.view) h = rev_mix(h, static_cast<uint64_t>(tb.view->lang()));
+    }
+    s.tabs_rev = h;
+  }
+
+  const Tab* act = active();
+  if (act && act->content) {
+    s.active_content_rev = rev_mix(act->content->content_revision(),
+                                   act->content->is_dirty() ? 1u : 0u);
+    s.active_scroll_rev = act->content->scroll_revision();
+    s.active_animating = act->content->animating();
+
+    uint64_t bh = rev_mix(0, static_cast<uint64_t>(hot_breadcrumb_));
+    bh = rev_mix_str(bh, act->content->breadcrumb_title());
+    if (act->doc) bh = rev_mix_str(bh, act->doc->path());
+    if (!act->is_virtual()) bh = rev_mix(bh, s.active_content_rev);
+    s.breadcrumbs_rev = bh;
+  } else {
+    s.active_content_rev = rev_mix(static_cast<uint64_t>(welcome_hover_), recent_paths_.size());
+    s.active_scroll_rev = 0;
+    s.active_animating = false;
+    s.breadcrumbs_rev = static_cast<uint64_t>(hot_breadcrumb_);
+  }
+
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+    const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
+    if (st.content) {
+      s.split_rev = rev_mix(st.content->revision(), st.content->is_dirty() ? 1u : 0u);
+    }
+  }
+
+  {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_bottom_hit_));
+    h = rev_mix(h, static_cast<uint64_t>(hot_term_row_));
+    h = rev_mix(h, static_cast<uint64_t>(focus_area_));
+    if (term().visible()) {
+      h = rev_mix(h, term().ui_revision());
+      h = rev_mix(h, terms_.size());
+      if (term_split_on() && term_split_ >= 0 && term_split_ < static_cast<int>(terms_.size())) {
+        h = rev_mix(h, terms_[static_cast<size_t>(term_split_)]->ui_revision());
+      }
+    }
+    if (panel_.visible()) {
+      h = rev_mix(h, panel_.revision());
+      h = rev_mix(h, static_cast<uint64_t>(last_exit_));
+    }
+    if (problems_view_.visible()) h = rev_mix(h, problems_view_.revision());
+    if (ports_view_.visible()) h = rev_mix(h, ports_view_.revision());
+    if (debug_out_.visible()) {
+      h = rev_mix(h, debug_out_.revision());
+      h = rev_mix(h, repl_focused() ? 1u : 0u);
+      h = rev_mix(h, debug_console_focused() ? 1u : 0u);
+      h = rev_mix_str(h, repl_input_);
+    }
+    s.bottom_rev = h;
+  }
+
+  if (ipython_panel_open_) {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_ipython_btn_));
+    h = rev_mix(h, ipython_data_visible_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(focus_area_));
+    if (data_panel_.visible()) h = rev_mix(h, data_panel_.revision());
+    if (ipython_term_) h = rev_mix(h, ipython_term_->ui_revision());
+    s.ipython_rev = h;
+  }
+
+  {
+    uint64_t h = s.active_content_rev;
+    if (act && act->content) h = rev_mix_str(h, act->content->status_info());
+    const bool hot_git =
+        !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
+    h = rev_mix(h, hot_git ? 1u : 0u);
+    h = rev_mix(h, !status_git_graph_rect_.empty() &&
+                           inside(status_git_graph_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, !status_remote_rect_.empty() && inside(status_remote_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, !status_python_rect_.empty() && inside(status_python_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(hot_status_cmake_));
+    h = rev_mix_str(h, remote_label_);
+    h = rev_mix(h, remote_connected_ ? 1u : 0u);
+    h = rev_mix(h, remote_reconnecting_ ? 1u : 0u);
+    h = rev_mix_str(h, scm_.branch());
+    h = rev_mix(h, scm_.change_count());
+    h = rev_mix_str(h, python_bar_text_);
+    h = rev_mix_str(h, active_cmake_lists_);
+    h = rev_mix(h, cmake_bar_.visible ? 1u : 0u);
+    h = rev_mix_str(h, cmake_bar_.build_type);
+    h = rev_mix_str(h, cmake_bar_.build_target);
+    h = rev_mix_str(h, cmake_bar_.target);
+    s.status_rev = h;
+  }
+
   return s;
 }
 
@@ -901,82 +1161,221 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_s
 bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
   update_out = FrameUpdate{};
   const DrawnState cur = current_drawn_state();
-  const bool can_term_incremental =
-      !full_repaint_ && !lsp_dirty_ && !zen_ && term().visible() && !term_split_on() &&
-      !cur.overlays_open && !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
+
+  unsigned regs = dirty_regions_;
+  if (cur.activity_rev != drawn_state_.activity_rev) regs |= kRegActivity;
+  if (cur.sidebar_rev != drawn_state_.sidebar_rev) regs |= kRegSidebar;
+  if (cur.tabs_rev != drawn_state_.tabs_rev) regs |= kRegTabs;
+  if (cur.breadcrumbs_rev != drawn_state_.breadcrumbs_rev) regs |= kRegBreadcrumbs;
+  if (cur.active_content_rev != drawn_state_.active_content_rev ||
+      cur.active_scroll_rev != drawn_state_.active_scroll_rev ||
+      cur.active_animating || drawn_state_.active_animating) {
+    regs |= (split_on() && focus_right_) ? kRegSplit : kRegEditor;
+  }
+  if (cur.split_rev != drawn_state_.split_rev) regs |= kRegSplit;
+  if (cur.bottom_rev != drawn_state_.bottom_rev) regs |= kRegBottom;
+  if (cur.ipython_rev != drawn_state_.ipython_rev) regs |= kRegIpython;
+  if (cur.status_rev != drawn_state_.status_rev) regs |= kRegStatus;
+  if ((regs & (kRegEditor | kRegSplit)) && sidebar_open_ && side_tab_ == SideTab::Outline &&
+      cur.active_content_rev != drawn_state_.active_content_rev) {
+    regs |= kRegSidebar;
+  }
+
+  const bool structural_same =
+      !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
+      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
       cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
       cur.term_split == drawn_state_.term_split &&
       cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
       cur.panel_visible == drawn_state_.panel_visible &&
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
-      cur.has_tab == drawn_state_.has_tab && cur.is_virtual == drawn_state_.is_virtual &&
-      cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
-      cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
-      cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
-      cur.hot_tab == drawn_state_.hot_tab && cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
-      cur.hot_status_git == drawn_state_.hot_status_git &&
-      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom;
-  if (can_term_incremental) {
-    sync_term_focus();
-    Rect dmg;
-    if (!term().draw_incremental(p, *theme_, dmg) || dmg.empty()) return false;
-    update_out.bounds = dmg;
-    update_out.dirty_rects.push_back(dmg);
-    return true;
+      cur.ipython_open == drawn_state_.ipython_open;
+
+  // 仅当全部区域均无变化时，才走底层终端 PTY 输出增量刷新（或无终端直接零绘制返回）。
+  if (structural_same && regs == kRegNone) {
+    if (term().visible() && !term_split_on()) {
+      sync_term_focus();
+      Rect dmg;
+      if (!term().draw_incremental(p, *theme_, dmg) || dmg.empty()) return false;
+      update_out.bounds = dmg;
+      update_out.dirty_rects.push_back(dmg);
+      return true;
+    }
+    return false;
   }
 
-  // 仅单编辑器正文滚动且无其它脏区时，只重绘正文区，避免 4K 下陪跑重绘侧栏/终端/标签栏。
-  const bool only_editor_scrolled =
-      !lsp_dirty_ && !zen_ && !cur.overlays_open && !drawn_state_.overlays_open &&
-      cur.layout_gen == drawn_state_.layout_gen && cur.w == drawn_state_.w &&
-      cur.h == drawn_state_.h && cur.active == drawn_state_.active && cur.has_tab &&
-      !cur.is_virtual && cur.split_tab < 0 && cur.term_split < 0 &&
-      cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
-      cur.panel_visible == drawn_state_.panel_visible &&
-      cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
-      cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
-      cur.wrap == drawn_state_.wrap && cur.hot_tab == drawn_state_.hot_tab &&
-      cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
-      cur.hot_status_git == drawn_state_.hot_status_git &&
-      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom &&
-      (cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
-       cur.animating || drawn_state_.animating);
-
+  // 仅单栏支持增量平移的标签页发生纯视口滚动时，跳过其他区域陪跑并输出 scroll_blit 增量更新。
   const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
   const Rect editor_pane{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
-  if (only_editor_scrolled && !full_repaint_) {
-    if (Tab* t = active()) {
-      draw_tab_pane(p, *t, editor_pane, true);
-      const FrameUpdate& local = t->view->last_frame_update();
-      update_out.bounds = editor_pane;
-      if (local.has_scroll && !local.scroll_rect.empty()) {
-        update_out.has_scroll = true;
-        update_out.scroll_dy = local.scroll_dy;
-        update_out.scroll_rect = Rect{
-            editor_pane.x + local.scroll_rect.x, editor_pane.y + local.scroll_rect.y,
-            std::min(local.scroll_rect.w, editor_pane.w - local.scroll_rect.x),
-            std::min(local.scroll_rect.h, editor_pane.h - local.scroll_rect.y)};
-      }
-      for (const Rect& lr : local.dirty_rects) {
-        if (lr.empty()) continue;
-        const Rect shifted{editor_pane.x + lr.x, editor_pane.y + lr.y,
-                           std::min(lr.w, std::max(0.0, editor_pane.w - lr.x)),
-                           std::min(lr.h, std::max(0.0, editor_pane.h - lr.y))};
-        if (!shifted.empty()) update_out.dirty_rects.push_back(shifted);
-      }
-      if (!update_out.has_scroll && update_out.dirty_rects.empty()) {
-        update_out.dirty_rects.push_back(editor_pane);
-      }
+  Tab* act_tab = active();
+  const bool only_active_scroll_blit =
+      structural_same && !debug_active_ && !md_.visible() && cur.split_tab < 0 &&
+      (regs & ~kRegEditor) == 0 && (regs & kRegEditor) != 0 &&
+      cur.active_content_rev == drawn_state_.active_content_rev &&
+      (cur.active_scroll_rev != drawn_state_.active_scroll_rev ||
+       cur.active_animating || drawn_state_.active_animating) &&
+      act_tab && act_tab->content && act_tab->content->supports_scroll_blit();
+  if (only_active_scroll_blit) {
+    draw_tab_pane(p, *act_tab, editor_pane, true);
+    const FrameUpdate& local = act_tab->content->last_frame_update();
+    if (local.empty()) {
+      drawn_state_ = cur;
+      dirty_regions_ = kRegNone;
+      return false;
+    }
+    update_out.bounds = editor_pane;
+    if (local.has_scroll && !local.scroll_rect.empty()) {
+      update_out.has_scroll = true;
+      update_out.scroll_dy = local.scroll_dy;
+      update_out.scroll_rect = Rect{
+          editor_pane.x + local.scroll_rect.x, editor_pane.y + local.scroll_rect.y,
+          std::min(local.scroll_rect.w, editor_pane.w - local.scroll_rect.x),
+          std::min(local.scroll_rect.h, editor_pane.h - local.scroll_rect.y)};
+    }
+    for (const Rect& lr : local.dirty_rects) {
+      if (lr.empty()) continue;
+      const Rect shifted{editor_pane.x + lr.x, editor_pane.y + lr.y,
+                         std::min(lr.w, std::max(0.0, editor_pane.w - lr.x)),
+                         std::min(lr.h, std::max(0.0, editor_pane.h - lr.y))};
+      if (!shifted.empty()) update_out.dirty_rects.push_back(shifted);
+    }
+    if (!update_out.has_scroll && update_out.dirty_rects.empty()) {
+      update_out.dirty_rects.push_back(editor_pane);
     }
     drawn_state_ = cur;
+    dirty_regions_ = kRegNone;
     return true;
   }
 
-  // 严格不变短路：无重绘标记、无浮层/分屏终端且全部界面快照未变时，零绘制零提交。
-  if (!full_repaint_ && !lsp_dirty_ && !cur.overlays_open && !drawn_state_.overlays_open &&
-      !cur.term_visible && cur == drawn_state_) {
-    return false;
+  // 分区域保留绘制：按区域版本号差异只重绘真正变化的功能区，支持设置页/图片/IPython 等与终端共存。
+  const bool can_partial_regions = structural_same && !debug_active_ && !md_.visible();
+  if (can_partial_regions) {
+    const std::string active_path = sync_draw_pre_state(false);
+    const auto add_dirty_rect = [&](const Rect& r) {
+      if (r.empty()) return;
+      update_out.dirty_rects.push_back(r);
+      if (update_out.bounds.empty()) {
+        update_out.bounds = r;
+      } else {
+        const double x0 = std::min(update_out.bounds.x, r.x);
+        const double y0 = std::min(update_out.bounds.y, r.y);
+        const double x1 = std::max(update_out.bounds.right(), r.right());
+        const double y1 = std::max(update_out.bounds.bottom(), r.bottom());
+        update_out.bounds = Rect{x0, y0, x1 - x0, y1 - y0};
+      }
+    };
+
+    const double wb = work_bottom();
+    const double top_menu_h = menu_h();
+    if ((regs & kRegActivity) && !activity_hidden_) {
+      const Rect ar{activity_left(), top_menu_h, kActivityW, std::max(0.0, wb - top_menu_h)};
+      p.save();
+      p.clip(ar);
+      draw_activity(p);
+      p.restore();
+      add_dirty_rect(ar);
+    }
+    if ((regs & kRegSidebar) && sidebar_open_) {
+      const double sw = std::clamp(side_w_, Sidebar::kMinWidth, Sidebar::kMaxWidth);
+      const double sl = sidebar_right_ ? (activity_hidden_ ? w_ - sw : activity_left() - sw)
+                                       : (activity_hidden_ ? 0.0 : kActivityW);
+      const Rect sr{sl, top_menu_h, sw, std::max(0.0, wb - top_menu_h)};
+      p.save();
+      p.clip(sr);
+      draw_sidebar_region(p, active_path);
+      p.restore();
+      add_dirty_rect(sr);
+    }
+    if (regs & kRegTabs) {
+      const Rect tr{editor_x_, top_menu_h, content_w(), tab_h()};
+      p.save();
+      p.clip(tr);
+      draw_tabs(p);
+      p.restore();
+      add_dirty_rect(tr);
+    }
+    if (regs & kRegBreadcrumbs) {
+      const Rect br{editor_x_, top_menu_h + tab_h(), content_w(), breadcrumb_h()};
+      if (!br.empty()) {
+        p.save();
+        p.clip(br);
+        draw_breadcrumbs(p, active());
+        p.restore();
+        add_dirty_rect(br);
+      }
+    }
+    if (regs & (kRegEditor | kRegSplit)) {
+      if (split_on() && active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+        const Rect p_left =
+            split_h_ ? Rect{editor_x_, editor_top_, content_w(),
+                            std::max(0.0, split_y_ - editor_top_ - 1)}
+                     : Rect{editor_x_, editor_top_, split_x_ - editor_x_ - 1, eh};
+        const Rect p_right =
+            split_h_
+                ? Rect{editor_x_, split_y_ + 1, content_w(),
+                       std::max(0.0, eh - p_left.h - 2)}
+                : Rect{split_x_ + 1, editor_top_,
+                       std::max(0.0, content_right_ - (split_x_ + 1)), eh};
+        if (regs & kRegEditor) {
+          p.save();
+          p.clip(p_left);
+          draw_tab_pane(p, tabs_[static_cast<size_t>(active_)], p_left, false);
+          p.restore();
+          add_dirty_rect(p_left);
+        }
+        if (regs & kRegSplit) {
+          p.save();
+          p.clip(p_right);
+          draw_tab_pane(p, tabs_[static_cast<size_t>(split_tab_)], p_right, false);
+          p.restore();
+          add_dirty_rect(p_right);
+        }
+      } else {
+        p.save();
+        p.clip(editor_pane);
+        draw_editor_area_region(p, false);
+        p.restore();
+        add_dirty_rect(editor_pane);
+      }
+    }
+    if (regs & kRegBottom) {
+      const Rect bmr = panel_box();
+      if (!bmr.empty()) {
+        p.save();
+        p.clip(bmr);
+        p.fill(bmr, theme_->window);
+        draw_bottom_region(p);
+        p.restore();
+        add_dirty_rect(bmr);
+      }
+    } else if (term().visible() && !term_split_on()) {
+      // 滚设置/改代码时后台终端若有 PTY 输出，同步刷新其脏行避免延后到下一帧。
+      sync_term_focus();
+      Rect term_dmg;
+      if (term().draw_incremental(p, *theme_, term_dmg) && !term_dmg.empty()) {
+        add_dirty_rect(term_dmg);
+      }
+    }
+    if ((regs & kRegIpython) && ipython_panel_open_ && !ipython_dock_rect_.empty()) {
+      p.save();
+      p.clip(ipython_dock_rect_);
+      draw_ipython_dock(p);
+      p.restore();
+      add_dirty_rect(ipython_dock_rect_);
+    }
+    if ((regs & kRegStatus) && win_status_h() > 0) {
+      const Rect str{0.0, wb, static_cast<double>(w_), win_status_h()};
+      p.save();
+      p.clip(str);
+      draw_status_bar(p);
+      p.restore();
+      add_dirty_rect(str);
+    }
+
+    drawn_state_ = current_drawn_state();
+    dirty_regions_ = kRegNone;
+    return !update_out.empty();
   }
 
   draw(p);
@@ -986,9 +1385,7 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
       if (t.view) t.view->invalidate_scroll_cache();
     }
   }
-  const Rect full_dmg = only_editor_scrolled
-                            ? editor_pane
-                            : Rect{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
+  const Rect full_dmg{0, 0, static_cast<double>(w_), static_cast<double>(h_)};
   update_out.bounds = full_dmg;
   update_out.dirty_rects.push_back(full_dmg);
   return true;
@@ -1012,25 +1409,23 @@ std::vector<Workspace::BreadcrumbItem> Workspace::breadcrumb_items(Tab* t) const
     items.push_back({t->content->breadcrumb_title(), "", -1, false, false});
     return items;
   }
-  const std::string full = absolute_path(t->doc->path());
+  const std::string full = ws_abs(t->doc->path());
   const std::string base = !full.empty() ? root_for(full) : root_dir_;
-  if (!full.empty() && !base.empty()) {
-    std::error_code ec;
-    const std::filesystem::path base_p = to_path(base);
-    const std::filesystem::path rel = to_path(full).lexically_relative(base_p);
-    if (!rel.empty() && rel.begin() != rel.end() && rel.begin()->string() != ".." &&
-        rel.begin()->string() != ".") {
-      std::filesystem::path acc = base_p;
-      const std::filesystem::path parent_rel = rel.parent_path();
-      for (const auto& part : parent_rel) {
-        const std::string seg = core::from_path(part);
+  if (!full.empty() && !base.empty() && ws_inside(full, base)) {
+    const std::string rel = ws_rel(full, base);
+    if (!rel.empty() && rel != "." && rel.rfind("..", 0) != 0) {
+      std::string acc = base;
+      const size_t last_sep = rel.find_last_of("/\\");
+      const std::string parent_rel = last_sep == std::string::npos ? std::string() : rel.substr(0, last_sep);
+      size_t pos = 0;
+      while (pos < parent_rel.size()) {
+        size_t next = parent_rel.find_first_of("/\\", pos);
+        if (next == std::string::npos) next = parent_rel.size();
+        const std::string seg = parent_rel.substr(pos, next - pos);
+        pos = next + 1;
         if (seg.empty() || seg == ".") continue;
-        acc /= part;
-        if (std::filesystem::is_directory(acc, ec)) {
-          items.push_back({seg, core::from_path(acc), -1, false, false});
-        } else {
-          items.push_back({seg, "", -1, false, false});
-        }
+        acc = ws_join(acc, seg);
+        items.push_back({seg, acc, -1, false, false});
       }
     }
   }
@@ -1053,62 +1448,125 @@ void Workspace::draw_welcome(Painter& p) {
   const double asc = p.ascent();
   const double cw = content_w();
   const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
-  const double col = std::clamp(cw - 120.0, 300.0, 680.0);
-  const double x0 = editor_x_ + std::max(28.0, (cw - col) / 2);
-  double y = editor_top_ + std::max(36.0, (body_h - 440.0) / 2);
+  const bool two_col = cw >= 780.0;
+  const double total_w = std::clamp(cw - 96.0, 320.0, two_col ? 920.0 : 640.0);
+  const double x0 = editor_x_ + std::max(32.0, (cw - total_w) / 2.0);
+  const double col_w = two_col ? std::floor((total_w - 48.0) * 0.52) : total_w;
+  const double right_x = x0 + col_w + 48.0;
+  const double right_w = std::max(180.0, total_w - col_w - 48.0);
+  double y = editor_top_ + std::max(44.0, (body_h - 460.0) * 0.42);
 
-  p.fill(Rect{x0, y - lh * 0.5 + 3, 22, 3}, t.accent);
-  p.text(x0 + 30, y + asc, "Quanta", t.text_primary);
-  p.text(x0 + 30 + p.text_width("Quanta") + 12, y + asc, "原生代码编辑器 · C++ / Python / IPython",
-         t.text_tertiary);
-  y += lh * 2.2;
+  // 顶部标题区：复刻 VS Code 欢迎页的克制排版（主标题 + 副标题，无突兀色条）
+  p.text(x0, y + asc, "Quanta", t.text_primary);
+  p.text(x0, y + lh + 4 + asc, "原生代码编辑器 · C++ / Python / IPython", t.text_tertiary);
+  const double start_y = y + lh * 2.0 + 26.0;
+  y = start_y;
 
-  auto section = [&](const char* name) {
-    p.text(x0, y + asc, name, t.text_tertiary);
-    y += lh + 6;
+  auto section = [&](double sx, double& sy, const char* name) {
+    p.text(sx, sy + asc, name, t.text_primary);
+    sy += lh + 10.0;
   };
-  auto item = [&](const std::string& label, const std::string& accel, int id) {
-    const Rect row{x0, y - 4, col, lh + 8};
+  auto action_row = [&](const char* glyph, const std::string& label, const std::string& accel,
+                        int id) {
+    const Rect row{x0 - 8, y - 3, col_w + 16, lh + 8};
     const bool hot = welcome_hover_ == id;
     if (hot) p.fill_rounded(row, 6, ui_hover(t));
-    p.text(x0 + 14, y + asc, label, hot ? t.text_primary : t.text_secondary);
-    if (!accel.empty()) p.text(x0 + col - 14 - p.text_width(accel), y + asc, accel, t.text_tertiary);
+    p.text(x0, y + asc, glyph, t.accent);
+    const double icon_gap = std::max(22.0, p.icon_width(glyph, asc) + 8.0);
+    p.text(x0 + icon_gap, y + asc, label, t.accent);
+    if (!accel.empty()) {
+      p.text(x0 + col_w - p.text_width(accel), y + asc, accel, t.text_tertiary);
+    }
     welcome_hits_.push_back({row, id});
-    y += lh + 8;
+    y += lh + 8.0;
   };
 
-  section("开始");
-  item("新建文件", "Ctrl+N", 1);
-  item("打开文件…", "Ctrl+O", 2);
-  item("打开文件夹…", "Ctrl+K Ctrl+O", 3);
-  item("显示所有命令…", "Ctrl+Shift+P", 4);
-  y += 10;
+  section(x0, y, "开始");
+  action_row("\uf35c", "新建文件", "Ctrl+N", 1);
+  action_row("\uf3d7", "打开文件…", "Ctrl+O", 2);
+  action_row("\uf3d1", "打开文件夹…", "Ctrl+K Ctrl+O", 3);
+  action_row("\uf749", "连接远端 SSH…", "", 5);
+  action_row("\uf5bd", "显示所有命令…", "Ctrl+Shift+P", 4);
+  y += 18.0;
 
-  const std::vector<std::string> recents = recent_file_list();
-  if (!recents.empty()) {
-    section("最近");
-    const size_t n = std::min<size_t>(recents.size(), 5);
-    for (size_t i = 0; i < n; ++i) {
-      const std::filesystem::path fp(recents[i]);
-      const std::string name = fp.filename().string();
-      const int id = 100 + static_cast<int>(i);
-      const Rect row{x0, y - 4, col, lh + 8};
+  section(x0, y, "最近");
+  int shown = 0;
+  if (!is_remote()) {
+    for (size_t i = 0; i < recent_workspaces_.size() && shown < 5; ++i) {
+      const std::string& dir = recent_workspaces_[i];
+      if (dir.empty() || (!root_dir_.empty() && same_path(dir, root_dir_))) continue;
+      std::string name = ws_filename(dir);
+      if (name.empty()) name = dir;
+      const int id = 200 + static_cast<int>(i);
+      const Rect row{x0 - 8, y - 3, col_w + 16, lh + 8};
       const bool hot = welcome_hover_ == id;
       if (hot) p.fill_rounded(row, 6, ui_hover(t));
-      p.text(x0 + 14, y + asc, name, hot ? t.text_primary : t.text_secondary);
-      // 目录太长就从左边截，保证文件名始终看得见
-      const double avail = col - 28 - p.text_width(name) - 16;
-      std::string dir = fp.parent_path().string();
-      while (!dir.empty() && p.text_width(dir) > avail) dir.erase(0, 1);
-      if (!dir.empty()) p.text(x0 + col - 14 - p.text_width(dir), y + asc, dir, t.text_tertiary);
+      p.text(x0, y + asc, name, t.accent);
+      const double avail = col_w - p.text_width(name) - 18.0;
+      std::string shown_dir = dir;
+      while (!shown_dir.empty() && p.text_width(shown_dir) > avail)
+        shown_dir = shown_dir.substr(core::utf8_next(shown_dir, 0));
+      if (!shown_dir.empty())
+        p.text(x0 + p.text_width(name) + 14.0, y + asc, shown_dir, t.text_tertiary);
       welcome_hits_.push_back({row, id});
-      y += lh + 8;
+      y += lh + 8.0;
+      ++shown;
     }
-    y += 10;
+  }
+  const std::vector<std::string> recents = recent_file_list();
+  for (size_t i = 0; i < recents.size() && shown < 6; ++i) {
+    const std::string name = ws_filename(recents[i]);
+    const int id = 100 + static_cast<int>(i);
+    const Rect row{x0 - 8, y - 3, col_w + 16, lh + 8};
+    const bool hot = welcome_hover_ == id;
+    if (hot) p.fill_rounded(row, 6, ui_hover(t));
+    p.text(x0, y + asc, name, t.accent);
+    const double avail = col_w - p.text_width(name) - 18.0;
+    std::string dir = ws_parent(recents[i]);
+    while (!dir.empty() && p.text_width(dir) > avail) dir = dir.substr(core::utf8_next(dir, 0));
+    if (!dir.empty()) p.text(x0 + p.text_width(name) + 14.0, y + asc, dir, t.text_tertiary);
+    welcome_hits_.push_back({row, id});
+    y += lh + 8.0;
+    ++shown;
+  }
+  if (shown == 0) {
+    p.text(x0, y + asc, "暂无最近打开的工作区或文件", t.text_tertiary);
+    y += lh + 8.0;
+  }
+
+  if (two_col) {
+    double ry = start_y;
+    section(right_x, ry, "快速上手");
+    struct GuideCard {
+      const char* glyph;
+      const char* title;
+      const char* desc;
+      int id;
+    };
+    static constexpr GuideCard kGuides[] = {
+        {"\uf3f2", "C++ / Python 开发闭环", "内置 clangd / pylsp 补全、跳转与 F5 断点调试", 4},
+        {"\uf749", "OpenSSH 远程开发", "直连远端 Linux 工程，本地 120Hz 绘制不卡顿", 5},
+        {"\uf5ea", "终端 · IPython · Git 图谱", "libghostty-vt 终端、交互式数据面板与 Rebased 提交图", 4},
+    };
+    const double card_h = lh * 2.0 + 22.0;
+    for (const GuideCard& g : kGuides) {
+      Rect card{right_x, ry, right_w, card_h};
+      p.fill_rounded(card, 8.0, t.panel);
+      p.frame_rounded(card, 8.0, t.border, 1.0);
+      p.text(card.x + 14.0, card.y + 10.0 + asc, g.glyph, t.accent);
+      const double tx = card.x + 14.0 + std::max(22.0, p.icon_width(g.glyph, asc) + 8.0);
+      p.save();
+      p.clip(Rect{tx, card.y, std::max(20.0, card.right() - 12.0 - tx), card.h});
+      p.text(tx, card.y + 10.0 + asc, g.title, t.text_primary);
+      p.text(tx, card.y + 12.0 + lh + asc, g.desc, t.text_tertiary);
+      p.restore();
+      ry += card_h + 10.0;
+    }
+    y = std::max(y, ry);
   }
 
   const std::string tip = "F5 调试 · Ctrl+F5 运行 · Ctrl+Alt+Enter 发送到 IPython · Ctrl+` 终端";
-  p.text(x0, y + lh * 1.2 + asc, tip, t.text_tertiary);
+  p.text(x0, y + 18.0 + asc, tip, t.text_tertiary);
 }
 
 
@@ -1118,7 +1576,13 @@ void Workspace::welcome_activate(int id) {
     case 2: show_open_dialog(); break;
     case 3: show_open_folder(); break;
     case 4: show_commands(); break;
+    case 5: open_remote_sidebar(); break;
     default: {
+      if (id >= 200) {
+        const size_t idx = static_cast<size_t>(id - 200);
+        if (idx < recent_workspaces_.size()) open_folder(recent_workspaces_[idx]);
+        break;
+      }
       const size_t idx = static_cast<size_t>(id - 100);
       const std::vector<std::string> recents = recent_file_list();
       if (idx < recents.size()) open_or_focus(recents[idx]);
@@ -1238,11 +1702,12 @@ void Workspace::draw_activity(Painter& p) {
   p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, menu_h(), 1, std::max(0.0, wb - menu_h())},
          t.border);
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
-  static const char* kGlyphs[5] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc", "\uf75c"};
+  static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
   constexpr double kIconSize = 22;
-  const bool on[5] = {sidebar_.visible(), search_view_.visible(), scm_.visible(),
-                      debug_panel_.visible(), ipython_panel_open_ && !zen_};
-  for (int i = 0; i < 5; ++i) {
+  const bool on[6] = {sidebar_.visible(),           search_view_.visible(), scm_.visible(),
+                      debug_panel_.visible(),       ipython_panel_open_ && !zen_,
+                      remote_panel_.visible()};
+  for (int i = 0; i < 6; ++i) {
     const double y = menu_h() + 8 + i * 46;
     activity_boxes_[i] = Rect{ax, y, kActivityW, 46};
     const Rect& b = activity_boxes_[i];
@@ -1255,59 +1720,77 @@ void Workspace::draw_activity(Painter& p) {
     if (i == 4) {
       const double alpha = (on[i] || i == hot_activity_) ? 1.0 : 0.86;
       draw_python_logo(p, b.x + b.w * 0.5, b.y + b.h * 0.5, kIconSize + 2.0, alpha);
+    } else if (i == 5) {
+      // 远程开发图标用矢量路径绘制（与 Bootstrap 1.5px 线框风格一致，不依赖外部图标字体）
+      const double cx = std::round(b.x + b.w * 0.5);
+      const double cy = std::round(b.y + b.h * 0.5);
+      p.frame_rounded(Rect{cx - 9.0, cy - 8.5, 18.0, 10.5}, 2.5, fg, 1.5);
+      p.line(cx - 5.5, cy - 3.25, cx - 0.5, cy - 3.25, 1.5, fg);
+      p.fill_rounded(Rect{cx + 2.5, cy - 4.5, 2.5, 2.5}, 1.25, fg);
+      p.fill_rounded(Rect{cx + 5.8, cy - 4.5, 2.5, 2.5}, 1.25, fg);
+      p.line(cx, cy + 2.0, cx, cy + 6.5, 1.5, fg);
+      p.line(cx - 8.0, cy + 7.0, cx + 8.0, cy + 7.0, 1.5, fg);
+      p.fill_rounded(Rect{cx - 2.0, cy + 5.0, 4.0, 4.0}, 1.5, fg);
     } else {
       p.icon(b.x + (b.w - p.icon_width(kGlyphs[i], kIconSize)) / 2,
              b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
     }
     if (i == 2 && scm_.change_count() > 0) {
+      UiCompactScope compact(p);
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
-      const double bw = std::max(15.0, p.text_width(badge) + 7.0);
-      const double bh = 15.0;
-      const Rect br{b.right() - bw - 4.0, b.y + 6.0, bw, bh};
+      const double clh = p.compact_line_height();
+      const double casc = p.compact_ascent();
+      const double bh = std::max(14.0, std::round(clh * 0.88));
+      const double bw = std::max(bh, std::ceil(p.text_width(badge)) + 8.0);
+      const Rect br{b.right() - bw - 4.0, b.bottom() - bh - 5.0, bw, bh};
       p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
-      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - lh_) / 2.0 + asc_, badge,
-             t.window);
+      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - clh) / 2.0 + casc, badge,
+             Color::hex(0xFFFFFF));
+    } else if (i == 5 && (is_remote() || remote_reconnecting_)) {
+      const Color dot =
+          remote_reconnecting_ || !remote_connected_ ? t.syntax_type : t.accent;
+      p.fill_rounded(Rect{b.right() - 12.0, b.y + 8.0, 7.0, 7.0}, 3.5, dot);
     }
   }
   // 底部终端快捷按钮 + 设置齿轮（贴在全局状态栏上方）
   const double act_bottom = work_bottom();
   const bool term_on = term().visible();
-  activity_boxes_[5] = Rect{ax, act_bottom - 94, kActivityW, 46};
-  const Rect& tb = activity_boxes_[5];
-  if (hot_activity_ == 5) p.fill(tb, ui_hover(t));
+  activity_boxes_[6] = Rect{ax, act_bottom - 94, kActivityW, 46};
+  const Rect& tb = activity_boxes_[6];
+  if (hot_activity_ == 6) p.fill(tb, ui_hover(t));
   if (term_on) {
     p.fill(Rect{sidebar_right_ ? tb.x + tb.w - 2 : tb.x, tb.y + 8, 2, tb.h - 16}, t.accent);
     p.fill(tb, ui_active_row(t));
   }
   const Color tf =
-      term_on ? t.text_primary : (hot_activity_ == 5 ? t.text_secondary : t.text_tertiary);
+      term_on ? t.text_primary : (hot_activity_ == 6 ? t.text_secondary : t.text_tertiary);
   p.icon(tb.x + (tb.w - p.icon_width("\uf5c3", kIconSize)) / 2,
          tb.y + tb.h / 2 + kIconSize * 0.53, "\uf5c3", kIconSize, tf);
 
   // 底部齿轮：设置
-  activity_boxes_[6] = Rect{ax, act_bottom - 48, kActivityW, 46};
-  const Rect& g = activity_boxes_[6];
-  if (hot_activity_ == 6) p.fill(g, ui_hover(t));
+  activity_boxes_[7] = Rect{ax, act_bottom - 48, kActivityW, 46};
+  const Rect& g = activity_boxes_[7];
+  if (hot_activity_ == 7) p.fill(g, ui_hover(t));
   const bool gear_on = settings_tab_active();
   if (gear_on) {
     p.fill(Rect{sidebar_right_ ? g.x + g.w - 2 : g.x, g.y + 8, 2, g.h - 16}, t.accent);
     p.fill(g, ui_active_row(t));
   }
   const Color gf =
-      gear_on ? t.text_primary : (hot_activity_ == 6 ? t.text_secondary : t.text_tertiary);
+      gear_on ? t.text_primary : (hot_activity_ == 7 ? t.text_secondary : t.text_tertiary);
   p.icon(g.x + (g.w - p.icon_width("\uf3e5", kIconSize)) / 2, g.y + g.h / 2 + kIconSize * 0.53,
          "\uf3e5", kIconSize, gf);
 }
 
 
 void Workspace::draw_activity_tip(Painter& p) {
-  if (tip_activity_ < 0 || tip_activity_ >= 7) return;
+  if (tip_activity_ < 0 || tip_activity_ >= 8) return;
   UiFontScope ui_font(p);
-  static const char* kTips[7] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
+  static const char* kTips[8] = {"资源管理器   Ctrl+Shift+E", "搜索   Ctrl+Shift+F",
                                  "源代码管理   Ctrl+Shift+G", "运行和调试   Ctrl+Shift+D",
-                                 "IPython 面板   Ctrl+Shift+X", "终端   Ctrl+`",
-                                 "设置   Ctrl+,"};
+                                 "IPython 面板   Ctrl+Shift+X", "远程开发 (SSH)",
+                                 "终端   Ctrl+`", "设置   Ctrl+,"};
   const Rect& b = activity_boxes_[tip_activity_];
   const double tw = p.text_width(kTips[tip_activity_]);
   const double th = p.line_height() + 12;
@@ -1422,7 +1905,7 @@ void Workspace::draw_toasts(Painter& p) {
 int Workspace::activity_hit(double x, double y) const {
   const double ax = activity_left();
   if (activity_hidden_ || x < ax || x > ax + kActivityW) return -1;
-  for (int i = 0; i < 7; ++i)
+  for (int i = 0; i < 8; ++i)
     if (inside(activity_boxes_[i], x, y)) return i;
   return -1;
 }
@@ -1430,93 +1913,155 @@ int Workspace::activity_hit(double x, double y) const {
 
 void Workspace::draw_tabs(Painter& p) {
   UiFontScope ui_font(p);
-  p.fill(Rect{editor_x_, menu_h(), content_w(), tab_h()}, theme_->panel);
-  if (breadcrumb_h() <= 0) {
-    p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
-  }
-
+  const double row_h = tab_row_h();
+  const double top0 = menu_h();
   const double lh = p.line_height();
   const double asc = p.ascent();
   const double icon_w = std::max(15.0, std::ceil(p.icon_width("\uf3d1", asc)));
   const double icon_gap = std::max(23.0, icon_w + 8.0);
-  // 先按自然宽度算一遍；放不下就整体压缩，别让标签和右侧的 + 跑到窗口外面
+  auto fit_tab_title = [&](std::string_view text, double max_w) -> std::string {
+    if (max_w <= 6.0) return {};
+    if (p.text_width(text) <= max_w) return std::string(text);
+    const double ell_w = p.text_width("…");
+    if (ell_w > max_w) return {};
+    std::string out(text);
+    while (!out.empty()) {
+      size_t back = out.size() - 1;
+      while (back > 0 && (static_cast<unsigned char>(out[back]) & 0xC0) == 0x80) --back;
+      out.resize(back);
+      if (p.text_width(out) + ell_w <= max_w) break;
+    }
+    out += "…";
+    return out;
+  };
+
+  // 先按自然宽度度量标签（不再强行挤压到 46px 切半个字母）：换行关闭时保持舒适宽度并水平滚动，开启时整行折行。
   std::vector<double> widths(tabs_.size());
   double total = 0;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string nm = tabs_[i].content ? tabs_[i].content->title() : "未命名";
     if (nm.empty()) nm = "未命名";
     widths[i] = std::clamp(p.text_width(nm) + kTabPad + icon_gap + 34, kTabMin, kTabMax);
+    tabs_[i].cached_tab_w = widths[i];
     total += widths[i];
   }
   const double actions_w = split_on() ? 72.0 : 40.0;
-  const double avail = std::max(0.0, content_w() - actions_w - 36);
-  tab_viewport_ = Rect{editor_x_, menu_h(), avail, tab_h()};
-  if (total > avail && !tabs_.empty()) {
-    const double share = std::max(46.0, avail / static_cast<double>(tabs_.size()));
-    total = 0;
-    for (double& wd : widths) {
-      wd = std::min(wd, share);
-      total += wd;
+  const double avail_row0 = std::max(0.0, content_w() - actions_w - 36.0);
+  const double avail_full = std::max(0.0, content_w() - 36.0);
+
+  struct TabPlacement {
+    int row = 0;
+    double x = 0;
+    double w = 0;
+  };
+  std::vector<TabPlacement> placed(tabs_.size());
+  int wrapped_rows = 1;
+  double last_x = editor_x_;
+  int last_row = 0;
+
+  if (tab_wrap_ && !tabs_.empty()) {
+    tab_scroll_ = 0.0;
+    tab_max_scroll_ = 0.0;
+    int r = 0;
+    double rx = 0.0;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      const double cap = std::max(kTabMin, r == 0 ? avail_row0 : avail_full);
+      if (rx > 0.0 && rx + widths[i] > cap) {
+        if (r + 1 < 6) {
+          ++r;
+          rx = 0.0;
+        }
+      }
+      placed[i] = TabPlacement{r, editor_x_ + rx, widths[i]};
+      rx += widths[i];
+      last_row = r;
+      last_x = editor_x_ + rx;
+    }
+    wrapped_rows = std::clamp(r + 1, 1, 6);
+    if (wrapped_rows != tab_rows_) {
+      tab_rows_ = wrapped_rows;
+      layout_views();
+    }
+  } else {
+    if (tab_rows_ != 1) {
+      tab_rows_ = 1;
+      layout_views();
+    }
+    tab_max_scroll_ = std::max(0.0, total - avail_row0);
+    tab_scroll_ = std::clamp(tab_scroll_, 0.0, tab_max_scroll_);
+    const TabContent* active_content = active() ? active()->content.get() : nullptr;
+    if (active_content != tab_active_content_ || tabs_.size() != tab_layout_count_ ||
+        avail_row0 != tab_layout_avail_) {
+      if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+        double left = 0;
+        for (int i = 0; i < active_; ++i) left += widths[static_cast<size_t>(i)];
+        const double right = left + widths[static_cast<size_t>(active_)];
+        if (left < tab_scroll_)
+          tab_scroll_ = left;
+        else if (right > tab_scroll_ + avail_row0)
+          tab_scroll_ = right - avail_row0;
+      }
+      tab_scroll_ = std::clamp(tab_scroll_, 0.0, tab_max_scroll_);
+    }
+    tab_active_content_ = active_content;
+    tab_layout_count_ = tabs_.size();
+    tab_layout_avail_ = avail_row0;
+    double x = editor_x_ - tab_scroll_;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      placed[i] = TabPlacement{0, x, widths[i]};
+      x += widths[i];
     }
   }
-  // 标签太多就横向滚动；活动标签变化时才自动跟随，滚轮浏览不会暗中切换文件。
-  tab_scroll_ = std::clamp(tab_scroll_, 0.0, std::max(0.0, total - avail));
-  const TabContent* active_content = active() ? active()->content.get() : nullptr;
-  if (active_content != tab_active_content_ || tabs_.size() != tab_layout_count_ ||
-      avail != tab_layout_avail_) {
-    if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
-      double left = 0;
-      for (int i = 0; i < active_; ++i) left += widths[static_cast<size_t>(i)];
-      const double right = left + widths[static_cast<size_t>(active_)];
-      if (left < tab_scroll_)
-        tab_scroll_ = left;
-      else if (right > tab_scroll_ + avail)
-        tab_scroll_ = right - avail;
-    }
-    tab_scroll_ = std::clamp(tab_scroll_, 0.0, std::max(0.0, total - avail));
+
+  const double bar_h = tab_h();
+  p.fill(Rect{editor_x_, top0, content_w(), bar_h}, theme_->panel);
+  if (breadcrumb_h() <= 0) {
+    p.fill(Rect{editor_x_, editor_top_ - 1, content_w(), 1}, theme_->hairline);
   }
-  tab_active_content_ = active_content;
-  tab_layout_count_ = tabs_.size();
-  tab_layout_avail_ = avail;
-  double x = editor_x_ - tab_scroll_;
+  tab_viewport_ = tab_wrap_ ? Rect{editor_x_, top0, content_w(), bar_h}
+                            : Rect{editor_x_, top0, avail_row0, row_h};
+
   p.save();
   p.clip(tab_viewport_);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     Tab& t = tabs_[i];
     std::string name = t.content ? t.content->title() : "未命名";
     if (name.empty()) name = "未命名";
-    const double w = widths[i];
-    t.box = Rect{x, menu_h(), w, tab_h()};
+    const double x = placed[i].x;
+    const double w = placed[i].w;
+    const double ry = top0 + placed[i].row * row_h;
+    t.box = Rect{x, ry, w, row_h};
     const double right = x + w;
-    if (right <= editor_x_ || x >= editor_x_ + avail) {
+    if (!tab_wrap_ && (right <= editor_x_ || x >= editor_x_ + avail_row0)) {
       t.box = Rect{};
-      x = right;
       continue;
     }
     const bool is_active = static_cast<int>(i) == active_;
     if (is_active) {
       p.fill(t.box, theme_->window);
-      p.fill(Rect{x, menu_h(), w, 2}, theme_->accent);
+      p.fill(Rect{x, ry, w, 2}, theme_->accent);
     } else if (static_cast<int>(i) == hot_tab_) {
       p.fill(t.box, ui_hover(*theme_));
     }
-    if (t.pinned) p.fill(Rect{x + 3, menu_h() + 6, 2, tab_h() - 12}, theme_->accent);
+    if (t.pinned) p.fill(Rect{x + 3, ry + 6, 2, row_h - 12}, theme_->accent);
     const IconStyle icon =
         t.content ? t.content->tab_icon(*theme_, t.doc->path()) : icon_for(name);
     const Color icon_col =
         t.content ? t.content->tab_icon_color(*theme_, icon) : Color::hex(icon.color);
-    p.text(x + kTabPad, baseline_in(menu_h(), tab_h(), lh, asc), icon.glyph, icon_col);
+    const double base_y = baseline_in(ry, row_h, lh, asc);
+    p.text(x + kTabPad, base_y, icon.glyph, icon_col);
+    const double text_x = x + kTabPad + icon_gap;
+    const double max_text_w = std::max(0.0, right - 28.0 - text_x);
+    const std::string drawn_name = fit_tab_title(name, max_text_w);
     p.save();
-    p.clip(Rect{x + kTabPad + icon_gap, menu_h(),
-                std::max(0.0, right - 28 - (x + kTabPad + icon_gap)), tab_h()});
-    p.text(x + kTabPad + icon_gap, baseline_in(menu_h(), tab_h(), lh, asc), name,
+    p.clip(Rect{text_x, ry, max_text_w, row_h});
+    p.text(text_x, base_y, drawn_name,
            is_active ? theme_->text_primary
                      : (t.preview ? theme_->text_tertiary : theme_->text_secondary));
     p.restore();
     // 脏标记圆点与关闭叉共用右侧单一槽位：平时显示圆点，悬停该槽位时切为关闭叉，避免重叠。
-    const Rect close_box{right - 25, menu_h() + (tab_h() - 20) / 2.0, 20, 20};
+    const Rect close_box{right - 25, ry + (row_h - 20) / 2.0, 20, 20};
     const bool close_hot = inside(close_box, last_x_, last_y_);
-    const double base_y = baseline_in(menu_h(), tab_h(), lh, asc);
     if (close_hot) {
       p.fill_rounded(close_box, 4, ui_hover(*theme_));
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
@@ -1528,20 +2073,38 @@ void Workspace::draw_tabs(Painter& p) {
       const double off = std::max(0.0, (close_box.w - p.text_width("×")) / 2.0);
       p.text(close_box.x + off, base_y, "×", theme_->text_tertiary);
     }
-    p.fill(Rect{right - 1, menu_h() + 8, 1, tab_h() - 16}, theme_->hairline);
-    x = right;
+    p.fill(Rect{right - 1, ry + 8, 1, row_h - 16}, theme_->hairline);
+  }
+  if (tab_wrap_ && tab_rows_ > 1) {
+    for (int r = 1; r < tab_rows_; ++r)
+      p.fill(Rect{editor_x_, top0 + r * row_h, content_w(), 1}, theme_->hairline);
+  }
+  if (!tab_wrap_ && tab_max_scroll_ > 0.5 && avail_row0 > 40.0) {
+    const double ratio = avail_row0 / std::max(1.0, total);
+    const double thumb_w = std::max(28.0, avail_row0 * ratio);
+    const double thumb_x =
+        editor_x_ + (avail_row0 - thumb_w) * (tab_scroll_ / std::max(1.0, tab_max_scroll_));
+    p.fill_rounded(Rect{thumb_x, top0 + row_h - 2.5, thumb_w, 2.0}, 1.0,
+                   theme_->text_tertiary.with_alpha(0.45));
   }
   p.restore();
 
-  const double tabs_right = editor_x_ + (total > avail ? avail : total);
-  const double btn_h = std::max(24.0, tab_h() - 10.0);
-  const double btn_y = menu_h() + (tab_h() - btn_h) / 2.0;
-  plus_ = Rect{tabs_right + 6, btn_y, btn_h, btn_h};
+  const double btn_h = std::max(24.0, row_h - 10.0);
+  if (tab_wrap_) {
+    const double plus_y = top0 + last_row * row_h + (row_h - btn_h) / 2.0;
+    const double max_px = std::max(editor_x_, content_right_ - btn_h - 8.0);
+    plus_ = Rect{std::min(last_x + 6.0, max_px), plus_y, btn_h, btn_h};
+  } else {
+    const double tabs_right = editor_x_ + (total > avail_row0 ? avail_row0 : total);
+    const double btn_y = top0 + (row_h - btn_h) / 2.0;
+    plus_ = Rect{tabs_right + 6, btn_y, btn_h, btn_h};
+  }
   if (hot_tab_ == -2) p.fill_rounded(plus_, 5, ui_hover(*theme_));
   p.text(plus_.x + (plus_.w - p.text_width("+")) / 2.0,
          baseline_in(plus_.y, plus_.h, lh, asc), "+", theme_->text_secondary);
 
-  // 右上角编辑器动作：拆分 / 关闭分屏。用居中缩放的小图标加悬停圆角底，不直接描死整个热区方框。
+  // 右上角编辑器动作：拆分 / 关闭分屏（固定停在第一行右上角）。
+  const double btn_y = top0 + (row_h - btn_h) / 2.0;
   split_btn_ = Rect{content_right_ - 8 - btn_h, btn_y, btn_h, btn_h};
   const bool split_hot = inside(split_btn_, last_x_, last_y_);
   if (split_on())
@@ -1622,8 +2185,16 @@ void Workspace::draw_completion(Painter& p) {
   int first = 0;
   if (comp_.selected >= visible) first = comp_.selected - visible + 1;
 
-  p.fill({x, y, width, height}, theme_->elevated);
-  p.frame({x, y, width, height}, theme_->hairline, 1);
+  const bool light = is_light_theme(*theme_);
+  const int d = std::abs(theme_->elevated.r - theme_->window.r) +
+                std::abs(theme_->elevated.g - theme_->window.g) +
+                std::abs(theme_->elevated.b - theme_->window.b);
+  const Color card_bg = d < 18 ? (light ? Color::hex(0xF3F6FA) : Color::hex(0x252932))
+                               : theme_->elevated;
+  const Rect cbox{x, y, width, height};
+  draw_soft_shadow(p, cbox, 8.0);
+  p.fill_rounded(cbox, 8.0, card_bg);
+  p.frame_rounded(cbox, 8.0, theme_->border, 1.0);
   for (int i = 0; i < visible; ++i) {
     const int index = first + i;
     const double ry = y + 4 + i * 20;
@@ -1752,6 +2323,7 @@ void Workspace::draw_debug_toolbar(Painter& p) {
 
 void Workspace::draw_status_bar(Painter& p) {
   status_git_rect_ = Rect{};
+  status_remote_rect_ = Rect{};
   status_git_graph_rect_ = Rect{};
   status_cmake_project_rect_ = Rect{};
   status_cmake_build_rect_ = Rect{};
@@ -1766,10 +2338,48 @@ void Workspace::draw_status_bar(Painter& p) {
   p.fill(Rect{0, status_y, static_cast<double>(w_), st_h}, theme_->panel);
   p.fill(Rect{0, status_y, static_cast<double>(w_), 1}, theme_->hairline);
 
+  double left_x = 10.0;
+  {
+    UiFontScope ui_font(p);
+    UiCompactScope compact(p);
+    const double clh = p.compact_line_height();
+    const double casc = p.compact_ascent();
+    const bool remote = is_remote();
+    std::string rlbl = "SSH";
+    if (remote) {
+      if (remote_reconnecting_)
+        rlbl = "SSH 重连中…";
+      else if (!remote_connected_)
+        rlbl = "SSH 已断开";
+      else if (!remote_label_.empty())
+        rlbl = "SSH: " + remote_label_;
+    }
+    const double max_rw = std::min(220.0, w_ * 0.28);
+    const double rw = std::min(max_rw, 18.0 + p.text_width(rlbl));
+    status_remote_rect_ = Rect{left_x, status_y + 3.0, rw, st_h - 6.0};
+    const bool hot = inside(status_remote_rect_, last_x_, last_y_);
+    Color bg = remote ? (remote_reconnecting_ || !remote_connected_ ? theme_->syntax_type.with_alpha(0.24)
+                                                                   : theme_->accent.with_alpha(0.20))
+                      : (hot ? ui_hover(*theme_) : theme_->elevated);
+    if (remote && hot) bg = bg.with_alpha(std::min(1.0, bg.a + 0.12));
+    p.fill_rounded(status_remote_rect_, 5.0, bg);
+    const Color fg = remote ? (remote_reconnecting_ || !remote_connected_ ? theme_->syntax_type
+                                                                           : theme_->accent)
+                            : (hot ? theme_->text_primary : theme_->text_secondary);
+    p.save();
+    p.clip(status_remote_rect_);
+    p.text(left_x + 9.0, status_y + (st_h - clh) / 2.0 + casc, rlbl, fg);
+    p.restore();
+    left_x = status_remote_rect_.right() + 10.0;
+  }
+
   // 状态栏信息从窗口左边起排（VS Code 风格），sidebar 打开时也能利用整条底栏。
-  double ed_left = 8.0;
+  double ed_left = left_x;
   if (!scm_.branch().empty()) {
     UiFontScope ui_font(p);
+    UiCompactScope compact(p);
+    const double clh = p.compact_line_height();
+    const double casc = p.compact_ascent();
     const core::GitStatus& st = scm_.status();
     std::string git_lbl = scm_.branch();
     if (st.ahead > 0) git_lbl += " ↑" + std::to_string(st.ahead);
@@ -1778,43 +2388,45 @@ void Workspace::draw_status_bar(Painter& p) {
       git_lbl += " · !" + std::to_string(st.conflicted_count);
     else if (scm_.change_count() > 0)
       git_lbl += " · " + std::to_string(scm_.change_count());
-    const double max_gw = editor_x_ > 100.0 ? editor_x_ - 16.0 : std::min(190.0, w_ * 0.25);
-    const double iw = std::max(13.0, p.icon_width("\uf69d", asc_));
-    const double gw = std::min(max_gw, iw + 16.0 + p.text_width(git_lbl));
-    status_git_rect_ = Rect{8.0, status_y + 2.0, gw, st_h - 4.0};
-    p.save();
-    p.clip(status_git_rect_);
-    const Color fg = st.conflicted_count > 0 ? theme_->syntax_error : theme_->accent;
-    if (inside(status_git_rect_, last_x_, last_y_))
-      p.fill_rounded(status_git_rect_, 4.0, ui_hover(*theme_));
-    const double base = status_y + (st_h - lh_) / 2.0 + asc_;
-    p.text(12.0, base, "\uf69d", fg);
-    p.text(12.0 + iw + 5.0, base, git_lbl, st.conflicted_count > 0 ? fg : theme_->text_secondary);
-    p.restore();
-    // Git Graph 快捷入口：紧挨分支，点开提交图谱标签页。
-    const std::string graph_lbl = "Git Graph";
-    const double graph_w = p.text_width(graph_lbl) + 10.0;
-    const double graph_x = status_git_rect_.right() + 6.0;
-    if (graph_x + graph_w <= editor_x_ + content_w() - 40.0) {
-      status_git_graph_rect_ = Rect{graph_x, status_y + 2.0, graph_w, st_h - 4.0};
-      if (inside(status_git_graph_rect_, last_x_, last_y_))
-        p.fill_rounded(status_git_graph_rect_, 4.0, ui_hover(*theme_));
-      p.text(graph_x + 5.0, status_y + (st_h - lh_) / 2.0 + asc_, graph_lbl,
-             theme_->text_secondary);
+    const double max_gw =
+        editor_x_ > left_x + 96.0 ? editor_x_ - left_x - 8.0 : std::min(190.0, w_ * 0.25);
+    const double iw = std::max(12.0, p.text_width("\uf69d"));
+    const double gw = std::min(max_gw, iw + 18.0 + p.text_width(git_lbl));
+    if (gw > 20.0) {
+      status_git_rect_ = Rect{left_x, status_y + 3.0, gw, st_h - 6.0};
+      p.save();
+      p.clip(status_git_rect_);
+      const Color fg = st.conflicted_count > 0 ? theme_->syntax_error : theme_->accent;
+      if (inside(status_git_rect_, last_x_, last_y_))
+        p.fill_rounded(status_git_rect_, 5.0, ui_hover(*theme_));
+      const double base = status_y + (st_h - clh) / 2.0 + casc;
+      p.text(left_x + 6.0, base, "\uf69d", fg);
+      p.text(left_x + 6.0 + iw + 5.0, base, git_lbl,
+             st.conflicted_count > 0 ? fg : theme_->text_secondary);
+      p.restore();
+      // Git Graph 快捷入口：紧挨分支，点开提交图谱标签页。
+      const std::string graph_lbl = "Git Graph";
+      const double graph_w = p.text_width(graph_lbl) + 10.0;
+      const double graph_x = status_git_rect_.right() + 6.0;
+      if (graph_x + graph_w <= static_cast<double>(w_) - 40.0) {
+        status_git_graph_rect_ = Rect{graph_x, status_y + 3.0, graph_w, st_h - 6.0};
+        if (inside(status_git_graph_rect_, last_x_, last_y_))
+          p.fill_rounded(status_git_graph_rect_, 5.0, ui_hover(*theme_));
+        p.text(graph_x + 5.0, base, graph_lbl, theme_->text_secondary);
+      }
+      ed_left = status_git_graph_rect_.empty() ? status_git_rect_.right() + 8.0
+                                               : status_git_graph_rect_.right() + 10.0;
     }
-    ed_left = status_git_graph_rect_.empty() ? status_git_rect_.right() + 8.0
-                                             : status_git_graph_rect_.right() + 10.0;
   }
   // 右下角显示 Python 默认解释器（点击切换并同步 .quanta/launch.json）。
   refresh_python_bar();
-  const double content_right = editor_x_ + content_w();
   const double baseline = status_y + (st_h - lh_) / 2.0 + asc_;
   double py_w = 0.0;
   std::string py_text = python_bar_text_;
   {
     UiFontScope ui_font(p);
-    // 解释器路径段最多占约 260px，给底栏 CMake/解码/行尾等状态留足空间（Windows 路径通常更长）。
-    const double max_py_w = std::min(260.0, std::max(120.0, static_cast<double>(w_) * 0.28));
+    // 解释器路径段最多占约 240px，同时给 SSH/Git/CMake/解码/行尾等状态留足空间。
+    const double max_py_w = std::min(240.0, std::max(120.0, static_cast<double>(w_) * 0.22));
     const std::string prefix = "Python: ";
     if (p.text_width(py_text) > max_py_w) {
       // 宽度不够时保留 `Python: ` 前缀，从路径头部省略，保证文件名/末端目录可见。
@@ -1957,7 +2569,7 @@ void Workspace::draw_lsp_status(Painter& p) {
     else if (m.severity == 2)
       ++warnings;
   }
-  core::LspClient* client = lsp_for(absolute_path(t->doc->path()));
+  core::LspClient* client = lsp_for(ws_abs(t->doc->path()));
   const auto state = lsp_start_state_.find(client);
   const bool down = client && !client->running() && state != lsp_start_state_.end() &&
                     state->second.retry_ms > 0;
@@ -1999,7 +2611,9 @@ void Workspace::draw_lsp_status(Painter& p) {
 
 double Workspace::active_scroll_pos() const {
   const Tab* t = active();
-  return t && t->view ? t->view->visual_scroll_pos() : 0.0;
+  if (!t) return 0.0;
+  return t->content ? t->content->scroll_pos()
+                    : (t->view ? t->view->visual_scroll_pos() : 0.0);
 }
 
 

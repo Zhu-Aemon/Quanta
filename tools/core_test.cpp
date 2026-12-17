@@ -23,11 +23,13 @@
 #include "core/launch_config.h"
 #include "core/languages/builtin.h"
 #include "core/lsp_client.h"
-#include "core/python_complete.h"
 #include "core/paths.h"
+#include "core/python_complete.h"
+#include "core/remote_mux.h"
 #include "core/search.h"
 #include "core/shell.h"
 #include "core/text.h"
+#include "core/vfs.h"
 #include "core/vt_terminal.h"
 
 namespace {
@@ -1962,6 +1964,13 @@ void test_git_model() {
   check(st.files[4].old_path == "old/x.cpp" && st.files[4].path == "new/x.cpp",
         "git status 解析重命名路径");
 
+  const auto non_repo = core::parse_git_status(
+      "fatal: not a git repository (or any of the parent directories): .git\n"
+      "error: something\n");
+  check(non_repo.branch.empty() && non_repo.files.empty() &&
+            non_repo.staged_count == 0 && non_repo.unstaged_count == 0,
+        "非 Git 仓库的 fatal/error 输出不会被误解析为暂存/更改文件");
+
   // 2) git log 解析 + DAG 分叉合并泳道布局
   const std::string log_raw =
       "c4\x1f" "c4\x1f" "c2 c3\x1f" "HEAD -> main, origin/main\x1f" "Alice\x1f" "a@b\x1f"
@@ -2023,6 +2032,81 @@ void test_git_model() {
   const std::string patch = core::build_single_hunk_patch(hdr, hunks[0]);
   check(patch.find("+++ b/a.cpp\n@@ -1,2 +1,3 @@\n int a;\n+int b;\n") != std::string::npos,
         "单 Hunk 补丁生成格式完整");
+}
+
+void test_vfs_and_posix_paths(const fs::path& root) {
+  check(core::posix_normalize("/a/b/../c/./d") == "/a/c/d", "POSIX 路径归一化折叠 .. 与 .");
+  check(core::posix_normalize("src/main.cpp", "/home/alice/proj") == "/home/alice/proj/src/main.cpp",
+        "POSIX 相对路径基于 base 拼合");
+  check(core::posix_parent("/home/alice/proj") == "/home/alice", "POSIX parent 正确");
+  check(core::posix_parent("/") == "/", "POSIX 根目录 parent 保持 /");
+  check(core::posix_filename("/home/alice/proj/") == "proj", "POSIX filename 忽略末尾斜杠");
+  check(core::posix_join("/home/alice", "sub/a.cpp") == "/home/alice/sub/a.cpp", "POSIX join 正确");
+  check(core::posix_relative("/home/alice/proj/src/a.cpp", "/home/alice/proj") == "src/a.cpp",
+        "POSIX relative 提取相对路径");
+  check(core::posix_path_inside("/home/alice/proj/a.cpp", "/home/alice/proj"),
+        "POSIX path_inside 命中子路径");
+  check(!core::posix_path_inside("/home/alice/proj2/a.cpp", "/home/alice/proj"),
+        "POSIX path_inside 不误命中前缀兄弟目录");
+  const std::string uri = core::posix_path_to_uri("/home/alice/my file.cpp");
+  check(uri == "file:///home/alice/my%20file.cpp", "POSIX URI 编码空格为 %20");
+  check(core::posix_uri_to_path(uri) == "/home/alice/my file.cpp", "POSIX URI 解码可逆");
+
+  const fs::path dir = root / "vfs_local";
+  core::Vfs& vfs = core::local_vfs();
+  check(!vfs.is_remote(), "LocalVfs 报告非远端");
+  check(vfs.mkdir_p((dir / "sub").string()), "LocalVfs mkdir_p 成功");
+  const std::string f = (dir / "sub" / "hello.txt").string();
+  std::string err;
+  check(vfs.write_file_atomic(f, "hello vfs\n", &err) && err.empty(), "LocalVfs 原子写成功");
+  const core::FileStat st = vfs.stat(f);
+  check(st.exists && st.is_regular && !st.is_dir && st.size == 10, "LocalVfs stat 返回准确元数据");
+  std::string content;
+  check(vfs.read_file(f, content, &err) && content == "hello vfs\n", "LocalVfs 读取内容一致");
+  const std::string f2 = (dir / "sub" / "renamed.txt").string();
+  check(vfs.rename_path(f, f2) && !vfs.stat(f).exists && vfs.stat(f2).exists,
+        "LocalVfs rename_path 生效");
+  check(vfs.remove_tree(dir.string()) && !vfs.stat(dir.string()).exists,
+        "LocalVfs remove_tree 清理干净");
+}
+
+void test_remote_mux_framing() {
+  const std::string p1 = core::encode_rpc_payload(
+      "{\"op\":\"stat\"}", std::string_view("raw-payload\0data", 16));
+  const std::string p2 = core::encode_resize_payload(132, 43);
+  const std::string wire =
+      core::encode_mux_frame(7, core::MuxKind::RpcReq, p1) +
+      core::encode_mux_frame(9, core::MuxKind::StreamResize, p2) +
+      core::encode_mux_frame(9, core::MuxKind::StreamData, "echo hi\n");
+
+  core::MuxDecoder dec;
+  std::vector<std::tuple<uint32_t, core::MuxKind, std::string>> got;
+  for (size_t i = 0; i < wire.size(); ++i) {
+    check(dec.feed(std::string_view(wire.data() + i, 1),
+                   [&](const core::MuxFrame& f) {
+                     got.emplace_back(f.stream_id, f.kind, std::string(f.payload));
+                   }),
+          "MuxDecoder 单字节喂入持续成功");
+  }
+  check(got.size() == 3 && dec.buffered_bytes() == 0, "MuxDecoder 精确解出 3 帧且无残留");
+  std::string_view meta;
+  std::string_view raw;
+  check(core::decode_rpc_payload(std::get<2>(got[0]), meta, raw) &&
+            meta == "{\"op\":\"stat\"}" && raw == std::string_view("raw-payload\0data", 16),
+        "RPC payload 保留含 NUL 的二进制正文");
+  int cols = 0, rows = 0;
+  check(std::get<1>(got[1]) == core::MuxKind::StreamResize &&
+            core::decode_resize_payload(std::get<2>(got[1]), cols, rows) && cols == 132 &&
+            rows == 43,
+        "StreamResize 编解码正确");
+  check(std::get<1>(got[2]) == core::MuxKind::StreamData && std::get<2>(got[2]) == "echo hi\n",
+        "StreamData 帧一致");
+
+  std::string bad_len;
+  core::write_u32_le(bad_len, core::kMuxMaxPayload + 1);
+  core::write_u32_le(bad_len, 1);
+  bad_len.push_back(static_cast<char>(core::MuxKind::RpcReq));
+  check(!dec.feed(bad_len, {}), "MuxDecoder 拒绝超上限帧头");
 }
 
 void test_ipython_bridge_data(const fs::path& dir) {
@@ -2745,6 +2829,8 @@ int main() {
   test_frame_pacer();
   test_icon_codepoint_ranges();
   test_git_model();
+  test_vfs_and_posix_paths(temp.path);
+  test_remote_mux_framing();
   test_ipython_bridge_data(temp.path);
   test_ipython_bridge_install(temp.path);
   test_launch_config_load_resolve(temp.path);

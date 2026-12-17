@@ -18,7 +18,11 @@ class Ports {
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
-  void set_visible(bool on) { visible_ = on; }
+  void set_visible(bool on) {
+    if (visible_ == on) return;
+    visible_ = on;
+    ++ui_rev_;
+  }
   bool visible() const { return visible_; }
   /// 有底部标签栏时代管标题，隐藏自己那一条。
   void set_show_header(bool v) {
@@ -27,8 +31,12 @@ class Ports {
   }
   double height() const { return visible_ ? kHeight : 0; }
 
-  void set_rows(std::vector<core::PortInfo> rows) { rows_ = std::move(rows); }
+  void set_rows(std::vector<core::PortInfo> rows) {
+    rows_ = std::move(rows);
+    ++ui_rev_;
+  }
   const std::vector<core::PortInfo>& rows() const { return rows_; }
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
   void draw(Painter& p, const Theme& t);
   void scroll(double rows);
@@ -37,6 +45,7 @@ class Ports {
   Rect area_;
   std::vector<core::PortInfo> rows_;
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
   bool show_header_ = true;
   double header_h_ = kHeaderH;
   ScrollModel scroll_;

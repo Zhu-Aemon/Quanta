@@ -101,9 +101,13 @@ bool Shell::has_output() const {
   return !s.pending.empty();
 }
 
-bool Shell::start(const std::string& dir) { return start(dir, 100, 30); }
+bool Shell::start(const std::string& dir) { return start(dir, 100, 30, {}); }
 
 bool Shell::start(const std::string& dir, int cols, int rows) {
+  return start(dir, cols, rows, {});
+}
+
+bool Shell::start(const std::string& dir, int cols, int rows, const std::string& command) {
   State& s = *state_;
   stop();
   if (!make_pipe_pair(s.notify_pipe, true) || !make_pipe_pair(s.stop_pipe, true)) {
@@ -129,6 +133,10 @@ bool Shell::start(const std::string& dir, int cols, int rows) {
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 1);
     setenv("TERM_PROGRAM", "Quanta", 1);
+    if (!command.empty()) {
+      execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+      _exit(127);
+    }
     const char* sh = getenv("SHELL");
     if (sh == nullptr || *sh == '\0') sh = "/bin/bash";
     execl(sh, sh, "-i", static_cast<char*>(nullptr));

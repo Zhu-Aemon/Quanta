@@ -25,6 +25,11 @@ class EditorTabContent final : public TabContent {
   bool word_wrap() const override { return view_.word_wrap(); }
   void set_word_wrap(bool on) override { view_.set_word_wrap(on); }
   double scroll_pos() const override { return view_.visual_scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
+  bool animating() const override { return view_.animating(); }
+  bool supports_scroll_blit() const override { return true; }
+  const FrameUpdate& last_frame_update() const override { return view_.last_frame_update(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -58,6 +63,9 @@ class SettingsTabContent final : public TabContent {
   std::string key() const override { return "settings"; }
   std::string title() const override { return "设置"; }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf3e5", 0}; }
+  double scroll_pos() const override { return settings_.scroll_pos(); }
+  uint64_t content_revision() const override { return settings_.content_revision(); }
+  uint64_t scroll_revision() const override { return settings_.scroll_revision(); }
   void place(const Rect& pane) override {
     pane_ = pane;
     settings_.place(pane);
@@ -68,18 +76,20 @@ class SettingsTabContent final : public TabContent {
     settings_.draw(p, t, p.width(), work_bottom_ ? work_bottom_() : pane.bottom());
   }
   bool mouse_down(int x, int y, bool, bool, bool) override {
-    settings_.open();
+    if (!settings_.active()) settings_.open();
     const double h = work_bottom_ ? work_bottom_() : pane_.bottom();
     settings_.mouse_down(x, y, std::max(pane_.right(), 1.0), std::max(h, 1.0));
     if (on_applied_) on_applied_();
     return true;
   }
+  bool mouse_move_changed(int x, int y) override { return settings_.mouse_move(x, y); }
+  void mouse_up() override { settings_.mouse_up(); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     if (!horizontal) settings_.scroll(rows);
     return true;
   }
   bool key(const KeyEvent& ev) override {
-    if (ev.ctrl || ev.alt) return false;
+    if (ev.ctrl || ev.alt || ev.super) return false;
     settings_.key(ev);
     if (on_applied_) on_applied_();
     return true;
@@ -95,7 +105,7 @@ class SettingsTabContent final : public TabContent {
 
 class DiffTabContent final : public TabContent {
  public:
-  explicit DiffTabContent(std::string key) : key_(std::move(key)) {}
+  explicit DiffTabContent(std::string key) : key_(std::move(key)) { view_.set_show_title(false); }
 
   TabKind kind() const override { return TabKind::Diff; }
   std::string key() const override { return key_; }
@@ -105,6 +115,8 @@ class DiffTabContent final : public TabContent {
   bool word_wrap() const override { return view_.word_wrap(); }
   void set_word_wrap(bool on) override { view_.set_word_wrap(on); }
   double scroll_pos() const override { return view_.scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -118,6 +130,7 @@ class DiffTabContent final : public TabContent {
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
+  bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
   void mouse_up() override { view_.mouse_up(); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     view_.scroll(rows, horizontal);
@@ -144,6 +157,8 @@ class GitLogTabContent final : public TabContent {
   std::string breadcrumb_title() const override { return "Git 提交图谱"; }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf69d", 0}; }
   double scroll_pos() const override { return view_.scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -157,6 +172,7 @@ class GitLogTabContent final : public TabContent {
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
+  bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
   bool right_click(int x, int y) override {
     view_.right_click(x, y);
     return true;
@@ -190,6 +206,8 @@ class RebaseTabContent final : public TabContent {
   std::string title() const override { return view_.title(); }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf69d", 0}; }
   double scroll_pos() const override { return view_.scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -203,6 +221,7 @@ class RebaseTabContent final : public TabContent {
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
+  bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
   bool scroll(double rows, bool horizontal, bool, int, int) override {
     if (!horizontal) view_.scroll(rows);
     return true;

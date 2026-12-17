@@ -22,11 +22,15 @@
 #include "core/git_model.h"
 #include "core/lsp_client.h"
 #include "core/python_complete.h"
+#include "core/search.h"
+#include "core/vfs.h"
 #include "ui/clipboard.h"
+#include "ui/diff_peek.h"
 #include "ui/editor_view.h"
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/focus_target.h"
+#include "ui/ref_popup.h"
 #include "ui/git_log_view.h"
 #include "ui/image_tab_content.h"
 #include "ui/keymap.h"
@@ -47,6 +51,7 @@
 #include "ui/outline.h"
 #include "ui/problems.h"
 #include "ui/ports.h"
+#include "ui/remote_panel.h"
 #include "ui/settings.h"
 #include "ui/terminal.h"
 #include "ui/painter.h"
@@ -72,7 +77,10 @@ class Workspace {
   /// 保留绘制：返回本帧结构化局部刷新（平移区 + 增量脏矩形）；返回 false 表示无画面变化。
   bool draw_retained(Painter& p, FrameUpdate& update_out);
   bool draw_retained(Painter& p, Rect& damage_out);
-  void invalidate_all() { full_repaint_ = true; }
+  void invalidate_all() {
+    full_repaint_ = true;
+    dirty_regions_ = kRegAll;
+  }
   bool needs_full_repaint() const { return full_repaint_; }
   bool has_render_hold() const;
 
@@ -93,7 +101,6 @@ class Workspace {
   bool take_move_redraw() {
     const bool r = move_redraw_;
     move_redraw_ = false;
-    if (r) full_repaint_ = true;
     return r;
   }
   void mouse_up(double x, double y);
@@ -134,6 +141,10 @@ class Workspace {
   std::string run_bin_dir_for(const std::string& dir) const { return single_file_bin_dir(dir); }
   /// 上次打开的工作区目录（全局记忆，存在 ~/.config/quanta/state.json）
   const std::string& last_workspace() const { return last_workspace_; }
+  const std::vector<std::string>& recent_workspaces() const { return recent_workspaces_; }
+  void set_persist_enabled(bool on) { persist_enabled_ = on; }
+  /// 关闭当前工作区文件夹并清掉自动重开记忆，回到干净欢迎屏。
+  void close_folder(bool force = false);
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) {
@@ -148,6 +159,42 @@ class Workspace {
     if (ipython_term_) ipython_term_->set_clipboard(clipboard);
   }
   void set_process_host(ProcessHost* host) { proc_ = host; }
+  /// 注入文件系统抽象（本地默认 LocalVfs，远端 SSH 模式为 RemoteVfs）。
+  void set_vfs(core::Vfs* vfs);
+  core::Vfs& vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
+  bool is_remote() const { return vfs_ref().is_remote(); }
+  const std::string& root_dir() const { return root_dir_; }
+  void show_open_folder();
+  /// 远端开发状态条与认证/连接回调（UI 层不直接碰 OpenSSH 进程）。
+  void set_remote_status(std::string label, bool connected, bool reconnecting = false);
+  std::function<void()> on_remote_action;
+  std::function<void()> on_remote_panel_open;
+  std::function<void()> on_async_wake;
+  std::function<void(const std::string&)> on_connect_ssh;
+  std::function<void()> on_disconnect_ssh;
+  std::function<void(int)> on_forward_port;
+  RemotePanel& remote_panel() { return remote_panel_; }
+  void open_remote_sidebar();
+  /// 远端全局搜索：在远端 agent 进程就地 grep 后返回命中结果。
+  std::function<core::SearchResult(
+      const std::vector<std::string>& roots, const std::string& query,
+      const core::SearchOptions& options, size_t max_results,
+      const std::vector<std::string>& excludes, const std::vector<std::string>& includes)>
+      remote_search;
+  /// 远端批量磁盘探测：一次 RPC 并发拉回已展开目录项与已打开文件的 stat（后台线程调用，不卡主线程）。
+  std::function<bool(const std::vector<std::string>& dirs, const std::vector<std::string>& files,
+                     std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                     std::map<std::string, core::FileStat>& files_out)>
+      remote_disk_probe;
+  /// OpenSSH SSH_ASKPASS 弹窗：在 UI 事件循环内异步弹出密码/口令/主机确认框。
+  void open_auth_prompt(std::string title, bool masked,
+                        std::function<void(const std::string&)> submit,
+                        std::function<void()> cancel);
+  void open_picker(std::string title, std::vector<Picker::Item> items);
+  void open_prompt(std::string title, std::string initial,
+                   std::function<void(const std::string&)> submit);
+  /// 原地切换本地/远端工作区前重置打开的标签、LSP/DAP、终端与后台检索。
+  void reset_for_remote_switch(const std::string& new_root = "");
   /// dependsOrder: parallel 需要额外的进程宿主；未注入时并行依赖退化为顺序执行并提示。
   std::function<std::unique_ptr<ProcessHost>()> process_host_factory;
   /// 交互式解释器（REPL）宿主，可空。
@@ -162,7 +209,11 @@ class Workspace {
   bool ipython_completion_active() const { return ipy_comp_active_; }
   /// 专用 IPython 控制台的平台泵接口；shell id 与底部终端 terms_ 完全独立。
   int ipython_shell_id() const { return ipython_shell_id_; }
-  bool ipython_wants_start(std::string& dir);
+  bool ipython_wants_start(std::string& dir, std::string& command);
+  bool ipython_wants_start(std::string& dir) {
+    std::string cmd;
+    return ipython_wants_start(dir, cmd);
+  }
   void ipython_feed(std::string_view bytes);
   bool ipython_take_input(std::string& out);
   bool ipython_take_resize(int& cols, int& rows);
@@ -283,11 +334,15 @@ class Workspace {
   void format_selection();
   /// 编辑器字号（Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+滚轮），平台层据此重建画笔。
   int font_px() const { return font_px_; }
+  std::string_view theme_name() const { return owned_theme_.name; }
+  const Settings& settings() const { return settings_; }
   void zoom(int delta);
   std::function<void()> on_zoom;
   std::function<void()> on_fullscreen;
-  /// 光标悬停到可拖动的分界线上时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本。
+  /// 光标悬停到可拖动的分界线/链接/差异块时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本 4=手型。
   std::function<void(int)> on_cursor;
+  /// 平台层按下/松开 Cmd(macOS) 或 Ctrl(Linux/Win) 时同步，让悬停中的符号立即出现/消去链接下划线。
+  void set_nav_mod(bool down);
   /// 用系统文件夹选择器；参数是建议起点，返回空串表示用户取消。没有注入时退回自绘 FileDialog。
   std::function<std::string(const std::string&)> pick_folder;
   /// 系统打开/另存文件选择器；参数是建议起点，返回空串表示取消。
@@ -336,12 +391,18 @@ class Workspace {
   void toggle_data_panel();
   /// 编辑区正文实际可用宽度（右侧 dock/侧栏会让出宽度）；回归测试断言用。
   double editor_content_width() const { return content_w(); }
+  /// 当前标签栏总高度（含多行换行）；回归测试断言用。
+  double tab_bar_height() const { return tab_h(); }
   void scm_refresh();
   size_t scm_change_count() const { return scm_.change_count(); }
   /// 把后台读到的 git 状态搬进面板（UI 线程）；有更新时返回 true 触发重绘。
   bool poll_scm();
   /// 接收当前文件的后台 git diff；结果只应用到仍打开该文件的标签。
   bool poll_git_marks();
+  bool poll_git_log();
+  bool poll_git_commit();
+  bool poll_timeline();
+  bool poll_remote_disk();
   /// 接收当前查询的后台结果；过期或已关闭的目标直接丢弃。
   bool poll_search();
   void refresh_git_marks();
@@ -423,6 +484,31 @@ class Workspace {
     GitLogFilter,
     DebugConsole,
   };
+  enum class UiLayer {
+    MenuBar,
+    ContextMenu,
+    Prompt,
+    FileDialog,
+    RefPopup,
+    Picker,
+    Completion,
+    FindBar,
+    DiffPeek,
+    Splitter,
+    ActivityBar,
+    Sidebar,
+    IpythonDock,
+    BottomPanel,
+    StatusBar,
+    TabBar,
+    Breadcrumbs,
+    MarkdownPreview,
+    Welcome,
+    EditorPane,
+  };
+  UiLayer hit_layer_at(double x, double y) const;
+  int resolve_cursor(double x, double y) const;
+  void sync_cursor();
   void set_focus(FocusArea target);
   FocusArea focus_area() const { return focus_area_; }
   bool term_focused() const { return focus_area_ == FocusArea::Terminal; }
@@ -488,6 +574,7 @@ class Workspace {
     /// 统一多态标签页后端（Editor / Image / Settings / Diff / GitLog / Rebase）。
     std::unique_ptr<TabContent> content;
     Rect box;
+    double cached_tab_w = 0;
     /// 固定标签：Ctrl+W 和批量关闭都跳过它，始终排在标签栏左侧。
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
@@ -647,7 +734,6 @@ class Workspace {
   void compare_with_saved();
   /// 文件树里「选择以比较」选中的那一侧，和另一个文件做差异。
   std::string compare_path_;
-  void show_open_folder();
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
   std::string normalized_root_key(const std::string& dir) const;
@@ -726,7 +812,6 @@ class Workspace {
   void git_commit_ext(const std::string& msg, bool amend, bool push);
   void open_git_log();
   void refresh_git_log();
-  void poll_git_log();
   void open_working_diff(const std::string& path, bool staged, bool untracked, bool conflicted);
   void apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx, bool discard);
   void scm_stage_all(bool stage_all);
@@ -755,7 +840,23 @@ class Workspace {
   void on_lsp_symbols(int id, std::vector<core::LspSymbol> syms);
   void prompt_new(const std::string& dir, bool folder);
   /// 文件或目录已在磁盘上改名后，同步编辑器内的路径引用。
-  void path_renamed(const std::string& old_path, const std::filesystem::path& new_path);
+  /// 经由 Vfs 的工作区路径/文件操作（本地与远端 SSH 共用）。
+  std::string ws_abs(const std::string& path) const;
+  bool ws_same(const std::string& a, const std::string& b) const;
+  std::string absolute_path(const std::string& path) const { return ws_abs(path); }
+  bool same_path(const std::string& a, const std::string& b) const { return ws_same(a, b); }
+  void erase_same_path(std::vector<std::string>& paths, const std::string& path) const;
+  bool ws_inside(const std::string& child, const std::string& root) const;
+  std::string ws_rel(const std::string& full, const std::string& root) const;
+  std::string ws_join(const std::string& a, const std::string& b) const;
+  std::string ws_parent(const std::string& path) const;
+  std::string ws_filename(const std::string& path) const;
+  std::string ws_stem(const std::string& path) const;
+  std::string ws_ext(const std::string& path) const;
+  core::FileStat ws_stat(const std::string& path) const;
+  bool ws_read_file(const std::string& path, std::string& out) const;
+  bool ws_write_file(const std::string& path, std::string_view data) const;
+  void path_renamed(const std::string& old_path, const std::string& new_path);
   void prompt_rename(const std::string& path);
   void confirm_delete(const std::string& path, double x, double y);
   void confirm_delete_many(const std::vector<std::string>& paths, double x, double y);
@@ -817,6 +918,7 @@ class Workspace {
   void close_ipython_completion();
   bool ipython_completion_key(const KeyEvent& ev);
   void ipython_completion_tick();
+  bool handle_terminal_key(Terminal& tm, const KeyEvent& ev, bool is_ipython);
   void accept_ipython_completion();
   void draw_ipython_completion(Painter& p);
   bool ipython_prompt_input(std::string& code) const;
@@ -832,7 +934,9 @@ class Workspace {
     if (native_menu_) return 0.0;
     return lh_ <= 21 ? MenuBar::kHeight : std::round(lh_ + 14.0);
   }
-  double tab_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
+  double tab_row_h() const { return lh_ <= 21 ? 34.0 : std::round(lh_ + 16.0); }
+  double tab_h() const { return tab_row_h() * (tab_wrap_ ? std::max(1, tab_rows_) : 1); }
+  void update_tab_rows();
   double breadcrumb_h() const {
     if (!split_on() && settings_tab_active()) return 0.0;
     return lh_ <= 21 ? 24.0 : std::round(lh_ + 10.0);
@@ -1012,6 +1116,12 @@ class Workspace {
   std::vector<std::string> ipy_comp_items_;
   int ipy_comp_selected_ = 0;
   Rect ipy_comp_rect_{};
+  std::thread ipy_comp_thread_;
+  std::mutex ipy_comp_mu_;
+  std::atomic<bool> ipy_comp_async_running_{false};
+  std::atomic<bool> ipy_comp_async_ready_{false};
+  uint64_t ipy_comp_async_seq_ = 0;
+  std::string ipy_comp_async_body_;
   std::vector<std::pair<Rect, int>> ipy_comp_hits_;
   Rect ipython_dock_rect_{};
   Rect data_dock_rect_{};
@@ -1056,9 +1166,15 @@ class Workspace {
   GlyphRasterMode applied_glyph_mode_ = GlyphRasterMode::Default;
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
+  RemotePanel remote_panel_;
   Problems problems_view_;
   Ports ports_view_;
   std::chrono::steady_clock::time_point ports_stamp_{};
+  std::thread ports_thread_;
+  std::atomic<bool> ports_running_{false};
+  std::atomic<bool> ports_ready_{false};
+  std::mutex ports_mu_;
+  std::vector<core::PortInfo> ports_pending_rows_;
   std::string timeline_path_;
   unsigned outline_version_ = 0;
   int outline_tab_ = -1;
@@ -1134,11 +1250,24 @@ class Workspace {
 
   ProcessHost* repl_ = nullptr;
   bool repl_ipython_ = false;  // 当前 REPL 是否跑在真实 IPython 上（决定 --simple-prompt / %run）
+  std::string ipython_launch_command_;
   std::string ipython_bridge_dir_;
   std::string data_tick_dir_;  // 上次轮询的桥接目录，目录变化时丢弃旧快照
   std::string data_tick_content_;  // 上次读到的 snapshot 原文，用于内容级比对
   bool data_tick_content_valid_ = false;
   bool data_tick_oversize_ = false;
+  std::thread data_poll_thread_;
+  std::mutex data_poll_mu_;
+  std::atomic<bool> data_poll_running_{false};
+  std::atomic<bool> data_poll_ready_{false};
+  bool data_poll_needed_ = true;
+  double data_poll_next_ms_ = 0.0;
+  uint64_t data_poll_gen_ = 0;
+  uint64_t data_poll_res_gen_ = 0;
+  std::string data_poll_res_dir_;
+  std::string data_poll_res_content_;
+  bool data_poll_res_ok_ = false;
+  bool data_poll_res_oversize_ = false;
   bool repl_on_ = false;
   std::string repl_input_;
   std::vector<std::string> repl_history_;
@@ -1225,6 +1354,7 @@ class Workspace {
   std::string last_workspace_;
   std::vector<std::string> recent_workspaces_;  // 最近工作区，最多 10 个
   std::vector<std::string> recent_files_;       // 最近文件，最多 20 个
+  bool persist_enabled_ = true;
   std::vector<std::pair<Rect, int>> welcome_hits_;
   int welcome_hover_ = -1;
   int hover_pending_ = -1;  // 正在等待的 hover 请求 id
@@ -1254,11 +1384,24 @@ class Workspace {
   int def_request_ = -1;
   int def_kind_ = 0;
   double def_sent_ms_ = 0;
+  bool def_from_click_ = false;
+  std::string def_click_path_;
+  int def_click_row_ = -1;
+  int def_click_col_ = 0;
+  std::string def_click_symbol_;
   bool peek_pending_ = false;
   bool peek_show_ = false;
   bool refs_pending_ = false;
   int refs_request_ = -1;
   double refs_sent_ms_ = 0;
+  bool refs_popup_mode_ = false;
+  std::string refs_symbol_;
+  bool nav_mod_ = false;
+  void update_nav_hover(double x, double y);
+  void show_references_popup(const std::string& symbol,
+                             const std::vector<core::LspLocation>& locations);
+  void open_gutter_diff_peek(int row, double anchor_y);
+  void revert_diff_hunk(const core::GitDiffHunk& hunk);
   bool call_pending_ = false;
   int call_request_ = -1;
   double call_sent_ms_ = 0;
@@ -1293,8 +1436,27 @@ class Workspace {
   bool rename_pending_ = false;
   int rename_request_ = -1;
   double rename_sent_ms_ = 0;
+  enum Region : unsigned {
+    kRegNone = 0,
+    kRegActivity = 1u << 0,
+    kRegSidebar = 1u << 1,
+    kRegTabs = 1u << 2,
+    kRegBreadcrumbs = 1u << 3,
+    kRegEditor = 1u << 4,
+    kRegSplit = 1u << 5,
+    kRegBottom = 1u << 6,
+    kRegIpython = 1u << 7,
+    kRegStatus = 1u << 8,
+    kRegAll = 0x1FFu,
+  };
+  void mark_region(unsigned reg) { dirty_regions_ |= reg; }
+  std::string sync_draw_pre_state(bool check_layout);
+  void draw_sidebar_region(Painter& p, const std::string& active_path);
+  void draw_editor_area_region(Painter& p, bool allow_scroll_blit);
+  void draw_bottom_region(Painter& p);
   int font_px_ = 15;
   bool full_repaint_ = true;
+  unsigned dirty_regions_ = kRegAll;
   uint64_t layout_gen_ = 0;
   struct DrawnState {
     uint64_t layout_gen = ~0ull;
@@ -1310,22 +1472,19 @@ class Workspace {
     int bottom_tab = -1;
     bool term_visible = false;
     bool ipython_open = false;
-    bool has_tab = false;
-    bool is_virtual = false;
-    unsigned doc_ver = ~0u;
-    size_t cursor = 0;
-    double scroll = -1.0;
-    double hscroll = -1;
-    bool wrap = false;
-    bool animating = false;
-    int hot_tab = -1;
-    int hot_breadcrumb = -1;
-    bool hot_status_git = false;
-    bool hot_status_cmake = false;
-    int hot_activity = -1;
-    int hot_bottom = -1;
-    std::string hot_scm_tip;
     bool overlays_open = false;
+
+    uint64_t activity_rev = 0;
+    uint64_t sidebar_rev = 0;
+    uint64_t tabs_rev = 0;
+    uint64_t breadcrumbs_rev = 0;
+    uint64_t active_content_rev = 0;
+    uint64_t active_scroll_rev = 0;
+    bool active_animating = false;
+    uint64_t split_rev = 0;
+    uint64_t bottom_rev = 0;
+    uint64_t ipython_rev = 0;
+    uint64_t status_rev = 0;
     bool operator==(const DrawnState&) const = default;
   } drawn_state_;
   DrawnState current_drawn_state() const;
@@ -1333,6 +1492,8 @@ class Workspace {
   bool root_set_ = false;
   bool auto_single_file_root_ = false;
   Picker picker_;
+  RefPopup ref_popup_;
+  DiffPeek diff_peek_;
   ContextMenu ctx_;
   Prompt prompt_;
   /// 自绘保存窗口异步完成，原生窗口同步完成；两边都必须通知等待中的“保存并关闭”。
@@ -1375,6 +1536,9 @@ class Workspace {
   std::atomic<bool> scm_ready_{false};
   std::mutex scm_mu_;
   std::string scm_out_;
+  std::string scm_mutate_msg_;
+  bool scm_did_mutate_ = false;
+  std::vector<std::string> scm_mutate_cmds_;
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
@@ -1400,6 +1564,34 @@ class Workspace {
   bool git_log_running_ = false;
   bool git_log_pending_ = false;
   std::thread git_log_thread_;
+  std::mutex git_commit_mu_;
+  uint64_t git_commit_generation_ = 0;
+  uint64_t git_commit_result_gen_ = 0;
+  std::string git_commit_hash_;
+  std::string git_commit_pending_hash_;
+  std::vector<core::GitCommitFile> git_commit_files_;
+  std::atomic<bool> git_commit_running_{false};
+  std::atomic<bool> git_commit_ready_{false};
+  std::thread git_commit_thread_;
+  std::mutex timeline_mu_;
+  uint64_t timeline_generation_ = 0;
+  uint64_t timeline_result_gen_ = 0;
+  std::string timeline_result_path_;
+  std::vector<Sidebar::TimelineItem> timeline_result_items_;
+  bool timeline_pending_ = false;
+  std::atomic<bool> timeline_running_{false};
+  std::atomic<bool> timeline_ready_{false};
+  std::thread timeline_thread_;
+  std::mutex remote_disk_mu_;
+  uint64_t remote_disk_generation_ = 0;
+  uint64_t remote_disk_result_gen_ = 0;
+  bool remote_disk_dirty_ = false;
+  double remote_disk_last_ms_ = 0;
+  std::map<std::string, std::vector<core::DirEntry>> remote_disk_dirs_;
+  std::map<std::string, core::FileStat> remote_disk_files_;
+  std::atomic<bool> remote_disk_running_{false};
+  std::atomic<bool> remote_disk_ready_{false};
+  std::thread remote_disk_thread_;
   Rect status_git_rect_;
   Rect status_git_graph_rect_;
   Rect status_cmake_project_rect_;
@@ -1450,7 +1642,10 @@ class Workspace {
   int active_ = -1;
   int hot_tab_ = -1;
   int hot_breadcrumb_ = -1;
+  bool tab_wrap_ = false;
+  int tab_rows_ = 1;
   double tab_scroll_ = 0;
+  double tab_max_scroll_ = 0;
   Rect tab_viewport_;
   const TabContent* tab_active_content_ = nullptr;
   size_t tab_layout_count_ = 0;
@@ -1491,7 +1686,7 @@ class Workspace {
   double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
-  enum class SideTab { Explorer, Search, Scm, Debug, Outline };
+  enum class SideTab { Explorer, Search, Scm, Debug, Outline, Remote };
   SideTab side_tab_ = SideTab::Explorer;
   bool sidebar_open_ = true;
   std::chrono::steady_clock::time_point last_edit_{};
@@ -1503,7 +1698,7 @@ class Workspace {
   double lh_ = 20;
   double asc_ = 14;
   double discrete_scroll_accum_ = 0;
-  Rect activity_boxes_[7];
+  Rect activity_boxes_[8];
   size_t open_ed_sig_ = 0;  // “打开的编辑器”列表的指纹
   struct Toast {
     std::string text;
@@ -1519,6 +1714,12 @@ class Workspace {
   std::string renderer_name_ = "Cairo 矢量绘制";
   std::string cpp_dap_command_;
   bool cpp_dap_warn_non_ascii_ = true;
+  core::Vfs* vfs_ = nullptr;
+  std::string remote_label_;
+  bool remote_connected_ = false;
+  bool remote_reconnecting_ = false;
+  Rect status_remote_rect_;
+  bool hot_status_remote_ = false;
 };
 
 }  // namespace ui

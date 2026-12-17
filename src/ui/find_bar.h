@@ -59,6 +59,12 @@ class FindBar {
   void mouse_move(double x, double y);
   void mouse_up();
   bool hit(double x, double y) const;
+  bool hit_input(double x, double y) const {
+    auto in = [&](const Rect& r) {
+      return r.w > 0 && x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
+    };
+    return active_ && (in(field_a_) || (replace_mode_ && in(field_b_)));
+  }
 
   /// 把当前查询压进历史（执行查找时调用），↑/↓ 可翻回来。
   void remember();

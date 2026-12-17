@@ -9,7 +9,9 @@ namespace platform {
 
 ExecResult exec(const std::string& command) {
   ExecResult r;
-  FILE* f = popen((command + " 2>&1").c_str(), "r");
+  // 用分组包裹命令再合流 stderr，避免命令尾部自带的 `2>/dev/null` 被追加在后的 `2>&1` 覆盖失效。
+  const std::string wrapped = "{\n" + command + "\n} 2>&1";
+  FILE* f = popen(wrapped.c_str(), "r");
   if (f == nullptr) return r;
   std::vector<char> buf(4096);
   while (std::fgets(buf.data(), static_cast<int>(buf.size()), f) != nullptr) r.out += buf.data();

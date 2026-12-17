@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -9,14 +10,22 @@
 #include "core/fs_tree.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
+
+namespace core {
+struct DirEntry;
+struct FileStat;
+class Vfs;
+}
 
 namespace ui {
 
 /// 左侧资源管理器：目录树 + 滚动。点击文件时把路径交给 Workspace 去开标签。
 class Sidebar {
  public:
+  void set_vfs(core::Vfs* vfs) { vfs_ = vfs; }
   void set_root(const std::string& path);
   /// 多根工作区：paths 里每个目录在树上各占一节；只有一项时等同于 set_root。
   void set_roots(const std::vector<std::string>& paths);
@@ -40,10 +49,15 @@ class Sidebar {
   bool key(const KeyEvent& ev, std::string& out);
   /// 键盘输入时跳到下一个匹配前缀的条目；ASCII 忽略大小写，UTF-8 完整比较。
   void jump_to_letter(std::string_view s);
-  void set_focused(bool f) { focused_ = f; }
+  void set_focused(bool f) {
+    if (focused_ == f) return;
+    focused_ = f;
+    ++ui_rev_;
+  }
   /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
   void set_actions(std::function<void()> new_file, std::function<void()> new_folder,
                    std::function<void()> refresh, std::function<void()> collapse_all);
+  void set_empty_actions(std::function<void()> open_folder, std::function<void()> open_remote);
   /// 收起所有展开的目录。
   void collapse_all();
   bool focused() const { return focused_; }
@@ -59,6 +73,11 @@ class Sidebar {
   void reload();
   /// 低频检查已加载目录；磁盘内容变化时刷新并返回 true。
   bool sync_disk();
+  /// 收集当前已加载的所有目录路径，供后台远端探测线程一次性批量抓取。
+  std::vector<std::string> loaded_dir_paths() const;
+  /// 用后台批量探测得到的目录内容直接更新文件树（零主线程 RPC）。
+  bool apply_remote_dirs(const std::map<std::string, std::vector<core::DirEntry>>& dirs,
+                         const std::map<std::string, core::FileStat>& stats);
   /// 展开状态：导出当前所有展开的目录，或按路径列表恢复。
   std::vector<std::string> expanded_paths() const;
   void set_expanded(const std::vector<std::string>& paths);
@@ -76,8 +95,8 @@ class Sidebar {
   };
   void set_timeline(std::vector<TimelineItem> items);
   void set_timeline_handler(std::function<void(const std::string&)> h) { on_timeline_ = std::move(h); }
-  /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪。
-  void set_marks(std::map<std::string, char> marks) { marks_ = std::move(marks); }
+  /// 每个文件的 git 状态：'M' 改 / 'A' 增 / 'D' 删 / 'U' 未跟踪（同步聚合到祖先目录）。
+  void set_marks(std::map<std::string, char> marks);
   /// 按名字过滤（空串清除）：只显示命中的文件及其祖先目录。
   void set_filter(std::string f);
   const std::string& filter() const { return filter_; }
@@ -86,7 +105,14 @@ class Sidebar {
   bool is_selected(const std::string& path) const;
   void clear_selection();
   bool visible() const { return visible_; }
-  void set_visible(bool v) { visible_ = v; }
+  void set_visible(bool v) {
+    if (visible_ == v) return;
+    visible_ = v;
+    ++ui_rev_;
+  }
+  uint64_t revision() const {
+    return rev_mix(rev_mix(ui_rev_, scroll_.rev), timeline_scroll_.rev);
+  }
   double width() const { return visible_ ? width_ : 0; }
   /// 拖拽左边界可改宽度，这里存当前值。
   void set_width(double w) { width_ = w < kMinWidth ? kMinWidth : (w > kMaxWidth ? kMaxWidth : w); }
@@ -100,9 +126,14 @@ class Sidebar {
 
  private:
   std::map<std::string, char> marks_;
+  std::map<std::string, char> file_marks_;
+  std::map<std::string, char> dir_marks_;
   std::function<void()> act_new_file_, act_new_folder_, act_refresh_, act_collapse_;
+  std::function<void()> act_open_folder_, act_open_remote_;
   Rect action_boxes_[4];
+  Rect empty_open_box_, empty_remote_box_;
   int hot_action_ = -1;
+  int hot_empty_ = -1;
   std::vector<std::string> want_expanded_;
   bool expanded_changed_ = false;
   struct Row {
@@ -112,6 +143,7 @@ class Sidebar {
 
   void rebuild();
   std::map<std::string, std::string> directory_snapshot() const;
+  core::Vfs& vfs_ref() const;
   int row_at(double y) const;
   /// 时间线区块占的高度；没条目时为 0（不占地方）。
   double timeline_h() const;
@@ -130,6 +162,7 @@ class Sidebar {
   void toggle_row(int row);
   void select_range(int row);
 
+  core::Vfs* vfs_ = nullptr;
   core::FsNode root_;
   std::vector<std::string> roots_;
   std::map<std::string, std::string> disk_dirs_;
@@ -153,6 +186,7 @@ class Sidebar {
   bool timeline_open_ = true;
   ScrollModel timeline_scroll_;
   int hot_timeline_ = -1;
+  uint64_t ui_rev_ = 0;
 
   double adv_ = 8;
   double adv_wide_ = 16;

@@ -8,6 +8,7 @@
 
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/scroll_model.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -58,6 +59,7 @@ class Picker {
   void mouse_down(double x, double y, bool shift = false);
   bool mouse_move(double x, double y);
   void mouse_up();
+  bool hit_input(double x, double y) const;
 
  private:
   void refilter();
@@ -88,7 +90,7 @@ class Picker {
   std::vector<Item> items_;      // 全量，open 时给定
   std::vector<size_t> hits_;     // 当前过滤结果，已按得分排序
   int selected_ = 0;
-  int first_ = 0;
+  ScrollModel scroll_;
   int hot_ = -1;
   double last_mouse_x_ = -1.0;
   double last_mouse_y_ = -1.0;

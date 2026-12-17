@@ -15,12 +15,47 @@ double steady_ms() {
 }
 
 void rescale_argb32_viewport(const unsigned char* src, int sw, int sh, double fx0, double fy0,
-                             double scale, double vx0, double vy0, std::vector<unsigned char>& dst,
-                             int dw, int dh) {
+                             double scale, double vx0, double vy0, double dpr,
+                             std::vector<unsigned char>& dst, int dw, int dh) {
   dst.resize(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
-  const double inv_scale = 1.0 / scale;
+  const double eff_scale = scale * dpr;
+  const double inv_eff = 1.0 / std::max(1e-6, eff_scale);
+  if (eff_scale < 0.72) {
+    // 大图缩小浏览（如论文/量化看板图）走盒式区域均值采样，保留 1px 细线与小字清晰度，避免 4 点双线性丢字。
+    const double ox = (vx0 - fx0) * dpr;
+    const double oy = (vy0 - fy0) * dpr;
+    for (int y = 0; y < dh; ++y) {
+      const int sy0 = std::clamp(static_cast<int>(std::floor((oy + y) * inv_eff)), 0, sh - 1);
+      const int sy1 = std::clamp(static_cast<int>(std::ceil((oy + y + 1.0) * inv_eff)), sy0 + 1, sh);
+      unsigned char* out = dst.data() + static_cast<size_t>(y) * dw * 4;
+      for (int x = 0; x < dw; ++x) {
+        const int sx0 = std::clamp(static_cast<int>(std::floor((ox + x) * inv_eff)), 0, sw - 1);
+        const int sx1 = std::clamp(static_cast<int>(std::ceil((ox + x + 1.0) * inv_eff)), sx0 + 1, sw);
+        uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+        const uint32_t cnt = static_cast<uint32_t>((sx1 - sx0) * (sy1 - sy0));
+        for (int sy = sy0; sy < sy1; ++sy) {
+          const unsigned char* row = src + static_cast<size_t>(sy) * sw * 4 + sx0 * 4;
+          for (int sx = sx0; sx < sx1; ++sx) {
+            c0 += row[0];
+            c1 += row[1];
+            c2 += row[2];
+            c3 += row[3];
+            row += 4;
+          }
+        }
+        const uint32_t half = cnt >> 1;
+        out[x * 4 + 0] = static_cast<unsigned char>((c0 + half) / cnt);
+        out[x * 4 + 1] = static_cast<unsigned char>((c1 + half) / cnt);
+        out[x * 4 + 2] = static_cast<unsigned char>((c2 + half) / cnt);
+        out[x * 4 + 3] = static_cast<unsigned char>((c3 + half) / cnt);
+      }
+    }
+    return;
+  }
+
   for (int y = 0; y < dh; ++y) {
-    const double sy = ((vy0 + y + 0.5) - fy0) * inv_scale - 0.5;
+    const double ly = vy0 + (y + 0.5) / dpr;
+    const double sy = (ly - fy0) / scale - 0.5;
     const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, sh - 1);
     const int y1 = std::min(sh - 1, y0 + 1);
     const int fy = static_cast<int>(std::clamp(sy - y0, 0.0, 1.0) * 256.0 + 0.5);
@@ -29,7 +64,8 @@ void rescale_argb32_viewport(const unsigned char* src, int sw, int sh, double fx
     const unsigned char* r1 = src + static_cast<size_t>(y1) * sw * 4;
     unsigned char* out = dst.data() + static_cast<size_t>(y) * dw * 4;
     for (int x = 0; x < dw; ++x) {
-      const double sx = ((vx0 + x + 0.5) - fx0) * inv_scale - 0.5;
+      const double lx = vx0 + (x + 0.5) / dpr;
+      const double sx = (lx - fx0) / scale - 0.5;
       const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, sw - 1);
       const int x1 = std::min(sw - 1, x0 + 1);
       const int fx = static_cast<int>(std::clamp(sx - x0, 0.0, 1.0) * 256.0 + 0.5);
@@ -108,19 +144,25 @@ void ImageTabContent::draw(Painter& p, const Theme& t, const Rect& pane, bool) {
   const int dw = static_cast<int>(std::ceil(vx1 - vx0));
   const int dh = static_cast<int>(std::ceil(vy1 - vy0));
   if (dw > 0 && dh > 0) {
-    const int off_x = static_cast<int>(std::lround(vx0 - fx0));
-    const int off_y = static_cast<int>(std::lround(vy0 - fy0));
-    if (scaled_w_ != dw || scaled_h_ != dh || cache_sx_ != off_x || cache_sy_ != off_y ||
-        std::abs(cache_zoom_ - scale) > 1e-6 || scaled_image_.empty()) {
-      rescale_argb32_viewport(pixels_.data(), width_, height_, fx0, fy0, scale, vx0, vy0,
-                              scaled_image_, dw, dh);
-      scaled_w_ = dw;
-      scaled_h_ = dh;
+    // 按物理像素密度（Retina 2x）重采样，避免先降到 1x 逻辑像素再被 Cairo 拉伸模糊。
+    const double dpr = std::max(1.0, p.pixel_scale());
+    const int phys_w = std::max(1, static_cast<int>(std::lround(dw * dpr)));
+    const int phys_h = std::max(1, static_cast<int>(std::lround(dh * dpr)));
+    const int off_x = static_cast<int>(std::lround((vx0 - fx0) * dpr));
+    const int off_y = static_cast<int>(std::lround((vy0 - fy0) * dpr));
+    if (scaled_w_ != phys_w || scaled_h_ != phys_h || cache_sx_ != off_x ||
+        cache_sy_ != off_y || std::abs(cache_zoom_ - scale) > 1e-6 ||
+        std::abs(cache_dpr_ - dpr) > 1e-3 || scaled_image_.empty()) {
+      rescale_argb32_viewport(pixels_.data(), width_, height_, fx0, fy0, scale, vx0, vy0, dpr,
+                              scaled_image_, phys_w, phys_h);
+      scaled_w_ = phys_w;
+      scaled_h_ = phys_h;
       cache_sx_ = off_x;
       cache_sy_ = off_y;
       cache_sw_ = dw;
       cache_sh_ = dh;
       cache_zoom_ = scale;
+      cache_dpr_ = dpr;
     }
     p.frame({fx0 - 1, fy0 - 1, std::round(full_w) + 2, std::round(full_h) + 2}, t.hairline, 1.0);
     p.image(Rect{vx0, vy0, static_cast<double>(dw), static_cast<double>(dh)},
@@ -182,6 +224,7 @@ bool ImageTabContent::mouse_down(int x, int y, bool double_click, bool, bool) {
                        std::fabs(y - last_click_y_) < 6)) {
     toggle_fit_zoom(x, y);
     last_click_ms_ = 0;
+    ++ui_rev_;
     return true;
   }
   last_click_ms_ = now;
@@ -225,6 +268,7 @@ std::string ImageTabContent::status_info() const {
 
 bool ImageTabContent::click_status_info() {
   toggle_fit_zoom(pane_.x + pane_.w * 0.5, pane_.y + pane_.h * 0.5);
+  ++ui_rev_;
   return true;
 }
 

@@ -9,14 +9,17 @@
 
 #include "core/document.h"
 #include "core/file.h"
+#include "core/json.h"
 #include "core/paths.h"
 #include "core/shell.h"
+#include "core/vfs.h"
 #include "platform/encoding.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
 #include "platform/font_provider.h"
 #include "platform/path_alias.h"
 #include "platform/ports.h"
+#include "platform/remote/ssh_config.h"
 #include "platform/tcp.h"
 #include "ui/cairo_painter.h"
 #include "ui/font_provider.h"
@@ -29,6 +32,352 @@ namespace {
 void ensure_font_provider() {
   if (!ui::font_provider()) ui::set_font_provider(make_platform_font_provider());
 }
+
+struct RecentRemoteHost {
+  std::string host;
+  std::string folder;
+  std::vector<std::string> folders;
+};
+
+std::string remote_hosts_file() { return core::config_dir() + "/remote_hosts.json"; }
+
+std::vector<RecentRemoteHost> load_recent_remote_hosts() {
+  std::vector<RecentRemoteHost> out;
+  const std::string raw = core::read_all(remote_hosts_file());
+  if (raw.empty()) return out;
+  std::string err;
+  const core::Json j = core::Json::parse(raw, &err);
+  if (!err.empty() || !j.array_items()) return out;
+  for (const core::Json& it : *j.array_items()) {
+    const core::Json* h = it.find("host");
+    if (!h || !h->is_string() || h->str().empty()) continue;
+    RecentRemoteHost rec;
+    rec.host = h->str();
+    if (const core::Json* f = it.find("folder"); f && f->is_string() && !f->str().empty()) {
+      rec.folder = f->str();
+      rec.folders.push_back(rec.folder);
+    }
+    if (const core::Json* arr = it.find("folders"); arr && arr->array_items()) {
+      for (const core::Json& fp : *arr->array_items()) {
+        if (!fp.is_string() || fp.str().empty()) continue;
+        if (std::find(rec.folders.begin(), rec.folders.end(), fp.str()) == rec.folders.end())
+          rec.folders.push_back(fp.str());
+      }
+    }
+    out.push_back(std::move(rec));
+  }
+  return out;
+}
+
+void write_recent_remote_hosts(const std::vector<RecentRemoteHost>& items) {
+  core::Json arr = core::Json::array();
+  for (const RecentRemoteHost& e : items) {
+    core::Json obj = core::Json::object();
+    obj.set("host", core::Json(e.host));
+    obj.set("folder", core::Json(e.folder));
+    core::Json f_arr = core::Json::array();
+    for (const std::string& fp : e.folders) f_arr.push(core::Json(fp));
+    obj.set("folders", std::move(f_arr));
+    arr.push(std::move(obj));
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(core::io_path(core::config_dir()), ec);
+  core::write_all(remote_hosts_file(), arr.dump());
+}
+
+void save_recent_remote_host(const std::string& host, const std::string& folder) {
+  if (host.empty()) return;
+  std::vector<RecentRemoteHost> items = load_recent_remote_hosts();
+  std::vector<std::string> prev_folders;
+  for (const RecentRemoteHost& e : items) {
+    if (e.host == host) {
+      prev_folders = e.folders;
+      break;
+    }
+  }
+  items.erase(std::remove_if(items.begin(), items.end(),
+                             [&](const RecentRemoteHost& e) { return e.host == host; }),
+              items.end());
+  if (!folder.empty()) {
+    prev_folders.erase(std::remove(prev_folders.begin(), prev_folders.end(), folder),
+                       prev_folders.end());
+    prev_folders.insert(prev_folders.begin(), folder);
+    if (prev_folders.size() > 12) prev_folders.resize(12);
+  }
+  const std::string top = !folder.empty() ? folder
+                                          : (prev_folders.empty() ? std::string{} : prev_folders.front());
+  items.insert(items.begin(), RecentRemoteHost{host, top, std::move(prev_folders)});
+  if (items.size() > 16) items.resize(16);
+  write_recent_remote_hosts(items);
+}
+
+void remove_recent_remote_folder(const std::string& host, const std::string& folder) {
+  if (host.empty() || folder.empty()) return;
+  std::vector<RecentRemoteHost> items = load_recent_remote_hosts();
+  for (RecentRemoteHost& e : items) {
+    if (e.host != host) continue;
+    e.folders.erase(std::remove(e.folders.begin(), e.folders.end(), folder), e.folders.end());
+    if (e.folder == folder) e.folder = e.folders.empty() ? std::string{} : e.folders.front();
+  }
+  write_recent_remote_hosts(items);
+}
+
+void open_remote_repo_picker(ui::Workspace& ws, HostServices& svc) {
+  if (!svc.active_remote) return;
+  RemoteSession* rs = svc.active_remote.get();
+  core::Vfs& rvfs = rs->vfs();
+  const std::string host = rs->target_host();
+  const std::string home = rs->home_dir().empty() ? std::string("/") : rs->home_dir();
+
+  std::vector<ui::Picker::Item> items;
+  items.push_back({"浏览远端目录…", "打开远端文件选择框定位仓库路径", [&ws] { ws.show_open_folder(); }});
+
+  std::vector<std::string> seen;
+  for (const RecentRemoteHost& rec : load_recent_remote_hosts()) {
+    if (rec.host != host) continue;
+    for (const std::string& f : rec.folders) {
+      if (f.empty() || f == home) continue;
+      if (std::find(seen.begin(), seen.end(), f) != seen.end()) continue;
+      seen.push_back(f);
+      items.push_back({rvfs.filename(f), "最近打开 · " + f,
+                       [&ws, f] { ws.open_folder(f); }});
+    }
+  }
+
+  std::vector<std::string> home_dirs;
+  for (const core::DirEntry& e : rvfs.list_dir(home)) {
+    if (!e.dir || e.name.empty() || e.name.front() == '.') continue;
+    home_dirs.push_back(rvfs.join_path(home, e.name));
+  }
+  std::sort(home_dirs.begin(), home_dirs.end());
+  for (const std::string& d : home_dirs) {
+    if (std::find(seen.begin(), seen.end(), d) != seen.end()) continue;
+    seen.push_back(d);
+    items.push_back({rvfs.filename(d), d, [&ws, d] { ws.open_folder(d); }});
+  }
+  items.push_back({"打开远端家目录", home, [&ws, home] { ws.open_folder(home); }});
+  ws.open_picker("选择远端项目目录 (" + host + ")", std::move(items));
+}
+
+void open_port_forward_picker(ui::Workspace& ws, HostServices& svc) {
+  if (!svc.active_remote) return;
+  std::vector<ui::Picker::Item> pitems;
+  for (const ForwardedPort& fp : svc.active_remote->forwarded_ports()) {
+    const int rport = fp.remote_port;
+    pitems.push_back({"停止转发 :" + std::to_string(rport),
+                      "127.0.0.1:" + std::to_string(fp.local_port) + " -> 远端 :" +
+                          std::to_string(rport),
+                      [&ws, &svc, rport] {
+                        if (svc.active_remote) svc.active_remote->unforward_port(rport);
+                        sync_remote_panel(ws, svc);
+                        ws.notify("已停止转发端口 :" + std::to_string(rport));
+                      }});
+  }
+  for (const core::PortInfo& pi : svc.active_remote->list_ports()) {
+    const int rport = pi.port;
+    pitems.push_back({"转发远端端口 :" + std::to_string(rport),
+                      pi.process.empty() ? pi.address : pi.process,
+                      [&ws, rport] {
+                        if (ws.on_forward_port) ws.on_forward_port(rport);
+                      }});
+  }
+  pitems.push_back({"输入自定义端口号…", "ssh -N -L 127.0.0.1:<port>", [&ws] {
+                     ws.open_prompt("输入要转发的远端端口号", "8000",
+                                    [&ws](const std::string& text) {
+                                      const int p = std::atoi(text.c_str());
+                                      if (p > 0 && ws.on_forward_port) ws.on_forward_port(p);
+                                    });
+                   }});
+  ws.open_picker("远端端口转发 (" + svc.active_remote->target_host() + ")", std::move(pitems));
+}
+
+void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
+  ws.set_cpp_debugger(svc.local_cpp_dap_cmd, svc.local_warn_non_ascii_dap);
+  ws.tool_checker = [](const std::string& name) { return exec(name + " --version").code == 0; };
+  ws.ascii_alias_factory = [](const std::string& dir) { return ascii_alias_dir(dir); };
+  ws.remove_tree = [](const std::string& path) { return remove_tree(path); };
+  ws.copy_tree = [](const std::string& source, const std::string& target) {
+    return copy_tree(source, target);
+  };
+  ws.process_host_factory = [] {
+    return std::unique_ptr<ui::ProcessHost>(new ProcessHost());
+  };
+  ws.remote_search = nullptr;
+  ws.remote_disk_probe = nullptr;
+  svc.shell_factory = {};
+  ws.set_port_lister([] { return list_listen_ports(); });
+  ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
+  ws.set_formatter([](const std::string& path, const std::string& text, int first,
+                      int last) -> std::string {
+    const std::string ext = core::from_path(core::to_path(path).extension());
+    std::string tool;
+    if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
+        ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".mm") {
+      tool = "clang-format -i ";
+      if (first > 0 && last >= first) {
+        tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
+               std::to_string(last) + " ";
+      }
+    } else if (ext == ".py") {
+      tool = "black -q ";
+    } else {
+      return {};
+    }
+    static std::atomic<unsigned long long> seq{0};
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec) return {};
+    const std::filesystem::path tmp =
+        dir / ("quanta-fmt-" + std::to_string(++seq) + ext);
+    const std::string tmp_utf8 = core::from_path(tmp);
+    if (!core::write_all(tmp_utf8, text)) return {};
+    const ExecResult r = exec(tool + core::shell::quote(tmp_utf8));
+    std::string result;
+    if (r.code == 0) result = core::read_all(tmp_utf8);
+    std::filesystem::remove(tmp, ec);
+    return result;
+  });
+
+  ws.set_process_host(&svc.proc);
+  svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
+  svc.lsp_py.attach(&svc.lsp_py_transport);
+  svc.py_complete.attach(&svc.py_complete_transport);
+  ws.set_python_completer(&svc.py_complete);
+  svc.dap.attach(std::make_unique<Subprocess>());
+  ws.set_dap_attach(
+      [](core::DapClient& dap, const std::string& host, int port) {
+        dap.attach(std::make_unique<TcpTransport>());
+        return dap.start_attach(host, port);
+      },
+      [](core::DapClient& dap) { dap.attach(std::make_unique<Subprocess>()); });
+  ws.set_lsp_servers(&svc.lsp_cpp, &svc.lsp_py);
+}
+
+void apply_remote_session(ui::Workspace& ws, HostServices& svc,
+                          std::shared_ptr<RemoteSession> session,
+                          const std::string& requested_folder, RemoteOpenMode mode) {
+  if (!ws.root_dir().empty()) ws.save_settings();
+  if (svc.active_remote) {
+    svc.active_remote->watch_stop();
+    svc.active_remote->disconnect();
+  }
+  svc.watcher.stop();
+  svc.watched_roots_key.clear();
+  svc.fs_changed.store(false);
+  for (auto& [id, sh] : svc.shells) {
+    if (sh) sh->stop();
+  }
+  svc.shells.clear();
+  svc.lsp_cpp.stop();
+  svc.lsp_py.stop();
+  svc.py_complete.stop();
+  svc.dap.stop();
+  svc.proc.kill();
+  svc.repl.kill();
+  if (svc.remote_proc) svc.remote_proc->kill();
+
+  svc.active_remote = std::move(session);
+  svc.remote_disconnect_notified = false;
+  RemoteSession* rs = svc.active_remote.get();
+  core::Vfs* rvfs = &rs->vfs();
+
+  ws.set_cpp_debugger("gdb", false);
+  ws.tool_checker = [rs](const std::string& name) { return rs->tool_available(name); };
+  ws.ascii_alias_factory = nullptr;
+  ws.remove_tree = [rvfs](const std::string& path) { return rvfs->remove_tree(path); };
+  ws.copy_tree = [rvfs](const std::string& s, const std::string& d) {
+    return rvfs->copy_tree(s, d);
+  };
+  ws.process_host_factory = [rs] { return rs->create_process_host(); };
+  ws.remote_search = [rs](const std::vector<std::string>& roots, const std::string& query,
+                          const core::SearchOptions& options, size_t max_results,
+                          const std::vector<std::string>& excludes,
+                          const std::vector<std::string>& includes) {
+    return rs->search(roots, query, max_results, excludes, includes, options);
+  };
+  ws.remote_disk_probe = [rs](const std::vector<std::string>& dirs,
+                              const std::vector<std::string>& files,
+                              std::map<std::string, std::vector<core::DirEntry>>& dirs_out,
+                              std::map<std::string, core::FileStat>& files_out) {
+    return rs->probe_disk(dirs, files, dirs_out, files_out);
+  };
+  ws.set_port_lister([rs] { return rs->list_ports(); });
+  ws.set_git_runner([rs](const std::string& cmd) { return rs->exec(cmd); });
+  ws.set_formatter([rs, rvfs](const std::string& path, const std::string& text, int first,
+                              int last) -> std::string {
+    const std::string name = rvfs->filename(path);
+    const size_t dot = name.rfind('.');
+    const std::string ext = (dot == std::string::npos || dot == 0) ? std::string{} : name.substr(dot);
+    std::string tool;
+    if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
+        ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".mm") {
+      tool = "clang-format -i ";
+      if (first > 0 && last >= first) {
+        tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
+               std::to_string(last) + " ";
+      }
+    } else if (ext == ".py") {
+      tool = "black -q ";
+    } else {
+      return {};
+    }
+    static std::atomic<unsigned long long> seq{0};
+    const std::string tmp =
+        "/tmp/quanta-fmt-" + std::to_string(++seq) + ext;
+    if (!rvfs->write_file_atomic(tmp, text)) return {};
+    int code = -1;
+    rs->exec(tool + core::shell::posix_quote(tmp), &code);
+    std::string result;
+    if (code == 0) rvfs->read_file(tmp, result);
+    rvfs->remove_file(tmp);
+    return result;
+  });
+
+  svc.shell_factory = [rs] { return rs->create_shell(); };
+  svc.remote_proc = rs->create_process_host();
+  ws.set_process_host(svc.remote_proc.get());
+  svc.lsp_cpp_remote_transport = rs->create_lsp_transport(false);
+  svc.lsp_py_remote_transport = rs->create_lsp_transport(false);
+  svc.py_complete_remote_transport = rs->create_lsp_transport(false);
+  svc.lsp_cpp.attach(svc.lsp_cpp_remote_transport.get());
+  svc.lsp_py.attach(svc.lsp_py_remote_transport.get());
+  svc.py_complete.attach(svc.py_complete_remote_transport.get());
+  ws.set_python_completer(&svc.py_complete);
+  svc.dap.attach(rs->create_lsp_transport(true));
+  ws.set_dap_attach(
+      [rs](core::DapClient& dap, const std::string& host, int port) {
+        dap.attach(rs->create_lsp_transport(true));
+        return dap.start_attach(host, port);
+      },
+      [rs](core::DapClient& dap) { dap.attach(rs->create_lsp_transport(true)); });
+  ws.set_lsp_servers(&svc.lsp_cpp, &svc.lsp_py);
+
+  // 只有显式指定了目标工程目录时才立即打开；选目录或浏览远端时保持在远程面板，避免先扫描家目录。
+  std::string folder;
+  if (mode == RemoteOpenMode::DirectFolder && !requested_folder.empty() &&
+      rvfs->stat(requested_folder).is_dir) {
+    folder = requested_folder;
+  }
+
+  ws.set_vfs(rvfs);
+  ws.reset_for_remote_switch(folder);
+  ws.set_remote_status(rs->target_host(), true, false);
+  if (!folder.empty()) ws.restore_session();
+  svc.active_remote_last_folder = ws.root_dir();
+  save_recent_remote_host(rs->target_host(),
+                          mode == RemoteOpenMode::DirectFolder ? svc.active_remote_last_folder
+                                                               : std::string{});
+  sync_remote_panel(ws, svc);
+  ws.notify("已连接到 SSH: " + rs->target_host());
+  if (mode == RemoteOpenMode::BrowseDialog) {
+    ws.open_remote_sidebar();
+    ws.show_open_folder();
+  } else if (mode == RemoteOpenMode::SmartPicker) {
+    ws.open_remote_sidebar();
+    open_remote_repo_picker(ws, svc);
+  }
+}
+
 }  // namespace
 
 CliArgs parse_cli_args(const std::vector<std::string>& raw_args, const char* version) {
@@ -97,6 +446,7 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
     }
     ui::CairoPainter painter(cr, width, height, font_px, gm);
     ui::Workspace ws(theme);
+    ws.set_persist_enabled(false);
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
                    painter.ascent());
     ws.resize(width, height);
@@ -117,8 +467,29 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
   return 0;
 }
 
+int HostServices::remote_wake_fd() const {
+  if (pending_remote) {
+    const int fd = pending_remote->wake_fd();
+    if (fd >= 0) return fd;
+  }
+  if (active_remote) return active_remote->wake_fd();
+  return -1;
+}
+
+void HostServices::drain_remote_wake() {
+  if (pending_remote) pending_remote->drain_wake();
+  if (active_remote) active_remote->drain_wake();
+}
+
 bool HostServices::has_activity(const ui::Workspace& ws) const {
-  if (ws.process_running() && proc.has_output()) return true;
+  if (ws.process_running()) {
+    if (active_remote && remote_proc) {
+      // 远端进程由 reader 线程置位 wake_pipe，避免遗漏轮询
+      if (remote_proc->running()) return true;
+    } else if (proc.has_output()) {
+      return true;
+    }
+  }
   if (repl.has_output()) return true;
   for (const auto& kv : shells) {
     if (kv.second && kv.second->has_output()) return true;
@@ -126,7 +497,39 @@ bool HostServices::has_activity(const ui::Workspace& ws) const {
   if (lsp_cpp_transport.has_output() || lsp_py_transport.has_output() ||
       py_complete_transport.has_output())
     return true;
+  if (pending_remote) return true;
   return false;
+}
+
+void HostServices::shutdown() {
+  on_remote_wake = nullptr;
+  watcher.stop();
+  if (pending_remote) {
+    pending_remote->disconnect();
+    pending_remote.reset();
+  }
+  if (active_remote) {
+    active_remote->watch_stop();
+    active_remote->disconnect();
+  }
+  for (auto& [id, sh] : shells) {
+    if (sh) sh->stop();
+  }
+  shells.clear();
+  lsp_cpp.stop();
+  lsp_py.stop();
+  py_complete.stop();
+  dap.stop();
+  proc.kill();
+  repl.kill();
+  if (remote_proc) {
+    remote_proc->kill();
+    remote_proc.reset();
+  }
+  lsp_cpp_remote_transport.reset();
+  lsp_py_remote_transport.reset();
+  py_complete_remote_transport.reset();
+  active_remote.reset();
 }
 
 void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,
@@ -140,56 +543,10 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   core::set_dir_lister(list_dir);
 
   ws.set_renderer_name(renderer_name);
-  ws.set_cpp_debugger(cpp_dap_command, warn_non_ascii_dap);
-  ws.tool_checker = [](const std::string& name) { return exec(name + " --version").code == 0; };
-  ws.ascii_alias_factory = [](const std::string& dir) { return ascii_alias_dir(dir); };
-  ws.remove_tree = [](const std::string& path) { return remove_tree(path); };
-  ws.copy_tree = [](const std::string& source, const std::string& target) {
-    return copy_tree(source, target);
-  };
-  ws.process_host_factory = [] {
-    return std::unique_ptr<ui::ProcessHost>(new ProcessHost());
-  };
+  svc.local_cpp_dap_cmd = cpp_dap_command;
+  svc.local_warn_non_ascii_dap = warn_non_ascii_dap;
+  bind_local_callbacks(ws, svc);
 
-  ws.set_port_lister([] { return list_listen_ports(); });
-  ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
-  ws.set_formatter([](const std::string& path, const std::string& text, int first,
-                      int last) -> std::string {
-    const std::string ext = core::from_path(core::to_path(path).extension());
-    std::string tool;
-    if (ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
-        ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".mm") {
-      tool = "clang-format -i ";
-      if (first > 0 && last >= first) {
-        tool = "clang-format -i --lines=" + std::to_string(first) + ":" +
-               std::to_string(last) + " ";
-      }
-    } else if (ext == ".py") {
-      tool = "black -q ";
-    } else {
-      return {};
-    }
-    static std::atomic<unsigned long long> seq{0};
-    std::error_code ec;
-    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
-    if (ec) return {};
-    const std::filesystem::path tmp =
-        dir / ("quanta-fmt-" + std::to_string(++seq) + ext);
-    const std::string tmp_utf8 = core::from_path(tmp);
-    if (!core::write_all(tmp_utf8, text)) return {};
-    const ExecResult r = exec(tool + core::shell::quote(tmp_utf8));
-    std::string result;
-    if (r.code == 0) result = core::read_all(tmp_utf8);
-    std::filesystem::remove(tmp, ec);
-    return result;
-  });
-
-  ws.set_process_host(&svc.proc);
-  svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
-  svc.lsp_py.attach(&svc.lsp_py_transport);
-  svc.py_complete.attach(&svc.py_complete_transport);
-  ws.set_python_completer(&svc.py_complete);
-  svc.dap.attach(std::make_unique<Subprocess>());
   svc.dap.on_log = [&ws](const std::string& text) { ws.debug_log(text); };
   svc.dap.on_ready = [&ws] { ws.debug_on_ready(); };
   svc.dap.on_stopped = [&ws](const std::string&, int, const std::string& reason) {
@@ -209,14 +566,288 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
     ws.debug_output(text, category);
   };
   ws.set_dap_client(&svc.dap);
-  // Python attach：连到 debugpy.listen 暴露的 DAP 端口；失败时退回子进程适配器。
-  ws.set_dap_attach(
-      [](core::DapClient& dap, const std::string& host, int port) {
-        dap.attach(std::make_unique<TcpTransport>());
-        return dap.start_attach(host, port);
-      },
-      [](core::DapClient& dap) { dap.attach(std::make_unique<Subprocess>()); });
-  ws.set_lsp_servers(&svc.lsp_cpp, &svc.lsp_py);
+
+  ws.on_remote_action = [&ws, &svc] { open_remote_menu(ws, svc); };
+  ws.on_remote_panel_open = [&ws, &svc] { sync_remote_panel(ws, svc); };
+  ws.on_async_wake = [&svc] {
+    if (svc.on_remote_wake) svc.on_remote_wake();
+  };
+  ws.on_connect_ssh = [&ws, &svc](const std::string& host) {
+    start_remote_connect(ws, svc, host);
+  };
+  ws.on_disconnect_ssh = [&ws, &svc] { switch_to_local(ws, svc); };
+  ws.on_forward_port = [&ws, &svc](int port) {
+    if (!svc.active_remote) {
+      ws.notify("当前未连接远端 SSH");
+      return;
+    }
+    int local_port = 0;
+    std::string err;
+    if (svc.active_remote->forward_port(port, local_port, err)) {
+      sync_remote_panel(ws, svc);
+      ws.notify("已转发远端端口 " + std::to_string(port) + " -> 127.0.0.1:" +
+                std::to_string(local_port));
+    } else {
+      ws.notify("端口转发失败：" + err);
+    }
+  };
+
+  ui::RemotePanel::Actions ract;
+  ract.on_add_host = [&ws, &svc] {
+    ws.open_prompt("连接 SSH 主机（支持 ~/.ssh/config 别名、user@host:port 或 ssh 命令）", "",
+                   [&ws, &svc](const std::string& host) {
+                     if (!host.empty())
+                       start_remote_connect(ws, svc, host, "", RemoteOpenMode::SmartPicker);
+                   });
+  };
+  ract.on_refresh = [&ws, &svc] { sync_remote_panel(ws, svc); };
+  ract.on_connect_host = [&ws, &svc](const std::string& host, const std::string& folder) {
+    if (svc.active_remote && svc.active_remote->state() == RemoteConnState::Ready &&
+        svc.active_remote->target_host() == host) {
+      if (!folder.empty()) {
+        if (ws.root_dir() != folder) ws.open_folder(folder);
+      } else {
+        open_remote_repo_picker(ws, svc);
+      }
+      return;
+    }
+    start_remote_connect(ws, svc, host, folder,
+                         folder.empty() ? RemoteOpenMode::SmartPicker : RemoteOpenMode::DirectFolder);
+  };
+  ract.on_browse_folder = [&ws, &svc](const std::string& host) {
+    if (svc.active_remote && svc.active_remote->state() == RemoteConnState::Ready &&
+        (host.empty() || svc.active_remote->target_host() == host)) {
+      ws.show_open_folder();
+      return;
+    }
+    if (!host.empty())
+      start_remote_connect(ws, svc, host, "", RemoteOpenMode::BrowseDialog);
+  };
+  ract.on_disconnect = [&ws, &svc] { switch_to_local(ws, svc); };
+  ract.on_add_forward = [&ws, &svc] { open_port_forward_picker(ws, svc); };
+  ract.on_remove_forward = [&ws, &svc](int port) {
+    if (!svc.active_remote) return;
+    svc.active_remote->unforward_port(port);
+    sync_remote_panel(ws, svc);
+    ws.notify("已停止转发端口 :" + std::to_string(port));
+  };
+  ract.on_remove_folder = [&ws, &svc](const std::string& host, const std::string& folder) {
+    remove_recent_remote_folder(host, folder);
+    sync_remote_panel(ws, svc);
+  };
+  ws.remote_panel().set_actions(std::move(ract));
+  sync_remote_panel(ws, svc);
+}
+
+void sync_remote_panel(ui::Workspace& ws, HostServices& svc) {
+  const std::vector<RecentRemoteHost> recents = load_recent_remote_hosts();
+  const std::vector<SshHostEntry> cfg_hosts = parse_ssh_config_hosts();
+
+  std::vector<ui::RemotePanel::HostItem> items;
+  auto folders_for = [&](const std::string& alias) {
+    for (const RecentRemoteHost& r : recents) {
+      if (r.host == alias) return r.folders;
+    }
+    return std::vector<std::string>{};
+  };
+
+  for (const RecentRemoteHost& rec : recents) {
+    ui::RemotePanel::HostItem item;
+    item.alias = rec.host;
+    for (const SshHostEntry& c : cfg_hosts) {
+      if (c.alias == rec.host) {
+        std::string d = c.hostname;
+        if (!c.user.empty()) d = c.user + "@" + (d.empty() ? c.alias : d);
+        if (!c.port.empty()) d += ":" + c.port;
+        item.detail = std::move(d);
+        break;
+      }
+    }
+    if (item.detail.empty()) item.detail = "最近连接";
+    item.folders = rec.folders;
+    const bool is_cur = (svc.active_remote && svc.active_remote->target_host() == item.alias) ||
+                        (svc.pending_remote && svc.pending_remote->target_host() == item.alias);
+    item.expanded = is_cur || !item.folders.empty();
+    items.push_back(std::move(item));
+  }
+  for (const SshHostEntry& c : cfg_hosts) {
+    const bool exists = std::any_of(items.begin(), items.end(),
+                                    [&](const ui::RemotePanel::HostItem& it) {
+                                      return it.alias == c.alias;
+                                    });
+    if (exists) continue;
+    ui::RemotePanel::HostItem item;
+    item.alias = c.alias;
+    std::string d = c.hostname;
+    if (!c.user.empty()) d = c.user + "@" + (d.empty() ? c.alias : d);
+    if (!c.port.empty()) d += ":" + c.port;
+    if (d.empty()) d = "~/.ssh/config";
+    item.detail = std::move(d);
+    item.folders = folders_for(c.alias);
+    const bool is_cur = (svc.active_remote && svc.active_remote->target_host() == item.alias) ||
+                        (svc.pending_remote && svc.pending_remote->target_host() == item.alias);
+    item.expanded = is_cur || !item.folders.empty();
+    items.push_back(std::move(item));
+  }
+  ws.remote_panel().set_hosts(std::move(items));
+
+  std::vector<ui::RemotePanel::ForwardItem> fwds;
+  if (svc.active_remote) {
+    for (const ForwardedPort& fp : svc.active_remote->forwarded_ports()) {
+      fwds.push_back(ui::RemotePanel::ForwardItem{fp.remote_port, fp.local_port});
+    }
+    ws.remote_panel().set_connection(
+        svc.active_remote->target_host(), ws.root_dir(),
+        svc.active_remote->state() == RemoteConnState::Ready, false);
+  } else if (svc.pending_remote) {
+    ws.remote_panel().set_connection(svc.pending_remote->target_host(), "", false, true);
+  } else {
+    ws.remote_panel().set_connection("", "", false, false);
+  }
+  ws.remote_panel().set_forwards(std::move(fwds));
+}
+
+void start_remote_connect(ui::Workspace& ws, HostServices& svc, std::string host,
+                          std::string initial_folder, RemoteOpenMode mode) {
+  if (host.empty()) return;
+  // 若同主机正处于 SSH 握手中，直接复用并更新待打开目标目录，避免连续点击/双击打断第一条连接再起第二条
+  if (svc.pending_remote &&
+      svc.pending_remote->state() == RemoteConnState::Connecting &&
+      svc.pending_remote->target_host() == host) {
+    if (!initial_folder.empty()) {
+      svc.pending_remote_folder = initial_folder;
+      svc.pending_remote_mode = RemoteOpenMode::DirectFolder;
+    } else if (svc.pending_remote_folder.empty()) {
+      svc.pending_remote_mode = mode;
+    }
+    return;
+  }
+  if (svc.pending_remote) {
+    svc.pending_remote->disconnect();
+    svc.pending_remote.reset();
+  }
+  svc.askpass_active = false;
+  svc.pending_remote_folder = initial_folder;
+  svc.pending_remote_mode =
+      !initial_folder.empty() ? RemoteOpenMode::DirectFolder : mode;
+  std::shared_ptr<RemoteSession> session = RemoteSession::create();
+  svc.pending_remote = session;
+  ws.set_remote_status(host, false, true);
+  sync_remote_panel(ws, svc);
+  ws.notify("正在连接 SSH: " + host + "…");
+  if (!session->start_connect(host, svc.self_exe_path, svc.on_remote_wake)) {
+    const std::string err = session->last_error();
+    svc.pending_remote.reset();
+    if (svc.active_remote)
+      ws.set_remote_status(svc.active_remote->target_host(),
+                           svc.active_remote->state() == RemoteConnState::Ready, false);
+    else
+      ws.set_remote_status("", false, false);
+    sync_remote_panel(ws, svc);
+    ws.notify(err.empty() ? "启动 OpenSSH 失败" : err);
+  }
+}
+
+void switch_to_local(ui::Workspace& ws, HostServices& svc) {
+  if (!ws.root_dir().empty()) ws.save_settings();
+  if (svc.pending_remote) {
+    svc.pending_remote->disconnect();
+    svc.pending_remote.reset();
+  }
+  if (svc.active_remote) {
+    if (!ws.root_dir().empty()) save_recent_remote_host(svc.active_remote->target_host(), ws.root_dir());
+    svc.active_remote->watch_stop();
+    svc.active_remote->disconnect();
+  }
+  svc.watcher.stop();
+  svc.watched_roots_key.clear();
+  svc.fs_changed.store(false);
+  for (auto& [id, sh] : svc.shells) {
+    if (sh) sh->stop();
+  }
+  svc.shells.clear();
+  svc.lsp_cpp.stop();
+  svc.lsp_py.stop();
+  svc.py_complete.stop();
+  svc.dap.stop();
+  svc.lsp_cpp_remote_transport.reset();
+  svc.lsp_py_remote_transport.reset();
+  svc.py_complete_remote_transport.reset();
+  if (svc.remote_proc) {
+    svc.remote_proc->kill();
+    svc.remote_proc.reset();
+  }
+  svc.active_remote.reset();
+  svc.askpass_active = false;
+  svc.remote_disconnect_notified = false;
+
+  bind_local_callbacks(ws, svc);
+  ws.set_vfs(&core::local_vfs());
+  std::string local_root = ws.last_workspace();
+  std::error_code ec;
+  if (local_root.empty() || !std::filesystem::is_directory(core::io_path(local_root), ec)) {
+    const std::string cwd = core::from_path(std::filesystem::current_path(ec));
+    local_root = ec ? std::string{} : cwd;
+  }
+  ws.reset_for_remote_switch(local_root);
+  ws.set_remote_status("", false, false);
+  ws.restore_session();
+  sync_remote_panel(ws, svc);
+  ws.notify("已切回本地工作区");
+}
+
+void open_remote_menu(ui::Workspace& ws, HostServices& svc) {
+  std::vector<ui::Picker::Item> items;
+  if (svc.active_remote) {
+    const std::string host = svc.active_remote->target_host();
+    const bool ready = svc.active_remote->state() == RemoteConnState::Ready;
+    if (ready) {
+      items.push_back({"端口转发 (ssh -N -L)…", "",
+                       [&ws, &svc] { open_port_forward_picker(ws, svc); }});
+    } else {
+      items.push_back({"重新连接 SSH: " + host, "", [&ws, &svc, host] {
+                         start_remote_connect(ws, svc, host, ws.root_dir(),
+                                              ws.root_dir().empty() ? RemoteOpenMode::SmartPicker
+                                                                    : RemoteOpenMode::DirectFolder);
+                       }});
+    }
+    items.push_back({"断开 SSH 并切回本地", "",
+                     [&ws, &svc] { switch_to_local(ws, svc); }});
+    ws.open_picker("Remote SSH · " + host, std::move(items));
+    return;
+  }
+
+  items.push_back({"打开远程开发侧边栏", "",
+                   [&ws] { ws.open_remote_sidebar(); }});
+  items.push_back({"+ 输入新的 SSH 主机…", "", [&ws, &svc] {
+                     ws.open_prompt("连接到远端 Linux（user@host 或 ~/.ssh/config 别名）", "",
+                                    [&ws, &svc](const std::string& host) {
+                                      if (!host.empty())
+                                        start_remote_connect(ws, svc, host, "",
+                                                             RemoteOpenMode::SmartPicker);
+                                    });
+                   }});
+  for (const RecentRemoteHost& rec : load_recent_remote_hosts()) {
+    const std::string h = rec.host;
+    const std::string f = rec.folder;
+    items.push_back({h, f,
+                     [&ws, &svc, h, f] {
+                       start_remote_connect(ws, svc, h, f,
+                                            f.empty() ? RemoteOpenMode::SmartPicker
+                                                      : RemoteOpenMode::DirectFolder);
+                     }});
+  }
+  for (const SshHostEntry& e : parse_ssh_config_hosts()) {
+    std::string detail = e.hostname;
+    if (!e.user.empty()) detail = e.user + "@" + (detail.empty() ? e.alias : detail);
+    if (!e.port.empty()) detail += ":" + e.port;
+    const std::string alias = e.alias;
+    items.push_back({alias, std::move(detail),
+                     [&ws, &svc, alias] {
+                       start_remote_connect(ws, svc, alias, "", RemoteOpenMode::SmartPicker);
+                     }});
+  }
+  ws.open_picker("Remote SSH · 选择主机", std::move(items));
 }
 
 void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& files) {
@@ -225,11 +856,16 @@ void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& f
     const std::string last = ws.last_workspace();
     if (!last.empty() && std::filesystem::is_directory(core::io_path(last), ec)) {
       ws.open_folder(last);
-    } else {
+      ws.restore_session();
+    } else if (ws.recent_workspaces().empty()) {
       const std::string cwd = core::from_path(std::filesystem::current_path(ec));
-      if (!ec) ws.open_folder(cwd);
+      const std::string home = core::local_vfs().home_dir();
+      // Finder / LaunchServices 启动进程 cwd 常为 "/" 或用户主目录；此时停在干净欢迎屏，不乱开根目录。
+      if (!ec && !cwd.empty() && cwd != "/" && cwd != home) {
+        ws.open_folder(cwd);
+        ws.restore_session();
+      }
     }
-    ws.restore_session();
   } else {
     ws.open_arguments(files);
   }
@@ -238,6 +874,82 @@ void open_initial_workspace(ui::Workspace& ws, const std::vector<std::string>& f
 bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   bool dirty = false;
   bool non_term_dirty = false;
+  svc.drain_remote_wake();
+
+  auto pump_askpass = [&](const std::shared_ptr<RemoteSession>& sess) {
+    if (!sess || svc.askpass_active) return;
+    AskpassPrompt req;
+    if (sess->askpass().poll_request(req)) {
+      svc.askpass_active = true;
+      const std::weak_ptr<RemoteSession> wsess = sess;
+      const uint64_t req_id = req.id;
+      ws.open_auth_prompt(
+          req.prompt, req.masked,
+          [&svc, wsess, req_id](const std::string& secret) {
+            svc.askpass_active = false;
+            if (auto s = wsess.lock()) s->askpass().respond(req_id, true, secret);
+          },
+          [&svc, wsess, req_id]() {
+            svc.askpass_active = false;
+            if (auto s = wsess.lock()) s->askpass().respond(req_id, false, "");
+          });
+      dirty = true;
+      non_term_dirty = true;
+    }
+  };
+
+  if (svc.pending_remote) {
+    pump_askpass(svc.pending_remote);
+    const RemoteConnState st = svc.pending_remote->state();
+    if (st == RemoteConnState::Ready) {
+      auto ready_sess = std::move(svc.pending_remote);
+      const std::string folder = std::move(svc.pending_remote_folder);
+      const RemoteOpenMode mode = svc.pending_remote_mode;
+      svc.pending_remote_folder.clear();
+      svc.pending_remote_mode = RemoteOpenMode::SmartPicker;
+      apply_remote_session(ws, svc, std::move(ready_sess), folder, mode);
+      dirty = true;
+      non_term_dirty = true;
+    } else if (st == RemoteConnState::Failed || st == RemoteConnState::Disconnected) {
+      const std::string err = svc.pending_remote->last_error();
+      svc.pending_remote->disconnect();
+      svc.pending_remote.reset();
+      svc.pending_remote_folder.clear();
+      svc.pending_remote_mode = RemoteOpenMode::SmartPicker;
+      if (svc.active_remote)
+        ws.set_remote_status(svc.active_remote->target_host(),
+                             svc.active_remote->state() == RemoteConnState::Ready, false);
+      else
+        ws.set_remote_status("", false, false);
+      sync_remote_panel(ws, svc);
+      ws.notify(err.empty() ? "SSH 连接失败" : err);
+      dirty = true;
+      non_term_dirty = true;
+    }
+  }
+
+  if (svc.active_remote) {
+    pump_askpass(svc.active_remote);
+    if (svc.active_remote->state() == RemoteConnState::Disconnected &&
+        !svc.remote_disconnect_notified) {
+      svc.remote_disconnect_notified = true;
+      ws.set_remote_status(svc.active_remote->target_host(), false, false);
+      sync_remote_panel(ws, svc);
+      ws.notify("SSH 连接已断开，点击左下角 SSH 或远程侧边栏可重新连接");
+      dirty = true;
+      non_term_dirty = true;
+    }
+    if (svc.active_remote->take_fs_dirty()) svc.fs_changed.store(true);
+    if (!ws.root_dir().empty() && ws.root_dir() != svc.active_remote_last_folder &&
+        svc.active_remote->state() == RemoteConnState::Ready) {
+      svc.active_remote_last_folder = ws.root_dir();
+      if (ws.root_dir() != svc.active_remote->home_dir()) {
+        save_recent_remote_host(svc.active_remote->target_host(), svc.active_remote_last_folder);
+      }
+      sync_remote_panel(ws, svc);
+    }
+  }
+
   if (ws.poll_process()) {
     dirty = true;
     non_term_dirty = true;
@@ -268,9 +980,9 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     }
   }
   for (int i = 0; i < tabs; ++i) {
-    std::unique_ptr<Shell>& slot = svc.shells[ws.term_tab_id(i)];
-    if (!slot) slot = std::make_unique<Shell>();
-    Shell& sh = *slot;
+    std::unique_ptr<IShell>& slot = svc.shells[ws.term_tab_id(i)];
+    if (!slot) slot = svc.shell_factory ? svc.shell_factory() : std::make_unique<Shell>();
+    IShell& sh = *slot;
     std::string dir;
     if (ws.term_wants_kill(i) && sh.running()) {
       sh.stop();
@@ -309,18 +1021,19 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   }
   // 右侧 IPython 控制台：独立 shell id，与底部终端共用同一套 PTY 泵。
   if (ipy_id > 0) {
-    std::unique_ptr<Shell>& slot = svc.shells[ipy_id];
-    if (!slot) slot = std::make_unique<Shell>();
-    Shell& sh = *slot;
+    std::unique_ptr<IShell>& slot = svc.shells[ipy_id];
+    if (!slot) slot = svc.shell_factory ? svc.shell_factory() : std::make_unique<Shell>();
+    IShell& sh = *slot;
     std::string dir;
+    std::string ipy_cmd;
     if (ws.ipython_wants_kill() && sh.running()) {
       sh.stop();
       ws.ipython_set_running(false);
       dirty = true;
       non_term_dirty = true;
     }
-    if (ws.ipython_wants_start(dir)) {
-      sh.start(dir, ws.ipython_cols(), ws.ipython_rows());
+    if (ws.ipython_wants_start(dir, ipy_cmd)) {
+      sh.start(dir, ws.ipython_cols(), ws.ipython_rows(), ipy_cmd);
       ws.ipython_set_running(sh.running());
       dirty = true;
       non_term_dirty = true;
@@ -386,9 +1099,14 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     }
     if (key != svc.watched_roots_key) {
       svc.watcher.stop();
+      if (svc.active_remote) svc.active_remote->watch_stop();
       svc.watched_roots_key = key;
-      if (roots.size() == 1)
-        svc.watcher.start(roots.front(), [&svc] { svc.fs_changed.store(true); });
+      if (roots.size() == 1) {
+        if (svc.active_remote)
+          svc.active_remote->watch_start(roots.front());
+        else
+          svc.watcher.start(roots.front(), [&svc] { svc.fs_changed.store(true); });
+      }
     }
   }
   if (svc.fs_changed.exchange(false)) ws.force_disk_refresh();
@@ -401,6 +1119,22 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
     non_term_dirty = true;
   }
   if (ws.poll_scm()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_git_marks()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_git_log()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_git_commit()) {
+    dirty = true;
+    non_term_dirty = true;
+  }
+  if (ws.poll_timeline()) {
     dirty = true;
     non_term_dirty = true;
   }

@@ -98,6 +98,7 @@ void SearchView::text(std::string_view s) {
   if (!focus_ || s.empty()) return;
   replace_selection(edit(field_), s);
   if (field_ != Field::Query) options_changed_ = true;  // 过滤条件变了要重搜
+  ++ui_rev_;
 }
 
 std::vector<std::string> SearchView::include_globs() const {
@@ -164,6 +165,7 @@ bool SearchView::edit_key(TextEdit& e, const KeyEvent& ev) {
 
 bool SearchView::key(const KeyEvent& ev) {
   if (!focus_) return false;
+  ++ui_rev_;
   if (ev.alt) {
     if (ev.ctrl) return false;
     const char code = ev.code >= 'A' && ev.code <= 'Z' ? ev.code - 'A' + 'a' : ev.code;
@@ -281,8 +283,10 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
   searching_ = false;
   truncated_ = truncated;
   scroll_.pos = 0;
+  ++scroll_.rev;
   selected_ = -1;
   hot_ = -1;
+  ++ui_rev_;
 }
 
 void SearchView::set_searching(std::string note) {
@@ -292,8 +296,10 @@ void SearchView::set_searching(std::string note) {
   searching_ = true;
   truncated_ = false;
   scroll_.pos = 0;
+  ++scroll_.rev;
   selected_ = -1;
   hot_ = -1;
+  ++ui_rev_;
 }
 
 void SearchView::clear_results() {
@@ -303,7 +309,9 @@ void SearchView::clear_results() {
   searching_ = false;
   truncated_ = false;
   scroll_.pos = 0;
+  ++scroll_.rev;
   selected_ = -1;
+  ++ui_rev_;
 }
 
 Rect SearchView::field_rect(Field field) const {
@@ -529,6 +537,7 @@ size_t SearchView::offset_at(Field field, double x) const {
 
 int SearchView::mouse_down(double x, double y, bool shift) {
   if (!visible_) return -1;
+  ++ui_rev_;
   dragging_ = false;
   for (int i = 0; i < 4; ++i) {
     const Rect option = option_rect(i);
@@ -564,7 +573,12 @@ int SearchView::mouse_down(double x, double y, bool shift) {
 
 void SearchView::mouse_move(double x, double y) {
   if (!visible_) return;
-  if (focus_ && dragging_) move_cursor(edit(field_), offset_at(field_, x), true);
+  const int prev_opt = hot_option_;
+  const int prev_hot = hot_;
+  if (focus_ && dragging_) {
+    move_cursor(edit(field_), offset_at(field_, x), true);
+    ++ui_rev_;
+  }
   hot_option_ = -1;
   for (int i = 0; i < 4; ++i) {
     const Rect opt = option_rect(i);
@@ -578,6 +592,7 @@ void SearchView::mouse_move(double x, double y) {
   if (x >= area_.x && x < area_.right() && y >= top && y < area_.bottom()) {
     hot_ = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
   }
+  if (hot_option_ != prev_opt || hot_ != prev_hot) ++ui_rev_;
 }
 
 void SearchView::mouse_up() { dragging_ = false; }

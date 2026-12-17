@@ -18,22 +18,27 @@ namespace ui {
 using namespace ws_detail;
 
 namespace {
-std::string compiler_temp_env(const std::filesystem::path& directory) {
-  const std::string value = directory.string();
-  return env_prefix("TMPDIR", value) + env_prefix("TEMP", value) + env_prefix("TMP", value);
+std::string compiler_temp_env(const std::string& directory, bool remote) {
+  return core::shell::target_env_prefix(remote, "TMPDIR", directory) +
+         core::shell::target_env_prefix(remote, "TEMP", directory) +
+         core::shell::target_env_prefix(remote, "TMP", directory);
 }
 
 std::string make_task_command(const core::Json& task, const std::string& root,
-                              const std::string& file_path,
+                              const std::string& file_path, core::Vfs& vfs,
                               const std::map<std::string, std::string>* inputs = nullptr) {
   const core::Json* command = task.find("command");
   if (!command || !command->is_string()) return {};
-  const std::string folder = std::filesystem::absolute(root).string();
-  const std::string folder_name = std::filesystem::path(folder).filename().string();
-  const std::string file_dir = std::filesystem::path(file_path).parent_path().string();
-  const std::string file_base = std::filesystem::path(file_path).filename().string();
-  const std::string file_stem = std::filesystem::path(file_path).stem().string();
-  const std::string file_ext = std::filesystem::path(file_path).extension().string();
+  const bool remote = vfs.is_remote();
+  const std::string folder = vfs.normalize_path(root);
+  const std::string folder_name = vfs.filename(folder);
+  const std::string file_dir = vfs.parent_path(file_path);
+  const std::string file_base = vfs.filename(file_path);
+  const size_t dot = file_base.rfind('.');
+  const std::string file_stem =
+      (dot == std::string::npos || dot == 0) ? file_base : file_base.substr(0, dot);
+  const std::string file_ext =
+      (dot == std::string::npos || dot == 0) ? std::string() : file_base.substr(dot);
   auto expand = [&](std::string v) {
     const std::pair<const char*, const std::string*> vars[] = {
         {"${workspaceFolder}", &folder},
@@ -59,52 +64,58 @@ std::string make_task_command(const core::Json& task, const std::string& root,
   std::string cmd = expand(command->str());
   if (const core::Json* args = task.find("args"); args && args->array_items()) {
     for (const core::Json& arg : *args->array_items())
-      if (arg.is_string()) cmd += " " + quote(expand(arg.str()));
+      if (arg.is_string()) cmd += " " + core::shell::target_quote(remote, expand(arg.str()));
   }
   std::string task_cwd = folder;  // VS Code 未指定 cwd 时默认在工作区根执行。
   std::string task_env;
   if (const core::Json* options = task.find("options")) {
     if (const core::Json* cwd = options->find("cwd"); cwd && cwd->is_string()) {
-      task_cwd = expand(cwd->str());
-      if (!task_cwd.empty() && !to_path(task_cwd).is_absolute())
-        task_cwd = from_path(to_path(folder) / to_path(task_cwd));
+      task_cwd = vfs.normalize_path(expand(cwd->str()), folder);
     }
     // envFile 里的变量先垫底，options.env 再覆盖（和 VS Code 一致）。
     if (const core::Json* env_file = options->find("envFile");
         env_file && env_file->is_string()) {
-      std::string path = expand(env_file->str());
-      if (!to_path(path).is_absolute()) path = from_path(to_path(folder) / to_path(path));
-      std::ifstream file(io_path(path));
-      std::string line;
-      while (std::getline(file, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const size_t begin = line.find_first_not_of(" \t");
-        if (begin == std::string::npos || line[begin] == '#') continue;
-        const size_t eq = line.find('=', begin);
-        if (eq == std::string::npos) continue;
-        std::string name = line.substr(begin, eq - begin);
-        const size_t name_end = name.find_last_not_of(" \t");
-        if (name_end == std::string::npos) continue;
-        name.resize(name_end + 1);
-        std::string value = line.substr(eq + 1);
-        const size_t value_begin = value.find_first_not_of(" \t");
-        value = value_begin == std::string::npos ? std::string() : value.substr(value_begin);
-        if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
-            value.back() == value.front())
-          value = value.substr(1, value.size() - 2);
-        task_env += env_prefix(name, value);
+      const std::string path = vfs.normalize_path(expand(env_file->str()), folder);
+      std::string content;
+      if (vfs.read_file(path, content)) {
+        size_t pos = 0;
+        while (pos < content.size()) {
+          const size_t eol = content.find('\n', pos);
+          std::string line = content.substr(
+              pos, eol == std::string::npos ? std::string::npos : eol - pos);
+          pos = eol == std::string::npos ? content.size() : eol + 1;
+          if (!line.empty() && line.back() == '\r') line.pop_back();
+          const size_t begin = line.find_first_not_of(" \t");
+          if (begin == std::string::npos || line[begin] == '#') continue;
+          const size_t eq = line.find('=', begin);
+          if (eq == std::string::npos) continue;
+          std::string name = line.substr(begin, eq - begin);
+          const size_t name_end = name.find_last_not_of(" \t");
+          if (name_end == std::string::npos) continue;
+          name.resize(name_end + 1);
+          std::string value = line.substr(eq + 1);
+          const size_t value_begin = value.find_first_not_of(" \t");
+          value = value_begin == std::string::npos ? std::string() : value.substr(value_begin);
+          if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
+              value.back() == value.front())
+            value = value.substr(1, value.size() - 2);
+          task_env += core::shell::target_env_prefix(remote, name, value);
+        }
       }
     }
     if (const core::Json* env = options->find("env"); env && env->object_items()) {
       for (const auto& [name, value] : *env->object_items())
-        if (value.is_string()) task_env += env_prefix(name, expand(value.str()));
+        if (value.is_string())
+          task_env += core::shell::target_env_prefix(remote, name, expand(value.str()));
     }
   }
-  return core::shell::in_dir(task_cwd, task_env + cmd);
+  return core::shell::target_in_dir(remote, task_cwd, task_env + cmd);
 }
 /// Python 连管道时按系统代码页输出（中文 Windows 上是 GBK），而输出面板和 REPL
 /// 全程按 UTF-8 处理；显式要求解释器输出 UTF-8，否则 print 中文全是乱码。
-std::string python_utf8_env() { return core::shell::env_prefix("PYTHONIOENCODING", "utf-8"); }
+std::string python_utf8_env(bool remote) {
+  return core::shell::target_env_prefix(remote, "PYTHONIOENCODING", "utf-8");
+}
 
 std::string lower_copy(std::string value) {
   for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -373,7 +384,7 @@ void Workspace::activate_bottom(int which) {
 
 
 Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
-  const std::string python = python_launcher(root_dir_);
+  const std::string python = python_launcher(root_dir_, vfs_);
   std::string bin;
   bool ipython = false;
   // 运行/调试/pylsp 都走项目解释器（settings/launch.json/.venv）；IPython 也必须一致，
@@ -383,8 +394,8 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
     ipython = true;
   } else {
     std::vector<std::string> candidates;
-    for (const std::string& candidate :
-         {std::string(core::shell::kIpython), std::string("ipython"), std::string("ipython3")}) {
+    const std::string ipy_pref = std::string(is_remote() ? "ipython3" : core::shell::kIpython);
+    for (const std::string& candidate : {ipy_pref, std::string("ipython"), std::string("ipython3")}) {
       if (std::find(candidates.begin(), candidates.end(), candidate) != candidates.end()) continue;
       candidates.push_back(candidate);
       if (tool_checker && tool_checker(candidate)) {
@@ -400,13 +411,15 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
     bin = python + " -i";
     notify("未找到 IPython，使用项目解释器交互模式");
   }
-  const std::string ipydir = core::cache_dir() + "/ipython";
+  const std::string ipydir = is_remote()
+                                 ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/ipython")
+                                 : core::cache_dir() + "/ipython";
   ipython_bridge_dir_.clear();
   // 纯 Python -i 回退没有 IPython 启动脚本可加载，不安装桥接也不留 bridge 目录给 UI 空等。
   if (ipython) {
     std::string bridge_dir;
     std::string bridge_error;
-    if (core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error)) {
+    if (core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error, &vfs_ref())) {
       ipython_bridge_dir_ = bridge_dir;
     } else {
       const std::string message = "IPython 数据桥接安装失败：" + bridge_error;
@@ -414,12 +427,16 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
       notify(message);
     }
   }
-  std::string env = python_utf8_env() + core::shell::env_prefix("IPYTHONDIR", ipydir);
+  std::string env = python_utf8_env(is_remote()) +
+                    core::shell::target_env_prefix(is_remote(), "IPYTHONDIR", ipydir);
   if (ipython) {
     if (!ipython_bridge_dir_.empty())
-      env += core::shell::env_prefix("QUANTA_BRIDGE_DIR", ipython_bridge_dir_);
-    env += core::shell::env_prefix("MPLCONFIGDIR", core::cache_dir() + "/matplotlib");
-    env += core::shell::env_prefix("MPLBACKEND", "Agg");
+      env += core::shell::target_env_prefix(is_remote(), "QUANTA_BRIDGE_DIR", ipython_bridge_dir_);
+    const std::string mpldir =
+        is_remote() ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/matplotlib")
+                    : core::cache_dir() + "/matplotlib";
+    env += core::shell::target_env_prefix(is_remote(), "MPLCONFIGDIR", mpldir);
+    env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
   }
   if (ipython) {
     bin += simple_prompt ? " --simple-prompt --no-banner --no-confirm-exit"
@@ -453,12 +470,15 @@ void Workspace::start_ipython_console(bool clear_terminal) {
   const ReplLaunch launch = repl_launch_command(false);
   repl_ipython_ = launch.ipython;
   // 重启会清掉桥接目录里的旧快照，界面上的旧变量和图不能继续留着。
+  ++data_poll_gen_;
+  data_poll_needed_ = true;
   data_panel_.clear();
   data_tick_content_.clear();
   data_tick_content_valid_ = false;
   data_tick_oversize_ = false;
   ipython_term_->feed("\x1b]0;IPython\x07");
-  ipython_term_->text(launch.command + "\n");
+  // 启动命令走 IShell::start(..., command) 直接以 /bin/sh -c 启动，避免交互式 shell 把整行命令与提示符回显两次。
+  ipython_launch_command_ = launch.command;
   ipython_term_->set_running(false);
   ipython_kill_ = true;  // 平台层先停掉可能仍在跑的旧 shell，再启动新会话
   ipython_pending_ = true;
@@ -541,10 +561,12 @@ void Workspace::toggle_ipython_data_panel() {
 }
 
 
-bool Workspace::ipython_wants_start(std::string& dir) {
+bool Workspace::ipython_wants_start(std::string& dir, std::string& command) {
   if (!ipython_pending_) return false;
   ipython_pending_ = false;
   dir = root_dir_.empty() ? "." : root_dir_;
+  command = std::move(ipython_launch_command_);
+  ipython_launch_command_.clear();
   return true;
 }
 
@@ -552,8 +574,9 @@ bool Workspace::ipython_wants_start(std::string& dir) {
 void Workspace::ipython_feed(std::string_view bytes) {
   if (!ipython_term_) return;
   ipython_term_->feed(bytes);
+  data_poll_needed_ = true;
   if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())
-    full_repaint_ = true;
+    mark_region(kRegIpython);
   std::string clip;
   if (clipboard_ && ipython_term_->take_clipboard_write(clip)) clipboard_->set(clip);
 }
@@ -802,7 +825,7 @@ void Workspace::refresh_breakpoints() {
     for (const int line : lines) {
       BreakpointRow row;
       row.path = path;
-      row.name = std::filesystem::path(path).filename().string();
+      row.name = ws_filename(path);
       row.line = line;
       const auto cit = bp_conditions_.find(path);
       if (cit != bp_conditions_.end()) {
@@ -1065,7 +1088,7 @@ void Workspace::choose_debug_configuration() {
   const Tab* t = active();
   std::string root = root_dir_;
   if (root.empty() && t && !t->is_virtual() && !t->doc->path().empty())
-    root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+    root = ws_parent(ws_abs(t->doc->path()));
   if (root.empty()) {
     notify("没有工作区，无法读取 .quanta/launch.json");
     return;
@@ -1164,10 +1187,10 @@ void Workspace::debug_start_or_continue() {
       !save_document(*t))
     return;
   const std::string path = active_file_for_tools();
-  const std::string ext = path.empty() ? std::string() : from_path(to_path(path).extension());
-  const std::string fdir = path.empty() ? std::string() : from_path(to_path(path).parent_path());
+  const std::string ext = path.empty() ? std::string() : ws_ext(path);
+  const std::string fdir = path.empty() ? std::string() : ws_parent(path);
   const std::string lroot =
-      !root_dir_.empty() ? root_dir_ : (fdir.empty() ? absolute_path(".") : fdir);
+      !root_dir_.empty() ? root_dir_ : (fdir.empty() ? ws_abs(".") : fdir);
   const core::LaunchLoadResult doc = core::load_launch_config(lroot);
   if (doc.exists && !doc.ok) {
     show_debug_output();
@@ -1244,7 +1267,7 @@ void Workspace::debug_start_or_continue() {
     if (!dap_->start(command, launch_cwd)) {
       debug_out_.append("启动调试适配器失败：" + command + "\n");
       if (is_python)
-        debug_out_.append("请检查项目解释器是否可用，或运行 " + python_launcher(lroot) +
+        debug_out_.append("请检查项目解释器是否可用，或运行 " + python_launcher(lroot, vfs_) +
                       " -m debugpy --version\n");
       else
         debug_out_.append("请检查 gdb／lldb-dap 是否可用\n");
@@ -1316,18 +1339,22 @@ void Workspace::debug_start_or_continue() {
       return;
     }
     const bool is_python = resolved.python;
-    const std::string python = is_python ? python_launcher(lroot) : std::string();
+    const std::string python = is_python ? python_launcher(lroot, vfs_) : std::string();
     if (is_python) {
       if (!python_preflight(python)) return;
       setup_ascii_alias("");
     } else {
       if (!gdb_preflight()) return;
       std::string alias_base = root_dir_.empty() ? lroot : root_dir_;
-      if (!resolved.program.empty() && !path_inside(resolved.program, alias_base)) {
-        const std::string pdir = from_path(to_path(resolved.program).parent_path());
-        if (!pdir.empty()) alias_base = pdir;
+      if (!is_remote()) {
+        if (!resolved.program.empty() && !ws_inside(resolved.program, alias_base)) {
+          const std::string pdir = ws_parent(resolved.program);
+          if (!pdir.empty()) alias_base = pdir;
+        }
+        setup_ascii_alias(alias_base);
+      } else {
+        setup_ascii_alias("");
       }
-      setup_ascii_alias(alias_base);
     }
     if (!cfg.pre_launch_task.empty() && !skip_prelaunch) {
       if (!start_prelaunch_task(cfg.pre_launch_task)) return;
@@ -1339,7 +1366,7 @@ void Workspace::debug_start_or_continue() {
     const std::string program = resolved.program;
     if (!is_python) {
       command = gdb_launch_command();
-      if (program.empty() || !std::filesystem::exists(io_path(program))) {
+      if (program.empty() || !ws_stat(program).exists) {
         show_debug_output();
         debug_out_.set_title("调试");
         debug_out_.clear();
@@ -1389,31 +1416,33 @@ void Workspace::debug_start_or_continue() {
     return;
   }
   const bool is_python = ext == ".py";
-  const std::string python = is_python ? python_launcher(lroot) : std::string();
+  const std::string python = is_python ? python_launcher(lroot, vfs_) : std::string();
   if (is_python) {
     if (!python_preflight(python)) return;
     setup_ascii_alias("");
   } else {
     if (!gdb_preflight()) return;
-    setup_ascii_alias(path_inside(path, root_dir_) ? root_dir_ : fdir);
+    if (!is_remote())
+      setup_ascii_alias(ws_inside(path, root_dir_) ? root_dir_ : fdir);
+    else
+      setup_ascii_alias("");
   }
   std::string command;
   std::string program = path;
   if (is_python) {
     command = python + " -m debugpy.adapter";
   } else if (cpp_source) {
-    const std::string stem = from_path(to_path(path).stem());
-    const std::filesystem::path bin_dir = to_path(single_file_bin_dir(fdir));
+    const std::string stem = ws_stem(path);
+    const std::string bin_dir = single_file_bin_dir(fdir);
     // 和 Ctrl+B 一致：单文件可执行文件放到用户缓存目录，不再在源码目录建 .quanta/。
-    program = from_path(bin_dir / core::shell::exe_name(stem));
+    program = ws_join(bin_dir, core::shell::target_exe_name(is_remote(), stem));
     // 没有可执行文件、或者它比源文件还旧：先编译，成功后再起调试（相当于 preLaunchTask）
-    std::error_code bec;
-    const bool missing = !std::filesystem::exists(io_path(program));
-    const bool stale =
-        !missing && std::filesystem::last_write_time(io_path(path), bec) >
-                        std::filesystem::last_write_time(io_path(program), bec);
+    const core::FileStat src_st = ws_stat(path);
+    const core::FileStat bin_st = ws_stat(program);
+    const bool missing = !bin_st.exists;
+    const bool stale = !missing && src_st.mtime_ns > bin_st.mtime_ns;
     if (missing || stale) {
-      const std::string qp = shell_quote(path);
+      const std::string qp = core::shell::target_quote(is_remote(), path);
       if (process_running()) {
         show_debug_output();
         debug_out_.append("已有命令仍在运行，请先停止后再启动调试\n");
@@ -1426,25 +1455,25 @@ void Workspace::debug_start_or_continue() {
         debug_out_.append("找不到可执行文件 " + program + "\n请先用 Ctrl+B 编译（带调试符号）\n");
         return;
       }
-      ensure_dir(bin_dir);
+      vfs_ref().mkdir_p(bin_dir);
       std::string cmd;
       const std::string shadow_dir = to_shadow_path(fdir);
       if (!alias_shadow_root_.empty() && slash_path(shadow_dir) != slash_path(fdir) &&
           !has_non_ascii(program)) {
         // 在 ASCII 影子目录里编译，输出到纯 ASCII 缓存路径：g++/ld 与 gdb 均不会拿到非 ASCII 参数。
-        const std::string rel_src = from_path(to_path(path).filename());
-        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+        const std::string rel_src = ws_filename(path);
+        cmd = compiler_temp_env(bin_dir, false) + std::string(core::shell::kCxx) +
               " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
               shell_quote(program) + " " + shell_quote(rel_src);
         cmd = core::shell::in_dir(shadow_dir, cmd);
       } else {
-        cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+        cmd = compiler_temp_env(bin_dir, is_remote()) + std::string(core::shell::kCxx) +
               " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-              shell_quote(program) + " " + qp;
+              core::shell::target_quote(is_remote(), program) + " " + qp;
       }
       last_compile_real_dir_ = fdir;
       show_debug_output();
-      debug_out_.set_title("编译 · " + std::filesystem::path(path).filename().string());
+      debug_out_.set_title("编译 · " + ws_filename(path));
       debug_out_.clear();
       last_exit_ = -1;
       problem_carry_.clear();
@@ -2093,28 +2122,8 @@ void Workspace::term_new_tab() {
   std::string inherit_dir;
   if (!terms_.empty()) {
     const std::string& active_cwd = term().cwd();
-    if (!active_cwd.empty()) {
-      std::error_code ec;
-      const auto norm_cwd = core::to_path(active_cwd).lexically_normal();
-      if (std::filesystem::is_directory(norm_cwd, ec)) {
-        if (root_dir_.empty()) {
-          inherit_dir = active_cwd;
-        } else {
-          // 只有当前终端仍在当前工作区目录树内时才继承其目录，否则切回新工作区根目录。
-          const auto norm_root = core::to_path(root_dir_).lexically_normal();
-          auto r_it = norm_root.begin();
-          auto c_it = norm_cwd.begin();
-          bool inside_root = true;
-          for (; r_it != norm_root.end(); ++r_it, ++c_it) {
-            if (r_it->empty() || *r_it == ".") continue;
-            if (c_it == norm_cwd.end() || *c_it != *r_it) {
-              inside_root = false;
-              break;
-            }
-          }
-          if (inside_root) inherit_dir = active_cwd;
-        }
-      }
+    if (!active_cwd.empty() && ws_stat(active_cwd).is_dir) {
+      if (root_dir_.empty() || ws_inside(active_cwd, root_dir_)) inherit_dir = active_cwd;
     }
   }
   terms_.push_back(std::make_unique<Terminal>());
@@ -2269,40 +2278,43 @@ void Workspace::run_current(bool compile_only) {
     panel_.append("已保存 " + t->doc->name() + "\n");
   }
 
-  const std::filesystem::path p = std::filesystem::absolute(to_path(path)).lexically_normal();
-  const std::string ext = p.extension().string();
-  const std::string q = shell_quote(from_path(p));
-  const std::string real_dir = from_path(p.parent_path());
+  const std::string p = ws_abs(path);
+  const std::string ext = ws_ext(p);
+  const std::string q = core::shell::target_quote(is_remote(), p);
+  const std::string real_dir = ws_parent(p);
   std::string cmd;
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") {
-    const std::filesystem::path bin_dir = to_path(single_file_bin_dir(real_dir));
-    const std::filesystem::path bin = bin_dir / core::shell::exe_name(p.stem().string());
-    ensure_dir(bin_dir);
-    setup_ascii_alias(real_dir);
+    const std::string bin_dir = single_file_bin_dir(real_dir);
+    const std::string bin = ws_join(bin_dir, core::shell::target_exe_name(is_remote(), ws_stem(p)));
+    vfs_ref().mkdir_p(bin_dir);
+    if (!is_remote())
+      setup_ascii_alias(real_dir);
+    else
+      setup_ascii_alias("");
     last_compile_real_dir_ = real_dir;
     if (!alias_shadow_root_.empty() && slash_path(alias_real_root_) == slash_path(real_dir) &&
-        !has_non_ascii(from_path(bin))) {
+        !has_non_ascii(bin)) {
       // 影子目录里用相对源文件编译，输出放到纯 ASCII 缓存目录，不污染用户工程。
-      const std::string rel_src = from_path(p.filename());
-      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
+      const std::string rel_src = ws_filename(p);
+      cmd = compiler_temp_env(bin_dir, false) + std::string(core::shell::kCxx) +
             " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-            shell_quote(from_path(bin)) + " " + shell_quote(rel_src);
-      if (!compile_only) cmd += " && " + shell_quote(from_path(bin));
+            shell_quote(bin) + " " + shell_quote(rel_src);
+      if (!compile_only) cmd += " && " + shell_quote(bin);
       cmd = core::shell::in_dir(alias_shadow_root_, cmd);
     } else {
-      cmd = compiler_temp_env(bin_dir) + std::string(core::shell::kCxx) +
-            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " +
-            shell_quote(bin.string()) + " " + q;
-      if (!compile_only) cmd += " && " + shell_quote(bin.string());
-      cmd = core::shell::in_dir(real_dir, cmd);
+      const std::string qbin = core::shell::target_quote(is_remote(), bin);
+      cmd = compiler_temp_env(bin_dir, is_remote()) + std::string(core::shell::kCxx) +
+            " -std=c++20 -O0 -g -Wall -Wextra -fdiagnostics-color=always -o " + qbin + " " + q;
+      if (!compile_only) cmd += " && " + qbin;
+      cmd = core::shell::target_in_dir(is_remote(), real_dir, cmd);
     }
   } else if (ext == ".py") {
     setup_ascii_alias("");
     last_compile_real_dir_ = real_dir;
-    const std::string python = python_launcher(root_dir_.empty() ? real_dir : root_dir_);
-    cmd = python_utf8_env() +
+    const std::string python = python_launcher(root_dir_.empty() ? real_dir : root_dir_, vfs_);
+    cmd = python_utf8_env(is_remote()) +
           (compile_only ? python + " -m py_compile " + q : python + " -u " + q);
-    cmd = core::shell::in_dir(real_dir, cmd);
+    cmd = core::shell::target_in_dir(is_remote(), real_dir, cmd);
   } else {
     panel_.append("暂不支持 " + ext + "：目前只认 C/C++ 和 Python\n");
     return;
@@ -2464,7 +2476,7 @@ std::string Workspace::workspace_launch_root() const {
   const Tab* t = active();
   if (t && !t->is_virtual() && !t->doc->path().empty())
     return from_path(to_path(absolute_path(t->doc->path())).parent_path());
-  return absolute_path(".");
+  return {};
 }
 
 
@@ -2476,6 +2488,22 @@ std::string Workspace::active_file_for_tools() const {
 
 void Workspace::refresh_python_bar() {
   const std::string root = workspace_launch_root();
+  if (root.empty()) {
+    python_bar_dirty_ = false;
+    python_bar_stamp_.clear();
+    python_bar_root_.clear();
+    python_bar_text_.clear();
+    return;
+  }
+  if (is_remote()) {
+    // 远端路径不能每帧用 std::filesystem 轮询，否则 macOS 会触发 /home autofs_lookup 并卡死界面。
+    if (!python_bar_dirty_ && root == python_bar_root_) return;
+    python_bar_dirty_ = false;
+    python_bar_root_ = root;
+    python_bar_stamp_.clear();
+    python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
+    return;
+  }
   const std::string primary = core::launch_config_path(root);
   const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
   const std::string settings = from_path(to_path(root) / ".vscode" / "settings.json");
@@ -2487,7 +2515,7 @@ void Workspace::refresh_python_bar() {
   python_bar_dirty_ = false;
   python_bar_stamp_ = stamp;
   python_bar_root_ = root;
-  python_bar_text_ = "Python: " + python_interpreter_display(root);
+  python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
 }
 
 void Workspace::apply_python_interpreter(const std::string& value) {
@@ -2546,6 +2574,22 @@ double Workspace::ipython_dock_max_width() const {
 
 void Workspace::refresh_cmake_bar(bool force) {
   const std::string root = workspace_launch_root();
+  if (root.empty()) {
+    cmake_bar_dirty_ = false;
+    cmake_bar_stamp_.clear();
+    cmake_bar_root_.clear();
+    cmake_bar_ = CmakeBarState{};
+    return;
+  }
+  if (is_remote()) {
+    // 远端工作区避免在绘制热路径用 std::filesystem 扫 /home，只在工作区切换或显式失效时重读。
+    if (!force && !cmake_bar_dirty_ && root == cmake_bar_root_) return;
+    cmake_bar_dirty_ = false;
+    cmake_bar_root_ = root;
+    cmake_bar_stamp_.clear();
+    cmake_bar_ = CmakeBarState{};
+    return;
+  }
   const std::string primary = core::launch_config_path(root);
   const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
   const std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
@@ -3105,7 +3149,7 @@ void Workspace::add_python_launch_config() {
     picker_.open("选择要调试的 Python 文件", std::move(items));
     return;
   }
-  prompt_.open("Python 文件路径", "main.py", [this, root, finish](const std::string& text) {
+  prompt_.open("Python 文件路径", "main.py", [root, finish](const std::string& text) {
     if (text.empty()) return;
     finish(resolve_config_path(root, text));
   });
@@ -3241,7 +3285,7 @@ void Workspace::run_project_build(bool clean) {
   if (root.empty()) {
     const Tab* t = active();
     if (t && !t->is_virtual() && !t->doc->path().empty())
-      root = from_path(to_path(absolute_path(t->doc->path())).parent_path());
+      root = ws_parent(ws_abs(t->doc->path()));
   }
   if (root.empty()) root = absolute_path(".");
   const bool ninja = tool_checker && tool_checker("ninja");
@@ -3381,10 +3425,10 @@ void Workspace::run_project_build(bool clean) {
 
 
 void Workspace::run_task() {
-  const std::string root = root_dir_.empty() ? "." : root_dir_;
-  const std::string file = root + "/.vscode/tasks.json";
-  std::ifstream in(io_path(file));
-  if (!in) {
+  const std::string root = root_dir_.empty() ? ws_abs(".") : root_dir_;
+  const std::string file = ws_join(root, ".vscode/tasks.json");
+  std::string text;
+  if (!ws_read_file(file, text)) {
     panel_.set_visible(true);
     panel_.clear();
     panel_.set_title("任务");
@@ -3392,7 +3436,6 @@ void Workspace::run_task() {
     layout_views();
     return;
   }
-  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::string err;
   const core::Json json = core::Json::parse(text, &err);
   const core::Json* list = json.find("tasks");
@@ -3404,11 +3447,11 @@ void Workspace::run_task() {
     layout_views();
     return;
   }
-  const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
+  const std::string file_path = active() ? ws_abs(active()->doc->path()) : std::string();
   std::vector<Picker::Item> items;
   for (const core::Json& task : *list->array_items()) {
     const core::Json* label = task.find("label");
-    const std::string cmd = make_task_command(task, root, file_path);
+    const std::string cmd = make_task_command(task, root, file_path, vfs_ref());
     const bool composite = label && label->is_string() && task.find("dependsOn");
     if (cmd.empty() && !composite) continue;
     const std::string name = label && label->is_string() ? label->str() : cmd;
@@ -3471,14 +3514,13 @@ bool Workspace::start_task_chain_impl(const std::string& name,
     layout_views();
     return false;
   }
-  const std::string root = root_dir_.empty() ? "." : root_dir_;
-  std::ifstream in(io_path(root + "/.vscode/tasks.json"));
-  if (!in) {
+  const std::string root = root_dir_.empty() ? ws_abs(".") : root_dir_;
+  std::string text;
+  if (!ws_read_file(ws_join(root, ".vscode/tasks.json"), text)) {
     panel_.append("找不到 .vscode/tasks.json，无法执行任务：" + name + "\n");
     layout_views();
     return false;
   }
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::string err;
   const core::Json json = core::Json::parse(text, &err);
   const core::Json* tasks = json.find("tasks");
@@ -3586,7 +3628,7 @@ bool Workspace::start_task_chain_impl(const std::string& name,
     });
     return true;
   }
-  const std::string file_path = active() ? absolute_path(active()->doc->path()) : std::string();
+  const std::string file_path = active() ? ws_abs(active()->doc->path()) : std::string();
   std::vector<std::pair<std::string, std::string>> plan;
   std::string plan_error;
   // 把任务及其依赖按顺序展开到 out；共享依赖只出现一次（state 按调用方共享）。
@@ -3635,7 +3677,7 @@ bool Workspace::start_task_chain_impl(const std::string& name,
           return false;
         }
         state[label] = 2;
-        const std::string cmd = make_task_command(task, root, file_path, &values);
+        const std::string cmd = make_task_command(task, root, file_path, vfs_ref(), &values);
         if (!cmd.empty()) out.emplace_back(label, cmd);
         return true;
       };
@@ -3677,7 +3719,7 @@ bool Workspace::start_task_chain_impl(const std::string& name,
     }
     if (plan_error.empty()) {
       group->followup_name = name;
-      group->followup_cmd = make_task_command(*root_it->second, root, file_path, &values);
+      group->followup_cmd = make_task_command(*root_it->second, root, file_path, vfs_ref(), &values);
       bool any = !group->followup_cmd.empty();
       for (const auto& unit : group->units) any = any || !unit.chain.empty();
       if (!any) {
@@ -3730,7 +3772,8 @@ bool Workspace::start_task_chain_impl(const std::string& name,
       if (!build_plan(dep.str(), plan, seq_state, false)) break;
     }
     if (plan_error.empty()) {
-      const std::string followup = make_task_command(*root_it->second, root, file_path, &values);
+      const std::string followup =
+          make_task_command(*root_it->second, root, file_path, vfs_ref(), &values);
       if (!followup.empty()) plan.emplace_back(name, followup);
     }
   } else {
@@ -3820,20 +3863,50 @@ void Workspace::toggle_ports() {
 
 
 void Workspace::refresh_ports() {
-  ports_view_.set_rows(port_lister_ ? port_lister_() : std::vector<core::PortInfo>{});
+  if (!port_lister_) {
+    ports_view_.set_rows({});
+    return;
+  }
+  if (!is_remote()) {
+    ports_view_.set_rows(port_lister_());
+    return;
+  }
+  if (ports_running_) return;
+  if (ports_thread_.joinable()) ports_thread_.join();
+  ports_running_ = true;
+  auto lister = port_lister_;
+  ports_thread_ = std::thread([this, lister] {
+    std::vector<core::PortInfo> rows = lister ? lister() : std::vector<core::PortInfo>{};
+    {
+      std::lock_guard<std::mutex> lk(ports_mu_);
+      ports_pending_rows_ = std::move(rows);
+    }
+    ports_ready_ = true;
+    ports_running_ = false;
+  });
 }
 
 
 bool Workspace::ports_tick() {
-  if (!ports_view_.visible()) return false;
+  bool updated = false;
+  if (ports_ready_.exchange(false)) {
+    std::vector<core::PortInfo> rows;
+    {
+      std::lock_guard<std::mutex> lk(ports_mu_);
+      rows = std::move(ports_pending_rows_);
+    }
+    ports_view_.set_rows(std::move(rows));
+    updated = true;
+  }
+  if (!ports_view_.visible()) return updated;
   const auto now = std::chrono::steady_clock::now();
   if (ports_stamp_.time_since_epoch().count() != 0 &&
       now - ports_stamp_ < std::chrono::milliseconds(1500)) {
-    return false;
+    return updated;
   }
   ports_stamp_ = now;
   refresh_ports();
-  return true;
+  return updated || !is_remote();
 }
 
 

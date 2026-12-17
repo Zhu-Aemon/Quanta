@@ -28,16 +28,10 @@ using namespace ws_detail;
 
 namespace {
 
-std::string read_binary(const std::string& path) {
-  std::ifstream in(io_path(path), std::ios::binary);
-  if (!in) return {};
-  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
-
-// JPEG 解码成 cairo 的 ARGB32 内存布局（小端是 BGRA）。
-bool decode_jpeg(const std::string& path, std::vector<unsigned char>& out, int& w, int& h) {
-  const std::string bytes = read_binary(path);
-  if (bytes.empty()) return false;
+bool decode_jpeg(core::Vfs& vfs, const std::string& path, std::vector<unsigned char>& out, int& w,
+                 int& h) {
+  std::string bytes;
+  if (!vfs.read_file(path, bytes) || bytes.empty()) return false;
   jpeg_decompress_struct info;
   jpeg_error_mgr err;
   info.err = jpeg_std_error(&err);
@@ -77,9 +71,10 @@ bool decode_jpeg(const std::string& path, std::vector<unsigned char>& out, int& 
   return true;
 }
 
-bool decode_webp(const std::string& path, std::vector<unsigned char>& out, int& w, int& h) {
-  const std::string bytes = read_binary(path);
-  if (bytes.empty()) return false;
+bool decode_webp(core::Vfs& vfs, const std::string& path, std::vector<unsigned char>& out, int& w,
+                 int& h) {
+  std::string bytes;
+  if (!vfs.read_file(path, bytes) || bytes.empty()) return false;
   int dw = 0, dh = 0;
   unsigned char* data = WebPDecodeBGRA(reinterpret_cast<const uint8_t*>(bytes.data()),
                                       bytes.size(), &dw, &dh);
@@ -95,21 +90,241 @@ bool decode_webp(const std::string& path, std::vector<unsigned char>& out, int& 
   return true;
 }
 
+struct PngMemReader {
+  const unsigned char* data = nullptr;
+  size_t size = 0;
+  size_t offset = 0;
+};
+
+cairo_status_t read_png_mem(void* closure, unsigned char* out, unsigned int length) {
+  auto* reader = static_cast<PngMemReader*>(closure);
+  if (!reader || reader->offset + length > reader->size) return CAIRO_STATUS_READ_ERROR;
+  std::memcpy(out, reader->data + reader->offset, length);
+  reader->offset += length;
+  return CAIRO_STATUS_SUCCESS;
+}
+
 }  // namespace
 
 
 // 含 NUL 的前 4KB 就当二进制——VS Code 也不把这种文件塞进文本缓冲区
-static bool looks_binary(const std::string& path) {
-  std::ifstream in(io_path(path), std::ios::binary);
-  if (!in) return false;
-  char buf[4096];
-  in.read(buf, sizeof buf);
-  const std::streamsize n = in.gcount();
-  return std::find(buf, buf + n, '\0') != buf + n;
+static bool looks_binary(core::Vfs& vfs, const std::string& path) {
+  if (!vfs.is_remote()) {
+    std::ifstream in(io_path(path), std::ios::binary);
+    if (!in) return false;
+    char buf[4096];
+    in.read(buf, sizeof buf);
+    const std::streamsize n = in.gcount();
+    return std::find(buf, buf + n, '\0') != buf + n;
+  }
+  std::string bytes;
+  if (!vfs.read_file(path, bytes)) return false;
+  const size_t n = std::min<size_t>(bytes.size(), 4096);
+  return std::find(bytes.data(), bytes.data() + n, '\0') != bytes.data() + n;
 }
 
 
+void Workspace::set_vfs(core::Vfs* vfs) {
+  vfs_ = vfs;
+  sidebar_.set_vfs(vfs);
+  dialog_.set_vfs(vfs);
+}
+
+void Workspace::set_remote_status(std::string label, bool connected, bool reconnecting) {
+  remote_label_ = std::move(label);
+  remote_connected_ = connected;
+  remote_reconnecting_ = reconnecting;
+  full_repaint_ = true;
+}
+
+void Workspace::open_remote_sidebar() {
+  sidebar_open_ = true;
+  side_tab_ = SideTab::Remote;
+  if (on_remote_panel_open) on_remote_panel_open();
+  layout_views();
+  set_focus(FocusArea::Editor);
+}
+
+void Workspace::open_auth_prompt(std::string title, bool masked,
+                                 std::function<void(const std::string&)> submit,
+                                 std::function<void()> cancel) {
+  prompt_.open_auth(std::move(title), masked, std::move(submit), std::move(cancel));
+  full_repaint_ = true;
+}
+
+void Workspace::open_picker(std::string title, std::vector<Picker::Item> items) {
+  picker_.open(std::move(title), std::move(items));
+  full_repaint_ = true;
+}
+
+void Workspace::open_prompt(std::string title, std::string initial,
+                            std::function<void(const std::string&)> submit) {
+  prompt_.open(std::move(title), std::move(initial), std::move(submit));
+  full_repaint_ = true;
+}
+
+std::string Workspace::ws_abs(const std::string& path) const {
+  if (path.empty()) return {};
+  return vfs_ref().normalize_path(path, root_dir_);
+}
+
+bool Workspace::ws_same(const std::string& a, const std::string& b) const {
+  if (a.empty() || b.empty()) return a.empty() && b.empty();
+  return vfs_ref().same_path(a, b);
+}
+
+void Workspace::erase_same_path(std::vector<std::string>& paths, const std::string& path) const {
+  paths.erase(std::remove_if(paths.begin(), paths.end(),
+                             [&](const std::string& item) { return ws_same(item, path); }),
+              paths.end());
+}
+
+bool Workspace::ws_inside(const std::string& child, const std::string& root) const {
+  return vfs_ref().path_inside(child, root);
+}
+
+std::string Workspace::ws_rel(const std::string& full, const std::string& root) const {
+  return vfs_ref().relative_path(full, root);
+}
+
+std::string Workspace::ws_join(const std::string& a, const std::string& b) const {
+  return vfs_ref().join_path(a, b);
+}
+
+std::string Workspace::ws_parent(const std::string& path) const {
+  return vfs_ref().parent_path(path);
+}
+
+std::string Workspace::ws_filename(const std::string& path) const {
+  return vfs_ref().filename(path);
+}
+
+std::string Workspace::ws_stem(const std::string& path) const {
+  const std::string name = ws_filename(path);
+  const size_t dot = name.rfind('.');
+  if (dot == std::string::npos || dot == 0) return name;
+  return name.substr(0, dot);
+}
+
+std::string Workspace::ws_ext(const std::string& path) const {
+  const std::string name = ws_filename(path);
+  const size_t dot = name.rfind('.');
+  if (dot == std::string::npos || dot == 0) return {};
+  return name.substr(dot);
+}
+
+core::FileStat Workspace::ws_stat(const std::string& path) const {
+  return vfs_ref().stat(path);
+}
+
+bool Workspace::ws_read_file(const std::string& path, std::string& out) const {
+  return vfs_ref().read_file(path, out);
+}
+
+bool Workspace::ws_write_file(const std::string& path, std::string_view data) const {
+  return vfs_ref().write_file_atomic(path, data);
+}
+
+void Workspace::reset_for_remote_switch(const std::string& new_root) {
+  close_lsp_document();
+  if (debug_active_) debug_stop();
+  stop_process();
+  tabs_.clear();
+  settings_.close();
+  active_ = -1;
+  split_tab_ = -1;
+  focus_right_ = false;
+  set_focus(FocusArea::Editor);
+  ed_scroll_drag_ = false;
+  md_.hide();
+  panel_.clear();
+  problems_.clear();
+  lsp_diagnostics_.clear();
+  problems_view_.clear();
+  ++search_generation_;
+  ++scm_generation_;
+  ++git_log_generation_;
+  ++git_commit_generation_;
+  ++git_diff_generation_;
+  ++timeline_generation_;
+  ++remote_disk_generation_;
+  if (scm_thread_.joinable()) scm_thread_.join();
+  if (git_op_thread_.joinable()) git_op_thread_.join();
+  if (git_diff_thread_.joinable()) git_diff_thread_.join();
+  if (git_log_thread_.joinable()) git_log_thread_.join();
+  if (git_commit_thread_.joinable()) git_commit_thread_.join();
+  if (timeline_thread_.joinable()) timeline_thread_.join();
+  if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
+  scm_running_ = false;
+  scm_ready_ = false;
+  scm_pending_ = false;
+  git_op_running_ = false;
+  git_op_ready_ = false;
+  git_diff_running_ = false;
+  git_diff_ready_ = false;
+  git_log_running_ = false;
+  git_log_ready_ = false;
+  git_log_pending_ = false;
+  git_commit_running_ = false;
+  git_commit_ready_ = false;
+  timeline_running_ = false;
+  timeline_ready_ = false;
+  remote_disk_running_ = false;
+  remote_disk_ready_ = false;
+  remote_disk_dirty_ = false;
+  remote_disk_last_ms_ = 0;
+  search_view_.clear_results();
+  scm_.set_status("");
+  sidebar_.set_marks({});
+  closed_paths_.clear();
+  pending_open_folder_.clear();
+  extra_roots_.clear();
+  disk_warned_.clear();
+  timeline_path_.clear();
+  compare_path_.clear();
+  outline_.set_entries({});
+  ports_view_.set_rows({});
+  if (repl_ && repl_->running()) repl_->kill();
+  repl_on_ = false;
+  breakpoints_.clear();
+  bp_conditions_.clear();
+  bp_logs_.clear();
+  root_dir_.clear();
+  root_set_ = false;
+  recent_paths_.clear();
+  session_files_.clear();
+  session_recovery_.clear();
+  session_cursors_.clear();
+  session_active_ = -1;
+  session_split_ = -1;
+  session_split_h_ = false;
+  session_focus_right_ = false;
+  recovery_sig_ = static_cast<size_t>(-1);
+  for (size_t i = 0; i < terms_.size(); ++i) {
+    if (i < term_start_dirs_.size()) term_start_dirs_[i].clear();
+    terms_[i] = std::make_unique<Terminal>();
+    terms_[i]->set_clipboard(clipboard_);
+    if (i < term_pending_.size()) term_pending_[i] = 0;
+    if (i < term_kill_.size()) term_kill_[i] = 0;
+    if (i < term_ids_.size()) term_ids_[i] = term_next_id_++;
+  }
+  term_active_ = 0;
+  term_split_ = -1;
+  term_focus_right_ = false;
+  if (!new_root.empty()) {
+    apply_open_folder(new_root);
+  } else {
+    sidebar_.set_root("");
+    side_tab_ = SideTab::Remote;
+    sidebar_open_ = true;
+    sync_side_visibility();
+    layout_views();
+  }
+  full_repaint_ = true;
+}
+
 Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_theme_) {
+  if (theme.name && *theme.name) settings_.set_theme(theme.name);
   load_global_state();  // 跨工作区记忆：上次的目录、最近工作区、最近文件
   terms_.push_back(std::make_unique<Terminal>());
   term_pending_.assign(1, 0);
@@ -118,6 +333,7 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
   term_start_dirs_.assign(1, "");
   build_menus();
   init_commands();
+  sidebar_.set_root("");
   // 资源管理器顶部按钮与时间线点击回调必须随工作区一起生效，不能只在单文件 ensure_root 里装。
   sidebar_.set_actions(
       [this] { prompt_new(root_dir_.empty() ? "." : root_dir_, false); },
@@ -127,6 +343,7 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
         scm_refresh();
       },
       [this] { sidebar_.collapse_all(); });
+  sidebar_.set_empty_actions([this] { show_open_folder(); }, [this] { open_remote_sidebar(); });
   sidebar_.set_timeline_handler([this](const std::string& key) {
     if (key.rfind("git:", 0) == 0) {
       const std::string rest = key.substr(4);
@@ -232,6 +449,8 @@ void Workspace::init_commands() {
          });
        }},
       {"file.new", [this] { new_blank(); }},
+      {"file.openFolder", [this] { show_open_folder(); }},
+      {"file.closeFolder", [this] { close_folder(); }},
       {"file.save", [this] { save_active(); }},
       {"file.saveAll", [this] { save_all(); }},
       {"file.close", [this] { close_active(); }},
@@ -251,12 +470,18 @@ void Workspace::init_commands() {
       {"view.commandPalette", [this] { show_commands(); }},
       {"view.theme", [this] { pick_theme(); }},
       {"view.sidebar", [this] { toggle_sidebar(); }},
+      {"view.remote", [this] { open_remote_sidebar(); }},
       {"view.panel", [this] { toggle_panel(); }},
       {"view.zoomIn", [this] { zoom(1); }},
       {"view.zoomOut", [this] { zoom(-1); }},
       {"view.zoomReset", [this] { zoom(0); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
+      {"view.tabWrap", [this] {
+         settings_.set_tab_wrap(!settings_.tab_wrap());
+         apply_settings_now();
+         save_settings();
+       }},
       {"view.ipython", [this] { toggle_ipython_panel(); }},
       {"view.data", [this] { toggle_ipython_panel(); }},
       {"git.log", [this] { open_git_log(); }},
@@ -267,6 +492,12 @@ void Workspace::init_commands() {
       {"git.fetch", [this] { git_fetch(); }},
       {"git.blame", [this] { toggle_git_blame(); }},
       {"help.shortcuts", [this] { show_shortcuts(); }},
+      {"remote.connect", [this] {
+         if (on_remote_action) on_remote_action();
+       }},
+      {"remote.disconnect", [this] {
+         if (on_disconnect_ssh) on_disconnect_ssh();
+       }},
   };
 }
 
@@ -295,6 +526,12 @@ Workspace::~Workspace() {
   if (git_op_thread_.joinable()) git_op_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();
   if (git_log_thread_.joinable()) git_log_thread_.join();
+  if (git_commit_thread_.joinable()) git_commit_thread_.join();
+  if (timeline_thread_.joinable()) timeline_thread_.join();
+  if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
+  if (ports_thread_.joinable()) ports_thread_.join();
+  if (data_poll_thread_.joinable()) data_poll_thread_.join();
+  if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
 }
 
 
@@ -305,6 +542,9 @@ void Workspace::build_menus() {
   file.entries.push_back({"打开最近的文件…", "Ctrl+R", [this] { show_recent(); }});
   file.entries.push_back({"打开最近的工作区…", "", [this] { show_recent_workspaces(); }});
   file.entries.push_back({"打开文件夹…", "Ctrl+K Ctrl+O", [this] { show_open_folder(); }});
+  file.entries.push_back({"连接到远端 SSH…", "", [this] {
+                            if (on_remote_action) on_remote_action();
+                          }});
   file.entries.push_back({"保存", "Ctrl+S", [this] { save_active(); }});
   file.entries.push_back({"全部保存", "Ctrl+K S", [this] { save_all(); }});
   file.entries.push_back({"另存为…", "Ctrl+Shift+S", [this] { show_save_dialog(); }});
@@ -312,18 +552,19 @@ void Workspace::build_menus() {
   file.entries.push_back({"与磁盘比较", "Ctrl+K D", [this] { compare_with_saved(); }});
   file.entries.push_back({"添加文件夹到工作区…", "", [this] {
                             add_root_dialog_ = true;
-                            if (pick_folder) {
+                            if (!is_remote() && pick_folder) {
                               const std::string chosen = pick_folder(root_dir_);
                               add_root_dialog_ = false;
                               if (!chosen.empty()) add_workspace_folder(chosen);
                               return;
                             }
-                            std::filesystem::path start = std::filesystem::current_path();
-                            if (!root_dir_.empty()) start = root_dir_;
+                            const std::string start =
+                                root_dir_.empty() ? vfs_ref().home_dir() : root_dir_;
                             dialog_mode_ = FileMode::Folder;
-                            dialog_.open(FileMode::Folder, start, "");
+                            dialog_.open_utf8(FileMode::Folder, start, "");
                           }});
   file.entries.push_back({"", "", {}, true});
+  file.entries.push_back({"关闭文件夹", "", [this] { close_folder(); }});
   file.entries.push_back({"关闭标签", "Ctrl+W", [this] { close_active(); }});
   file.entries.push_back({"关闭全部标签", "Ctrl+K W", [this] {
                             std::vector<int> all;
@@ -737,21 +978,30 @@ void Workspace::toggle_word_wrap() {
 
 void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
-  root_dir_ = absolute_path(core::from_path(to_path(hint).parent_path()));
-  if (root_dir_.empty()) root_dir_ = ".";
-  sidebar_.set_root(hint);
+  if (hint.empty() && !is_remote()) return;  // 空文件新建不把当前 cwd（Finder 下为 "/"）当作工程根。
+  if (is_remote()) {
+    std::string dir = hint.empty() ? vfs_ref().home_dir() : ws_parent(ws_abs(hint));
+    if (dir.empty()) dir = "/";
+    root_dir_ = ws_abs(dir);
+    sidebar_.set_root(root_dir_);
+  } else {
+    root_dir_ = ws_abs(ws_parent(hint));
+    if (root_dir_.empty()) root_dir_ = ".";
+    sidebar_.set_root(hint);
+  }
   root_set_ = true;
   auto_single_file_root_ = true;
   load_settings();
   layout_views();
   scm_refresh();
-  touch_workspace(root_dir_);  // 命令行打开单个文件时，工作区就是它的目录
+  // 单文件打开只临时推断根路径，不覆盖用户显式打开的 last_workspace_。
 }
 
 
 void Workspace::set_theme(const Theme& theme) {
   full_repaint_ = true;
   owned_theme_ = theme;
+  if (theme.name && *theme.name) settings_.set_theme(theme.name);
   for (Tab& t : tabs_) t.view->set_theme(owned_theme_);
 }
 
@@ -812,12 +1062,15 @@ void Workspace::apply_settings_now() {
   set_theme(resolve_theme(settings_.theme()));
   const bool font_changed = settings_.font_px() != font_px_;
   const bool glyph_changed = settings_.resolved_glyph_mode() != applied_glyph_mode_;
+  const bool tab_wrap_changed = settings_.tab_wrap() != tab_wrap_;
   if (font_changed) font_px_ = settings_.font_px();
   if (glyph_changed) applied_glyph_mode_ = settings_.resolved_glyph_mode();
+  tab_wrap_ = settings_.tab_wrap();
   if ((font_changed || glyph_changed) && metrics_ready_ && on_zoom) {
     // 字号或字形栅格化模式变化都需要重建绘图设备与 scaled font 缓存。
     on_zoom();
   }
+  if (tab_wrap_changed) layout_views();
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
     t.view->set_status_visible(false);
@@ -855,6 +1108,7 @@ void Workspace::load_global_state() {
 
 
 void Workspace::save_global_state() {
+  if (!persist_enabled_) return;
   const std::filesystem::path p = io_path(global_state_path());
   std::error_code ec;
   std::filesystem::create_directories(p.parent_path(), ec);
@@ -892,11 +1146,32 @@ void Workspace::touch_recent_file(const std::string& path) {
 
 
 std::vector<std::string> Workspace::recent_file_list() const {
-  std::vector<std::string> out = recent_files_;
-  for (const std::string& p : recent_paths_)
+  // 绘制阶段每帧都会调这里：严禁触发本地 ::stat()/equivalent（macOS 上 /home 会进 autofs 阻塞内核），
+  // 只用纯字符串归一化去重，远端模式也绝不混入本机 recent_files_。
+  auto norm_cmp = [](const std::string& p) {
+    return core::posix_normalize(p);
+  };
+  std::vector<std::string> out;
+  if (is_remote()) {
+    for (const std::string& p : recent_paths_) {
+      if (p.empty() || ws_filename(p) == ".DS_Store") continue;
+      if (std::none_of(out.begin(), out.end(),
+                       [&](const std::string& item) { return norm_cmp(item) == norm_cmp(p); }))
+        out.push_back(p);
+    }
+    if (out.size() > 15) out.resize(15);
+    return out;
+  }
+  for (const std::string& p : recent_files_) {
+    if (p.empty() || ws_filename(p) == ".DS_Store") continue;
+    out.push_back(p);
+  }
+  for (const std::string& p : recent_paths_) {
+    if (p.empty() || ws_filename(p) == ".DS_Store") continue;
     if (std::none_of(out.begin(), out.end(),
-                     [&](const std::string& item) { return same_path(item, p); }))
+                     [&](const std::string& item) { return norm_cmp(item) == norm_cmp(p); }))
       out.push_back(p);
+  }
   if (out.size() > 15) out.resize(15);
   return out;
 }
@@ -914,12 +1189,13 @@ void Workspace::show_recent_workspaces() {
 
 
 std::string Workspace::normalized_root_key(const std::string& dir) const {
-  std::string norm = absolute_path(dir);
+  std::string norm = ws_abs(dir);
   std::replace(norm.begin(), norm.end(), '\\', '/');
   while (norm.size() > 1 && norm.back() == '/') {
     if (norm.size() == 3 && norm[1] == ':') break;  // Windows 盘符根 C:/ 保留末尾 /
     norm.pop_back();
   }
+  if (is_remote()) return vfs_ref().target_label() + ":" + norm;
   return norm;
 }
 
@@ -938,9 +1214,8 @@ std::string Workspace::workspace_recovery_dir() const {
 
 std::string Workspace::file_history_dir(const std::string& file_path) const {
   if (root_dir_.empty() || file_path.empty()) return {};
-  std::error_code ec;
-  std::string key = std::filesystem::relative(to_path(file_path), to_path(root_dir_), ec).string();
-  if (ec || key.empty()) key = core::from_path(to_path(file_path).filename());
+  std::string key = ws_rel(ws_abs(file_path), root_dir_);
+  if (key.empty() || key == ".") key = ws_filename(file_path);
   std::replace(key.begin(), key.end(), '\\', '/');
   std::replace(key.begin(), key.end(), '/', '_');
   return core::workspace_cache_dir("history", normalized_root_key(root_dir_)) + "/" + key;
@@ -949,6 +1224,10 @@ std::string Workspace::file_history_dir(const std::string& file_path) const {
 
 std::string Workspace::single_file_bin_dir(const std::string& file_dir) const {
   const std::string norm = normalized_root_key(file_dir.empty() ? "." : file_dir);
+  if (is_remote()) {
+    return vfs_ref().join_path(vfs_ref().home_dir(),
+                               ".cache/quanta/run/" + core::workspace_hash(norm));
+  }
   std::string dir = core::workspace_cache_dir("run", norm);
   if (has_non_ascii(norm) && has_non_ascii(dir)) {
     // Windows 中文用户名下 LOCALAPPDATA 含非 ASCII 字符时，改用纯 ASCII 临时目录，不污染源码目录。
@@ -964,8 +1243,8 @@ std::string Workspace::single_file_bin_dir(const std::string& file_dir) const {
 
 void Workspace::load_settings() {
   const std::string state_path = workspace_state_file();
-  const std::string project_cfg_path = root_dir_ + "/.quanta/settings.json";
-  auto read_json = [](const std::string& p, core::Json& out) -> bool {
+  const std::string project_cfg_path = ws_join(root_dir_, ".quanta/settings.json");
+  auto read_local_json = [](const std::string& p, core::Json& out) -> bool {
     std::ifstream in(io_path(p));
     if (!in) return false;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -974,11 +1253,23 @@ void Workspace::load_settings() {
     return err.empty() && out.is_object();
   };
   core::Json j = core::Json::object();
-  bool has_state = !state_path.empty() && read_json(state_path, j);
+  bool has_state = !state_path.empty() && read_local_json(state_path, j);
   core::Json proj_cfg = core::Json::object();
-  const bool has_proj = read_json(project_cfg_path, proj_cfg);
+  bool has_proj = false;
+  {
+    std::string proj_text;
+    std::string err;
+    if (ws_read_file(project_cfg_path, proj_text)) {
+      proj_cfg = core::Json::parse(proj_text, &err);
+      has_proj = err.empty() && proj_cfg.is_object();
+    }
+  }
   if (!has_state) {
-    if (!has_proj) return;
+    if (!has_proj) {
+      settings_.set_expanded({});
+      sidebar_.set_expanded({});
+      return;
+    }
     // 兼容旧版：首次迁移时读取一次项目内的 .quanta/settings.json，之后只写回用户状态目录。
     j = proj_cfg;
   }
@@ -1052,6 +1343,27 @@ void Workspace::load_settings() {
     }
     if (!extra_roots_.empty()) sync_sidebar_roots();
   }
+  auto strip_display_local = [](core::Json& cfg) {
+    if (!cfg.is_object()) return;
+    if (const auto* map = cfg.object_items()) {
+      core::Json filtered = core::Json::object();
+      for (const auto& [k, v] : *map) {
+        if (k == "theme" || k == "font_size" || k == "glyph_mode" || k == "vnc_glyph_mode" ||
+            k == "smooth_scroll" || k == "sidebar_width") {
+          continue;
+        }
+        filtered.set(k, v);
+      }
+      cfg = std::move(filtered);
+    }
+  };
+  if (is_remote()) {
+    // 远端工程的字体字号、主题、光栅化与侧栏宽度不覆盖本机显示设置（例如 4K Linux 与 Mac 互连）。
+    strip_display_local(j);
+    strip_display_local(proj_cfg);
+  } else if (has_state && has_proj) {
+    strip_display_local(proj_cfg);
+  }
   settings_.load(j);
   if (has_state && has_proj) {
     // 若用户手动在项目内建了 .quanta/settings.json（可进 Git 的团队规范），以只读方式叠加覆盖。
@@ -1065,6 +1377,7 @@ void Workspace::load_settings() {
 
 
 void Workspace::save_settings() {
+  if (!persist_enabled_) return;
   if (root_dir_.empty()) return;
   const std::string state_path = workspace_state_file();
   if (state_path.empty()) return;
@@ -1164,12 +1477,13 @@ void Workspace::restore_session() {
   for (const std::string& path : session_files_) {
     if (tabs_.size() >= 12) break;
     const auto recovery = recovered.find(path);
-    const bool exists = std::filesystem::is_regular_file(path, ec);
+    const bool exists = ws_stat(path).is_regular;
     if (!exists && recovery == recovered.end()) continue;
     if (exists) {
       open_path(path);
     } else {
       core::Document doc = core::Document::blank();
+      doc.set_vfs(vfs_);
       doc.set_path(path);
       add_tab(std::move(doc));
     }
@@ -1178,13 +1492,14 @@ void Workspace::restore_session() {
   for (const RecoveryEntry& entry : session_recovery_) {
     if (!entry.path.empty() || tabs_.size() >= 12) continue;
     core::Document doc = core::Document::blank();
+    doc.set_vfs(vfs_);
     doc.insert(0, entry.text);
     add_tab(std::move(doc));
     ++restored;
   }
   for (const SessionCursor& cursor : session_cursors_) {
     for (Tab& tab : tabs_) {
-      if (absolute_path(tab.doc->path()) != cursor.path) continue;
+      if (ws_abs(tab.doc->path()) != cursor.path) continue;
       tab.view->goto_position(cursor.row, cursor.col);
       if (cursor.selected) tab.view->select_range(cursor.anchor, tab.view->cursor_offset());
       tab.view->set_scroll_row(cursor.scroll);
@@ -1373,6 +1688,9 @@ bool Workspace::data_tick() {
   bool changed = false;
   if (data_tick_dir_ != ipython_bridge_dir_) {
     // 新桥接目录（新工作区或重启会话）不能沿用旧目录里的变量与图。
+    ++data_poll_gen_;
+    data_poll_needed_ = true;
+    data_poll_next_ms_ = 0.0;
     data_panel_.clear();
     data_tick_dir_ = ipython_bridge_dir_;
     data_tick_content_.clear();
@@ -1380,48 +1698,115 @@ bool Workspace::data_tick() {
     data_tick_oversize_ = false;
     changed = true;
   }
-  const std::string path = data_tick_dir_ + "/snapshot.json";
-  std::error_code ec;
-  const std::uintmax_t size = std::filesystem::file_size(io_path(path), ec);
-  if (ec) {
-    if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
-        !data_panel_.snapshot().error.empty()) {
-      data_panel_.clear();
-      data_tick_content_.clear();
-      data_tick_content_valid_ = false;
-      data_tick_oversize_ = false;
-      changed = true;
+  const std::string path = vfs_ref().join_path(data_tick_dir_, "snapshot.json");
+  auto apply_snapshot_body = [&](std::string content, bool exists, bool oversize) {
+    if (!exists) {
+      if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
+          !data_panel_.snapshot().error.empty()) {
+        data_panel_.clear();
+        data_tick_content_.clear();
+        data_tick_content_valid_ = false;
+        data_tick_oversize_ = false;
+        changed = true;
+      }
+      return;
+    }
+    if (oversize || content.size() > kMaxSnapshotBytes) {
+      if (set_oversize()) changed = true;
+      return;
+    }
+    data_tick_oversize_ = false;
+    if (data_tick_content_valid_ && content == data_tick_content_) return;
+    data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
+    data_tick_content_ = std::move(content);
+    data_tick_content_valid_ = true;
+    for (Tab& tab : tabs_) {
+      DataPreviewTabContent* preview = tab.content ? tab.content->as_data_preview() : nullptr;
+      if (!preview) continue;
+      for (const core::IpythonVariable& variable : data_panel_.snapshot().variables) {
+        if (preview->key() == "ipython-var:" + variable.name) {
+          preview->set_variable(variable);
+          break;
+        }
+      }
+    }
+    changed = true;
+  };
+
+  if (is_remote()) {
+    if (data_poll_ready_.exchange(false)) {
+      uint64_t rgen = 0;
+      std::string rdir;
+      std::string rbody;
+      bool rok = false;
+      bool rover = false;
+      {
+        std::lock_guard<std::mutex> lk(data_poll_mu_);
+        rgen = data_poll_res_gen_;
+        rdir = std::move(data_poll_res_dir_);
+        rbody = std::move(data_poll_res_content_);
+        rok = data_poll_res_ok_;
+        rover = data_poll_res_oversize_;
+      }
+      if (rgen == data_poll_gen_ && rdir == data_tick_dir_) {
+        apply_snapshot_body(std::move(rbody), rok, rover);
+      }
+    }
+    const double now = now_ms();
+    const bool active_shell = ipython_term_ && ipython_term_->running();
+    if (!data_poll_running_ && ipython_panel_open_ &&
+        (data_poll_needed_ || (active_shell && now >= data_poll_next_ms_))) {
+      data_poll_needed_ = false;
+      data_poll_next_ms_ = now + 450.0;
+      if (data_poll_thread_.joinable()) data_poll_thread_.join();
+      data_poll_running_ = true;
+      const uint64_t gen = data_poll_gen_;
+      const std::string dir = data_tick_dir_;
+      core::Vfs* vfs_ptr = &vfs_ref();
+      data_poll_thread_ = std::thread([this, gen, dir, path, vfs_ptr]() {
+        const core::FileStat st = vfs_ptr->stat(path);
+        std::string body;
+        bool ok = false;
+        bool over = false;
+        if (st.exists && st.is_regular) {
+          if (st.size > kMaxSnapshotBytes) {
+            ok = true;
+            over = true;
+          } else {
+            ok = vfs_ptr->read_file(path, body, nullptr);
+            if (ok && body.size() > kMaxSnapshotBytes) over = true;
+          }
+        }
+        {
+          std::lock_guard<std::mutex> lk(data_poll_mu_);
+          data_poll_res_gen_ = gen;
+          data_poll_res_dir_ = dir;
+          data_poll_res_content_ = std::move(body);
+          data_poll_res_ok_ = ok;
+          data_poll_res_oversize_ = over;
+        }
+        data_poll_ready_ = true;
+        data_poll_running_ = false;
+        if (on_async_wake) on_async_wake();
+      });
     }
     return changed;
   }
+
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(io_path(path), ec);
+  if (ec) {
+    apply_snapshot_body({}, false, false);
+    return changed;
+  }
   if (size > kMaxSnapshotBytes) {
-    if (set_oversize()) changed = true;
+    apply_snapshot_body({}, true, true);
     return changed;
   }
   // mtime/size 都可能被粗粒度文件系统或同长度改写骗过：每次读原文做字节比对，
   // 内容没变就不解析也不刷面板。
-  std::string content = core::read_all(path);
-  if (content.size() > kMaxSnapshotBytes) {
-    if (set_oversize()) changed = true;
-    return changed;
-  }
-  data_tick_oversize_ = false;
-  if (data_tick_content_valid_ && content == data_tick_content_) return changed;
-  data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
-  data_tick_content_ = std::move(content);
-  data_tick_content_valid_ = true;
-  // 已打开的变量预览标签跟着快照更新内容，但不切标签也不抢焦点。
-  for (Tab& tab : tabs_) {
-    DataPreviewTabContent* preview = tab.content ? tab.content->as_data_preview() : nullptr;
-    if (!preview) continue;
-    for (const core::IpythonVariable& variable : data_panel_.snapshot().variables) {
-      if (preview->key() == "ipython-var:" + variable.name) {
-        preview->set_variable(variable);
-        break;
-      }
-    }
-  }
-  return true;
+  apply_snapshot_body(core::read_all(path), true, false);
+  return changed;
 }
 
 
@@ -1466,9 +1851,8 @@ void Workspace::open_data_figure(int index) {
     return;
   }
   const std::string path =
-      ipython_bridge_dir_ + "/" + snap.figures[static_cast<size_t>(index)].file;
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(io_path(path), ec)) {
+      vfs_ref().join_path(ipython_bridge_dir_, snap.figures[static_cast<size_t>(index)].file);
+  if (!ws_stat(path).is_regular) {
     notify("图文件已不存在，可能已被新的图顶掉");
     return;
   }
@@ -1549,6 +1933,7 @@ void Workspace::toggle_split_down() {
 
 
 void Workspace::add_tab(core::Document doc, bool preview) {
+  doc.set_vfs(vfs_);
   if (!doc.path().empty() && !root_dir_.empty()) {
     const std::string hdir = file_history_dir(doc.path());
     if (!hdir.empty()) doc.set_history_dir(hdir);
@@ -1588,14 +1973,17 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
   if (ext == ".jpg" || ext == ".jpeg" || ext == ".webp") {
     std::vector<unsigned char> pixels;
     int iw = 0, ih = 0;
-    const bool ok = ext == ".webp" ? decode_webp(path, pixels, iw, ih)
-                                   : decode_jpeg(path, pixels, iw, ih);
+    const bool ok = ext == ".webp" ? decode_webp(vfs_ref(), path, pixels, iw, ih)
+                                   : decode_jpeg(vfs_ref(), path, pixels, iw, ih);
     if (ok && iw > 0 && ih > 0) {
       t.content = make_image_tab_content(*t.doc, std::move(pixels), iw, ih);
     }
     return;
   }
-  cairo_surface_t* surface = cairo_image_surface_create_from_png(path.c_str());
+  std::string bytes;
+  if (!ws_read_file(path, bytes) || bytes.empty()) return;
+  PngMemReader reader{reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), 0};
+  cairo_surface_t* surface = cairo_image_surface_create_from_png_stream(read_png_mem, &reader);
   if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
     cairo_surface_destroy(surface);
     return;
@@ -1616,7 +2004,7 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
 void Workspace::open_path(const std::string& path, bool preview) {
   ensure_root(path);
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (same_path(tabs_[i].doc->path(), path)) {
+    if (ws_same(tabs_[i].doc->path(), path)) {
       active_ = static_cast<int>(i);
       if (!preview) tabs_[i].preview = false;
       return;
@@ -1624,43 +2012,50 @@ void Workspace::open_path(const std::string& path, bool preview) {
   }
   const std::string ext = lower_ext(path);
   const bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp";
+  const core::FileStat st = ws_stat(path);
   if (image) {
     core::Document image_doc = core::Document::blank();
+    image_doc.set_vfs(vfs_);
     image_doc.set_path(path);
     image_doc.set_read_only(true);
     add_tab(std::move(image_doc), preview);
     if (Tab* t = active()) load_image_preview(*t, path);
-  } else if (std::filesystem::exists(path) && looks_binary(path)) {
+  } else if (st.exists && looks_binary(vfs_ref(), path)) {
     core::Document bin_doc = core::Document::blank();
+    bin_doc.set_vfs(vfs_);
     bin_doc.set_path(path);
     bin_doc.set_read_only(true);
     add_tab(std::move(bin_doc), preview);
-    notify("二进制文件，编辑器里打不开：" + std::filesystem::path(path).filename().string());
-  } else if (std::filesystem::exists(path)) {
+    notify("二进制文件，编辑器里打不开：" + ws_filename(path));
+  } else if (st.exists) {
     // 只有 Quanta 自己的 .quanta/launch.json 在打开时自动格式化并回写；
     // 其它 JSON / 旧 .vscode/launch.json 一律不自动改，用户需要时手动格式化。
-    if (core::is_quanta_launch_config_path(absolute_path(path))) {
-      const std::string text = core::read_all(absolute_path(path));
-      std::string format_error;
-      const std::string formatted = core::format_json_text(text, &format_error);
-      if (format_error.empty() && !formatted.empty() && formatted != text)
-        core::write_all(absolute_path(path), formatted);
+    const std::string full_path = ws_abs(path);
+    if (core::is_quanta_launch_config_path(full_path)) {
+      std::string text;
+      if (ws_read_file(full_path, text)) {
+        std::string format_error;
+        const std::string formatted = core::format_json_text(text, &format_error);
+        if (format_error.empty() && !formatted.empty() && formatted != text)
+          ws_write_file(full_path, formatted);
+      }
     }
-    add_tab(core::Document::open(path), preview);
+    add_tab(core::Document::open(path, vfs_), preview);
   } else {
     // 和 VS Code 一样：打开一个还不存在的路径就当新建，保存时才落盘
     core::Document blank_doc = core::Document::blank();
+    blank_doc.set_vfs(vfs_);
     blank_doc.set_path(path);
     add_tab(std::move(blank_doc), preview);
   }
   refresh_git_marks();
   // 重开有历史诊断的文件时立即恢复下划线，不必等服务器下一轮推送。
   apply_problem_marks();
-  const std::string full = absolute_path(path);
+  const std::string full = ws_abs(path);
   erase_same_path(recent_paths_, full);
   recent_paths_.insert(recent_paths_.begin(), full);
   if (recent_paths_.size() > 15) recent_paths_.resize(15);
-  touch_recent_file(full);
+  if (!is_remote()) touch_recent_file(full);
   save_settings();
 }
 
@@ -1668,7 +2063,7 @@ void Workspace::open_path(const std::string& path, bool preview) {
 void Workspace::open_or_focus(const std::string& path, bool preview) {
   settings_.close();
   for (size_t i = 0; i < tabs_.size(); ++i) {
-    if (same_path(tabs_[i].doc->path(), path)) {
+    if (ws_same(tabs_[i].doc->path(), path)) {
       active_ = static_cast<int>(i);
       // 从文件树单击是预览，走命令面板/跳转之类打开则把预览标签转正
       if (!preview) tabs_[i].preview = false;
@@ -1681,7 +2076,6 @@ void Workspace::open_or_focus(const std::string& path, bool preview) {
 
 void Workspace::new_blank() {
   settings_.close();
-  ensure_root("");
   add_tab(core::Document::blank());
 }
 
@@ -1796,6 +2190,7 @@ void Workspace::next_tab() {
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
+  if (active() && !active()->is_virtual()) refresh_git_marks();
 }
 
 
@@ -1806,6 +2201,7 @@ void Workspace::prev_tab() {
     settings_.open();
   else if (!any_settings_visible())
     settings_.close();
+  if (active() && !active()->is_virtual()) refresh_git_marks();
 }
 
 
@@ -1895,6 +2291,7 @@ void Workspace::save_active() {
   }
   if (!save_document(*t)) return;
   refresh_git_marks();
+  scm_refresh();
   refresh_timeline();
   notify("已保存 " + t->doc->name());
 }
@@ -1907,22 +2304,24 @@ void Workspace::save_all() {
     if (save_document(t)) ++saved;
   }
   refresh_git_marks();
-  if (saved > 0) notify("已保存 " + std::to_string(saved) + " 个文件");
+  if (saved > 0) {
+    scm_refresh();
+    notify("已保存 " + std::to_string(saved) + " 个文件");
+  }
 }
 
 
 void Workspace::show_open_dialog() {
-  std::filesystem::path start = std::filesystem::current_path();
-  if (!root_dir_.empty()) start = to_path(root_dir_);
+  std::string start = root_dir_.empty() ? vfs_ref().home_dir() : root_dir_;
   if (const Tab* t = active())
     if (!t->doc->path().empty()) start = t->doc->path();
-  if (pick_file) {
-    const std::string chosen = pick_file(core::from_path(start));
+  if (!is_remote() && pick_file) {
+    const std::string chosen = pick_file(start);
     if (!chosen.empty()) open_path(chosen);
     return;
   }
   dialog_mode_ = FileMode::Open;
-  dialog_.open(FileMode::Open, start, "");
+  dialog_.open_utf8(FileMode::Open, start, "");
 }
 
 
@@ -1935,15 +2334,14 @@ void Workspace::show_save_dialog(std::function<void(bool)> done) {
     if (callback) callback(false);
     return;
   }
-  std::filesystem::path start = std::filesystem::current_path();
-  if (!root_dir_.empty()) start = to_path(root_dir_);
+  std::string start = root_dir_.empty() ? vfs_ref().home_dir() : root_dir_;
   if (!t->doc->path().empty()) {
-    const std::filesystem::path parent = to_path(t->doc->path()).parent_path();
+    const std::string parent = ws_parent(t->doc->path());
     if (!parent.empty()) start = parent;
   }
   const std::string name = t->doc->name().empty() ? "untitled.txt" : t->doc->name();
-  if (pick_save_file) {
-    const std::string chosen = pick_save_file(core::from_path(start / name));
+  if (!is_remote() && pick_save_file) {
+    const std::string chosen = pick_save_file(ws_join(start, name));
     const bool saved = !chosen.empty() && save_document(*t, chosen);
     auto callback = std::move(save_dialog_done_);
     save_dialog_done_ = nullptr;
@@ -1951,26 +2349,25 @@ void Workspace::show_save_dialog(std::function<void(bool)> done) {
     return;
   }
   dialog_mode_ = FileMode::Save;
-  dialog_.open(FileMode::Save, start, name);
+  dialog_.open_utf8(FileMode::Save, start, name);
 }
 
 
 void Workspace::show_open_folder() {
-  // VS Code 在 Windows 上就是系统文件夹选择器；只在平台层没注入时退回自绘对话框。
-  if (pick_folder) {
+  // VS Code 在 Windows 上就是系统文件夹选择器；远端模式或未注入原生对话框时用自绘对话框。
+  if (!is_remote() && pick_folder) {
     const std::string chosen = pick_folder(root_dir_);
     if (!chosen.empty()) open_folder(chosen);
     return;
   }
-  std::filesystem::path start = std::filesystem::current_path();
-  if (!root_dir_.empty()) start = root_dir_;
+  const std::string start = root_dir_.empty() ? vfs_ref().home_dir() : root_dir_;
   dialog_mode_ = FileMode::Folder;
-  dialog_.open(FileMode::Folder, start, "");
+  dialog_.open_utf8(FileMode::Folder, start, "");
 }
 
 
 void Workspace::open_folder(const std::string& path) {
-  if (path.empty() || !std::filesystem::is_directory(path)) return;
+  if (path.empty() || !ws_stat(path).is_dir) return;
   if (!dirty()) {
     apply_open_folder(path);
     return;
@@ -2006,8 +2403,7 @@ void Workspace::open_folder(const std::string& path) {
 
 void Workspace::open_dropped_path(const std::string& path, bool allow_folder) {
   if (path.empty()) return;
-  std::error_code ec;
-  if (std::filesystem::is_directory(to_path(path), ec)) {
+  if (ws_stat(path).is_dir) {
     if (allow_folder)
       open_folder(path);
     else
@@ -2036,8 +2432,7 @@ void Workspace::open_arguments(const std::vector<std::string>& files) {
   };
   // 先确定所有根，再开文件；否则后出现的目录会把先前打开的标签清掉。
   for (const std::string& path : files) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(to_path(path), ec)) open(path, true);
+    if (ws_stat(path).is_dir) open(path, true);
   }
   if (opened_folder) {
     try {
@@ -2047,14 +2442,13 @@ void Workspace::open_arguments(const std::vector<std::string>& files) {
     }
   }
   for (const std::string& path : files) {
-    std::error_code ec;
-    if (!std::filesystem::is_directory(to_path(path), ec)) open(path, false);
+    if (!ws_stat(path).is_dir) open(path, false);
   }
 }
 
 
 void Workspace::apply_open_folder(const std::string& path) {
-  if (path.empty() || !std::filesystem::is_directory(path)) return;
+  if (path.empty() || !ws_stat(path).is_dir) return;
   // 切工作区等价于 VS Code 的 Open Folder：旧标签、对比/预览覆盖层都收掉，
   // 否则文件树换了、编辑器里还留着上一个项目的文件。
   close_lsp_document();
@@ -2091,15 +2485,32 @@ void Workspace::apply_open_folder(const std::string& path) {
   python_bar_stamp_.clear();
   python_bar_root_.clear();
   python_bar_dirty_ = true;
-  root_dir_ = absolute_path(path);  // 统一绝对路径，避免相对/绝对两种写法产生重复根
+  root_dir_ = ws_abs(path);  // 统一绝对路径，避免相对/绝对两种写法产生重复根
   root_set_ = true;
   auto_single_file_root_ = false;
+  recent_paths_.clear();
+  session_files_.clear();
+  session_recovery_.clear();
+  session_cursors_.clear();
+  session_active_ = -1;
+  session_split_ = -1;
+  session_split_h_ = false;
+  session_focus_right_ = false;
+  recovery_sig_ = static_cast<size_t>(-1);
   // 旧工作区的 IPython 桥接快照不能带到新项目；下一次启动 REPL 会重新安装新桥。
   if (!ipython_bridge_dir_.empty()) {
-    std::error_code bridge_ec;
-    std::filesystem::remove(io_path(ipython_bridge_dir_ + "/snapshot.json"), bridge_ec);
+    vfs_ref().remove_file(vfs_ref().join_path(ipython_bridge_dir_, "snapshot.json"));
     ipython_bridge_dir_.clear();
   }
+  ++data_poll_gen_;
+  if (data_poll_thread_.joinable()) data_poll_thread_.join();
+  if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
+  data_poll_ready_ = false;
+  data_poll_running_ = false;
+  data_poll_needed_ = true;
+  ipy_comp_async_ready_ = false;
+  ipy_comp_async_running_ = false;
+  ipython_launch_command_.clear();
   data_panel_.clear();
   data_tick_dir_.clear();
   data_tick_content_.clear();
@@ -2130,20 +2541,53 @@ void Workspace::apply_open_folder(const std::string& path) {
   }
   sidebar_.set_root(root_dir_);
   sidebar_.reload();
+  if (is_remote() && side_tab_ == SideTab::Remote) side_tab_ = SideTab::Explorer;
   load_settings();
   layout_views();
   scm_refresh();
   lsp_dirty_ = true;
-  touch_workspace(root_dir_);
+  if (is_remote() && on_remote_panel_open) on_remote_panel_open();
+  if (!is_remote()) touch_workspace(root_dir_);
+}
+
+
+void Workspace::close_folder(bool force) {
+  if (!force && dirty()) {
+    pending_open_folder_.clear();
+    std::vector<ContextMenu::Item> items;
+    items.push_back({"先保存全部再关闭文件夹", [this] {
+                       save_all();
+                       if (!dirty()) close_folder(true);
+                     }});
+    items.push_back({"不保存，直接关闭文件夹", [this] {
+                       suppress_recovery_ = true;
+                       if (!root_dir_.empty()) save_settings();
+                       suppress_recovery_ = false;
+                       close_folder(true);
+                     }});
+    items.push_back({"取消", nullptr});
+    ctx_.open(editor_x_ + 20, menu_h() + 20, std::move(items));
+    return;
+  }
+  if (!force && !root_dir_.empty()) save_settings();
+  reset_for_remote_switch("");
+  if (!is_remote()) {
+    side_tab_ = SideTab::Explorer;
+    sidebar_open_ = false;
+    sync_side_visibility();
+    last_workspace_.clear();
+    save_global_state();
+  }
+  layout_views();
 }
 
 
 void Workspace::add_workspace_folder(const std::string& path) {
-  if (path.empty() || !std::filesystem::is_directory(path)) return;
-  const std::string abs = absolute_path(path);
+  if (path.empty() || !ws_stat(path).is_dir) return;
+  const std::string abs = ws_abs(path);
   for (const std::string& r : extra_roots_)
-    if (same_path(r, abs)) return;
-  if (same_path(abs, root_dir_)) return;
+    if (ws_same(r, abs)) return;
+  if (ws_same(abs, root_dir_)) return;
   extra_roots_.push_back(abs);
   sync_sidebar_roots();
   scm_refresh();  // 根列表已变，必须取回新增根的状态，不能沿用旧映射。
@@ -2170,34 +2614,150 @@ void Workspace::consume_dialog_result() {
     }
     return;
   }
-  const std::filesystem::path p = dialog_.take_result();
+  const std::string p = dialog_.take_result_utf8();
   if (dialog_mode_ == FileMode::Open) {
-    open_path(core::from_path(p));
+    open_path(p);
     return;
   }
   if (dialog_mode_ == FileMode::Folder) {
     if (add_root_dialog_) {
       add_root_dialog_ = false;
-      add_workspace_folder(core::from_path(p));
+      add_workspace_folder(p);
       return;
     }
     extra_roots_.clear();
-    open_folder(core::from_path(p));
+    open_folder(p);
     return;
   }
   bool saved = false;
-  if (Tab* t = active()) saved = save_document(*t, core::from_path(p));
+  if (Tab* t = active()) saved = save_document(*t, p);
   auto callback = std::move(save_dialog_done_);
   save_dialog_done_ = nullptr;
   if (callback) callback(saved);
 }
 
 
-void Workspace::force_disk_refresh() { disk_check_ms_ = 0; }
+void Workspace::force_disk_refresh() {
+  if (is_remote()) {
+    // 远端模式绝不在主线程里被 inotify 连环轰炸卡死：防抖后交给后台探测线程批量拉回变化。
+    remote_disk_dirty_ = true;
+    const double now = now_ms();
+    if (now - remote_disk_last_ms_ >= 1500.0) {
+      scm_refresh();
+      refresh_git_marks();
+    }
+    return;
+  }
+  disk_check_ms_ = 0;
+  scm_refresh();
+  refresh_git_marks();
+}
+
+bool Workspace::poll_remote_disk() {
+  if (!remote_disk_ready_.exchange(false)) return false;
+  std::map<std::string, std::vector<core::DirEntry>> dirs;
+  std::map<std::string, core::FileStat> files;
+  uint64_t gen = 0;
+  {
+    std::lock_guard<std::mutex> lk(remote_disk_mu_);
+    dirs = std::move(remote_disk_dirs_);
+    files = std::move(remote_disk_files_);
+    gen = remote_disk_result_gen_;
+  }
+  if (gen != remote_disk_generation_ || !is_remote()) return false;
+
+  bool changed = sidebar_.visible() && sidebar_.apply_remote_dirs(dirs, files);
+  for (Tab& t : tabs_) {
+    const std::string full = absolute_path(t.doc->path());
+    if (full.empty()) continue;
+    auto fit = files.find(full);
+    if (fit == files.end()) continue;
+    const core::FileStat& st = fit->second;
+    const bool missing = t.doc->disk_missing(st);
+    if (!missing && !t.doc->disk_changed(st)) continue;
+    if (missing) {
+      if (disk_warned_.insert(full).second) {
+        notify(t.doc->name() + " 已从磁盘删除，内容仍保留；保存可重新创建");
+        changed = true;
+      }
+      continue;
+    }
+    if (t.doc->dirty()) {
+      if (disk_warned_.insert(full).second) {
+        notify(t.doc->name() + " 在磁盘上已更改，保存会覆盖它");
+        changed = true;
+      }
+      continue;
+    }
+    try {
+      t.doc->reload();
+    } catch (const std::exception& e) {
+      if (disk_warned_.insert(full).second) {
+        notify(t.doc->name() + " 重新加载失败: " + e.what());
+        changed = true;
+      }
+      continue;
+    }
+    const int row = std::clamp(t.view->cursor_row(), 0, t.doc->line_count() - 1);
+    t.view->goto_position(row, 0);
+    disk_warned_.erase(full);
+    notify("已重新加载 " + t.doc->name());
+    lsp_dirty_ = true;
+    changed = true;
+  }
+  if (changed && git_run_ && !root_dir_.empty()) {
+    refresh_git_marks();
+    scm_refresh();
+  }
+  return changed;
+}
 
 bool Workspace::disk_tick() {
   const double now = now_ms();
-  if (now - disk_check_ms_ < 2000) return false;
+  if (is_remote()) {
+    bool changed = poll_remote_disk();
+    if (!remote_disk_probe || remote_disk_running_.load()) return changed;
+    const bool due_dirty = remote_disk_dirty_ && (now - remote_disk_last_ms_ >= 1500.0);
+    const bool due_poll = (now - disk_check_ms_ >= 15000.0);
+    if (!due_dirty && !due_poll) return changed;
+    remote_disk_dirty_ = false;
+    remote_disk_last_ms_ = now;
+    disk_check_ms_ = now;
+
+    std::vector<std::string> dirs = sidebar_.visible() ? sidebar_.loaded_dir_paths()
+                                                       : std::vector<std::string>{};
+    std::vector<std::string> files;
+    for (const Tab& t : tabs_) {
+      if (t.is_virtual()) continue;
+      const std::string full = absolute_path(t.doc->path());
+      if (!full.empty()) files.push_back(full);
+    }
+    if (dirs.empty() && files.empty()) return changed;
+
+    if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
+    const uint64_t gen = remote_disk_generation_;
+    auto probe = remote_disk_probe;
+    remote_disk_running_ = true;
+    remote_disk_thread_ = std::thread([this, gen, dirs = std::move(dirs), files = std::move(files),
+                                       probe = std::move(probe)] {
+      std::map<std::string, std::vector<core::DirEntry>> d_out;
+      std::map<std::string, core::FileStat> f_out;
+      const bool ok = probe(dirs, files, d_out, f_out);
+      if (ok) {
+        std::lock_guard<std::mutex> lk(remote_disk_mu_);
+        remote_disk_dirs_ = std::move(d_out);
+        remote_disk_files_ = std::move(f_out);
+        remote_disk_result_gen_ = gen;
+        remote_disk_ready_ = true;
+      }
+      remote_disk_running_ = false;
+      if (ok && on_async_wake) on_async_wake();
+    });
+    return changed;
+  }
+
+  const double interval = 2000.0;
+  if (now - disk_check_ms_ < interval) return false;
   disk_check_ms_ = now;
   bool changed = sidebar_.visible() && sidebar_.sync_disk();
   for (Tab& t : tabs_) {
@@ -2238,6 +2798,10 @@ bool Workspace::disk_tick() {
     lsp_dirty_ = true;
     changed = true;
   }
+  if (changed && git_run_ && !root_dir_.empty()) {
+    refresh_git_marks();
+    scm_refresh();
+  }
   return changed;
 }
 
@@ -2262,8 +2826,7 @@ void Workspace::show_recent() {
   if (list.empty()) return;
   std::vector<Picker::Item> items;
   for (const std::string& path : list) {
-    const std::filesystem::path fp(path);
-    items.push_back(Picker::Item{fp.filename().string(), fp.parent_path().string(), [this, path] {
+    items.push_back(Picker::Item{ws_filename(path), ws_parent(path), [this, path] {
                                    open_or_focus(path);
                                  }});
   }
@@ -2293,8 +2856,9 @@ void Workspace::open_to_side(int idx) {
 
 
 std::string Workspace::title() const {
+  const std::string prefix = is_remote() && !remote_label_.empty() ? "[" + remote_label_ + "] " : "";
   if (const Tab* t = active()) {
-    std::string s = "quanta — " + (t->content ? t->content->title() : "未命名");
+    std::string s = "quanta " + prefix + "— " + (t->content ? t->content->title() : "未命名");
     if (!t->is_virtual() && tabs_.size() > 1) {
       s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
     }
@@ -2302,10 +2866,10 @@ std::string Workspace::title() const {
     return s;
   }
   if (!root_dir_.empty()) {
-    const std::string name = std::filesystem::path(root_dir_).filename().string();
-    if (!name.empty()) return "quanta — " + name;
+    const std::string name = ws_filename(root_dir_);
+    if (!name.empty()) return "quanta " + prefix + "— " + name;
   }
-  return "quanta";
+  return is_remote() && !remote_label_.empty() ? "quanta " + prefix : "quanta";
 }
 
 

@@ -197,6 +197,9 @@ Json text_document(const std::string& path) {
 /// file URI：POSIX 是 file:///abs/path；Windows 盘符写成 file:///D:/path。
 /// 盘符里的冒号**不能**百分号编码，否则 LSP 服务器认不出这是本地路径。
 std::string path_to_uri(const std::string& path) {
+  // 远端 Linux 路径以 '/' 开头；即使在 Windows 客户端上也不能走 std::filesystem::current_path()
+  // 当成相对路径拼上盘符，直接按 POSIX 路径编成 file:///... 即可。
+  if (!path.empty() && path.front() == '/') return "file://" + uri_escape(path);
   std::filesystem::path abs(path);
   if (abs.is_relative()) abs = std::filesystem::current_path() / abs;
   std::string text = abs.generic_string();  // 统一正斜杠

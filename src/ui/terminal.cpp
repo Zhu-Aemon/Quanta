@@ -200,6 +200,7 @@ void Terminal::set_focused(bool v) {
   if (focused_ == v) return;
   focused_ = v;
   has_prev_frame_ = false;
+  ++ui_rev_;
   vt_.send_focus(v);
 }
 
@@ -365,6 +366,7 @@ void Terminal::clear() {
   has_prev_frame_ = false;
   hold_started_at_ = {};
   vt_.reset();
+  ++ui_rev_;
 }
 
 size_t Terminal::buffered_bytes() const { return fed_bytes_; }
@@ -374,6 +376,7 @@ void Terminal::open_search() {
   search_cursor_ = search_.size();
   search_anchor_ = 0;
   search_dragging_ = false;
+  ++ui_rev_;
 }
 
 void Terminal::close_search() {
@@ -384,6 +387,7 @@ void Terminal::close_search() {
   search_scroll_x_ = 0;
   search_dragging_ = false;
   vt_.set_search({});
+  ++ui_rev_;
 }
 
 void Terminal::search_selection(size_t& begin, size_t& end) const {
@@ -418,10 +422,12 @@ void Terminal::search_text(std::string_view s) {
     }
   }
   search_replace_selection(sanitized);
+  ++ui_rev_;
 }
 
 bool Terminal::search_key(const KeyEvent& ev) {
   if (!search_open_) return false;
+  ++ui_rev_;
   size_t begin = 0, end = 0;
   search_selection(begin, end);
   const bool has_sel = begin < end;
@@ -615,12 +621,14 @@ bool Terminal::mouse_down_ex(double x, double y, bool shift, bool ctrl, bool alt
   } else {
     vt_.clear_selection();
   }
+  ++ui_rev_;
   return true;
 }
 
 void Terminal::mouse_move(double x, double y) {
   if (search_dragging_) {
     search_cursor_ = search_offset_at(x);
+    ++ui_rev_;
     return;
   }
   if (mouse_captured_) {
@@ -650,9 +658,11 @@ void Terminal::mouse_move(double x, double y) {
   const int bias = x > sel_down_x_ ? -1 : 0;
   pixel_to_cell(x, y, col, row, bias);
   vt_.extend_selection(col, row);
+  ++ui_rev_;
 }
 
 void Terminal::mouse_up() {
+  const bool had_sel_or_drag = selecting_ || mouse_captured_ || search_dragging_;
   if (mouse_captured_) {
     core::VtMouseInput mi{};
     mi.action = core::VtMouseAction::Release;
@@ -672,10 +682,12 @@ void Terminal::mouse_up() {
   if (selecting_ && !drag_moved_) vt_.clear_selection();
   selecting_ = false;
   search_dragging_ = false;
+  if (had_sel_or_drag) ++ui_rev_;
 }
 
 bool Terminal::scroll(double x, double y, double delta_lines, bool shift) {
   if (!visible_ || !rect_contains(area_, x, y) || delta_lines == 0) return false;
+  ++ui_rev_;
   if (!shift && vt_.mouse_tracking()) {
     core::VtMouseInput mi{};
     mi.action = core::VtMouseAction::Press;

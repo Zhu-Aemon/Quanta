@@ -450,28 +450,69 @@ bool CairoPainter::scroll_copy(Rect r, double dy) {
   const int iw = ix1 - ix;
   const int ih = iy1 - iy;
   const int idy = static_cast<int>(std::lround(dy * sy));
-  if (idy == 0) return true;
   if (iw <= 0 || ih <= 0 || std::abs(idy) >= ih) return false;
+
+  cairo_surface_t* ext = scroll_src_;
+  const bool use_ext = ext && ext != surf && cairo_surface_get_type(ext) == CAIRO_SURFACE_TYPE_IMAGE &&
+                       cairo_image_surface_get_format(ext) == fmt &&
+                       cairo_image_surface_get_width(ext) >= ix1 &&
+                       cairo_image_surface_get_height(ext) >= iy1;
+  if (idy == 0 && !use_ext) return true;
 
   cairo_surface_flush(surf);
   unsigned char* base = cairo_image_surface_get_data(surf);
   const int stride = cairo_image_surface_get_stride(surf);
   const size_t row_bytes = static_cast<size_t>(iw) * 4;
-  if (idy < 0) {
-    const int shift = -idy;
-    for (int y = 0; y < ih - shift; ++y) {
-      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
-                   base + static_cast<size_t>(iy + y + shift) * stride + ix * 4, row_bytes);
+  if (use_ext) {
+    cairo_surface_flush(ext);
+    const unsigned char* sbase = cairo_image_surface_get_data(ext);
+    const int sstride = cairo_image_surface_get_stride(ext);
+    if (!base || !sbase) return false;
+    if (idy == 0) {
+      for (int y = 0; y < ih; ++y) {
+        std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                    sbase + static_cast<size_t>(iy + y) * sstride + ix * 4, row_bytes);
+      }
+    } else if (idy < 0) {
+      const int shift = -idy;
+      for (int y = 0; y < ih - shift; ++y) {
+        std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                    sbase + static_cast<size_t>(iy + y + shift) * sstride + ix * 4, row_bytes);
+      }
+    } else {
+      const int shift = idy;
+      for (int y = shift; y < ih; ++y) {
+        std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                    sbase + static_cast<size_t>(iy + y - shift) * sstride + ix * 4, row_bytes);
+      }
     }
   } else {
-    const int shift = idy;
-    for (int y = ih - 1; y >= shift; --y) {
-      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
-                   base + static_cast<size_t>(iy + y - shift) * stride + ix * 4, row_bytes);
+    if (!base) return false;
+    if (idy < 0) {
+      const int shift = -idy;
+      for (int y = 0; y < ih - shift; ++y) {
+        std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                     base + static_cast<size_t>(iy + y + shift) * stride + ix * 4, row_bytes);
+      }
+    } else {
+      const int shift = idy;
+      for (int y = ih - 1; y >= shift; --y) {
+        std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                     base + static_cast<size_t>(iy + y - shift) * stride + ix * 4, row_bytes);
+      }
     }
   }
   cairo_surface_mark_dirty_rectangle(surf, ix, iy, iw, ih);
   return true;
+}
+
+double CairoPainter::pixel_scale() const {
+  if (!cr_) return 1.0;
+  cairo_surface_t* surf = cairo_get_target(cr_);
+  if (!surf) return 1.0;
+  double sx = 1.0, sy = 1.0;
+  cairo_surface_get_device_scale(surf, &sx, &sy);
+  return sx > 0.5 ? sx : 1.0;
 }
 
 void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
@@ -482,15 +523,23 @@ void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int s
     cairo_surface_destroy(src);
     return;
   }
+  const double dpr = pixel_scale();
+  const bool exact_phys =
+      std::abs(dst.w * dpr - src_w) <= 1.5 && std::abs(dst.h * dpr - src_h) <= 1.5;
   cairo_save(cr_);
   cairo_rectangle(cr_, dst.x, dst.y, dst.w, dst.h);
   cairo_clip(cr_);
-  if (std::abs(dst.w - src_w) < 0.5 && std::abs(dst.h - src_h) < 0.5) {
+  if (std::abs(dst.w - src_w) < 0.5 && std::abs(dst.h - src_h) < 0.5 && dpr <= 1.05) {
     cairo_set_source_surface(cr_, src, std::round(dst.x), std::round(dst.y));
   } else {
-    cairo_translate(cr_, dst.x, dst.y);
+    const double ax = exact_phys ? std::round(dst.x * dpr) / dpr : dst.x;
+    const double ay = exact_phys ? std::round(dst.y * dpr) / dpr : dst.y;
+    cairo_translate(cr_, ax, ay);
     cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
     cairo_set_source_surface(cr_, src, 0, 0);
+    if (cairo_pattern_t* pat = cairo_get_source(cr_)) {
+      cairo_pattern_set_filter(pat, exact_phys ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+    }
   }
   cairo_paint(cr_);
   cairo_restore(cr_);
@@ -936,8 +985,11 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
 
 void CairoPainter::icon(double x, double baseline, std::string_view glyph, double size, Color c) {
   if (glyph.empty()) return;
+  const char32_t cp = core::codepoint_at(glyph, 0);
+  cairo_font_face_t* face =
+      (nerd_ && prefer_nerd_icon(cp, true)) ? nerd_ : icon_;
   cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
-  cairo_set_font_face(cr_, icon_);
+  cairo_set_font_face(cr_, face);
   cairo_set_font_size(cr_, size);
   cairo_new_path(cr_);
   cairo_move_to(cr_, x, baseline);
@@ -946,8 +998,11 @@ void CairoPainter::icon(double x, double baseline, std::string_view glyph, doubl
 
 double CairoPainter::icon_width(std::string_view glyph, double size) const {
   if (glyph.empty()) return 0;
+  const char32_t cp = core::codepoint_at(glyph, 0);
+  cairo_font_face_t* face =
+      (nerd_ && prefer_nerd_icon(cp, true)) ? nerd_ : icon_;
   cairo_save(cr_);
-  cairo_set_font_face(cr_, icon_);
+  cairo_set_font_face(cr_, face);
   cairo_set_font_size(cr_, size);
   cairo_text_extents_t te{};
   cairo_text_extents(cr_, std::string(glyph).c_str(), &te);

@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "core/dap_client.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -32,7 +34,12 @@ class DebugPanel {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area) { area_ = area; }
   bool visible() const { return visible_; }
-  void set_visible(bool v) { visible_ = v; }
+  void set_visible(bool v) {
+    if (visible_ == v) return;
+    visible_ = v;
+    ++ui_rev_;
+  }
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
   void set_breakpoints(std::vector<BreakpointRow> rows);
   /// 异常断点两行的勾选状态（未捕获 / 已捕获）。
@@ -82,6 +89,7 @@ class DebugPanel {
   bool exc_caught_ = false;
   Rect area_;
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
   ScrollModel scroll_;
   int hot_ = -1;
   double adv_ = 9;

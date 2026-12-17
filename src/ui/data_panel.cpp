@@ -49,12 +49,15 @@ void DataPanel::set_snapshot(core::IpythonDataSnapshot snapshot) {
   else if (hot_.kind == DataPanelHit::Kind::Figure &&
            hot_.index >= static_cast<int>(snapshot_.figures.size()))
     hot_ = DataPanelHit{};
+  ++ui_rev_;
 }
 
 void DataPanel::clear() {
   snapshot_ = core::IpythonDataSnapshot{};
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_ = DataPanelHit{};
+  ++ui_rev_;
 }
 
 DataPanelHit DataPanel::hit_for_row(int row) const {
@@ -81,7 +84,11 @@ DataPanelHit DataPanel::hit_at(double x, double y) const {
 
 void DataPanel::mouse_move(double x, double y) {
   if (!visible_) return;
-  hot_ = hit_at(x, y);
+  const DataPanelHit next = hit_at(x, y);
+  if (next != hot_) {
+    hot_ = next;
+    ++ui_rev_;
+  }
 }
 
 void DataPanel::scroll(double rows) {
@@ -121,11 +128,12 @@ void DataPanel::draw(Painter& p, const Theme& t) {
         "在 IPython 中运行代码后，",
         "变量和 matplotlib 图会显示",
         "在这里。",
-        "运行菜单 →",
+        "可在运行菜单中选择",
         "「在 IPython 中运行当前文件」",
     };
     for (const char* line : kHint) {
-      p.text(area_.x + 14, y + (rh - lh_) / 2 + asc_, line, t.text_tertiary);
+      text_fit(p, area_.x + 14, area_.right() - 10, y + (rh - lh_) / 2 + asc_, line,
+               t.text_tertiary);
       y += rh;
     }
     p.restore();
@@ -139,6 +147,8 @@ void DataPanel::draw(Painter& p, const Theme& t) {
   const int first = scroll_.first_row(total);
   const int end = scroll_.end_row(total, vis_rows);
   const double frac_y = scroll_.frac_y(rh);
+  const bool need_scroll = total > static_cast<int>(std::floor(vis_rows));
+  const double pad_r = need_scroll ? 10.0 : 8.0;
   const int first_var = vars_first_row();
   const int var_rows = static_cast<int>(snapshot_.variables.size()) * 2;
   const int figs_first = figs_first_row();
@@ -147,16 +157,18 @@ void DataPanel::draw(Painter& p, const Theme& t) {
     const double baseline = y + (rh - lh_) / 2 + asc_;
     const DataPanelHit hit = hit_for_row(i);
     if (hit.kind != DataPanelHit::Kind::Nothing && hit == hot_) {
-      p.fill(Rect{area_.x + 4, y, area_.w - 8, rh}, t.hover);
+      p.fill_rounded(Rect{area_.x + 6, y + 1, std::max(0.0, area_.w - 12 - (need_scroll ? 5 : 0)),
+                          rh - 2},
+                     5.0, t.hover);
     }
     if (i == error_row()) {
       const std::string prefix = snapshot_.valid ? "错误：" : "快照解析失败：";
-      text_fit(p, area_.x + 14, area_.right() - 8, baseline, prefix + snapshot_.error,
+      text_fit(p, area_.x + 14, area_.right() - pad_r, baseline, prefix + snapshot_.error,
                t.syntax_error);
       continue;
     }
     if (i == vars_header_row()) {
-      p.text(area_.x + 12, baseline,
+      p.text(area_.x + 14, baseline,
              "变量 (" + std::to_string(snapshot_.variables.size()) + ")", t.text_tertiary);
       continue;
     }
@@ -164,24 +176,31 @@ void DataPanel::draw(Painter& p, const Theme& t) {
       const int vi = (i - first_var) / 2;
       const core::IpythonVariable& v = snapshot_.variables[static_cast<size_t>(vi)];
       const double x = area_.x + 14;
-      const double right = area_.right() - 8;
+      const double right = area_.right() - pad_r;
       if ((i - first_var) % 2 == 0) {
-        const double name_w = std::min(adv_ * static_cast<double>(v.name.size() + 1),
-                                       (right - x) * 0.45);
-        text_fit(p, x, x + name_w, baseline, v.name, t.text_primary);
         std::string meta = v.type;
         if (!v.shape.empty()) {
-          if (!meta.empty()) meta += "  ";
+          if (!meta.empty()) meta += " · ";
           meta += v.shape;
         }
-        text_fit(p, x + name_w, right, baseline, meta, t.syntax_type);
+        double name_right = right;
+        if (!meta.empty()) {
+          const double pill_w = std::min((right - x) * 0.56, p.text_width(meta) + 12.0);
+          const double pill_h = std::max(16.0, lh_ - 2.0);
+          const Rect pill{right - pill_w, y + (rh - pill_h) * 0.5, pill_w, pill_h};
+          p.fill_rounded(pill, 4.0, t.elevated);
+          p.frame_rounded(pill, 4.0, t.hairline, 1.0);
+          text_fit(p, pill.x + 6.0, pill.right() - 6.0, baseline, meta, t.syntax_type);
+          name_right = pill.x - 8.0;
+        }
+        text_fit(p, x, name_right, baseline, v.name, t.text_primary);
       } else if (!v.summary.empty()) {
-        text_fit(p, x + 4, right, baseline, v.summary, t.text_secondary);
+        text_fit(p, x + 6, right, baseline, v.summary, t.text_secondary);
       }
       continue;
     }
     if (i == figs_header_row()) {
-      p.text(area_.x + 12, baseline,
+      p.text(area_.x + 14, baseline,
              "图 (" + std::to_string(snapshot_.figures.size()) + ")", t.text_tertiary);
       continue;
     }
@@ -190,9 +209,18 @@ void DataPanel::draw(Painter& p, const Theme& t) {
       if (fi >= 0 && fi < static_cast<int>(snapshot_.figures.size())) {
         const core::IpythonFigure& fig = snapshot_.figures[static_cast<size_t>(fi)];
         const std::string label = "图 " + std::to_string(fi + 1) + "  " + fig.file;
-        text_fit(p, area_.x + 14, area_.right() - 8, baseline, label, t.text_primary);
+        text_fit(p, area_.x + 14, area_.right() - pad_r, baseline, label, t.text_primary);
       }
     }
+  }
+  if (need_scroll && b.h > 20.0) {
+    const double track_h = std::max(0.0, b.h - 6.0);
+    const double thumb_h = std::max(20.0, track_h * vis_rows / static_cast<double>(total));
+    const double thumb_y = b.y + 3.0 + (track_h - thumb_h) * scroll_.ratio(total, vis_rows);
+    p.fill_rounded(Rect{area_.right() - 5, b.y + 3.0, 3.5, track_h}, 1.75,
+                   t.text_tertiary.with_alpha(0.08));
+    p.fill_rounded(Rect{area_.right() - 5, thumb_y, 3.5, thumb_h}, 1.75,
+                   t.text_tertiary.with_alpha(0.40));
   }
   p.restore();
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
@@ -235,9 +263,13 @@ void DataPreviewTabContent::set_variable(const core::IpythonVariable& variable) 
       pos = eol + 1;
     }
   }
-  if (key_ != old_key) scroll_.pos = 0;
+  if (key_ != old_key) {
+    scroll_.pos = 0;
+    ++scroll_.rev;
+  }
   const int total = static_cast<int>(lines_.size());
   scroll_.clamp(total, std::max(1.0, visible_rows()));
+  ++ui_rev_;
 }
 
 double DataPreviewTabContent::visible_rows() const {
@@ -275,7 +307,10 @@ bool DataPreviewTabContent::key(const KeyEvent& ev) {
       scroll_by_rows(page);
       return true;
     case Key::Home:
-      scroll_.pos = 0;
+      if (scroll_.pos != 0.0) {
+        scroll_.pos = 0;
+        ++scroll_.rev;
+      }
       return true;
     case Key::End:
       scroll_.scroll_to(1e9, static_cast<int>(lines_.size()), visible_rows());

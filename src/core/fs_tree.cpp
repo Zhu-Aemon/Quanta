@@ -1,6 +1,7 @@
 #include "core/fs_tree.h"
 
 #include "core/file.h"
+#include "core/vfs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -27,22 +28,21 @@ const std::unordered_set<std::string_view> kIgnoreDirs{
 
 }  // namespace
 
-void fs_load(FsNode& node) {
+void fs_load_entries(FsNode& node, const std::vector<DirEntry>& entries, Vfs* vfs) {
   if (!node.dir || node.loaded) return;
   node.loaded = true;
 
+  Vfs& v = vfs ? *vfs : local_vfs();
   std::vector<FsNode> dirs;
   std::vector<FsNode> files;
-  // 目录枚举由平台注入（Windows 用 FindFirstFileW，\\?\ 长路径也能读）；
-  // 不再用 std::filesystem::directory_iterator——libstdc++ 对 \\?\ 路径会返回错误内容。
-  for (const DirEntry& entry : list_dir(node.path)) {
+  for (const DirEntry& entry : entries) {
     const std::string& name = entry.name;
     // 只按 kIgnoreDirs 过滤目录；.gitignore/.vscode 这类点文件照 VS Code 一样显示
     if (name.empty()) continue;
     if (entry.dir && kIgnoreDirs.count(name) != 0) continue;
     FsNode child;
     child.name = name;
-    child.path = from_path(to_path(node.path) / to_path(name));
+    child.path = v.join_path(node.path, name);
     child.dir = entry.dir;
     (entry.dir ? dirs : files).push_back(std::move(child));
   }
@@ -53,7 +53,30 @@ void fs_load(FsNode& node) {
   for (FsNode& f : files) node.children.push_back(std::move(f));
 }
 
-FsNode fs_root(const std::string& path) {
+void fs_load(FsNode& node, Vfs* vfs) {
+  if (!node.dir || node.loaded) return;
+  Vfs& v = vfs ? *vfs : local_vfs();
+  // 目录枚举统一走 Vfs（本地走平台注入枚举器以支持 \\?\ 长路径，远端走 SSH agent）。
+  fs_load_entries(node, v.list_dir(node.path), vfs);
+}
+
+FsNode fs_root(const std::string& path, Vfs* vfs) {
+  if (vfs && vfs->is_remote()) {
+    std::string p = path.empty() ? vfs->home_dir() : vfs->normalize_path(path, vfs->home_dir());
+    if (p.empty()) p = "/";
+    const FileStat st = vfs->stat(p);
+    if (st.exists && !st.is_dir) p = vfs->parent_path(p);
+    if (p.empty()) p = "/";
+    FsNode root;
+    root.path = p;
+    root.name = vfs->filename(p);
+    if (root.name.empty()) root.name = root.path;
+    root.dir = true;
+    root.expanded = true;
+    fs_load(root, vfs);
+    return root;
+  }
+
   namespace fs = std::filesystem;
   std::error_code ec;
   fs::path p = path.empty() ? fs::current_path(ec) : fs::absolute(to_path(path), ec);
@@ -70,7 +93,7 @@ FsNode fs_root(const std::string& path) {
   if (root.name.empty()) root.name = root.path;
   root.dir = true;
   root.expanded = true;
-  fs_load(root);
+  fs_load(root, vfs);
   return root;
 }
 

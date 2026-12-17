@@ -3,6 +3,7 @@
 #include "ui/file_icons.h"
 
 #include "core/file.h"
+#include "core/vfs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -21,8 +22,9 @@ bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom();
 }
 
-std::string sidebar_path_key(const std::string& path) {
+std::string sidebar_path_key(const std::string& path, core::Vfs& vfs) {
   if (path.empty()) return {};
+  if (vfs.is_remote()) return vfs.normalize_path(path);
   std::error_code ec;
   std::filesystem::path p = core::to_path(path);
   if (p.is_relative()) p = std::filesystem::absolute(p, ec);
@@ -33,15 +35,99 @@ std::string sidebar_path_key(const std::string& path) {
   return out;
 }
 
+int git_mark_priority(char code) {
+  switch (code) {
+    case 'D': return 4;
+    case 'M': return 3;
+    case 'A': return 2;
+    case 'U': return 1;
+    default: return 0;
+  }
+}
+
+void merge_git_mark(std::map<std::string, char>& dst, const std::string& key, char code) {
+  const auto it = dst.find(key);
+  if (it == dst.end() || git_mark_priority(code) > git_mark_priority(it->second)) {
+    dst[key] = code;
+  }
+}
+
+Color git_mark_color(const Theme& t, char code) {
+  const bool light = is_light_theme(t);
+  switch (code) {
+    case 'M': return light ? Color::hex(0xB87514) : Color::hex(0xE2C08D);
+    case 'D': return t.syntax_error;
+    case 'A':
+    case 'U':
+    default: return light ? Color::hex(0x2E8540) : Color::hex(0x73C991);
+  }
+}
+
 }  // namespace
 
+core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
+
+void Sidebar::set_marks(std::map<std::string, char> marks) {
+  marks_ = std::move(marks);
+  file_marks_.clear();
+  dir_marks_.clear();
+  core::Vfs& v = vfs_ref();
+  std::vector<std::string> root_keys;
+  for (const std::string& r : roots_) {
+    const std::string rk = sidebar_path_key(r, v);
+    if (!rk.empty()) root_keys.push_back(rk);
+  }
+  if (root_keys.empty() && !root_.path.empty()) {
+    const std::string rk = sidebar_path_key(root_.path, v);
+    if (!rk.empty()) root_keys.push_back(rk);
+  }
+  auto is_root = [&](const std::string& k) {
+    return std::find(root_keys.begin(), root_keys.end(), k) != root_keys.end();
+  };
+  auto inside_any_root = [&](const std::string& k) {
+    if (root_keys.empty()) return true;
+    for (const std::string& rk : root_keys) {
+      if (v.path_inside(k, rk)) return true;
+    }
+    return false;
+  };
+  for (const auto& [raw_path, code] : marks_) {
+    std::string key = sidebar_path_key(raw_path, v);
+    while (key.size() > 1 && (key.back() == '/' || key.back() == '\\')) key.pop_back();
+    if (key.empty()) continue;
+    merge_git_mark(file_marks_, key, code);
+    // 若 git status 报出未跟踪目录自身（如 ?? server/factors/），目录本身也要带标。
+    if (!is_root(key)) merge_git_mark(dir_marks_, key, code);
+    std::string cur = key;
+    for (int guard = 0; guard < 64; ++guard) {
+      const std::string parent = sidebar_path_key(v.parent_path(cur), v);
+      if (parent.empty() || parent == cur || is_root(parent) || !inside_any_root(parent)) break;
+      merge_git_mark(dir_marks_, parent, code);
+      cur = parent;
+    }
+  }
+  ++ui_rev_;
+}
+
 void Sidebar::set_root(const std::string& path) {
-  roots_ = {path};
-  root_ = core::fs_root(path);
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
+  ++ui_rev_;
+  if (path.empty()) {
+    roots_.clear();
+    root_ = core::FsNode{};
+    root_.name = "未打开文件夹";
+    root_.dir = true;
+    root_.loaded = true;
+    rows_.clear();
+    dirty_ = false;
+    return;
+  }
+  roots_ = {path};
+  root_ = core::fs_root(path, vfs_);
   dirty_ = true;
 }
 
@@ -56,14 +142,15 @@ void Sidebar::set_roots(const std::vector<std::string>& paths) {
   root_.name = "工作区";
   root_.dir = true;
   root_.loaded = true;  // 别让 fs_load 去读空路径
+  core::Vfs& v = vfs_ref();
   for (const std::string& p : paths) {
     core::FsNode n;
     n.path = p;
-    n.name = core::from_path(core::to_path(p).filename());
+    n.name = v.filename(p);
     if (n.name.empty()) n.name = p;
     n.dir = true;
     n.expanded = true;
-    core::fs_load(n);
+    core::fs_load(n, vfs_);
     root_.children.push_back(std::move(n));
   }
   scroll_.pos = 0;
@@ -90,6 +177,12 @@ void Sidebar::set_actions(std::function<void()> new_file, std::function<void()> 
   act_collapse_ = std::move(collapse_all);
 }
 
+void Sidebar::set_empty_actions(std::function<void()> open_folder,
+                                std::function<void()> open_remote) {
+  act_open_folder_ = std::move(open_folder);
+  act_open_remote_ = std::move(open_remote);
+}
+
 void Sidebar::collapse_all() {
   std::function<void(core::FsNode&)> walk = [&](core::FsNode& n) {
     for (core::FsNode& c : n.children) {
@@ -105,6 +198,7 @@ void Sidebar::collapse_all() {
   hot_row_ = -1;
   clear_selection();  // 折叠后不可见的子项不能继续参与批量操作。
   expanded_changed_ = true;
+  ++ui_rev_;
 }
 
 void Sidebar::set_filter(std::string f) {
@@ -112,9 +206,11 @@ void Sidebar::set_filter(std::string f) {
   filter_ = std::move(f);
   dirty_ = true;
   scroll_.pos = 0;
+  ++scroll_.rev;
   focused_row_ = -1;
   hot_row_ = -1;
   clear_selection();  // 过滤前的隐藏多选不能继续成为复制、删除的目标。
+  ++ui_rev_;
 }
 
 void Sidebar::rebuild() {
@@ -123,7 +219,7 @@ void Sidebar::rebuild() {
     // 过滤模式：先把整棵树读满，再只保留命中项和它们的祖先目录
     std::function<void(core::FsNode&)> load_all = [&](core::FsNode& n) {
       if (!n.dir) return;
-      if (!n.loaded) core::fs_load(n);
+      if (!n.loaded) core::fs_load(n, vfs_);
       for (core::FsNode& c : n.children) load_all(c);
     };
     load_all(root_);
@@ -192,11 +288,11 @@ void Sidebar::set_expanded(const std::vector<std::string>& paths) {
                         want_expanded_.end();
       if (!want) continue;
       c.expanded = true;
-      core::fs_load(c);
+      core::fs_load(c, vfs_);
       walk(c);
     }
   };
-  if (!root_.loaded) core::fs_load(root_);
+  if (!root_.loaded) core::fs_load(root_, vfs_);
   walk(root_);
   dirty_ = true;
   scroll_.pos = 0;
@@ -204,43 +300,48 @@ void Sidebar::set_expanded(const std::vector<std::string>& paths) {
 
 bool Sidebar::reveal(const std::string& path) {
   if (!root_.dir) return false;
-  if (!root_.loaded) core::fs_load(root_);
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  fs::path target = fs::absolute(path, ec).lexically_normal();
-  if (ec) return false;
-  fs::path base;
+  if (!root_.loaded) core::fs_load(root_, vfs_);
+  core::Vfs& v = vfs_ref();
+  const std::string target = v.normalize_path(path);
+  if (target.empty()) return false;
+  std::string base;
   core::FsNode* branch = &root_;
   if (root_.path.empty()) {
     // 多根工作区：挑最长的、确实包含目标的那个根
     size_t best = 0;
     for (core::FsNode& c : root_.children) {
       if (!c.dir) continue;
-      const fs::path cb = fs::absolute(c.path, ec).lexically_normal();
-      if (ec) continue;
-      const fs::path rel0 = target.lexically_relative(cb);
-      if (rel0.empty() || *rel0.begin() == fs::path("..")) continue;
-      if (cb.string().size() >= best) {
-        best = cb.string().size();
+      const std::string cb = v.normalize_path(c.path);
+      if (cb.empty() || !v.path_inside(target, cb)) continue;
+      if (cb.size() >= best) {
+        best = cb.size();
         base = cb;
         branch = &c;
       }
     }
     if (base.empty()) return false;
   } else {
-    base = fs::absolute(root_.path, ec).lexically_normal();
-    if (ec) return false;
+    base = v.normalize_path(root_.path);
+    if (base.empty() || !v.path_inside(target, base)) return false;
   }
   // 逐级展开：root/sub/a.txt → 打开 root/sub
-  fs::path cur = base;
-  const fs::path rel = target.lexically_relative(base);
-  if (rel.empty()) return false;
-  for (const fs::path& part : rel) {
-    if (part == rel.filename() && part.has_extension()) break;  // 最后一段是文件本身
-    cur /= part;
+  const std::string rel = v.relative_path(target, base);
+  if (rel.empty() || rel == ".") return false;
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos < rel.size()) {
+    size_t next = rel.find_first_of("/\\", pos);
+    if (next == std::string::npos) next = rel.size();
+    if (next > pos) parts.push_back(rel.substr(pos, next - pos));
+    pos = next + 1;
+  }
+  if (parts.empty()) return false;
+  std::string cur = base;
+  for (size_t idx = 0; idx + 1 < parts.size(); ++idx) {
+    cur = v.join_path(cur, parts[idx]);
     std::function<core::FsNode*(core::FsNode&)> find = [&](core::FsNode& n) -> core::FsNode* {
       for (core::FsNode& c : n.children) {
-        if (c.dir && c.path == cur.string()) return &c;
+        if (c.dir && v.same_path(c.path, cur)) return &c;
       }
       return nullptr;
     };
@@ -248,12 +349,12 @@ bool Sidebar::reveal(const std::string& path) {
     if (!node) return false;
     branch = node;  // 下一层从刚展开的目录往下找
     node->expanded = true;
-    core::fs_load(*node);
+    core::fs_load(*node, vfs_);
   }
   dirty_ = true;
   rebuild();
   for (size_t i = 0; i < rows_.size(); ++i) {
-    if (rows_[i].node->path != target.string()) continue;
+    if (!v.same_path(rows_[i].node->path, target)) continue;
     focused_ = true;
     focused_row_ = static_cast<int>(i);
     select_only(static_cast<int>(i));
@@ -284,8 +385,10 @@ void Sidebar::clamp_timeline() {
 void Sidebar::set_timeline(std::vector<TimelineItem> items) {
   timeline_ = std::move(items);
   timeline_scroll_.pos = 0;
+  ++timeline_scroll_.rev;
   hot_timeline_ = -1;
   clamp_scroll();
+  ++ui_rev_;
 }
 
 void Sidebar::clamp_scroll() {
@@ -331,22 +434,38 @@ void Sidebar::mouse_move(double x, double y) {
     scroll_to_y(y);
     return;
   }
+  const int prev_row = hot_row_;
+  const int prev_act = hot_action_;
+  const int prev_empty = hot_empty_;
+  const int prev_tl = hot_timeline_;
   if (!visible_ || x < area_.x || x > area_.right()) {
     hot_row_ = -1;
     hot_action_ = -1;
-    return;
-  }
-  hot_action_ = -1;
-  if (y < tree_top()) {
-    for (int i = 0; i < 4; ++i)
-      if (inside(action_boxes_[i], x, y)) hot_action_ = i;
-    hot_row_ = -1;
+    hot_empty_ = -1;
     hot_timeline_ = -1;
-    return;
+  } else {
+    hot_action_ = -1;
+    hot_empty_ = -1;
+    if (root_.path.empty() && roots_.empty()) {
+      if (inside(empty_open_box_, x, y)) hot_empty_ = 0;
+      else if (inside(empty_remote_box_, x, y)) hot_empty_ = 1;
+      hot_row_ = -1;
+      hot_timeline_ = -1;
+    } else if (y < tree_top()) {
+      for (int i = 0; i < 4; ++i)
+        if (inside(action_boxes_[i], x, y)) hot_action_ = i;
+      hot_row_ = -1;
+      hot_timeline_ = -1;
+    } else {
+      hot_action_ = -1;
+      hot_row_ = row_at(y);
+      hot_timeline_ = row_at(y) < 0 && y >= list_bottom() ? timeline_row_at(y) : -1;
+    }
   }
-  hot_action_ = -1;
-  hot_row_ = row_at(y);
-  hot_timeline_ = row_at(y) < 0 && y >= list_bottom() ? timeline_row_at(y) : -1;
+  if (hot_row_ != prev_row || hot_action_ != prev_act || hot_empty_ != prev_empty ||
+      hot_timeline_ != prev_tl) {
+    ++ui_rev_;
+  }
 }
 
 void Sidebar::focus_row() {
@@ -397,7 +516,7 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
     case Key::Right:
       if (n->dir && !n->expanded) {
         n->expanded = true;
-        core::fs_load(*n);
+        core::fs_load(*n, vfs_);
         dirty_ = true;
         expanded_changed_ = true;
       } else if (n->dir && focused_row_ + 1 < static_cast<int>(rows_.size()) &&
@@ -425,7 +544,7 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
     case Key::Enter:
       if (n->dir) {
         n->expanded = !n->expanded;
-        if (n->expanded) core::fs_load(*n);
+        if (n->expanded) core::fs_load(*n, vfs_);
         dirty_ = true;
         expanded_changed_ = true;
       } else {
@@ -466,6 +585,17 @@ void Sidebar::jump_to_letter(std::string_view s) {
 bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift, bool dbl) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
+  if (root_.path.empty() && roots_.empty()) {
+    if (inside(empty_open_box_, x, y) && act_open_folder_) {
+      act_open_folder_();
+      return true;
+    }
+    if (inside(empty_remote_box_, x, y) && act_open_remote_) {
+      act_open_remote_();
+      return true;
+    }
+    return true;
+  }
   if (y < tree_top()) {
     for (int i = 0; i < 4; ++i) {
       if (!inside(action_boxes_[i], x, y)) continue;
@@ -515,7 +645,7 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
   if (n->dir) {
     // 第一次单击已经展开/收起，双击的第二次点击不要再翻回去。
     if (!dbl) n->expanded = !n->expanded;
-    if (n->expanded) core::fs_load(*n);
+    if (n->expanded) core::fs_load(*n, vfs_);
     dirty_ = true;
     expanded_changed_ = true;
     return true;
@@ -596,8 +726,8 @@ std::map<std::string, std::string> Sidebar::directory_snapshot() const {
     if (!n.dir || !n.loaded) return;
     if (!n.path.empty()) {
       std::vector<std::string> entries;
-      // 目录枚举走平台注入实现（Windows 长路径安全）；按名字+类型做快照。
-      for (const core::DirEntry& entry : core::list_dir(n.path)) {
+      // 目录枚举统一走 Vfs（本地走平台注入以兼容 Windows 长路径，远端走 SSH agent）。
+      for (const core::DirEntry& entry : vfs_ref().list_dir(n.path)) {
         if (entry.name.empty()) continue;
         entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
       }
@@ -619,7 +749,97 @@ bool Sidebar::sync_disk() {
   return true;
 }
 
+std::vector<std::string> Sidebar::loaded_dir_paths() const {
+  std::vector<std::string> out;
+  if (!root_.dir) return out;
+  const auto walk = [&](const core::FsNode& n, auto&& self) -> void {
+    if (!n.dir || !n.loaded) return;
+    if (!n.path.empty()) out.push_back(n.path);
+    for (const core::FsNode& child : n.children) self(child, self);
+  };
+  walk(root_, walk);
+  return out;
+}
+
+bool Sidebar::apply_remote_dirs(const std::map<std::string, std::vector<core::DirEntry>>& dirs,
+                                const std::map<std::string, core::FileStat>& stats) {
+  if (!root_.dir) return false;
+  std::map<std::string, std::string> next_snap;
+  for (const auto& [dir_path, list] : dirs) {
+    std::vector<std::string> entries;
+    entries.reserve(list.size());
+    for (const core::DirEntry& entry : list) {
+      if (entry.name.empty()) continue;
+      entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
+    }
+    std::sort(entries.begin(), entries.end());
+    std::string signature;
+    for (const std::string& entry : entries)
+      signature += std::to_string(entry.size()) + ":" + entry;
+    next_snap[dir_path] = std::move(signature);
+  }
+  if (next_snap == disk_dirs_) return false;
+
+  std::string focused_path;
+  if (focused_row_ >= 0 && focused_row_ < static_cast<int>(rows_.size()))
+    focused_path = rows_[static_cast<size_t>(focused_row_)].node->path;
+  std::string anchor_path;
+  if (anchor_row_ >= 0 && anchor_row_ < static_cast<int>(rows_.size()))
+    anchor_path = rows_[static_cast<size_t>(anchor_row_)].node->path;
+
+  std::vector<std::string> opened;
+  const auto collect = [&](const core::FsNode& n, auto&& self) -> void {
+    if (!n.dir) return;
+    if (n.expanded) opened.push_back(n.path);
+    for (const core::FsNode& c : n.children) self(c, self);
+  };
+  collect(root_, collect);
+
+  const auto apply_node = [&](core::FsNode& n, auto&& self) -> void {
+    if (!n.dir) return;
+    auto it = dirs.find(n.path);
+    if (it == dirs.end()) return;
+    n.children.clear();
+    n.loaded = false;
+    core::fs_load_entries(n, it->second, vfs_);
+    for (core::FsNode& c : n.children) {
+      if (!c.dir) continue;
+      if (std::find(opened.begin(), opened.end(), c.path) != opened.end()) {
+        c.expanded = true;
+        self(c, self);
+      }
+    }
+  };
+  if (root_.path.empty() && roots_.size() > 1) {
+    for (core::FsNode& c : root_.children) {
+      if (std::find(opened.begin(), opened.end(), c.path) != opened.end()) c.expanded = true;
+      apply_node(c, apply_node);
+    }
+  } else {
+    apply_node(root_, apply_node);
+  }
+  rebuild();
+  const auto row_for = [this](const std::string& path) {
+    if (path.empty()) return -1;
+    for (size_t i = 0; i < rows_.size(); ++i)
+      if (rows_[i].node->path == path) return static_cast<int>(i);
+    return -1;
+  };
+  focused_row_ = row_for(focused_path);
+  anchor_row_ = row_for(anchor_path);
+  selected_.erase(std::remove_if(selected_.begin(), selected_.end(),
+                                 [&](const std::string& path) {
+                                   if (auto sit = stats.find(path); sit != stats.end())
+                                     return !sit->second.exists;
+                                   return row_for(path) < 0;
+                                 }),
+                  selected_.end());
+  if (hot_row_ >= static_cast<int>(rows_.size())) hot_row_ = -1;
+  return true;
+}
+
 void Sidebar::reload() {
+  ++ui_rev_;
   std::string focused_path;
   if (focused_row_ >= 0 && focused_row_ < static_cast<int>(rows_.size()))
     focused_path = rows_[static_cast<size_t>(focused_row_)].node->path;
@@ -637,18 +857,19 @@ void Sidebar::reload() {
   if (root_.path.empty() && roots_.size() > 1) {
     // 多根的根节点只是容器，空路径不能交给 fs_load，否则会误读进程当前目录。
     root_.loaded = true;
+    core::Vfs& v = vfs_ref();
     for (const std::string& path : roots_) {
       core::FsNode n;
       n.path = path;
-      n.name = core::from_path(core::to_path(path).filename());
+      n.name = v.filename(path);
       if (n.name.empty()) n.name = path;
       n.dir = true;
-      core::fs_load(n);
+      core::fs_load(n, vfs_);
       root_.children.push_back(std::move(n));
     }
   } else {
     root_.loaded = false;
-    core::fs_load(root_);
+    core::fs_load(root_, vfs_);
   }
   std::function<void(core::FsNode&)> restore = [&](core::FsNode& n) {
     if (&n == &root_) return;  // 根已经重新加载过，再调一次 fs_load 会追加一份
@@ -657,7 +878,7 @@ void Sidebar::reload() {
     n.expanded = true;
     n.loaded = false;
     n.children.clear();  // fs_load 只追加；重读前必须清掉旧的一份
-    core::fs_load(n);
+    core::fs_load(n, vfs_);
     for (core::FsNode& c : n.children) restore(c);
   };
   for (core::FsNode& c : root_.children) restore(c);
@@ -670,11 +891,10 @@ void Sidebar::reload() {
   };
   focused_row_ = row_for(focused_path);
   anchor_row_ = row_for(anchor_path);
-  selected_.erase(std::remove_if(selected_.begin(), selected_.end(), [](const std::string& path) {
-                    std::error_code ec;
-                    const bool exists = std::filesystem::exists(core::io_path(path), ec);
-                    return !ec && !exists;
-                  }),
+  selected_.erase(std::remove_if(selected_.begin(), selected_.end(),
+                                 [this](const std::string& path) {
+                                   return !vfs_ref().stat(path).exists;
+                                 }),
                   selected_.end());
   if (hot_row_ >= static_cast<int>(rows_.size())) hot_row_ = -1;
 }
@@ -684,7 +904,8 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   if (!visible_) return;
   UiFontScope ui_font(p);
   if (dirty_) rebuild();
-  const std::string emphasized_key = sidebar_path_key(emphasized_path);
+  core::Vfs& v = vfs_ref();
+  const std::string emphasized_key = sidebar_path_key(emphasized_path, v);
 
   p.fill(area_, t.sidebar);
 
@@ -693,6 +914,43 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   p.fill(Rect{area_.x, area_.y, area_.w, hh}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
   const double hb = area_.y + (hh - lh_) / 2 + asc_;
+  const bool empty_ws = root_.path.empty() && roots_.empty();
+  if (empty_ws) {
+    for (Rect& b : action_boxes_) b = Rect{};
+    p.save();
+    p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, area_.w - 28), hh});
+    p.text(area_.x + 14, hb, root_.name, t.text_secondary);
+    p.restore();
+    empty_open_box_ = Rect{};
+    empty_remote_box_ = Rect{};
+    const double pad = 16.0;
+    const double cw = std::max(80.0, area_.w - pad * 2);
+    double ey = tree_top() + 18.0;
+    p.save();
+    p.clip(Rect{area_.x, tree_top(), area_.w, std::max(0.0, list_bottom() - tree_top())});
+    p.text(area_.x + pad, ey + asc_, "尚未打开项目文件夹。", t.text_secondary);
+    ey += lh_ + 8.0;
+    const double btn_h = std::max(30.0, lh_ + 10.0);
+    empty_open_box_ = Rect{area_.x + pad, ey, cw, btn_h};
+    const Color open_bg = hot_empty_ == 0 ? t.accent.with_alpha(0.88) : t.accent;
+    p.fill_rounded(empty_open_box_, 6.0, open_bg);
+    const std::string open_lbl = "打开文件夹";
+    p.text(empty_open_box_.x + (cw - p.text_width(open_lbl)) / 2.0,
+           empty_open_box_.y + (btn_h - lh_) / 2.0 + asc_, open_lbl, Color::hex(0xFFFFFF));
+    ey += btn_h + 16.0;
+    p.text(area_.x + pad, ey + asc_, "也可连接远端 Linux 主机开发。", t.text_tertiary);
+    ey += lh_ + 8.0;
+    empty_remote_box_ = Rect{area_.x + pad, ey, cw, btn_h};
+    p.fill_rounded(empty_remote_box_, 6.0, hot_empty_ == 1 ? ui_hover(t) : t.window);
+    p.frame_rounded(empty_remote_box_, 6.0, t.border, 1.0);
+    const std::string ssh_lbl = "连接远端 SSH…";
+    p.text(empty_remote_box_.x + (cw - p.text_width(ssh_lbl)) / 2.0,
+           empty_remote_box_.y + (btn_h - lh_) / 2.0 + asc_, ssh_lbl, t.text_primary);
+    p.restore();
+    return;
+  }
+  empty_open_box_ = Rect{};
+  empty_remote_box_ = Rect{};
   static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
   const double bw = lh_ <= 21 ? 22.0 : 26.0;
   for (int i = 0; i < 4; ++i) {
@@ -753,39 +1011,51 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
     const double icon_x = x + std::max(18.0, icon_w + 4.0);
     const double name_x = icon_x + std::max(23.0, icon_w + 8.0);
     if (row.node->dir) {
+      const std::string dir_key = sidebar_path_key(row.node->path, v);
+      const auto dmark = dir_marks_.find(dir_key);
+      const bool has_dmark = dmark != dir_marks_.end();
+      const Color dcolor = has_dmark ? git_mark_color(t, dmark->second) : t.text_secondary;
+      const double text_right = has_dmark ? (mark_right - 14.0) : mark_right;
       p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(icon_x, baseline, "\uf3d1", Color::hex(0x7FA9C9));
       p.save();
-      p.clip(Rect{name_x, y, std::max(0.0, mark_right - name_x), rh});
-      p.text(name_x, baseline, row.node->name, t.text_secondary);
+      p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
+      p.text(name_x, baseline, row.node->name, dcolor);
       p.restore();
+      if (has_dmark) {
+        p.fill_rounded(Rect{mark_right - 6.0, y + (rh - 6.0) * 0.5, 6.0, 6.0}, 3.0, dcolor);
+      }
     } else {
       const IconStyle icon = icon_for(row.node->name);
       p.text(icon_x, baseline, icon.glyph, Color::hex(icon.color));
-      const auto mark = marks_.find(row.node->path);
+      const std::string file_key = sidebar_path_key(row.node->path, v);
+      char file_code = 0;
+      if (const auto it = file_marks_.find(file_key); it != file_marks_.end())
+        file_code = it->second;
+      else if (const auto it2 = marks_.find(row.node->path); it2 != marks_.end())
+        file_code = it2->second;
       double text_right = mark_right;
       double mark_x = mark_right;
       std::string letter;
-      if (mark != marks_.end()) {
-        letter.assign(1, mark->second);
+      if (file_code != 0) {
+        letter.assign(1, file_code);
         mark_x = mark_right - p.text_width(letter);
         text_right = mark_x - 8.0;
       }
+      const Color mark_col = file_code != 0 ? git_mark_color(t, file_code) : t.text_primary;
+      const Color name_col =
+          file_code != 0 ? mark_col
+                         : (is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
       p.save();
       p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
-      if (!emphasized_key.empty() && sidebar_path_key(row.node->path) == emphasized_key)
-        p.text_styled(name_x, baseline, row.node->name, t.text_primary, true, false);
+      if (!emphasized_key.empty() && file_key == emphasized_key)
+        p.text_styled(name_x, baseline, row.node->name, name_col, true, false);
       else
-        p.text(name_x, baseline, row.node->name,
-               is_active ? t.text_primary : t.text_primary.with_alpha(0.86));
+        p.text(name_x, baseline, row.node->name, name_col);
       p.restore();
-      if (mark != marks_.end()) {
-        const Color color = mark->second == 'M' ? t.syntax_type
-                            : mark->second == 'D' ? t.syntax_error
-                            : mark->second == 'A' ? t.syntax_string
-                                                  : t.accent;
+      if (!letter.empty()) {
         // 徽标靠右内缩，与滚动条及右侧边线之间留足空隙，避免被半截裁掉或贴线。
-        p.text(mark_x, baseline, letter, color);
+        p.text(mark_x, baseline, letter, mark_col);
       }
     }
   }
