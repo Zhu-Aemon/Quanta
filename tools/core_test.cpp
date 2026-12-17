@@ -1108,6 +1108,28 @@ void test_project_build_plan(const fs::path& dir) {
             rebuild.command.find("-DCMAKE_BUILD_TYPE=Debug") == std::string::npos,
         "已配置工程的重新构建只加 --clean-first，不重新 configure");
 
+  // 容器里编出来的 cache（源码目录 /src、构建目录 /src/build）在宿主上没法直接用：
+  // 必须识别为坏 cache，先清掉再重配，而不是直接 --build 报一条看不懂的错。
+  write_bytes(cmake / "build" / "CMakeCache.txt",
+              "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+              "CMAKE_HOME_DIRECTORY:INTERNAL=/src\n"
+              "CMAKE_CACHEFILE_DIR:INTERNAL=/src/build\n");
+  const core::ProjectBuild stale = core::plan_project_build(core::from_path(cmake), true);
+  check(stale.error.empty() && stale.command.find("cmake -E rm -f ") != std::string::npos &&
+            stale.command.find("CMakeCache.txt") != std::string::npos &&
+            stale.command.find("cmake -E rm -rf ") != std::string::npos &&
+            stale.command.find("cmake -S ") != std::string::npos &&
+            stale.command.find(" -DCMAKE_BUILD_TYPE=Debug") != std::string::npos,
+        "来自别的源码目录的坏 CMakeCache 会被清掉并重新配置");
+  write_bytes(cmake / "build" / "CMakeCache.txt",
+              "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+              "CMAKE_HOME_DIRECTORY:INTERNAL=" + core::from_path(cmake) + "\n"
+              "CMAKE_CACHEFILE_DIR:INTERNAL=" + core::from_path(cmake / "build") + "\n");
+  const core::ProjectBuild matched = core::plan_project_build(core::from_path(cmake), true);
+  check(matched.command.find("cmake -E rm") == std::string::npos &&
+            matched.command.find("cmake -S ") == std::string::npos,
+        "源码目录与构建目录都匹配的 cache 仍然只做增量构建");
+
   const fs::path make = dir / "build-make";
   fs::create_directories(make);
   write_bytes(make / "Makefile", "all:\n\ttrue\n");

@@ -100,7 +100,8 @@ CmakeContext resolve_cmake_context(const std::string& cmake_lists,
   return context;
 }
 
-std::string read_cmake_cache_build_type(const std::string& build_directory) {
+std::string read_cmake_cache_value(const std::string& build_directory,
+                                   const std::string& prefix) {
   if (build_directory.empty()) return {};
   std::error_code ec;
   const std::filesystem::path cache =
@@ -109,7 +110,6 @@ std::string read_cmake_cache_build_type(const std::string& build_directory) {
   std::ifstream in(io_path(from_path(cache)));
   if (!in) return {};
   std::string line;
-  const std::string prefix = "CMAKE_BUILD_TYPE:";
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.rfind(prefix, 0) != 0) continue;
@@ -121,6 +121,22 @@ std::string read_cmake_cache_build_type(const std::string& build_directory) {
     return value.substr(first);
   }
   return {};
+}
+
+std::string read_cmake_cache_build_type(const std::string& build_directory) {
+  return read_cmake_cache_value(build_directory, "CMAKE_BUILD_TYPE:");
+}
+
+/// 规整成绝对、无尾斜杠的路径，便于比较两个 CMakeCache 里的目录字段。
+std::string normalize_cache_dir(const std::string& raw) {
+  if (raw.empty()) return {};
+  std::error_code ec;
+  std::filesystem::path path = to_path(raw);
+  if (path.is_relative()) path = std::filesystem::absolute(path, ec);
+  path = path.lexically_normal();
+  std::string text = from_path(path);
+  while (text.size() > 1 && (text.back() == '/' || text.back() == '\\')) text.pop_back();
+  return text;
 }
 
 ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available, bool clean) {
@@ -147,10 +163,20 @@ ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available,
   const std::string wanted_type = context.build_type;
   const std::string cached_type =
       configured ? read_cmake_cache_build_type(build_dir) : std::string();
+  // 已有 cache 可能是在容器里编出来的（如 /src/build），源码目录和构建目录都对不上；
+  // 此时直接 --build 只会得到一条难懂的 CMake 报错，得先清掉坏 cache 再重新配置。
+  const std::string cached_home =
+      configured ? read_cmake_cache_value(build_dir, "CMAKE_HOME_DIRECTORY:") : std::string();
+  const std::string cached_dir =
+      configured ? read_cmake_cache_value(build_dir, "CMAKE_CACHEFILE_DIR:") : std::string();
+  const bool stale_cache =
+      (!cached_home.empty() && normalize_cache_dir(cached_home) != normalize_cache_dir(source_dir)) ||
+      (!cached_dir.empty() && normalize_cache_dir(cached_dir) != normalize_cache_dir(build_dir));
   // 未指定 buildType 时保持旧行为：已有 cache 不重配（保留用户选的 Release 等）；
   // 指定了 buildType 且与已有 cache 不一致才显式重配。
   const bool reconfigure =
-      !configured || (!wanted_type.empty() && !cached_type.empty() && cached_type != wanted_type);
+      stale_cache || !configured ||
+      (!wanted_type.empty() && !cached_type.empty() && cached_type != wanted_type);
   auto build_command = [&]() {
     std::string cmd = "cmake --build " + qbuild;
     if (clean) cmd += " --clean-first";
@@ -168,9 +194,16 @@ ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available,
     return plan;
   }
   const std::string type_arg = wanted_type.empty() ? "Debug" : wanted_type;
-  std::string configure = "cmake -S " + qroot + " -B " + qbuild +
-                          " -DCMAKE_BUILD_TYPE=" + type_arg +
-                          " -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
+  std::string configure;
+  if (stale_cache) {
+    // 用 cmake -E rm 而不是 rm -rf / rmdir：三端和任意生成器都能跑。
+    configure += "cmake -E rm -f " +
+                 shell::quote(from_path(to_path(build_dir) / "CMakeCache.txt")) + " && cmake -E rm -rf " +
+                 shell::quote(from_path(to_path(build_dir) / "CMakeFiles")) + " && ";
+  }
+  configure += "cmake -S " + qroot + " -B " + qbuild +
+               " -DCMAKE_BUILD_TYPE=" + type_arg +
+               " -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
   // 只有全新配置才能选生成器；已有 cache 时加 -G 会因为生成器不匹配直接失败。
   if (!configured && ninja_available) configure += " -G Ninja";
   plan.command = configure + " && " + build_command();
