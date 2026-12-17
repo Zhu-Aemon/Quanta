@@ -41,7 +41,11 @@ class DiffView {
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void place(Rect area) { area_ = area; }
-  void set_show_title(bool on) { show_title_ = on; }
+  void set_show_title(bool on) {
+    if (show_title_ == on) return;
+    show_title_ = on;
+    ++ui_rev_;
+  }
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
   void draw(Painter& p, const Theme& t);
@@ -49,6 +53,8 @@ class DiffView {
   bool key(const KeyEvent& ev);
   void scroll(double rows, bool horizontal = false);
   double scroll_pos() const { return vscroll_.pos; }
+  uint64_t content_revision() const { return ui_rev_; }
+  uint64_t scroll_revision() const { return rev_mix_double(vscroll_.rev, scroll_x_); }
   const std::string& title() const { return title_; }
   bool mouse_down(double x, double y);
   void mouse_move(double x, double y);
@@ -93,6 +99,7 @@ class DiffView {
   std::vector<Row> rows_;
   std::vector<VisualRow> wrapped_;
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
   bool wrap_ = false;
   bool wrap_dirty_ = true;
   bool pending_jump_diff_ = false;

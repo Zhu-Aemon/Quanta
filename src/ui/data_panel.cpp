@@ -49,12 +49,15 @@ void DataPanel::set_snapshot(core::IpythonDataSnapshot snapshot) {
   else if (hot_.kind == DataPanelHit::Kind::Figure &&
            hot_.index >= static_cast<int>(snapshot_.figures.size()))
     hot_ = DataPanelHit{};
+  ++ui_rev_;
 }
 
 void DataPanel::clear() {
   snapshot_ = core::IpythonDataSnapshot{};
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_ = DataPanelHit{};
+  ++ui_rev_;
 }
 
 DataPanelHit DataPanel::hit_for_row(int row) const {
@@ -81,7 +84,11 @@ DataPanelHit DataPanel::hit_at(double x, double y) const {
 
 void DataPanel::mouse_move(double x, double y) {
   if (!visible_) return;
-  hot_ = hit_at(x, y);
+  const DataPanelHit next = hit_at(x, y);
+  if (next != hot_) {
+    hot_ = next;
+    ++ui_rev_;
+  }
 }
 
 void DataPanel::scroll(double rows) {
@@ -256,9 +263,13 @@ void DataPreviewTabContent::set_variable(const core::IpythonVariable& variable) 
       pos = eol + 1;
     }
   }
-  if (key_ != old_key) scroll_.pos = 0;
+  if (key_ != old_key) {
+    scroll_.pos = 0;
+    ++scroll_.rev;
+  }
   const int total = static_cast<int>(lines_.size());
   scroll_.clamp(total, std::max(1.0, visible_rows()));
+  ++ui_rev_;
 }
 
 double DataPreviewTabContent::visible_rows() const {
@@ -296,7 +307,10 @@ bool DataPreviewTabContent::key(const KeyEvent& ev) {
       scroll_by_rows(page);
       return true;
     case Key::Home:
-      scroll_.pos = 0;
+      if (scroll_.pos != 0.0) {
+        scroll_.pos = 0;
+        ++scroll_.rev;
+      }
       return true;
     case Key::End:
       scroll_.scroll_to(1e9, static_cast<int>(lines_.size()), visible_rows());

@@ -63,6 +63,7 @@ class RemotePanel {
 
   const Rect& area() const { return area_; }
   double header_h() const { return lh_ > 21.0 ? lh_ + 14.0 : kHeaderH; }
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
  private:
   struct HitBox {
@@ -114,6 +115,7 @@ class RemotePanel {
   ScrollModel scroll_;
   std::vector<HitBox> hits_;
   int hot_index_ = -1;
+  uint64_t ui_rev_ = 0;
 };
 
 }  // namespace ui

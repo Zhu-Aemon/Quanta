@@ -7,6 +7,7 @@
 #include "core/git_model.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -38,13 +39,21 @@ class GitLogView {
   void set_commits(std::vector<core::GitCommit> commits, bool all_branches,
                    const std::string& current_branch);
   void set_selected_files(const std::string& hash, std::vector<core::GitCommitFile> files);
-  void set_loading(bool loading) { loading_ = loading; }
+  void set_loading(bool loading) {
+    if (loading_ == loading) return;
+    loading_ = loading;
+    ++ui_rev_;
+  }
   void select_hash(const std::string& hash);
 
   const core::GitCommit* selected_commit() const;
   const std::string& filter_query() const { return query_; }
   bool filter_focused() const { return search_focus_; }
-  void clear_focus() { search_focus_ = false; }
+  void clear_focus() {
+    if (!search_focus_) return;
+    search_focus_ = false;
+    ++ui_rev_;
+  }
   bool caret_view_rect(double& x, double& y, double& h) const;
 
   void draw(Painter& p, const Theme& t);
@@ -56,6 +65,8 @@ class GitLogView {
   bool mouse_move_changed(double x, double y);
   void scroll(double rows);
   double scroll_pos() const { return list_scroll_.pos; }
+  uint64_t content_revision() const { return ui_rev_; }
+  uint64_t scroll_revision() const { return rev_mix(list_scroll_.rev, files_scroll_.rev); }
 
  private:
   double toolbar_h() const;
@@ -83,6 +94,7 @@ class GitLogView {
   bool all_branches_ = true;
   std::string current_branch_;
   bool loading_ = false;
+  uint64_t ui_rev_ = 0;
 
   // 顶部过滤输入与按钮命中框
   std::string query_;

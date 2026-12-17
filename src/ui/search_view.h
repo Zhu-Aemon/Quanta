@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "core/search.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -25,14 +27,17 @@ class SearchView {
   void resize(Rect area) { area_ = area; }
   bool visible() const { return visible_; }
   void set_visible(bool v) {
+    if (visible_ != v) ++ui_rev_;
     visible_ = v;
     if (!v) set_focus(false);
   }
   bool focus() const { return focus_; }
   void set_focus(bool v) {
+    if (focus_ != v) ++ui_rev_;
     focus_ = v;
     if (!v) dragging_ = false;
   }
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
 
   void text(std::string_view s);
@@ -131,6 +136,7 @@ class SearchView {
   int selected_ = -1;
   int hot_ = -1;
   int hot_option_ = -1;
+  uint64_t ui_rev_ = 0;
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;

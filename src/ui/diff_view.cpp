@@ -167,8 +167,10 @@ void DiffView::set_word_wrap(bool on) {
   } else {
     pending_anchor_row_ = -1;
     vscroll_.pos = static_cast<double>(anchor_row);
+    ++vscroll_.rev;
   }
   clamp_scroll();
+  ++ui_rev_;
 }
 
 void DiffView::open(std::string title, const std::string& old_text, const std::string& new_text,
@@ -184,10 +186,12 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   hot_hunk_btn_ = -1;
   build(old_text, new_text, lang_a, lang_b);
   vscroll_.pos = 0;
+  ++vscroll_.rev;
   scroll_x_ = 0;
   hot_close_ = false;
   wrap_dirty_ = true;
   visible_ = true;
+  ++ui_rev_;
   // 若首个差异离顶部很远，打开时直接滚到首个差异前几行，省得先翻几页白板。
   first_diff_row_ = -1;
   for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
@@ -314,6 +318,7 @@ void DiffView::rebuild_wrap(double code_w) {
 
 void DiffView::set_hunk_actions(std::optional<HunkActions> actions) {
   hunk_actions_ = std::move(actions);
+  ++ui_rev_;
   for (Row& r : rows_) {
     r.hunk_idx = -1;
     r.hunk_head = false;
@@ -410,7 +415,9 @@ bool DiffView::mouse_move_changed(double x, double y) {
       break;
     }
   }
-  return hot_close_ != prev_close || hot_hunk_btn_ != prev_hunk;
+  const bool changed = hot_close_ != prev_close || hot_hunk_btn_ != prev_hunk;
+  if (changed) ++ui_rev_;
+  return changed;
 }
 
 bool DiffView::key(const KeyEvent& ev) {

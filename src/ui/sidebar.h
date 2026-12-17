@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -9,6 +10,7 @@
 #include "core/fs_tree.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -47,7 +49,11 @@ class Sidebar {
   bool key(const KeyEvent& ev, std::string& out);
   /// 键盘输入时跳到下一个匹配前缀的条目；ASCII 忽略大小写，UTF-8 完整比较。
   void jump_to_letter(std::string_view s);
-  void set_focused(bool f) { focused_ = f; }
+  void set_focused(bool f) {
+    if (focused_ == f) return;
+    focused_ = f;
+    ++ui_rev_;
+  }
   /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
   void set_actions(std::function<void()> new_file, std::function<void()> new_folder,
                    std::function<void()> refresh, std::function<void()> collapse_all);
@@ -99,7 +105,14 @@ class Sidebar {
   bool is_selected(const std::string& path) const;
   void clear_selection();
   bool visible() const { return visible_; }
-  void set_visible(bool v) { visible_ = v; }
+  void set_visible(bool v) {
+    if (visible_ == v) return;
+    visible_ = v;
+    ++ui_rev_;
+  }
+  uint64_t revision() const {
+    return rev_mix(rev_mix(ui_rev_, scroll_.rev), timeline_scroll_.rev);
+  }
   double width() const { return visible_ ? width_ : 0; }
   /// 拖拽左边界可改宽度，这里存当前值。
   void set_width(double w) { width_ = w < kMinWidth ? kMinWidth : (w > kMaxWidth ? kMaxWidth : w); }
@@ -173,6 +186,7 @@ class Sidebar {
   bool timeline_open_ = true;
   ScrollModel timeline_scroll_;
   int hot_timeline_ = -1;
+  uint64_t ui_rev_ = 0;
 
   double adv_ = 8;
   double adv_wide_ = 16;

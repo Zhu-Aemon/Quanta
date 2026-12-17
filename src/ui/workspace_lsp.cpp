@@ -2350,7 +2350,7 @@ void Workspace::set_lsp_servers(core::LspClient* cpp, core::LspClient* python) {
     c->on_hover = [this](int id, std::string text) {
       if (id != hover_pending_) return;
       hover_pending_ = -1;
-      if (text.empty()) return;
+      if (text.empty() || hit_layer_at(last_x_, last_y_) != UiLayer::EditorPane) return;
       hover_text_ = std::move(text);
       peek_show_ = false;
       hover_box_ = Rect{};
@@ -2643,13 +2643,14 @@ bool Workspace::lsp_tick() {
     request_signature();
   }
 
-  // 悬停提示：鼠标在正文里静置 600ms 且没有已显示的提示，就问一次服务器
+  // 悬停提示：鼠标在顶层编辑区真实代码字符上方静置 600ms 时才请求服务器
   if (hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
       now_ms() - hover_move_ms_ > 600 && now_ms() - lsp_change_ms_ > 1500 &&
+      hit_layer_at(last_x_, last_y_) == UiLayer::EditorPane &&
       last_x_ >= editor_x_ && last_y_ >= editor_top_ &&
       last_y_ < work_bottom() - bottom_h_) {
     size_t off = 0;
-    if (t->view->offset_at_point(local_x(last_x_), last_y_ - editor_top_, off)) {
+    if (t->view->text_offset_at_point(local_x(last_x_), last_y_ - editor_top_, off)) {
       const int row = t->doc->row_of(off);
       const size_t lb = t->doc->line_begin(row);
       const std::string line = t->doc->text().substr(lb, off > lb ? off - lb : 0);

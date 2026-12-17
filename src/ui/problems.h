@@ -6,6 +6,7 @@
 
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -35,10 +36,12 @@ class Problems {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
   void set_visible(bool on) {
+    if (visible_ != on) ++ui_rev_;
     visible_ = on;
     if (!on) clear_focus();
   }
   bool visible() const { return visible_; }
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
   /// 有底部标签栏时代管标题，隐藏自己那一条。
   void set_show_header(bool v) {
@@ -62,6 +65,7 @@ class Problems {
   Rect filter_rect() const;
   bool filter_focus() const { return filter_focus_; }
   void set_filter_focus(bool v) {
+    if (filter_focus_ != v) ++ui_rev_;
     filter_focus_ = v;
     if (v) list_focus_ = false;
     if (!v) filter_dragging_ = false;
@@ -115,6 +119,7 @@ class Problems {
   bool list_focus_ = false;
   int selected_row_ = -1;
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
   bool show_header_ = true;
   double header_h_ = kHeaderH;
   double filter_h_ = 0;

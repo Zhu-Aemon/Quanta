@@ -33,6 +33,7 @@ void Scm::set_metrics(double advance, double advance_wide, double line_height, d
 }
 
 void Scm::set_visible(bool v) {
+  if (visible_ != v) ++ui_rev_;
   visible_ = v;
   if (!v) {
     commit_focus_ = false;
@@ -47,6 +48,7 @@ void Scm::set_status(std::string_view raw, bool in_merge, bool in_rebase) {
   rebuild_rows();
   scroll_.clamp(static_cast<int>(rows_.size()), std::max(1.0, list_rect().h / row_h()));
   hot_row_ = -1;
+  ++ui_rev_;
 }
 
 bool Scm::optimistic_toggle_stage(const std::string& path, bool unstage) {
@@ -143,6 +145,7 @@ bool Scm::optimistic_stage_all(bool stage_all) {
 }
 
 void Scm::rebuild_rows() {
+  ++ui_rev_;
   rows_.clear();
   std::vector<int> conflicts;
   std::vector<int> staged;
@@ -237,6 +240,13 @@ std::string Scm::hover_tip(Rect& anchor_out) const {
 
 void Scm::mouse_move(double x, double y) {
   if (!visible_) return;
+  const int prev_row = hot_row_;
+  const int prev_rbtn = hot_row_btn_;
+  const int prev_hbtn = hot_header_btn_;
+  const bool prev_branch = hot_branch_;
+  const bool prev_cbox = hot_commit_box_;
+  const bool prev_elog = hot_empty_log_;
+  const int prev_cact = hot_commit_act_;
   hot_row_ = -1;
   hot_row_btn_ = 0;
   hot_header_btn_ = 0;
@@ -244,34 +254,39 @@ void Scm::mouse_move(double x, double y) {
   hot_commit_box_ = false;
   hot_empty_log_ = false;
   hot_commit_act_ = 0;
-  if (!pt_in(area_, x, y)) return;
+  if (pt_in(area_, x, y)) {
+    if (pt_in(branch_rect_, x, y)) hot_branch_ = true;
+    for (const HeaderBtn& b : header_btns_) {
+      if (pt_in(b.box, x, y)) hot_header_btn_ = b.id;
+    }
+    if (pt_in(commit_input_rc_, x, y)) hot_commit_box_ = true;
+    if (pt_in(empty_log_rc_, x, y)) hot_empty_log_ = true;
+    if (pt_in(commit_btn_rc_, x, y)) hot_commit_act_ = 1;
+    else if (pt_in(commit_push_rc_, x, y)) hot_commit_act_ = 2;
+    else if (pt_in(amend_rc_, x, y)) hot_commit_act_ = 3;
+    else if (pt_in(op_continue_rc_, x, y)) hot_commit_act_ = 4;
+    else if (pt_in(op_abort_rc_, x, y)) hot_commit_act_ = 5;
 
-  if (pt_in(branch_rect_, x, y)) hot_branch_ = true;
-  for (const HeaderBtn& b : header_btns_) {
-    if (pt_in(b.box, x, y)) hot_header_btn_ = b.id;
-  }
-  if (pt_in(commit_input_rc_, x, y)) hot_commit_box_ = true;
-  if (pt_in(empty_log_rc_, x, y)) hot_empty_log_ = true;
-  if (pt_in(commit_btn_rc_, x, y)) hot_commit_act_ = 1;
-  else if (pt_in(commit_push_rc_, x, y)) hot_commit_act_ = 2;
-  else if (pt_in(amend_rc_, x, y)) hot_commit_act_ = 3;
-  else if (pt_in(op_continue_rc_, x, y)) hot_commit_act_ = 4;
-  else if (pt_in(op_abort_rc_, x, y)) hot_commit_act_ = 5;
-
-  const Rect lr = list_rect();
-  if (pt_in(lr, x, y)) {
-    hot_row_ = scroll_.hit_row(y - lr.y, row_h(), static_cast<int>(rows_.size()));
-    if (hot_row_ >= 0 && hot_row_ < static_cast<int>(rows_.size())) {
-      const DisplayRow& row = rows_[static_cast<size_t>(hot_row_)];
-      if (row.kind == RowKind::FileItem) {
-        if (x >= area_.right() - 44.0 && x < area_.right() - 24.0) hot_row_btn_ = 1;
-        else if (x >= area_.right() - 64.0 && x < area_.right() - 44.0) hot_row_btn_ = 2;
-      } else {
-        if (x >= area_.right() - 30.0 && x < area_.right() - 8.0) hot_row_btn_ = 1;
-        else if (row.section == 2 && x >= area_.right() - 52.0 && x < area_.right() - 30.0)
-          hot_row_btn_ = 2;
+    const Rect lr = list_rect();
+    if (pt_in(lr, x, y)) {
+      hot_row_ = scroll_.hit_row(y - lr.y, row_h(), static_cast<int>(rows_.size()));
+      if (hot_row_ >= 0 && hot_row_ < static_cast<int>(rows_.size())) {
+        const DisplayRow& row = rows_[static_cast<size_t>(hot_row_)];
+        if (row.kind == RowKind::FileItem) {
+          if (x >= area_.right() - 44.0 && x < area_.right() - 24.0) hot_row_btn_ = 1;
+          else if (x >= area_.right() - 64.0 && x < area_.right() - 44.0) hot_row_btn_ = 2;
+        } else {
+          if (x >= area_.right() - 30.0 && x < area_.right() - 8.0) hot_row_btn_ = 1;
+          else if (row.section == 2 && x >= area_.right() - 52.0 && x < area_.right() - 30.0)
+            hot_row_btn_ = 2;
+        }
       }
     }
+  }
+  if (hot_row_ != prev_row || hot_row_btn_ != prev_rbtn || hot_header_btn_ != prev_hbtn ||
+      hot_branch_ != prev_branch || hot_commit_box_ != prev_cbox ||
+      hot_empty_log_ != prev_elog || hot_commit_act_ != prev_cact) {
+    ++ui_rev_;
   }
 }
 
@@ -400,15 +415,18 @@ bool Scm::text(const std::string& utf8) {
   }
   commit_msg_.insert(commit_cursor_, utf8);
   commit_cursor_ += utf8.size();
+  ++ui_rev_;
   return true;
 }
 
 bool Scm::mouse_down(double x, double y) {
   if (!visible_ || !pt_in(area_, x, y)) {
+    if (commit_focus_ || select_all_) ++ui_rev_;
     commit_focus_ = false;
     select_all_ = false;
     return false;
   }
+  ++ui_rev_;
   if (branch_hit(x, y)) {
     commit_focus_ = false;
     select_all_ = false;

@@ -79,6 +79,7 @@ void OutputPanel::append(std::string_view text) {
   }
   scroll_ = 0;  // 新输出回到跟随尾部
   clamp_scroll();
+  ++ui_rev_;
 }
 
 void OutputPanel::clear() {
@@ -87,6 +88,7 @@ void OutputPanel::clear() {
   scroll_ = 0;
   exit_code_ = -2;
   clear_selection();
+  ++ui_rev_;
 }
 
 void OutputPanel::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -104,9 +106,11 @@ bool OutputPanel::has_selection() const {
 }
 
 void OutputPanel::clear_selection() {
+  if (!has_selection() && !selecting_) return;
   sel_anchor_ = {};
   sel_focus_ = {};
   selecting_ = false;
+  ++ui_rev_;
 }
 
 void OutputPanel::selection_bounds(int& l1, size_t& o1, int& l2, size_t& o2) const {
@@ -157,13 +161,17 @@ void OutputPanel::mouse_down(double x, double y, bool shift) {
   if (!shift || sel_anchor_.line < 0) sel_anchor_ = p;
   sel_focus_ = p;
   selecting_ = true;
+  ++ui_rev_;
 }
 
 void OutputPanel::mouse_move(double x, double y) {
   if (!selecting_) return;
   const TextPos p = pos_at(x, y);
   if (p.line < 0) return;
-  sel_focus_ = p;
+  if (sel_focus_.line != p.line || sel_focus_.off != p.off) {
+    sel_focus_ = p;
+    ++ui_rev_;
+  }
 }
 
 void OutputPanel::mouse_up() { selecting_ = false; }
@@ -195,8 +203,10 @@ void OutputPanel::clamp_scroll() {
 }
 
 void OutputPanel::scroll(double rows) {
+  const int prev = scroll_;
   scroll_ -= static_cast<int>(rows);
   clamp_scroll();
+  if (scroll_ != prev) ++ui_rev_;
 }
 
 void OutputPanel::draw(Painter& p, const Theme& t, int exit_code) {

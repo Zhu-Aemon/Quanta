@@ -1,10 +1,12 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -24,11 +26,20 @@ class Outline {
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
-  void set_visible(bool on) { visible_ = on; }
+  void set_visible(bool on) {
+    if (visible_ == on) return;
+    visible_ = on;
+    ++ui_rev_;
+  }
   bool visible() const { return visible_; }
   void set_entries(std::vector<Entry> entries);
-  void set_active_row(int row) { active_row_ = row; }
+  void set_active_row(int row) {
+    if (active_row_ == row) return;
+    active_row_ = row;
+    ++ui_rev_;
+  }
   void clear();
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
@@ -43,6 +54,7 @@ class Outline {
   Rect area_;
   std::vector<Entry> entries_;
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
   ScrollModel scroll_;
   int hot_row_ = -1;
   int active_row_ = 0;

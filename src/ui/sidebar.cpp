@@ -106,13 +106,16 @@ void Sidebar::set_marks(std::map<std::string, char> marks) {
       cur = parent;
     }
   }
+  ++ui_rev_;
 }
 
 void Sidebar::set_root(const std::string& path) {
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
+  ++ui_rev_;
   if (path.empty()) {
     roots_.clear();
     root_ = core::FsNode{};
@@ -195,6 +198,7 @@ void Sidebar::collapse_all() {
   hot_row_ = -1;
   clear_selection();  // 折叠后不可见的子项不能继续参与批量操作。
   expanded_changed_ = true;
+  ++ui_rev_;
 }
 
 void Sidebar::set_filter(std::string f) {
@@ -202,9 +206,11 @@ void Sidebar::set_filter(std::string f) {
   filter_ = std::move(f);
   dirty_ = true;
   scroll_.pos = 0;
+  ++scroll_.rev;
   focused_row_ = -1;
   hot_row_ = -1;
   clear_selection();  // 过滤前的隐藏多选不能继续成为复制、删除的目标。
+  ++ui_rev_;
 }
 
 void Sidebar::rebuild() {
@@ -379,8 +385,10 @@ void Sidebar::clamp_timeline() {
 void Sidebar::set_timeline(std::vector<TimelineItem> items) {
   timeline_ = std::move(items);
   timeline_scroll_.pos = 0;
+  ++timeline_scroll_.rev;
   hot_timeline_ = -1;
   clamp_scroll();
+  ++ui_rev_;
 }
 
 void Sidebar::clamp_scroll() {
@@ -426,31 +434,38 @@ void Sidebar::mouse_move(double x, double y) {
     scroll_to_y(y);
     return;
   }
+  const int prev_row = hot_row_;
+  const int prev_act = hot_action_;
+  const int prev_empty = hot_empty_;
+  const int prev_tl = hot_timeline_;
   if (!visible_ || x < area_.x || x > area_.right()) {
     hot_row_ = -1;
     hot_action_ = -1;
     hot_empty_ = -1;
-    return;
-  }
-  hot_action_ = -1;
-  hot_empty_ = -1;
-  if (root_.path.empty() && roots_.empty()) {
-    if (inside(empty_open_box_, x, y)) hot_empty_ = 0;
-    else if (inside(empty_remote_box_, x, y)) hot_empty_ = 1;
-    hot_row_ = -1;
     hot_timeline_ = -1;
-    return;
+  } else {
+    hot_action_ = -1;
+    hot_empty_ = -1;
+    if (root_.path.empty() && roots_.empty()) {
+      if (inside(empty_open_box_, x, y)) hot_empty_ = 0;
+      else if (inside(empty_remote_box_, x, y)) hot_empty_ = 1;
+      hot_row_ = -1;
+      hot_timeline_ = -1;
+    } else if (y < tree_top()) {
+      for (int i = 0; i < 4; ++i)
+        if (inside(action_boxes_[i], x, y)) hot_action_ = i;
+      hot_row_ = -1;
+      hot_timeline_ = -1;
+    } else {
+      hot_action_ = -1;
+      hot_row_ = row_at(y);
+      hot_timeline_ = row_at(y) < 0 && y >= list_bottom() ? timeline_row_at(y) : -1;
+    }
   }
-  if (y < tree_top()) {
-    for (int i = 0; i < 4; ++i)
-      if (inside(action_boxes_[i], x, y)) hot_action_ = i;
-    hot_row_ = -1;
-    hot_timeline_ = -1;
-    return;
+  if (hot_row_ != prev_row || hot_action_ != prev_act || hot_empty_ != prev_empty ||
+      hot_timeline_ != prev_tl) {
+    ++ui_rev_;
   }
-  hot_action_ = -1;
-  hot_row_ = row_at(y);
-  hot_timeline_ = row_at(y) < 0 && y >= list_bottom() ? timeline_row_at(y) : -1;
 }
 
 void Sidebar::focus_row() {
@@ -824,6 +839,7 @@ bool Sidebar::apply_remote_dirs(const std::map<std::string, std::vector<core::Di
 }
 
 void Sidebar::reload() {
+  ++ui_rev_;
   std::string focused_path;
   if (focused_row_ >= 0 && focused_row_ < static_cast<int>(rows_.size()))
     focused_path = rows_[static_cast<size_t>(focused_row_)].node->path;

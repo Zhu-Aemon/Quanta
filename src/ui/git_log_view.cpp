@@ -124,6 +124,7 @@ void GitLogView::set_commits(std::vector<core::GitCommit> commits, bool all_bran
     selected_hash_ = all_commits_[static_cast<size_t>(filtered_[0])].hash;
   }
   notify_selected();
+  ++ui_rev_;
 }
 
 void GitLogView::set_selected_files(const std::string& hash,
@@ -133,7 +134,9 @@ void GitLogView::set_selected_files(const std::string& hash,
   detail_files_ = std::move(files);
   rebuild_detail_tree();
   files_scroll_.pos = 0;
+  ++files_scroll_.rev;
   hot_file_ = -1;
+  ++ui_rev_;
 }
 
 void GitLogView::rebuild_detail_tree() {
@@ -180,8 +183,9 @@ void GitLogView::select_hash(const std::string& hash) {
     if (all_commits_[static_cast<size_t>(filtered_[i])].hash == hash) {
       selected_filtered_ = static_cast<int>(i);
       const double vis = std::max(1.0, list_area_.h / row_h());
-      list_scroll_.ensure_visible(selected_filtered_, vis, static_cast<int>(filtered_.size()));
+      list_scroll_.ensure_visible(selected_filtered_, static_cast<int>(filtered_.size()), vis);
       notify_selected();
+      ++ui_rev_;
       return;
     }
   }
@@ -652,6 +656,7 @@ void GitLogView::draw(Painter& p, const Theme& t) {
 bool GitLogView::key(const KeyEvent& ev) {
   if (ev.key == Key::Escape && search_focus_) {
     search_focus_ = false;
+    ++ui_rev_;
     return true;
   }
   if (search_focus_) {
@@ -662,6 +667,7 @@ bool GitLogView::key(const KeyEvent& ev) {
         query_cursor_ = prev;
         rebuild_filter(true);
         notify_selected();
+        ++ui_rev_;
       }
       return true;
     }
@@ -671,27 +677,37 @@ bool GitLogView::key(const KeyEvent& ev) {
         query_.erase(query_cursor_, next - query_cursor_);
         rebuild_filter(true);
         notify_selected();
+        ++ui_rev_;
       }
       return true;
     }
     if (ev.key == Key::Left) {
-      if (query_cursor_ > 0) query_cursor_ = core::utf8_prev(query_, query_cursor_);
+      if (query_cursor_ > 0) {
+        query_cursor_ = core::utf8_prev(query_, query_cursor_);
+        ++ui_rev_;
+      }
       return true;
     }
     if (ev.key == Key::Right) {
-      if (query_cursor_ < query_.size()) query_cursor_ = core::utf8_next(query_, query_cursor_);
+      if (query_cursor_ < query_.size()) {
+        query_cursor_ = core::utf8_next(query_, query_cursor_);
+        ++ui_rev_;
+      }
       return true;
     }
     if (ev.key == Key::Home) {
       query_cursor_ = 0;
+      ++ui_rev_;
       return true;
     }
     if (ev.key == Key::End) {
       query_cursor_ = query_.size();
+      ++ui_rev_;
       return true;
     }
     if (ev.key == Key::Enter) {
       search_focus_ = false;
+      ++ui_rev_;
       return true;
     }
     return false;
@@ -727,6 +743,7 @@ bool GitLogView::key(const KeyEvent& ev) {
     selected_filtered_ = next;
     list_scroll_.ensure_visible(selected_filtered_, vis, n);
     notify_selected();
+    ++ui_rev_;
   }
   return true;
 }
@@ -737,12 +754,14 @@ bool GitLogView::text(const std::string& utf8) {
   query_cursor_ += utf8.size();
   rebuild_filter(true);
   notify_selected();
+  ++ui_rev_;
   return true;
 }
 
 bool GitLogView::mouse_down(double x, double y, bool double_click) {
   last_x_ = x;
   last_y_ = y;
+  ++ui_rev_;
   if (!inside_rc(area_, x, y)) {
     search_focus_ = false;
     return false;
@@ -853,7 +872,9 @@ bool GitLogView::mouse_move_changed(double x, double y) {
       hot_file_ = tidx;
     }
   }
-  return hot_btn_ != prev_btn || hot_row_ != prev_row || hot_file_ != prev_file;
+  const bool changed = hot_btn_ != prev_btn || hot_row_ != prev_row || hot_file_ != prev_file;
+  if (changed) ++ui_rev_;
+  return changed;
 }
 
 void GitLogView::scroll(double rows) {

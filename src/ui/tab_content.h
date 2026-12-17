@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -8,6 +9,7 @@
 #include "ui/file_icons.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/theme.h"
 
 namespace core {
@@ -53,6 +55,18 @@ class TabContent {
   virtual void set_word_wrap(bool) {}
 
   virtual double scroll_pos() const { return 0.0; }
+  /// 非滚动内容状态版本号（文档/光标/选区/悬停/选项等变化时递增）。
+  virtual uint64_t content_revision() const { return 0; }
+  /// 视口滚动/缩放/平移版本号（用于区分纯视口平移与内容重绘）。
+  virtual uint64_t scroll_revision() const { return 0; }
+  /// 组合版本号：任意可视状态变化均在此反映，供工作区按区做 O(1) 脏检查。
+  uint64_t revision() const { return rev_mix(content_revision(), scroll_revision()); }
+  virtual bool animating() const { return false; }
+  virtual bool supports_scroll_blit() const { return false; }
+  virtual const FrameUpdate& last_frame_update() const {
+    static const FrameUpdate kEmpty{};
+    return kEmpty;
+  }
   virtual void set_metrics(double, double, double, double) {}
   virtual void place(const Rect&) {}
   virtual void draw(Painter& p, const Theme& t, const Rect& pane, bool allow_scroll_blit) = 0;

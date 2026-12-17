@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -9,6 +10,7 @@
 #include "core/git_model.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 
@@ -56,29 +58,46 @@ class Scm {
   void resize(Rect area) { area_ = area; }
   bool visible() const { return visible_; }
   void set_visible(bool v);
+  uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
   /// 解析 `git status --porcelain=v1 -b` 输出，并可选传入当前是否处于 merge/rebase 中。
   void set_status(std::string_view raw, bool in_merge = false, bool in_rebase = false);
   /// 乐观更新单文件或全部文件的暂存状态，让复选框点击在同一帧内生效，随后由后台 git status 对账。
   bool optimistic_toggle_stage(const std::string& path, bool unstage);
   bool optimistic_stage_all(bool stage_all);
-  void set_message(std::string msg) { message_ = std::move(msg); }
+  void set_message(std::string msg) {
+    if (message_ == msg) return;
+    message_ = std::move(msg);
+    ++ui_rev_;
+  }
   void clear_commit_input() {
+    if (commit_msg_.empty() && commit_cursor_ == 0 && !select_all_ && !amend_) return;
     commit_msg_.clear();
     commit_cursor_ = 0;
     select_all_ = false;
     amend_ = false;
+    ++ui_rev_;
   }
-  void set_log_active(bool on) { log_active_ = on; }
-  void set_git_busy(int id) { git_busy_id_ = id; }
+  void set_log_active(bool on) {
+    if (log_active_ == on) return;
+    log_active_ = on;
+    ++ui_rev_;
+  }
+  void set_git_busy(int id) {
+    if (git_busy_id_ == id) return;
+    git_busy_id_ = id;
+    ++ui_rev_;
+  }
 
   size_t change_count() const { return status_.files.size(); }
   const core::GitStatus& status() const { return status_; }
   const std::string& branch() const { return status_.branch; }
   bool commit_focused() const { return commit_focus_; }
   void clear_focus() {
+    if (!commit_focus_ && !select_all_) return;
     commit_focus_ = false;
     select_all_ = false;
+    ++ui_rev_;
   }
   std::string hover_tip(Rect& anchor_out) const;
   bool caret_view_rect(double& x, double& y, double& h) const;
@@ -179,6 +198,7 @@ class Scm {
   bool hot_empty_log_ = false;
   int hot_commit_act_ = 0;  // 1=commit, 2=commit+push, 3=amend, 4=continue, 5=abort
   bool visible_ = false;
+  uint64_t ui_rev_ = 0;
 
   double adv_ = 9;
   double adv_wide_ = 18;

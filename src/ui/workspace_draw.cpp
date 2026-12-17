@@ -879,8 +879,13 @@ void Workspace::draw(Painter& p) {
     }
   }
 
-  // 悬停提示压在最上面（但别盖住模态框）
-  if (!hover_text_.empty() && !dialog_.active()) {
+  // 悬停提示仅在编辑区未被命令面板/菜单/浮层遮挡时显示（签名与跳转快捷键提示除外）。
+  const bool hover_blocked = dialog_.active() || picker_.active() || prompt_.active() ||
+                             ctx_.active() || menu_.open() || ref_popup_.active() ||
+                             diff_peek_.active();
+  const bool hover_on_editor =
+      sig_box_ || peek_show_ || hit_layer_at(last_x_, last_y_) == UiLayer::EditorPane;
+  if (!hover_text_.empty() && !hover_blocked && hover_on_editor) {
     UiFontScope ui_font(p);
     std::vector<std::string> lines;
     size_t pos = 0;
@@ -948,7 +953,6 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.layout_gen = layout_gen_;
   s.w = w_;
   s.h = h_;
-  s.tab_count = static_cast<int>(tabs_.size());
   s.active = active_;
   s.split_tab = split_tab_;
   s.term_active = term_active_;
@@ -957,52 +961,176 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.side_tab = static_cast<int>(side_tab_);
   s.panel_visible = panel_visible_;
   s.bottom_tab = (term().visible() ? 1 : 0) | (panel_.visible() ? 2 : 0) |
-                 (problems_view_.visible() ? 4 : 0) | (ports_view_.visible() ? 8 : 0);
+                 (problems_view_.visible() ? 4 : 0) | (ports_view_.visible() ? 8 : 0) |
+                 (debug_out_.visible() ? 16 : 0);
   s.ipython_open = ipython_panel_open_;
   s.term_visible = term().visible();
-  if (const Tab* t = active()) {
-    s.has_tab = true;
-    s.is_virtual = t->is_virtual();
-    s.active_dirty = t->doc->dirty();
-    s.doc_ver = t->doc->version();
-    s.cursor = t->view->cursor_offset();
-    s.scroll = t->content ? t->content->scroll_pos() : t->view->visual_scroll_pos();
-    s.hscroll = t->view->horizontal_scroll();
-    s.wrap = t->content ? t->content->word_wrap() : t->view->word_wrap();
-    s.animating = t->view->animating();
-  }
-  s.tab_wrap = tab_wrap_;
-  s.tab_rows = tab_rows_;
-  s.tab_scroll = tab_scroll_;
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
-    s.split_scroll = st.content ? st.content->scroll_pos() : st.view->visual_scroll_pos();
-  }
-  s.data_scroll = data_panel_.scroll_pos();
-  s.ipython_scroll = ipython_term_ ? ipython_term_->scroll_offset() : 0;
-  s.hot_tab = hot_tab_;
-  s.hot_breadcrumb = hot_breadcrumb_;
-  s.hot_status_git = !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
-  s.hot_status_remote =
-      !status_remote_rect_.empty() && inside(status_remote_rect_, last_x_, last_y_);
-  s.remote_label = remote_label_;
-  s.remote_connected = remote_connected_;
-  s.remote_reconnecting = remote_reconnecting_;
-  s.hot_status_cmake = hot_status_cmake_ != 0;
-  s.hot_activity = hot_activity_;
-  s.hot_bottom = hot_bottom_hit_;
+
+  std::string hot_scm_tip;
   {
     Rect dummy;
-    s.hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy)
-                                   : (remote_panel_.visible() ? remote_panel_.hover_tip(dummy)
-                                                              : std::string());
+    hot_scm_tip = scm_.visible() ? scm_.hover_tip(dummy)
+                                 : (remote_panel_.visible() ? remote_panel_.hover_tip(dummy)
+                                                            : std::string());
   }
   s.overlays_open =
       menu_.open() || ctx_.active() || picker_.active() || ref_popup_.active() ||
       diff_peek_.active() || prompt_.active() || find_.active() || dialog_.active() ||
       md_.visible() || comp_.active || ipy_comp_active_ || !hover_text_.empty() ||
       !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ || git_op_ready_ ||
-      git_diff_ready_ || git_log_ready_ || !s.hot_scm_tip.empty();
+      git_diff_ready_ || git_log_ready_ || !hot_scm_tip.empty();
+
+  // 各区域完全自报版本号，Workspace 不再探测或枚举子控件私有字段，避免新旧面板状态漏记。
+  {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_activity_));
+    h = rev_mix(h, scm_.change_count());
+    h = rev_mix(h, remote_connected_ ? 1u : 0u);
+    h = rev_mix(h, sidebar_open_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(side_tab_));
+    h = rev_mix(h, ipython_panel_open_ ? 1u : 0u);
+    h = rev_mix(h, term().visible() ? 1u : 0u);
+    s.activity_rev = h;
+  }
+
+  {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(side_tab_));
+    h = rev_mix(h, sidebar_focused() ? 1u : 0u);
+    switch (side_tab_) {
+      case SideTab::Explorer:
+        h = rev_mix(h, sidebar_.revision());
+        if (const Tab* t = active(); t && t->doc) h = rev_mix_str(h, t->doc->path());
+        h = rev_mix_str(h, active_cmake_lists_);
+        break;
+      case SideTab::Search:
+        h = rev_mix(h, search_view_.revision());
+        break;
+      case SideTab::Scm:
+        h = rev_mix(h, scm_.revision());
+        break;
+      case SideTab::Debug:
+        h = rev_mix(h, debug_panel_.revision());
+        break;
+      case SideTab::Outline:
+        h = rev_mix(h, outline_.revision());
+        break;
+      case SideTab::Remote:
+        h = rev_mix(h, remote_panel_.revision());
+        break;
+    }
+    s.sidebar_rev = h;
+  }
+
+  {
+    uint64_t h = rev_mix(0, tabs_.size());
+    h = rev_mix(h, static_cast<uint64_t>(active_));
+    h = rev_mix(h, static_cast<uint64_t>(split_tab_));
+    h = rev_mix(h, focus_right_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(hot_tab_));
+    h = rev_mix(h, tab_wrap_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(tab_rows_));
+    h = rev_mix_double(h, tab_scroll_);
+    for (const Tab& tb : tabs_) {
+      if (tb.content) {
+        h = rev_mix_str(h, tb.content->title());
+        h = rev_mix(h, tb.content->is_dirty() ? 1u : 0u);
+      }
+      if (tb.view) h = rev_mix(h, static_cast<uint64_t>(tb.view->lang()));
+    }
+    s.tabs_rev = h;
+  }
+
+  const Tab* act = active();
+  if (act && act->content) {
+    s.active_content_rev = rev_mix(act->content->content_revision(),
+                                   act->content->is_dirty() ? 1u : 0u);
+    s.active_scroll_rev = act->content->scroll_revision();
+    s.active_animating = act->content->animating();
+
+    uint64_t bh = rev_mix(0, static_cast<uint64_t>(hot_breadcrumb_));
+    bh = rev_mix_str(bh, act->content->breadcrumb_title());
+    if (act->doc) bh = rev_mix_str(bh, act->doc->path());
+    if (!act->is_virtual()) bh = rev_mix(bh, s.active_content_rev);
+    s.breadcrumbs_rev = bh;
+  } else {
+    s.active_content_rev = rev_mix(static_cast<uint64_t>(welcome_hover_), recent_paths_.size());
+    s.active_scroll_rev = 0;
+    s.active_animating = false;
+    s.breadcrumbs_rev = static_cast<uint64_t>(hot_breadcrumb_);
+  }
+
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+    const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
+    if (st.content) {
+      s.split_rev = rev_mix(st.content->revision(), st.content->is_dirty() ? 1u : 0u);
+    }
+  }
+
+  {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_bottom_hit_));
+    h = rev_mix(h, static_cast<uint64_t>(hot_term_row_));
+    h = rev_mix(h, static_cast<uint64_t>(focus_area_));
+    if (term().visible()) {
+      h = rev_mix(h, term().ui_revision());
+      h = rev_mix(h, terms_.size());
+      if (term_split_on() && term_split_ >= 0 && term_split_ < static_cast<int>(terms_.size())) {
+        h = rev_mix(h, terms_[static_cast<size_t>(term_split_)]->ui_revision());
+      }
+    }
+    if (panel_.visible()) {
+      h = rev_mix(h, panel_.revision());
+      h = rev_mix(h, static_cast<uint64_t>(last_exit_));
+    }
+    if (problems_view_.visible()) h = rev_mix(h, problems_view_.revision());
+    if (ports_view_.visible()) h = rev_mix(h, ports_view_.revision());
+    if (debug_out_.visible()) {
+      h = rev_mix(h, debug_out_.revision());
+      h = rev_mix(h, repl_focused() ? 1u : 0u);
+      h = rev_mix(h, debug_console_focused() ? 1u : 0u);
+      h = rev_mix_str(h, repl_input_);
+    }
+    s.bottom_rev = h;
+  }
+
+  if (ipython_panel_open_) {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_ipython_btn_));
+    h = rev_mix(h, ipython_data_visible_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(focus_area_));
+    if (data_panel_.visible()) h = rev_mix(h, data_panel_.revision());
+    if (ipython_term_) h = rev_mix(h, ipython_term_->ui_revision());
+    s.ipython_rev = h;
+  }
+
+  {
+    uint64_t h = s.active_content_rev;
+    if (act && act->content) h = rev_mix_str(h, act->content->status_info());
+    const bool hot_git =
+        !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
+    h = rev_mix(h, hot_git ? 1u : 0u);
+    h = rev_mix(h, !status_git_graph_rect_.empty() &&
+                           inside(status_git_graph_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, !status_remote_rect_.empty() && inside(status_remote_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, !status_python_rect_.empty() && inside(status_python_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(hot_status_cmake_));
+    h = rev_mix_str(h, remote_label_);
+    h = rev_mix(h, remote_connected_ ? 1u : 0u);
+    h = rev_mix(h, remote_reconnecting_ ? 1u : 0u);
+    h = rev_mix_str(h, scm_.branch());
+    h = rev_mix(h, scm_.change_count());
+    h = rev_mix_str(h, python_bar_text_);
+    h = rev_mix_str(h, active_cmake_lists_);
+    h = rev_mix(h, cmake_bar_.visible ? 1u : 0u);
+    h = rev_mix_str(h, cmake_bar_.build_type);
+    h = rev_mix_str(h, cmake_bar_.build_target);
+    h = rev_mix_str(h, cmake_bar_.target);
+    s.status_rev = h;
+  }
+
   return s;
 }
 
@@ -1018,9 +1146,28 @@ void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_s
 bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
   update_out = FrameUpdate{};
   const DrawnState cur = current_drawn_state();
-  const bool can_term_incremental =
-      !full_repaint_ && !lsp_dirty_ && dirty_regions_ == kRegNone && !zen_ &&
-      term().visible() && !term_split_on() && !cur.overlays_open &&
+
+  unsigned regs = dirty_regions_;
+  if (cur.activity_rev != drawn_state_.activity_rev) regs |= kRegActivity;
+  if (cur.sidebar_rev != drawn_state_.sidebar_rev) regs |= kRegSidebar;
+  if (cur.tabs_rev != drawn_state_.tabs_rev) regs |= kRegTabs;
+  if (cur.breadcrumbs_rev != drawn_state_.breadcrumbs_rev) regs |= kRegBreadcrumbs;
+  if (cur.active_content_rev != drawn_state_.active_content_rev ||
+      cur.active_scroll_rev != drawn_state_.active_scroll_rev ||
+      cur.active_animating || drawn_state_.active_animating) {
+    regs |= (split_on() && focus_right_) ? kRegSplit : kRegEditor;
+  }
+  if (cur.split_rev != drawn_state_.split_rev) regs |= kRegSplit;
+  if (cur.bottom_rev != drawn_state_.bottom_rev) regs |= kRegBottom;
+  if (cur.ipython_rev != drawn_state_.ipython_rev) regs |= kRegIpython;
+  if (cur.status_rev != drawn_state_.status_rev) regs |= kRegStatus;
+  if ((regs & (kRegEditor | kRegSplit)) && sidebar_open_ && side_tab_ == SideTab::Outline &&
+      cur.active_content_rev != drawn_state_.active_content_rev) {
+    regs |= kRegSidebar;
+  }
+
+  const bool structural_same =
+      !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
       !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
       cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
@@ -1028,131 +1175,67 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
       cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
       cur.panel_visible == drawn_state_.panel_visible &&
       cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
-      cur.ipython_open == drawn_state_.ipython_open &&
-      cur.has_tab == drawn_state_.has_tab && cur.is_virtual == drawn_state_.is_virtual &&
-      cur.doc_ver == drawn_state_.doc_ver && cur.cursor == drawn_state_.cursor &&
-      cur.scroll == drawn_state_.scroll && cur.hscroll == drawn_state_.hscroll &&
-      cur.split_scroll == drawn_state_.split_scroll &&
-      cur.data_scroll == drawn_state_.data_scroll &&
-      cur.ipython_scroll == drawn_state_.ipython_scroll &&
-      cur.wrap == drawn_state_.wrap && !cur.animating && !drawn_state_.animating &&
-      cur.hot_tab == drawn_state_.hot_tab && cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
-      cur.hot_status_git == drawn_state_.hot_status_git &&
-      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom;
-  if (can_term_incremental) {
-    sync_term_focus();
-    Rect dmg;
-    if (!term().draw_incremental(p, *theme_, dmg) || dmg.empty()) return false;
-    update_out.bounds = dmg;
-    update_out.dirty_rects.push_back(dmg);
-    return true;
+      cur.ipython_open == drawn_state_.ipython_open;
+
+  // 仅当全部区域均无变化时，才走底层终端 PTY 输出增量刷新（或无终端直接零绘制返回）。
+  if (structural_same && regs == kRegNone) {
+    if (term().visible() && !term_split_on()) {
+      sync_term_focus();
+      Rect dmg;
+      if (!term().draw_incremental(p, *theme_, dmg) || dmg.empty()) return false;
+      update_out.bounds = dmg;
+      update_out.dirty_rects.push_back(dmg);
+      return true;
+    }
+    return false;
   }
 
-  // 仅单编辑器正文滚动且无其它脏区时，只重绘正文区，避免 4K / Retina 下陪跑重绘侧栏/终端/标签栏。
-  const bool only_editor_scrolled =
-      !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
-      !drawn_state_.overlays_open && (dirty_regions_ & ~kRegEditor) == 0 &&
-      cur.layout_gen == drawn_state_.layout_gen && cur.w == drawn_state_.w &&
-      cur.h == drawn_state_.h && cur.tab_count == drawn_state_.tab_count &&
-      cur.active == drawn_state_.active && cur.has_tab && !cur.is_virtual &&
-      cur.split_tab < 0 && cur.sidebar_open == drawn_state_.sidebar_open &&
-      cur.side_tab == drawn_state_.side_tab && cur.panel_visible == drawn_state_.panel_visible &&
-      cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
-      cur.ipython_open == drawn_state_.ipython_open &&
-      cur.active_dirty == drawn_state_.active_dirty && cur.doc_ver == drawn_state_.doc_ver &&
-      cur.cursor == drawn_state_.cursor && cur.wrap == drawn_state_.wrap &&
-      cur.hot_tab == drawn_state_.hot_tab && cur.hot_breadcrumb == drawn_state_.hot_breadcrumb &&
-      cur.hot_status_git == drawn_state_.hot_status_git &&
-      cur.hot_status_cmake == drawn_state_.hot_status_cmake &&
-      cur.hot_status_remote == drawn_state_.hot_status_remote &&
-      cur.remote_label == drawn_state_.remote_label &&
-      cur.remote_connected == drawn_state_.remote_connected &&
-      cur.remote_reconnecting == drawn_state_.remote_reconnecting &&
-      cur.hot_activity == drawn_state_.hot_activity && cur.hot_bottom == drawn_state_.hot_bottom &&
-      (cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
-       cur.animating || drawn_state_.animating);
-
+  // 仅单栏支持增量平移的标签页发生纯视口滚动时，跳过其他区域陪跑并输出 scroll_blit 增量更新。
   const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
   const Rect editor_pane{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
-  if (only_editor_scrolled) {
-    if (Tab* t = active()) {
-      draw_tab_pane(p, *t, editor_pane, true);
-      const FrameUpdate& local = t->view->last_frame_update();
-      if (local.empty()) {
-        drawn_state_ = cur;
-        dirty_regions_ = kRegNone;
-        return false;
-      }
-      update_out.bounds = editor_pane;
-      if (local.has_scroll && !local.scroll_rect.empty()) {
-        update_out.has_scroll = true;
-        update_out.scroll_dy = local.scroll_dy;
-        update_out.scroll_rect = Rect{
-            editor_pane.x + local.scroll_rect.x, editor_pane.y + local.scroll_rect.y,
-            std::min(local.scroll_rect.w, editor_pane.w - local.scroll_rect.x),
-            std::min(local.scroll_rect.h, editor_pane.h - local.scroll_rect.y)};
-      }
-      for (const Rect& lr : local.dirty_rects) {
-        if (lr.empty()) continue;
-        const Rect shifted{editor_pane.x + lr.x, editor_pane.y + lr.y,
-                           std::min(lr.w, std::max(0.0, editor_pane.w - lr.x)),
-                           std::min(lr.h, std::max(0.0, editor_pane.h - lr.y))};
-        if (!shifted.empty()) update_out.dirty_rects.push_back(shifted);
-      }
-      if (!update_out.has_scroll && update_out.dirty_rects.empty()) {
-        update_out.dirty_rects.push_back(editor_pane);
-      }
+  Tab* act_tab = active();
+  const bool only_active_scroll_blit =
+      structural_same && !debug_active_ && !md_.visible() && cur.split_tab < 0 &&
+      (regs & ~kRegEditor) == 0 && (regs & kRegEditor) != 0 &&
+      cur.active_content_rev == drawn_state_.active_content_rev &&
+      (cur.active_scroll_rev != drawn_state_.active_scroll_rev ||
+       cur.active_animating || drawn_state_.active_animating) &&
+      act_tab && act_tab->content && act_tab->content->supports_scroll_blit();
+  if (only_active_scroll_blit) {
+    draw_tab_pane(p, *act_tab, editor_pane, true);
+    const FrameUpdate& local = act_tab->content->last_frame_update();
+    if (local.empty()) {
+      drawn_state_ = cur;
+      dirty_regions_ = kRegNone;
+      return false;
+    }
+    update_out.bounds = editor_pane;
+    if (local.has_scroll && !local.scroll_rect.empty()) {
+      update_out.has_scroll = true;
+      update_out.scroll_dy = local.scroll_dy;
+      update_out.scroll_rect = Rect{
+          editor_pane.x + local.scroll_rect.x, editor_pane.y + local.scroll_rect.y,
+          std::min(local.scroll_rect.w, editor_pane.w - local.scroll_rect.x),
+          std::min(local.scroll_rect.h, editor_pane.h - local.scroll_rect.y)};
+    }
+    for (const Rect& lr : local.dirty_rects) {
+      if (lr.empty()) continue;
+      const Rect shifted{editor_pane.x + lr.x, editor_pane.y + lr.y,
+                         std::min(lr.w, std::max(0.0, editor_pane.w - lr.x)),
+                         std::min(lr.h, std::max(0.0, editor_pane.h - lr.y))};
+      if (!shifted.empty()) update_out.dirty_rects.push_back(shifted);
+    }
+    if (!update_out.has_scroll && update_out.dirty_rects.empty()) {
+      update_out.dirty_rects.push_back(editor_pane);
     }
     drawn_state_ = cur;
     dirty_regions_ = kRegNone;
     return true;
   }
 
-  // 分区域保留绘制（编辑打字 / 移动光标 / 侧栏滚动 / 分屏滚动 / 悬停高亮）：
-  // 只重绘真正变化的功能区并精确裁剪，避免把没变的侧栏/底部面板/标签栏一并陪跑重画。
-  const bool can_partial_regions =
-      !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
-      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
-      cur.w == drawn_state_.w && cur.h == drawn_state_.h &&
-      cur.has_tab == drawn_state_.has_tab && cur.tab_count == drawn_state_.tab_count &&
-      cur.active == drawn_state_.active && cur.split_tab == drawn_state_.split_tab &&
-      cur.sidebar_open == drawn_state_.sidebar_open && cur.side_tab == drawn_state_.side_tab &&
-      cur.panel_visible == drawn_state_.panel_visible &&
-      cur.bottom_tab == drawn_state_.bottom_tab && cur.term_visible == drawn_state_.term_visible &&
-      cur.ipython_open == drawn_state_.ipython_open && !debug_active_ && !md_.visible();
+  // 分区域保留绘制：按区域版本号差异只重绘真正变化的功能区，支持设置页/图片/IPython 等与终端共存。
+  const bool can_partial_regions = structural_same && !debug_active_ && !md_.visible();
   if (can_partial_regions) {
-    unsigned regs = dirty_regions_;
-    if (cur.doc_ver != drawn_state_.doc_ver || cur.cursor != drawn_state_.cursor ||
-        cur.scroll != drawn_state_.scroll || cur.hscroll != drawn_state_.hscroll ||
-        cur.wrap != drawn_state_.wrap || cur.animating || drawn_state_.animating) {
-      regs |= (split_on() && focus_right_) ? kRegSplit : kRegEditor;
-      regs |= kRegStatus;
-      if (cur.doc_ver != drawn_state_.doc_ver || cur.cursor != drawn_state_.cursor)
-        regs |= kRegBreadcrumbs;
-      if (cur.active_dirty != drawn_state_.active_dirty) regs |= kRegTabs;
-      if (sidebar_open_ && side_tab_ == SideTab::Outline) regs |= kRegSidebar;
-    }
-    if (cur.split_scroll != drawn_state_.split_scroll) regs |= kRegSplit;
-    if (cur.data_scroll != drawn_state_.data_scroll ||
-        cur.ipython_scroll != drawn_state_.ipython_scroll) {
-      regs |= kRegIpython;
-    }
-    if (cur.hot_tab != drawn_state_.hot_tab || cur.active_dirty != drawn_state_.active_dirty)
-      regs |= kRegTabs;
-    if (cur.hot_breadcrumb != drawn_state_.hot_breadcrumb) regs |= kRegBreadcrumbs;
-    if (cur.hot_activity != drawn_state_.hot_activity) regs |= kRegActivity;
-    if (cur.hot_status_git != drawn_state_.hot_status_git ||
-        cur.hot_status_cmake != drawn_state_.hot_status_cmake ||
-        cur.hot_status_remote != drawn_state_.hot_status_remote ||
-        cur.remote_label != drawn_state_.remote_label ||
-        cur.remote_connected != drawn_state_.remote_connected ||
-        cur.remote_reconnecting != drawn_state_.remote_reconnecting) {
-      regs |= kRegStatus;
-    }
-    if (cur.hot_bottom != drawn_state_.hot_bottom) regs |= kRegBottom;
-
-    if (regs == kRegNone) return false;
-
     const std::string active_path = sync_draw_pre_state(false);
     const auto add_dirty_rect = [&](const Rect& r) {
       if (r.empty()) return;
@@ -1251,6 +1334,13 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
         p.restore();
         add_dirty_rect(bmr);
       }
+    } else if (term().visible() && !term_split_on()) {
+      // 滚设置/改代码时后台终端若有 PTY 输出，同步刷新其脏行避免延后到下一帧。
+      sync_term_focus();
+      Rect term_dmg;
+      if (term().draw_incremental(p, *theme_, term_dmg) && !term_dmg.empty()) {
+        add_dirty_rect(term_dmg);
+      }
     }
     if ((regs & kRegIpython) && ipython_panel_open_ && !ipython_dock_rect_.empty()) {
       p.save();
@@ -1271,12 +1361,6 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
     drawn_state_ = current_drawn_state();
     dirty_regions_ = kRegNone;
     return !update_out.empty();
-  }
-
-  // 严格不变短路：无重绘标记、无浮层/分屏终端且全部界面快照未变时，零绘制零提交。
-  if (!full_repaint_ && !lsp_dirty_ && dirty_regions_ == kRegNone && !cur.overlays_open &&
-      !drawn_state_.overlays_open && !cur.term_visible && cur == drawn_state_) {
-    return false;
   }
 
   draw(p);

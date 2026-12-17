@@ -39,25 +39,36 @@ void DebugPanel::set_metrics(double advance, double advance_wide, double line_he
 void DebugPanel::set_breakpoints(std::vector<BreakpointRow> rows) {
   breaks_ = std::move(rows);
   scroll_.pos = 0;
+  ++scroll_.rev;
+  ++ui_rev_;
 }
 
 void DebugPanel::set_frames(std::vector<core::DapFrame> frames) {
   frames_ = std::move(frames);
   scroll_.pos = 0;
+  ++scroll_.rev;
+  ++ui_rev_;
 }
 
-void DebugPanel::set_watches(std::vector<WatchRow> rows) { watches_ = std::move(rows); }
+void DebugPanel::set_watches(std::vector<WatchRow> rows) {
+  watches_ = std::move(rows);
+  ++ui_rev_;
+}
 
 void DebugPanel::set_variables(std::vector<core::DapVar> vars) {
   vars_ = std::move(vars);
   scroll_.pos = 0;
+  ++scroll_.rev;
+  ++ui_rev_;
 }
 
 void DebugPanel::clear() {
   frames_.clear();
   vars_.clear();
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_ = -1;
+  ++ui_rev_;
 }
 
 int DebugPanel::row_at(double y) const {
@@ -68,11 +79,13 @@ int DebugPanel::row_at(double y) const {
 
 void DebugPanel::mouse_move(double x, double y) {
   if (!visible_) return;
+  const int prev = hot_;
   if (x < area_.x || x >= area_.right() || y < area_.y || y >= area_.bottom()) {
     hot_ = -1;
-    return;
+  } else {
+    hot_ = row_at(y);
   }
-  hot_ = row_at(y);
+  if (hot_ != prev) ++ui_rev_;
 }
 
 void DebugPanel::scroll(double rows) {
@@ -101,8 +114,10 @@ int DebugPanel::mouse_down(double x, double y) {
 }
 
 void DebugPanel::set_exception_flags(bool uncaught, bool caught) {
+  if (exc_uncaught_ == uncaught && exc_caught_ == caught) return;
   exc_uncaught_ = uncaught;
   exc_caught_ = caught;
+  ++ui_rev_;
 }
 
 int DebugPanel::mouse_exception(double x, double y) {

@@ -135,6 +135,7 @@ void Settings::cycle(int index, int dir) {
     default: return;
   }
   changed_ = true;
+  ++ui_rev_;
 }
 
 void Settings::key(const KeyEvent& ev) {
@@ -145,9 +146,11 @@ void Settings::key(const KeyEvent& ev) {
       return;
     case Key::Up:
       index_ = (index_ + kItems - 1) % kItems;
+      ++ui_rev_;
       break;
     case Key::Down:
       index_ = (index_ + 1) % kItems;
+      ++ui_rev_;
       break;
     case Key::Left:
       cycle(index_, -1);
@@ -201,13 +204,16 @@ bool Settings::mouse_move(double x, double y) {
       break;
     }
   }
-  return hot_ != prev_hot || hot_close_ != prev_close;
+  const bool changed = hot_ != prev_hot || hot_close_ != prev_close;
+  if (changed) ++ui_rev_;
+  return changed;
 }
 
 void Settings::mouse_down(double x, double y, double w, double h) {
   if (!active_) return;
   const Rect box = page_rect(w, h);
   if (!inside(box, x, y)) return;
+  ++ui_rev_;
   if (max_scroll_ > 0.0 && !body_box_.empty() && x >= box.right() - 14.0 &&
       y >= body_box_.y && y <= body_box_.bottom()) {
     scroll_drag_ = true;

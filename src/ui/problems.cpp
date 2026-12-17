@@ -57,6 +57,7 @@ void Problems::clear() {
 }
 
 void Problems::rebuild_shown() {
+  ++ui_rev_;
   shown_.clear();
   const std::string q = lower(filter_);
   for (size_t i = 0; i < rows_.size(); ++i) {
@@ -335,6 +336,7 @@ int Problems::row_at(double y) const {
 }
 
 void Problems::clear_focus() {
+  if (filter_focus_ || filter_dragging_ || list_focus_) ++ui_rev_;
   filter_focus_ = false;
   filter_dragging_ = false;
   list_focus_ = false;
@@ -384,16 +386,22 @@ bool Problems::list_key(const KeyEvent& ev, int& open_row) {
     default: return false;
   }
   ensure_selected_visible();
+  ++ui_rev_;
   return true;
 }
 
 void Problems::mouse_move(double x, double y) {
   if (filter_dragging_) {
     filter_mouse_move(x);
+    ++ui_rev_;
     return;
   }
   (void)x;
-  hot_row_ = visible_ ? row_at(y) : -1;
+  const int next = visible_ ? row_at(y) : -1;
+  if (next != hot_row_) {
+    hot_row_ = next;
+    ++ui_rev_;
+  }
 }
 
 void Problems::scroll(double rows) {

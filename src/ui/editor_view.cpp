@@ -344,6 +344,7 @@ void EditorView::set_lang(core::Lang lang) {
   lang_set_ = true;
   lang_ = lang;
   spans_version_ = static_cast<unsigned>(-1);  // 语言变了，着色必须重算
+  bump_ui();
 }
 
 namespace {
@@ -3016,6 +3017,37 @@ bool EditorView::offset_at_point(double x, double y, size_t& offset) const {
   return true;
 }
 
+bool EditorView::text_offset_at_point(double x, double y, size_t& offset) const {
+  auto* self = const_cast<EditorView*>(this);
+  self->refresh_folds();
+  self->rebuild_segs();
+  if (segs_.empty() || y < top_ || y >= body_height() || x < text_x_ || lh_ <= 0) return false;
+  const int segi = scroll_ + static_cast<int>(std::floor((y - top_) / lh_));
+  if (segi < 0 || segi >= static_cast<int>(segs_.size())) return false;
+  const Seg& seg = segs_[static_cast<size_t>(segi)];
+  if (seg.end <= seg.begin) return false;
+  const double line_x0 = text_x_ - (wrap_ ? 0.0 : scroll_x_);
+  const double line_x1 = line_x0 + width_between(seg.begin, seg.end);
+  if (x < line_x0 || x >= line_x1) return false;
+  const std::string& t = doc_.text();
+  double acc = line_x0;
+  size_t pos = seg.begin;
+  while (pos < seg.end) {
+    const size_t next = std::min(core::emoji_grapheme_end(t, pos), seg.end);
+    double w = 0;
+    for (size_t part = pos; part < next; part = core::next_codepoint(t, part))
+      w += advance_at(t, part);
+    if (x < acc + w) {
+      if (t[pos] == ' ' || t[pos] == '\t') return false;
+      offset = pos;
+      return true;
+    }
+    acc += w;
+    pos = next;
+  }
+  return false;
+}
+
 size_t EditorView::column_at(int row, double x) const {
   return offset_at(doc_.line_begin(row), doc_.line_end(row), x) - doc_.line_begin(row);
 }
@@ -3273,13 +3305,16 @@ void EditorView::set_matches(std::vector<size_t> starts, std::vector<size_t> len
   match_lens_ = std::move(lens);
   match_len_ = match_lens_.empty() ? 0 : match_lens_.front();
   match_cur_ = current;
+  bump_ui();
 }
 
 void EditorView::clear_matches() {
+  if (matches_.empty() && match_cur_ == static_cast<size_t>(-1)) return;
   matches_.clear();
   match_lens_.clear();
   match_len_ = 0;
   match_cur_ = static_cast<size_t>(-1);
+  bump_ui();
 }
 
 void EditorView::replace_range(size_t begin, size_t end, std::string_view with) {

@@ -19,14 +19,21 @@ class Settings {
     if (!active_) {
       scroll_.pos = 0;
       hot_ = -1;
+      ++scroll_.rev;
+      ++ui_rev_;
     }
     active_ = true;
   }
-  void close() { active_ = false; }
+  void close() {
+    if (active_) ++ui_rev_;
+    active_ = false;
+  }
   bool active() const { return active_; }
   void place(Rect area) { area_ = area; }
   const Rect& area() const { return area_; }
   double scroll_pos() const { return scroll_.pos; }
+  uint64_t content_revision() const { return ui_rev_; }
+  uint64_t scroll_revision() const { return scroll_.rev; }
 
   void key(const KeyEvent& ev);
   void draw(Painter& p, const Theme& t, double w, double h);
@@ -43,16 +50,37 @@ class Settings {
   /// 当前主题名（配置里存的就是这个稳定标识）。
   const std::string& theme() const { return theme_; }
   /// 主题命令切换时同步设置面板里的选中项。
-  void set_theme(std::string name) { theme_ = std::move(name); }
+  void set_theme(std::string name) {
+    if (theme_ == name) return;
+    theme_ = std::move(name);
+    ++ui_rev_;
+  }
   bool line_numbers() const { return numbers_; }
   int indent() const { return indent_; }
-  void set_indent(int n) { indent_ = n; }
+  void set_indent(int n) {
+    if (indent_ == n) return;
+    indent_ = n;
+    ++ui_rev_;
+  }
   int font_px() const { return font_px_; }
-  void set_font_px(int px) { font_px_ = px < 12 ? 12 : (px > 32 ? 32 : px); }
+  void set_font_px(int px) {
+    const int clamped = px < 12 ? 12 : (px > 32 ? 32 : px);
+    if (font_px_ == clamped) return;
+    font_px_ = clamped;
+    ++ui_rev_;
+  }
   bool wrap() const { return wrap_; }
-  void set_wrap(bool on) { wrap_ = on; }
+  void set_wrap(bool on) {
+    if (wrap_ == on) return;
+    wrap_ = on;
+    ++ui_rev_;
+  }
   bool tab_wrap() const { return tab_wrap_; }
-  void set_tab_wrap(bool on) { tab_wrap_ = on; }
+  void set_tab_wrap(bool on) {
+    if (tab_wrap_ == on) return;
+    tab_wrap_ = on;
+    ++ui_rev_;
+  }
   bool auto_save() const { return auto_save_; }
   bool use_tabs() const { return use_tabs_; }
   bool smooth_scroll() const { return smooth_scroll_; }
@@ -80,11 +108,31 @@ class Settings {
   bool format_on_save() const { return format_on_save_; }
   bool indent_guides() const { return indent_guides_; }
   bool render_whitespace() const { return render_ws_; }
-  void set_indent_guides(bool on) { indent_guides_ = on; }
-  void set_render_whitespace(bool on) { render_ws_ = on; }
-  void set_trim_trailing_whitespace(bool on) { trim_trailing_ = on; }
-  void set_insert_final_newline(bool on) { insert_final_newline_ = on; }
-  void set_format_on_save(bool on) { format_on_save_ = on; }
+  void set_indent_guides(bool on) {
+    if (indent_guides_ == on) return;
+    indent_guides_ = on;
+    ++ui_rev_;
+  }
+  void set_render_whitespace(bool on) {
+    if (render_ws_ == on) return;
+    render_ws_ = on;
+    ++ui_rev_;
+  }
+  void set_trim_trailing_whitespace(bool on) {
+    if (trim_trailing_ == on) return;
+    trim_trailing_ = on;
+    ++ui_rev_;
+  }
+  void set_insert_final_newline(bool on) {
+    if (insert_final_newline_ == on) return;
+    insert_final_newline_ = on;
+    ++ui_rev_;
+  }
+  void set_format_on_save(bool on) {
+    if (format_on_save_ == on) return;
+    format_on_save_ = on;
+    ++ui_rev_;
+  }
   double sidebar_width() const { return sidebar_w_; }
   void set_sidebar_width(double w) { sidebar_w_ = w; }
   /// 资源管理器里展开过的目录（跨会话记住）。
@@ -105,6 +153,7 @@ class Settings {
 
   bool active_ = false;
   bool changed_ = false;
+  uint64_t ui_rev_ = 0;
   Rect area_;
   double max_scroll_ = 0;
   double last_body_h_ = 400.0;

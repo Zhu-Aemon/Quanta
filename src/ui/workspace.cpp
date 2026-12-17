@@ -2336,12 +2336,10 @@ void Workspace::sync_cursor() {
 
 
 void Workspace::update_nav_hover(double x, double y) {
-  const bool blocked = prompt_.active() || ctx_.active() || picker_.active() ||
-                       ref_popup_.active() || diff_peek_.active() || find_.active() ||
-                       dialog_.active() || menu_.open() || md_.visible() || zen_;
   Tab* active_t = active();
-  if (blocked || !nav_mod_ || !active_t || active_t->is_virtual() || active_t->is_image() ||
-      x < editor_x_ || x >= content_right_ || y < editor_top_ || y >= work_bottom() - bottom_h_) {
+  if (!nav_mod_ || hit_layer_at(x, y) != UiLayer::EditorPane || !active_t ||
+      active_t->is_virtual() || active_t->is_image() || x < editor_x_ || x >= content_right_ ||
+      y < editor_top_ || y >= work_bottom() - bottom_h_) {
     for (Tab& tb : tabs_) {
       if (tb.view->has_nav_link()) {
         tb.view->clear_nav_link();
@@ -2361,7 +2359,7 @@ void Workspace::update_nav_hover(double x, double y) {
   size_t off = 0;
   if (lx >= target->view->gutter_width() && ly >= 0 && ly < target->view->body_height() &&
       !target->view->on_scrollbar(lx, ly) && !target->view->on_minimap(lx, ly) &&
-      target->view->offset_at_point(lx, ly, off)) {
+      target->view->text_offset_at_point(lx, ly, off)) {
     target->view->word_span_at(off, begin, end);
   }
   for (Tab& tb : tabs_) {
@@ -2438,7 +2436,8 @@ void Workspace::mouse_move(double x, double y) {
     if (on_cursor) on_cursor(cur);
   }
   if (x != last_x_ || y != last_y_) {
-    hover_move_ms_ = now_ms();
+    // 只有指针真正停在最顶层编辑区正文上方时才计时触发 LSP 悬停；落在浮层/面板上方立即消隐并停止计时。
+    hover_move_ms_ = hit_layer == UiLayer::EditorPane ? now_ms() : 0.0;
     clear_hover();
   }
   last_x_ = x;
@@ -3078,8 +3077,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (picker_.active()) {
     if (horizontal && !shift) return;
     full_repaint_ = true;
-    const double dr = discrete_rows();
-    if (dr != 0) picker_.scroll(dr);
+    picker_.scroll(rows);
     return;
   }
   if (prompt_.active()) return;

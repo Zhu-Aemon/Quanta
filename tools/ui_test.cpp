@@ -737,14 +737,16 @@ void test_picker_wheel_selection() {
   RecordingPainter painter;
   picker.draw(painter, ui::Theme{});
   const double initial_y = painter.fills.back().y;
-  picker.scroll(1);
+  picker.scroll(0.5);
   picker.draw(painter, ui::Theme{});
-  const double selected_y = painter.fills.back().y;
-  check(selected_y == initial_y + 90 &&
+  const double scrolled_y = painter.fills.back().y;
+  check(scrolled_y == initial_y - 15.0 &&
             std::all_of(calls.begin(), calls.end(), [](int count) { return count == 0; }),
-        "候选滚轮移动选择且不执行命令");
-  picker.mouse_down(100, selected_y + 10);
-  check(calls[3] == 1 && !picker.active(), "滚轮选择后点击仍执行对应候选");
+        "候选滚轮支持亚行平滑滚动且不擅自改选或执行命令");
+  picker.scroll(0.5);
+  picker.draw(painter, ui::Theme{});
+  picker.mouse_down(100, initial_y + 2 * 30.0 + 10.0);
+  check(calls[3] == 1 && !picker.active(), "平滑滚动后点击仍命中对应候选");
   picker.open("测试", {});
   picker.scroll(-1);
   check(picker.active(), "空候选滚轮不会改变面板状态");
@@ -2297,6 +2299,9 @@ void test_editor_horizontal_scroll() {
   size_t hit = 0;
   check(view.offset_at_point(x, y, hit) && hit == 999,
         "水平滚动后的鼠标命中映射到原文字节偏移");
+  check(!view.text_offset_at_point(x + 200, y, hit) && !view.text_offset_at_point(4, y, hit) &&
+            !view.text_offset_at_point(x - 4, y + 60, hit),
+        "text_offset_at_point 在行尾空白/行号槽/文末空区不触发虚构代码命中");
   double screen_x = 0;
   double screen_y = 0;
   view.cursor_screen(screen_x, screen_y);
@@ -3584,12 +3589,13 @@ void test_picker_scroll_not_hijacked_by_mouse_move() {
     items.push_back({"Cmd " + std::to_string(i), "", [&, i] { ++calls[static_cast<size_t>(i)]; }});
   picker.place({0, 0, 1000, 700});
   picker.open("命令", std::move(items));
-  for (int i = 0; i < 6; ++i) picker.scroll(1);
-  // 滚轮滚动后，即使鼠标落在面板内其它行或抖动，也不能抢回键盘/滚轮焦点 selected_。
+  for (int i = 0; i < 3; ++i) picker.key(key(ui::Key::Down));
+  for (int i = 0; i < 6; ++i) picker.scroll(1.0);
+  // 滚轮平滑滚动后，即使鼠标落在面板内其它行或抖动，也不能抢回键盘/滚轮焦点 selected_。
   picker.mouse_move(300, 95);
   picker.mouse_move(320, 115);
   picker.key(key(ui::Key::Enter));
-  check(calls[18] == 1 && calls[0] == 0 && calls[1] == 0,
+  check(calls[3] == 1 && calls[0] == 0 && calls[1] == 0,
         "命令面板滚轮滚动后 mouse_move 悬停不会把焦点拉回鼠标所在行");
 }
 

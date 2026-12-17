@@ -44,6 +44,8 @@ class RebaseView {
   bool mouse_move_changed(double x, double y);
   void scroll(double rows);
   double scroll_pos() const { return scroll_.pos; }
+  uint64_t content_revision() const { return ui_rev_; }
+  uint64_t scroll_revision() const { return scroll_.rev; }
 
   static const char* action_name(Action a);
 
@@ -59,6 +61,7 @@ class RebaseView {
   std::string title_ = "交互式变基";
   std::vector<Entry> entries_;
   bool auto_stash_ = true;
+  uint64_t ui_rev_ = 0;
   int selected_ = 0;
   int hot_row_ = -1;
   int hot_btn_ = 0;  // 1=start, 2=cancel, 3=autostash

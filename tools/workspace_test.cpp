@@ -16362,11 +16362,18 @@ int main(int argc, char** argv) {
       ui::Workspace ws_scroll_fix(ui::resolve_theme("Spyder"));
       MemoryClipboard clip_ipy;
       ws_scroll_fix.set_clipboard(&clip_ipy);
+      ws_scroll_fix.tool_checker = [](const std::string& cmd) {
+        return cmd.find("IPython") != std::string::npos;
+      };
       ws_scroll_fix.resize(1280, 760);
       ws_scroll_fix.set_metrics(8, 16, 20, 15);
       ws_scroll_fix.show_settings();
       ws_scroll_fix.toggle_terminal();
       ws_scroll_fix.toggle_ipython_panel();
+      {
+        std::string idir, icmd;
+        ws_scroll_fix.ipython_wants_start(idir, icmd);
+      }
       cairo_surface_t* sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 760);
       cairo_t* crf = cairo_create(sf);
       ui::CairoPainter cpf(crf, 1280, 760, 15);
@@ -16399,8 +16406,139 @@ int main(int argc, char** argv) {
       ws_scroll_fix.scroll_at(ipy_cons.x + 30, ipy_cons.y + 30, -3.0);
       const bool drew_ipy_scroll = ws_scroll_fix.draw_retained(cpf, fu);
       check(drew_ipy_scroll, "底部终端显示时滚动 IPython 控制台不被增量终端分支拦截");
+
+      // 同时后台终端 PTY 收到输出且设置页滚动时，同一帧内两个区域都能正常刷新而不互相吞掉。
+      ws_scroll_fix.draw_retained(cpf, fu);
+      ws_scroll_fix.term_feed(0, "BG_PTY_MSG\r\n");
+      ws_scroll_fix.scroll_at(500, 260, 2.0);
+      const bool drew_both = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_both && fu.dirty_rects.size() >= 2 && fu.bounds.h < 760.0,
+            "设置页滚动与后台终端 PTY 输出同帧发生时均独立重绘互不遮蔽");
+
+      // 打开 Diff 虚拟标签页在底部终端显示时滚动同样走区域自报版本号。
+      const fs::path diff_a = h_temp.path / "diff_scroll_a.cpp";
+      const fs::path diff_b = h_temp.path / "diff_scroll_b.cpp";
+      std::string long_a, long_b;
+      for (int li = 0; li < 120; ++li) {
+        long_a += "int a" + std::to_string(li) + " = 0;\n";
+        long_b += "int a" + std::to_string(li) + " = 1;\n";
+      }
+      write_file(diff_a, long_a);
+      write_file(diff_b, long_b);
+      ws_scroll_fix.compare_files(core::from_path(diff_a), core::from_path(diff_b));
+      ws_scroll_fix.draw_retained(cpf, fu);
+      const double diff_before = ws_scroll_fix.active_scroll_pos();
+      ws_scroll_fix.scroll_at(500, 260, 4.0);
+      const bool drew_diff_scroll = ws_scroll_fix.draw_retained(cpf, fu);
+      check(drew_diff_scroll && ws_scroll_fix.active_scroll_pos() > diff_before &&
+                fu.bounds.h < 760.0,
+            "底部终端显示时滚动 Diff 视图同样触发区域重绘");
+
       cairo_destroy(crf);
       cairo_surface_destroy(sf);
+    }
+    {
+      // 命令面板打开且鼠标停在命令面板上方时，即使鼠标静止超过 600ms 也不触发隐藏编辑器的 LSP 悬停提示或压在面板上方。
+      const fs::path cpp_hover = h_temp.path / "hover_layer.cpp";
+      write_file(cpp_hover, "#include \"demo.h\"\nint alpha_sym = 1;\n");
+      int hover_requests = 0;
+      struct HoverLspTransport final : core::LspTransport {
+        int* count = nullptr;
+        bool up = false;
+        std::string incoming;
+        std::string outgoing;
+        explicit HoverLspTransport(int* c) : count(c) {}
+        bool start(const std::string&, const std::string&) override {
+          up = true;
+          return true;
+        }
+        void write(std::string_view data) override {
+          incoming.append(data);
+          for (;;) {
+            const size_t sep = incoming.find("\r\n\r\n");
+            if (sep == std::string::npos) break;
+            const size_t cl = incoming.find("Content-Length:");
+            if (cl == std::string::npos || cl > sep) break;
+            const int len = std::stoi(incoming.substr(cl + 15, sep - (cl + 15)));
+            if (incoming.size() < sep + 4 + static_cast<size_t>(len)) break;
+            const std::string body = incoming.substr(sep + 4, static_cast<size_t>(len));
+            incoming.erase(0, sep + 4 + static_cast<size_t>(len));
+            const core::Json msg = core::Json::parse(body);
+            const core::Json* mp = msg.find("method");
+            const core::Json* ip = msg.find("id");
+            const std::string method = (mp && mp->is_string()) ? mp->str() : std::string{};
+            if (ip && ip->is_number()) {
+              const int id = static_cast<int>(ip->number());
+              std::string res = "{}";
+              if (method == "initialize") {
+                res = R"({"capabilities":{"hoverProvider":true}})";
+              } else if (method == "textDocument/hover") {
+                if (count) ++(*count);
+                res = R"({"contents":"SHOULD_NOT_APPEAR"})";
+              }
+              const std::string payload =
+                  "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":" + res + "}";
+              outgoing += "Content-Length: " + std::to_string(payload.size()) + "\r\n\r\n" +
+                          payload;
+            }
+          }
+        }
+        std::string read_available() override {
+          std::string out = std::move(outgoing);
+          outgoing.clear();
+          return out;
+        }
+        int fd() const override { return -1; }
+        bool alive() const override { return up; }
+        void stop() override { up = false; }
+      };
+      core::LspClient lsp_hover;
+      lsp_hover.attach(std::make_unique<HoverLspTransport>(&hover_requests));
+      ui::Workspace ws_hov(ui::resolve_theme("Quanta Light"));
+      ws_hov.set_metrics(8, 16, 20, 15);
+      ws_hov.resize(1280, 800);
+      ws_hov.set_lsp_servers(&lsp_hover, nullptr);
+      ws_hov.open_folder(core::from_path(h_temp.path));
+      ws_hov.open_path(core::from_path(cpp_hover));
+      for (int i = 0; i < 10 && !lsp_hover.running(); ++i) {
+        lsp_hover.pump();
+        ws_hov.lsp_tick();
+      }
+      PositionPainter pp_init;
+      ws_hov.draw(pp_init);
+      ws_hov.lsp_tick();
+      // 打开命令面板并把鼠标移动到命令面板内（下方对应行正好是代码行）
+      ui::KeyEvent palette_key;
+      palette_key.ctrl = true;
+      palette_key.shift = true;
+      palette_key.code = 'p';
+      ws_hov.key(palette_key);
+      ws_hov.mouse_move(520, 190);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+      ws_hov.lsp_tick();
+      lsp_hover.pump();
+      PositionPainter pp_hov;
+      ws_hov.draw(pp_hov);
+      const bool leaked_hover = std::any_of(
+          pp_hov.entries.begin(), pp_hov.entries.end(),
+          [](const auto& e) { return e.text.find("SHOULD_NOT_APPEAR") != std::string::npos; });
+      check(lsp_hover.running() && hover_requests == 0 && !leaked_hover,
+            "命令面板覆盖编辑区时鼠标悬停不请求也不绘制底层代码 LSP 提示");
+      // 关掉命令面板，在首行行尾空白处（x=900 >> 代码宽度）停留同样不触发 hover；
+      // 而真正悬停到第 2 行标识符（alpha_sym）上方时立刻正常触发。
+      ui::KeyEvent esc;
+      esc.key = ui::Key::Escape;
+      ws_hov.key(esc);
+      ws_hov.mouse_move(900, 96);
+      std::this_thread::sleep_for(std::chrono::milliseconds(650));
+      ws_hov.lsp_tick();
+      lsp_hover.pump();
+      check(hover_requests == 0, "鼠标停留在行尾空白区域不触发同一行末字符的 LSP 悬停提示");
+      ws_hov.mouse_move(380, 118);  // 第 2 行 alpha_sym 上方
+      std::this_thread::sleep_for(std::chrono::milliseconds(650));
+      ws_hov.lsp_tick();
+      lsp_hover.pump();
+      check(hover_requests == 1, "鼠标真正停留在代码标识符上方时正常触发 LSP 悬停提示");
     }
     {
       // Sidebar 目录树 Git 状态向上聚合到祖先目录并绘制彩色小圆点。

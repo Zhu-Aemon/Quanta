@@ -25,6 +25,11 @@ class EditorTabContent final : public TabContent {
   bool word_wrap() const override { return view_.word_wrap(); }
   void set_word_wrap(bool on) override { view_.set_word_wrap(on); }
   double scroll_pos() const override { return view_.visual_scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
+  bool animating() const override { return view_.animating(); }
+  bool supports_scroll_blit() const override { return true; }
+  const FrameUpdate& last_frame_update() const override { return view_.last_frame_update(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -59,6 +64,8 @@ class SettingsTabContent final : public TabContent {
   std::string title() const override { return "设置"; }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf3e5", 0}; }
   double scroll_pos() const override { return settings_.scroll_pos(); }
+  uint64_t content_revision() const override { return settings_.content_revision(); }
+  uint64_t scroll_revision() const override { return settings_.scroll_revision(); }
   void place(const Rect& pane) override {
     pane_ = pane;
     settings_.place(pane);
@@ -108,6 +115,8 @@ class DiffTabContent final : public TabContent {
   bool word_wrap() const override { return view_.word_wrap(); }
   void set_word_wrap(bool on) override { view_.set_word_wrap(on); }
   double scroll_pos() const override { return view_.scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -147,6 +156,8 @@ class GitLogTabContent final : public TabContent {
   std::string breadcrumb_title() const override { return "Git 提交图谱"; }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf69d", 0}; }
   double scroll_pos() const override { return view_.scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -194,6 +205,8 @@ class RebaseTabContent final : public TabContent {
   std::string title() const override { return view_.title(); }
   IconStyle tab_icon(const Theme&, const std::string&) const override { return {"\uf69d", 0}; }
   double scroll_pos() const override { return view_.scroll_pos(); }
+  uint64_t content_revision() const override { return view_.content_revision(); }
+  uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }

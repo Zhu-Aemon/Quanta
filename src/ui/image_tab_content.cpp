@@ -224,6 +224,7 @@ bool ImageTabContent::mouse_down(int x, int y, bool double_click, bool, bool) {
                        std::fabs(y - last_click_y_) < 6)) {
     toggle_fit_zoom(x, y);
     last_click_ms_ = 0;
+    ++ui_rev_;
     return true;
   }
   last_click_ms_ = now;
@@ -267,6 +268,7 @@ std::string ImageTabContent::status_info() const {
 
 bool ImageTabContent::click_status_info() {
   toggle_fit_zoom(pane_.x + pane_.w * 0.5, pane_.y + pane_.h * 0.5);
+  ++ui_rev_;
   return true;
 }
 

@@ -20,8 +20,16 @@ class OutputPanel {
     show_header_ = v;
     header_h_ = v ? kHeaderH : 0;
   }
-  void set_visible(bool v) { visible_ = v; }
-  void toggle() { visible_ = !visible_; }
+  void set_visible(bool v) {
+    if (visible_ == v) return;
+    visible_ = v;
+    ++ui_rev_;
+  }
+  void toggle() {
+    visible_ = !visible_;
+    ++ui_rev_;
+  }
+  uint64_t revision() const { return ui_rev_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
   double height() const { return visible_ ? kHeight : 0; }
@@ -36,7 +44,11 @@ class OutputPanel {
   void mouse_move(double x, double y);
   void mouse_up();
   const std::string& title() const { return title_; }
-  void set_title(std::string tab_title) { title_ = std::move(tab_title); }
+  void set_title(std::string tab_title) {
+    if (title_ == tab_title) return;
+    title_ = std::move(tab_title);
+    ++ui_rev_;
+  }
 
   static constexpr double kHeight = 220;
   static constexpr double kHeaderH = 26;
@@ -80,9 +92,14 @@ class OutputPanel {
   TextPos sel_anchor_;
   TextPos sel_focus_;
   bool selecting_ = false;
+  uint64_t ui_rev_ = 0;
 
  public:
-  void set_exit(int code) { exit_code_ = code; }
+  void set_exit(int code) {
+    if (exit_code_ == code) return;
+    exit_code_ = code;
+    ++ui_rev_;
+  }
   int exit_code() const { return exit_code_; }
 };
 

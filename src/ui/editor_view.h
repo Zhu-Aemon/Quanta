@@ -13,6 +13,7 @@
 #include "core/highlight.h"
 #include "core/text.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -38,11 +39,13 @@ class EditorView {
   double gutter_width() const { return gutter_; }
   /// 只读换算：视图坐标 → 文档字节偏移（供悬停提示用，不动光标）。
   bool offset_at_point(double x, double y, size_t& offset) const;
+  /// 严格正文字符命中：仅在真实落在文字像素范围内（非行号槽、非行尾空白、非文末空区、非空格字符）时返回 true。
+  bool text_offset_at_point(double x, double y, size_t& offset) const;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void set_theme(const Theme& theme) {
     owned_theme_ = theme;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   /// 手动指定语言（状态栏切换语言模式用）；不调用就按扩展名猜。
   void set_lang(core::Lang lang);
@@ -65,6 +68,26 @@ class EditorView {
   void resize(int width, int height);
   void draw(Painter& p, bool allow_scroll_blit = false);
   const FrameUpdate& last_frame_update() const { return last_frame_update_; }
+  uint64_t content_revision() const {
+    uint64_t h = ui_rev_;
+    h = rev_mix(h, doc_.version());
+    h = rev_mix(h, static_cast<uint64_t>(row_));
+    h = rev_mix(h, col_);
+    h = rev_mix(h, anchor_);
+    h = rev_mix(h, extra_sel_.size());
+    h = rev_mix(h, wrap_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(fold_rev_));
+    h = rev_mix(h, spans_version_);
+    h = rev_mix_str(h, preedit_text_);
+    h = rev_mix(h, static_cast<uint64_t>(preedit_cursor_));
+    return h;
+  }
+  uint64_t scroll_revision() const {
+    uint64_t h = rev_mix_double(0, visual_scroll_pos());
+    h = rev_mix_double(h, scroll_x_);
+    h = rev_mix(h, scroll_animating_ ? 1u : 0u);
+    return h;
+  }
   /// 标记当前滚动缓存失效（当外部覆盖物盖住过编辑器区域时调用）。
   void invalidate_scroll_cache() const { scroll_cache_valid_ = false; }
   /// 独立绘制状态栏到指定窗口区域（工作区把状态栏固定在窗口最底边时使用）。
@@ -176,8 +199,9 @@ class EditorView {
   void scroll_to_frac(double f);
   /// 视图菜单里的「缩略图」开关。
   void set_minimap(bool on) {
+    if (minimap_on_ == on) return;
     minimap_on_ = on;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   bool minimap_on() const { return minimap_on_; }
   /// 视图菜单里的「代码折叠」开关；默认关闭，打开后行号列才出折叠箭头。
@@ -203,9 +227,16 @@ class EditorView {
   /// 设置或清空当前输入法行内组字串（不修改文档内容，不进撤销栈）。
   void set_ime_preedit(const std::string& text, int cursor_bytes);
   /// 行号槽里的断点（1 基行号）；调试停住的行高亮。
-  void set_breakpoints(std::set<int> lines) { breakpoints_ = std::move(lines); }
+  void set_breakpoints(std::set<int> lines) {
+    breakpoints_ = std::move(lines);
+    bump_ui();
+  }
   /// 设置里的“显示行号”和“缩进宽度”。
-  void set_show_numbers(bool on) { show_numbers_ = on; }
+  void set_show_numbers(bool on) {
+    if (show_numbers_ == on) return;
+    show_numbers_ = on;
+    bump_ui();
+  }
   void set_status_visible(bool on) {
     status_visible_ = on;
     status_h_ = on ? default_status_h() : 0;
@@ -214,24 +245,36 @@ class EditorView {
     return lh_ <= 21 ? kStatusHeight : std::round(lh_ + 10.0);
   }
   double status_h() const { return status_h_; }
-  void set_indent_width(int width) { indent_width_ = width < 1 ? 1 : width; }
-  void set_use_tabs(bool on) { use_tabs_ = on; }
+  void set_indent_width(int width) {
+    const int w = width < 1 ? 1 : width;
+    if (indent_width_ == w) return;
+    indent_width_ = w;
+    bump_ui();
+  }
+  void set_use_tabs(bool on) {
+    if (use_tabs_ == on) return;
+    use_tabs_ = on;
+    bump_ui();
+  }
   /// 选区里是否把空格/制表符画成小点（VS Code 的 renderWhitespace=selection）。
   void toggle_render_whitespace() {
     render_ws_ = !render_ws_;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   void set_render_whitespace(bool on) {
+    if (render_ws_ == on) return;
     render_ws_ = on;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   void set_indent_guides(bool on) {
+    if (indent_guides_ == on) return;
     indent_guides_ = on;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   void set_debug_row(int row) {
+    if (debug_row_ == row) return;
     debug_row_ = row;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   /// 面包屑：光标所在的外层作用域，从外到内，最后一项是当前行本身。
   struct Crumb {
@@ -296,19 +339,19 @@ class EditorView {
   };
   void set_marks(std::vector<Mark> marks) {
     marks_ = std::move(marks);
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   /// 行号槽左侧的 Git 标记：'+' 新增，'~' 修改，'-' 删除。
   void set_git_marks(std::map<int, char> marks) {
     git_marks_ = std::move(marks);
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   double git_bar_x() const;
   bool git_mark_at(double lx, double ly, int& out_row) const;
   void set_hot_git_row(int row) {
     if (hot_git_row_ == row) return;
     hot_git_row_ = row;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   int hot_git_row() const { return hot_git_row_; }
   /// Cmd/Ctrl 悬停可跳转符号的下划线高亮范围。
@@ -316,7 +359,7 @@ class EditorView {
     if (nav_link_begin_ == begin && nav_link_end_ == end) return;
     nav_link_begin_ = begin;
     nav_link_end_ = end;
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   void clear_nav_link() { set_nav_link(0, 0); }
   bool has_nav_link() const { return nav_link_end_ > nav_link_begin_; }
@@ -324,13 +367,13 @@ class EditorView {
   /// Git Blame 边栏数据（1:1 按行索引）。
   void set_blame_lines(std::vector<core::GitBlameLine> lines) {
     blame_lines_ = std::move(lines);
-    scroll_cache_valid_ = false;
+    bump_ui();
     layout();
   }
   void set_blame_visible(bool on) {
     if (blame_visible_ == on) return;
     blame_visible_ = on;
-    scroll_cache_valid_ = false;
+    bump_ui();
     layout();
   }
   bool blame_visible() const { return blame_visible_; }
@@ -343,8 +386,9 @@ class EditorView {
   }
   int line_at_y(double y) const;
   void clear_marks() {
+    if (marks_.empty()) return;
     marks_.clear();
-    scroll_cache_valid_ = false;
+    bump_ui();
   }
   const std::vector<Mark>& marks() const { return marks_; }
   void replace_range(size_t begin, size_t end, std::string_view with);
@@ -359,14 +403,22 @@ class EditorView {
   void select_next_occurrence();
   /// 调试暂停时在该行末尾显示的内联值摘要。
   void set_inline_value(int row, std::string text) {
+    if (inline_row_ == row && inline_text_ == text) return;
     inline_row_ = row;
     inline_text_ = std::move(text);
+    bump_ui();
   }
   void clear_inline_value() {
+    if (inline_text_.empty() && inline_row_ == -1) return;
     inline_text_.clear();
     inline_row_ = -1;
+    bump_ui();
   }
-  void clear_multi() { extra_sel_.clear(); }
+  void clear_multi() {
+    if (extra_sel_.empty()) return;
+    extra_sel_.clear();
+    bump_ui();
+  }
   /// Shift+Alt+I：在选区涉及的每一行末尾各加一个光标。
   void add_cursor_to_line_ends();
   /// Ctrl+Shift+\：光标跳到与之配对的括号（配不上就原地不动）。
@@ -519,6 +571,11 @@ class EditorView {
   mutable int minimap_first_row_ = -1;
   mutable int minimap_last_row_ = -1;
   mutable bool scroll_cache_valid_ = false;
+  uint64_t ui_rev_ = 0;
+  void bump_ui() {
+    scroll_cache_valid_ = false;
+    ++ui_rev_;
+  }
   mutable bool cached_sticky_ = false;
   mutable std::vector<int> cached_sticky_rows_;
   mutable FrameUpdate last_frame_update_;

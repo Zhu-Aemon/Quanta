@@ -39,13 +39,16 @@ void RebaseView::open(std::string onto_ref, std::string branch, std::vector<Entr
   title_ = "交互式变基 · " + (branch_.empty() ? "HEAD" : branch_);
   selected_ = entries_.empty() ? -1 : 0;
   scroll_.pos = 0;
+  ++scroll_.rev;
   hot_row_ = -1;
+  ++ui_rev_;
 }
 
 void RebaseView::cycle_action(int idx) {
   if (idx < 0 || idx >= static_cast<int>(entries_.size())) return;
   Entry& e = entries_[static_cast<size_t>(idx)];
   e.action = static_cast<Action>((static_cast<int>(e.action) + 1) % 6);
+  ++ui_rev_;
 }
 
 void RebaseView::move_row(int idx, int delta) {
@@ -57,7 +60,8 @@ void RebaseView::move_row(int idx, int delta) {
   std::swap(entries_[static_cast<size_t>(idx)], entries_[static_cast<size_t>(next)]);
   selected_ = next;
   const double vis = std::max(1.0, list_area_.h / row_h());
-  scroll_.ensure_visible(selected_, vis, static_cast<int>(entries_.size()));
+  scroll_.ensure_visible(selected_, static_cast<int>(entries_.size()), vis);
+  ++ui_rev_;
 }
 
 void RebaseView::draw(Painter& p, const Theme& t) {
@@ -179,22 +183,24 @@ bool RebaseView::key(const KeyEvent& ev) {
   }
   if (ev.key == Key::Down) {
     selected_ = std::min(n - 1, std::max(0, selected_ + 1));
-    scroll_.ensure_visible(selected_, std::max(1.0, list_area_.h / row_h()), n);
+    scroll_.ensure_visible(selected_, n, std::max(1.0, list_area_.h / row_h()));
+    ++ui_rev_;
     return true;
   }
   if (ev.key == Key::Up) {
     selected_ = std::max(0, selected_ - 1);
-    scroll_.ensure_visible(selected_, std::max(1.0, list_area_.h / row_h()), n);
+    scroll_.ensure_visible(selected_, n, std::max(1.0, list_area_.h / row_h()));
+    ++ui_rev_;
     return true;
   }
   if (selected_ >= 0 && selected_ < n) {
     Entry& e = entries_[static_cast<size_t>(selected_)];
-    if (ev.code == 'p' || ev.code == 'P') { e.action = Action::Pick; return true; }
-    if (ev.code == 'r' || ev.code == 'R') { e.action = Action::Reword; return true; }
-    if (ev.code == 'e' || ev.code == 'E') { e.action = Action::Edit; return true; }
-    if (ev.code == 's' || ev.code == 'S') { e.action = Action::Squash; return true; }
-    if (ev.code == 'f' || ev.code == 'F') { e.action = Action::Fixup; return true; }
-    if (ev.code == 'd' || ev.code == 'D') { e.action = Action::Drop; return true; }
+    if (ev.code == 'p' || ev.code == 'P') { e.action = Action::Pick; ++ui_rev_; return true; }
+    if (ev.code == 'r' || ev.code == 'R') { e.action = Action::Reword; ++ui_rev_; return true; }
+    if (ev.code == 'e' || ev.code == 'E') { e.action = Action::Edit; ++ui_rev_; return true; }
+    if (ev.code == 's' || ev.code == 'S') { e.action = Action::Squash; ++ui_rev_; return true; }
+    if (ev.code == 'f' || ev.code == 'F') { e.action = Action::Fixup; ++ui_rev_; return true; }
+    if (ev.code == 'd' || ev.code == 'D') { e.action = Action::Drop; ++ui_rev_; return true; }
     if (ev.code == ' ') { cycle_action(selected_); return true; }
   }
   return false;
@@ -202,6 +208,7 @@ bool RebaseView::key(const KeyEvent& ev) {
 
 bool RebaseView::mouse_down(double x, double y) {
   if (!inside_box(area_, x, y)) return false;
+  ++ui_rev_;
   if (inside_box(start_btn_, x, y)) {
     if (cb_.on_start) cb_.on_start(onto_ref_, entries_, auto_stash_);
     return true;
@@ -256,7 +263,9 @@ bool RebaseView::mouse_move_changed(double x, double y) {
       else if (x >= list_area_.x + 120.0 && x < list_area_.x + 144.0) hot_row_btn_ = 3;
     }
   }
-  return hot_row_ != prev_row || hot_btn_ != prev_btn || hot_row_btn_ != prev_rbtn;
+  const bool changed = hot_row_ != prev_row || hot_btn_ != prev_btn || hot_row_btn_ != prev_rbtn;
+  if (changed) ++ui_rev_;
+  return changed;
 }
 
 void RebaseView::scroll(double rows) {

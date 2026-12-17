@@ -53,6 +53,7 @@ void RemotePanel::set_connection(std::string host, std::string current_folder, b
   current_folder_ = std::move(current_folder);
   connected_ = connected;
   reconnecting_ = reconnecting;
+  ++ui_rev_;
 }
 
 void RemotePanel::set_hosts(std::vector<HostItem> hosts) {
@@ -66,6 +67,7 @@ void RemotePanel::set_hosts(std::vector<HostItem> hosts) {
   const double body_h = std::max(0.0, area_.h - header_h());
   const int total_rows = static_cast<int>(std::ceil(content_height() / row_h()));
   scroll_.clamp(total_rows, body_h / row_h());
+  ++ui_rev_;
 }
 
 void RemotePanel::set_forwards(std::vector<ForwardItem> forwards) {
@@ -73,6 +75,7 @@ void RemotePanel::set_forwards(std::vector<ForwardItem> forwards) {
   const double body_h = std::max(0.0, area_.h - header_h());
   const int total_rows = static_cast<int>(std::ceil(content_height() / row_h()));
   scroll_.clamp(total_rows, body_h / row_h());
+  ++ui_rev_;
 }
 
 std::string RemotePanel::basename_of(const std::string& path) const {
@@ -113,7 +116,10 @@ double RemotePanel::content_height() const {
   return total;
 }
 
-void RemotePanel::clear_hover() { hot_index_ = -1; }
+void RemotePanel::clear_hover() {
+  if (hot_index_ != -1) ++ui_rev_;
+  hot_index_ = -1;
+}
 
 std::string RemotePanel::hover_tip(Rect& out_rect) const {
   if (hot_index_ < 0 || hot_index_ >= static_cast<int>(hits_.size())) return {};
@@ -480,6 +486,7 @@ bool RemotePanel::mouse_move(double x, double y) {
   }
   if (next_hot == hot_index_) return false;
   hot_index_ = next_hot;
+  ++ui_rev_;
   return true;
 }
 
