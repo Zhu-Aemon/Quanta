@@ -72,6 +72,7 @@ class ImageTabContent final : public TabContent {
   mutable int cache_sw_ = 0;
   mutable int cache_sh_ = 0;
   mutable double cache_zoom_ = -1.0;
+  mutable double cache_dpr_ = 1.0;
 };
 
 std::unique_ptr<TabContent> make_image_tab_content(core::Document& doc,

@@ -333,6 +333,7 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
   term_start_dirs_.assign(1, "");
   build_menus();
   init_commands();
+  sidebar_.set_root("");
   // 资源管理器顶部按钮与时间线点击回调必须随工作区一起生效，不能只在单文件 ensure_root 里装。
   sidebar_.set_actions(
       [this] { prompt_new(root_dir_.empty() ? "." : root_dir_, false); },
@@ -342,6 +343,7 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
         scm_refresh();
       },
       [this] { sidebar_.collapse_all(); });
+  sidebar_.set_empty_actions([this] { show_open_folder(); }, [this] { open_remote_sidebar(); });
   sidebar_.set_timeline_handler([this](const std::string& key) {
     if (key.rfind("git:", 0) == 0) {
       const std::string rest = key.substr(4);
@@ -974,6 +976,7 @@ void Workspace::toggle_word_wrap() {
 
 void Workspace::ensure_root(const std::string& hint) {
   if (root_set_) return;
+  if (hint.empty() && !is_remote()) return;  // 空文件新建不把当前 cwd（Finder 下为 "/"）当作工程根。
   if (is_remote()) {
     std::string dir = hint.empty() ? vfs_ref().home_dir() : ws_parent(ws_abs(hint));
     if (dir.empty()) dir = "/";
@@ -1149,7 +1152,7 @@ std::vector<std::string> Workspace::recent_file_list() const {
   std::vector<std::string> out;
   if (is_remote()) {
     for (const std::string& p : recent_paths_) {
-      if (p.empty()) continue;
+      if (p.empty() || ws_filename(p) == ".DS_Store") continue;
       if (std::none_of(out.begin(), out.end(),
                        [&](const std::string& item) { return norm_cmp(item) == norm_cmp(p); }))
         out.push_back(p);
@@ -1157,9 +1160,12 @@ std::vector<std::string> Workspace::recent_file_list() const {
     if (out.size() > 15) out.resize(15);
     return out;
   }
-  out = recent_files_;
+  for (const std::string& p : recent_files_) {
+    if (p.empty() || ws_filename(p) == ".DS_Store") continue;
+    out.push_back(p);
+  }
   for (const std::string& p : recent_paths_) {
-    if (p.empty()) continue;
+    if (p.empty() || ws_filename(p) == ".DS_Store") continue;
     if (std::none_of(out.begin(), out.end(),
                      [&](const std::string& item) { return norm_cmp(item) == norm_cmp(p); }))
       out.push_back(p);
@@ -1999,7 +2005,6 @@ void Workspace::open_or_focus(const std::string& path, bool preview) {
 
 void Workspace::new_blank() {
   settings_.close();
-  ensure_root("");
   add_tab(core::Document::blank());
 }
 

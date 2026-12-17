@@ -105,6 +105,12 @@ void Sidebar::set_actions(std::function<void()> new_file, std::function<void()> 
   act_collapse_ = std::move(collapse_all);
 }
 
+void Sidebar::set_empty_actions(std::function<void()> open_folder,
+                                std::function<void()> open_remote) {
+  act_open_folder_ = std::move(open_folder);
+  act_open_remote_ = std::move(open_remote);
+}
+
 void Sidebar::collapse_all() {
   std::function<void(core::FsNode&)> walk = [&](core::FsNode& n) {
     for (core::FsNode& c : n.children) {
@@ -354,9 +360,18 @@ void Sidebar::mouse_move(double x, double y) {
   if (!visible_ || x < area_.x || x > area_.right()) {
     hot_row_ = -1;
     hot_action_ = -1;
+    hot_empty_ = -1;
     return;
   }
   hot_action_ = -1;
+  hot_empty_ = -1;
+  if (root_.path.empty() && roots_.empty()) {
+    if (inside(empty_open_box_, x, y)) hot_empty_ = 0;
+    else if (inside(empty_remote_box_, x, y)) hot_empty_ = 1;
+    hot_row_ = -1;
+    hot_timeline_ = -1;
+    return;
+  }
   if (y < tree_top()) {
     for (int i = 0; i < 4; ++i)
       if (inside(action_boxes_[i], x, y)) hot_action_ = i;
@@ -486,6 +501,17 @@ void Sidebar::jump_to_letter(std::string_view s) {
 bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool shift, bool dbl) {
   if (!visible_) return false;
   if (x < area_.x || x > area_.right() || y < area_.y) return false;
+  if (root_.path.empty() && roots_.empty()) {
+    if (inside(empty_open_box_, x, y) && act_open_folder_) {
+      act_open_folder_();
+      return true;
+    }
+    if (inside(empty_remote_box_, x, y) && act_open_remote_) {
+      act_open_remote_();
+      return true;
+    }
+    return true;
+  }
   if (y < tree_top()) {
     for (int i = 0; i < 4; ++i) {
       if (!inside(action_boxes_[i], x, y)) continue;
@@ -803,6 +829,43 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   p.fill(Rect{area_.x, area_.y, area_.w, hh}, t.sidebar);
   p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
   const double hb = area_.y + (hh - lh_) / 2 + asc_;
+  const bool empty_ws = root_.path.empty() && roots_.empty();
+  if (empty_ws) {
+    for (Rect& b : action_boxes_) b = Rect{};
+    p.save();
+    p.clip(Rect{area_.x + 14, area_.y, std::max(20.0, area_.w - 28), hh});
+    p.text(area_.x + 14, hb, root_.name, t.text_secondary);
+    p.restore();
+    empty_open_box_ = Rect{};
+    empty_remote_box_ = Rect{};
+    const double pad = 16.0;
+    const double cw = std::max(80.0, area_.w - pad * 2);
+    double ey = tree_top() + 18.0;
+    p.save();
+    p.clip(Rect{area_.x, tree_top(), area_.w, std::max(0.0, list_bottom() - tree_top())});
+    p.text(area_.x + pad, ey + asc_, "尚未打开项目文件夹。", t.text_secondary);
+    ey += lh_ + 8.0;
+    const double btn_h = std::max(30.0, lh_ + 10.0);
+    empty_open_box_ = Rect{area_.x + pad, ey, cw, btn_h};
+    const Color open_bg = hot_empty_ == 0 ? t.accent.with_alpha(0.88) : t.accent;
+    p.fill_rounded(empty_open_box_, 6.0, open_bg);
+    const std::string open_lbl = "打开文件夹";
+    p.text(empty_open_box_.x + (cw - p.text_width(open_lbl)) / 2.0,
+           empty_open_box_.y + (btn_h - lh_) / 2.0 + asc_, open_lbl, Color::hex(0xFFFFFF));
+    ey += btn_h + 16.0;
+    p.text(area_.x + pad, ey + asc_, "也可连接远端 Linux 主机开发。", t.text_tertiary);
+    ey += lh_ + 8.0;
+    empty_remote_box_ = Rect{area_.x + pad, ey, cw, btn_h};
+    p.fill_rounded(empty_remote_box_, 6.0, hot_empty_ == 1 ? ui_hover(t) : t.window);
+    p.frame_rounded(empty_remote_box_, 6.0, t.border, 1.0);
+    const std::string ssh_lbl = "连接远端 SSH…";
+    p.text(empty_remote_box_.x + (cw - p.text_width(ssh_lbl)) / 2.0,
+           empty_remote_box_.y + (btn_h - lh_) / 2.0 + asc_, ssh_lbl, t.text_primary);
+    p.restore();
+    return;
+  }
+  empty_open_box_ = Rect{};
+  empty_remote_box_ = Rect{};
   static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
   const double bw = lh_ <= 21 ? 22.0 : 26.0;
   for (int i = 0; i < 4; ++i) {

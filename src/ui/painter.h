@@ -47,6 +47,8 @@ class Painter {
 
   virtual int width() const = 0;
   virtual int height() const = 0;
+  /// 设备像素比（Retina 2x 下为 2.0，普通屏为 1.0），供高分图片重采样贴合物理像素。
+  virtual double pixel_scale() const { return 1.0; }
 
   virtual void save() = 0;
   virtual void restore() = 0;
@@ -164,11 +166,19 @@ struct UiCompactScope {
 };
 
 /// 柔和多层圆角阴影：用极低透明度逐层扩散，替代生硬的纯黑直角投影。
+/// 浮层底部与四周方向性投影：贴合 macOS / VS Code 的层次感（先近景描边晕，再逐层向下扩散半影）。
 inline void draw_soft_shadow(Painter& p, Rect r, double radius) {
   if (r.empty()) return;
-  p.fill_rounded({r.x - 2, r.y + 1, r.w + 4, r.h + 7}, radius + 3, Color::hex(0x000000, 0.03));
-  p.fill_rounded({r.x - 1, r.y + 1, r.w + 2, r.h + 5}, radius + 2, Color::hex(0x000000, 0.05));
-  p.fill_rounded({r.x, r.y + 2, r.w, r.h + 3}, radius + 1, Color::hex(0x000000, 0.07));
+  p.fill_rounded({r.x - 10, r.y + 4, r.w + 20, r.h + 22}, radius + 10,
+                 Color::hex(0x000000, 0.025));
+  p.fill_rounded({r.x - 7, r.y + 3, r.w + 14, r.h + 15}, radius + 7,
+                 Color::hex(0x000000, 0.04));
+  p.fill_rounded({r.x - 4, r.y + 2, r.w + 8, r.h + 10}, radius + 4,
+                 Color::hex(0x000000, 0.055));
+  p.fill_rounded({r.x - 2, r.y + 1, r.w + 4, r.h + 5}, radius + 2,
+                 Color::hex(0x000000, 0.07));
+  p.fill_rounded({r.x - 0.5, r.y, r.w + 1, r.h + 2}, radius + 0.5,
+                 Color::hex(0x000000, 0.08));
 }
 
 }  // namespace ui

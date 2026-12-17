@@ -2467,7 +2467,7 @@ std::string Workspace::workspace_launch_root() const {
   const Tab* t = active();
   if (t && !t->is_virtual() && !t->doc->path().empty())
     return from_path(to_path(absolute_path(t->doc->path())).parent_path());
-  return absolute_path(".");
+  return {};
 }
 
 
@@ -2479,6 +2479,13 @@ std::string Workspace::active_file_for_tools() const {
 
 void Workspace::refresh_python_bar() {
   const std::string root = workspace_launch_root();
+  if (root.empty()) {
+    python_bar_dirty_ = false;
+    python_bar_stamp_.clear();
+    python_bar_root_.clear();
+    python_bar_text_.clear();
+    return;
+  }
   if (is_remote()) {
     // 远端路径不能每帧用 std::filesystem 轮询，否则 macOS 会触发 /home autofs_lookup 并卡死界面。
     if (!python_bar_dirty_ && root == python_bar_root_) return;
@@ -2558,6 +2565,13 @@ double Workspace::ipython_dock_max_width() const {
 
 void Workspace::refresh_cmake_bar(bool force) {
   const std::string root = workspace_launch_root();
+  if (root.empty()) {
+    cmake_bar_dirty_ = false;
+    cmake_bar_stamp_.clear();
+    cmake_bar_root_.clear();
+    cmake_bar_ = CmakeBarState{};
+    return;
+  }
   if (is_remote()) {
     // 远端工作区避免在绘制热路径用 std::filesystem 扫 /home，只在工作区切换或显式失效时重读。
     if (!force && !cmake_bar_dirty_ && root == cmake_bar_root_) return;

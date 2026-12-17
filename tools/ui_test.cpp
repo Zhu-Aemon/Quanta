@@ -55,6 +55,7 @@ class RecordingPainter : public ui::Painter {
  public:
   int width() const override { return 800; }
   int height() const override { return 600; }
+  double pixel_scale() const override { return dpr; }
   void save() override {}
   void restore() override {}
   void clip(ui::Rect r) override { clips.push_back(r); }
@@ -87,6 +88,7 @@ class RecordingPainter : public ui::Painter {
     char32_t cp;
     ui::Color c;
   };
+  double dpr = 1.0;
   std::vector<ui::Rect> fills;
   std::vector<ui::Color> fill_colors;
   std::vector<PowerlineCall> powerlines;
@@ -150,14 +152,14 @@ void test_separator_mouse_click_is_inert() {
   f.open();
   f.menu.mouse_down(20, 20);  // 第一条分隔线
   check(f.menu.active() && f.first == 0 && f.second == 0, "点击分隔线不执行也不关闭菜单");
-  f.menu.mouse_down(20, 57);  // First 所在行
+  f.menu.mouse_down(20, 32);  // First 所在行（kPadY=6 + sep=9）
   check(!f.menu.active() && f.first == 1, "点击实际命令仍正常执行");
 }
 
 void test_hover_separator_cannot_submit() {
   MenuFixture f;
   f.open();
-  f.menu.mouse_move(20, 86);  // 第二条分隔线
+  f.menu.mouse_move(20, 58);  // 第二条分隔线（kPadY=6 + sep=9 + row=29）
   f.menu.key(key(ui::Key::Enter));
   check(f.menu.active() && f.first == 0 && f.second == 0, "悬停分隔线时回车不会误执行");
   f.menu.key(key(ui::Key::Escape));
@@ -836,7 +838,7 @@ void test_picker_clipboard_shortcuts() {
   ui::Theme theme{};
   picker.draw(painter, theme);
   const auto selected = std::find_if(painter.fills.begin(), painter.fills.end(), [](const ui::Rect& r) {
-    return r.w == 32 && r.h == 28;
+    return r.w == 32 && r.h == 24;
   });
   check(selected != painter.fills.end(), "选择器高亮不包含隐藏模式前缀");
 
@@ -1085,7 +1087,7 @@ void test_picker_find_mouse_selection() {
   open_picker();
   picker.text(">A中BC");
   picker.draw(painter, theme);
-  picker.mouse_down(140, 62);  // box_w=680 时可见文本原点 114，点击「中」之后的边界。
+  picker.mouse_down(128, 62);  // box_w=720 时可见文本原点 102，点击「中」之后的边界。
   picker.text("X");
   picker.key(key(ui::Key::Enter));
   check(submitted == ">A中XBC", "选择器鼠标定位扣除隐藏前缀并按 UTF-8 中点命中");
@@ -1093,11 +1095,11 @@ void test_picker_find_mouse_selection() {
   open_picker();
   picker.text(">A中BC");
   picker.draw(painter, theme);
-  picker.mouse_down(116, 62);
-  picker.mouse_move(140, 62);
+  picker.mouse_down(104, 62);
+  picker.mouse_move(128, 62);
   picker.mouse_up();
   picker.text("X");
-  picker.mouse_move(170, 62);
+  picker.mouse_move(160, 62);
   picker.key(key(ui::Key::Backspace));
   picker.key(key(ui::Key::Enter));
   check(submitted == ">BC", "选择器拖选可替换且释放后停止框选");
@@ -1106,7 +1108,7 @@ void test_picker_find_mouse_selection() {
   picker.text("abc");
   picker.draw(painter, theme);
   picker.key(key(ui::Key::Home));
-  picker.mouse_down(124, 62, true);
+  picker.mouse_down(112, 62, true);
   picker.text("X");
   picker.key(key(ui::Key::Enter));
   check(submitted == "Xbc", "选择器 Shift 点击扩展文本选区");
@@ -4144,6 +4146,48 @@ void test_ref_popup_diff_peek_and_gutter() {
   check(!sliced_middle, "EditorView 括号配对竖线不再从行尾 { 垂直贯穿代码块正文");
 }
 
+void test_empty_sidebar_retina_image_and_dropdown() {
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  // 1) 空工作区侧边栏展示“打开文件夹 / 连接远端 SSH…”引导按钮而非整片空白
+  ui::Sidebar sb;
+  sb.set_metrics(8, 16, 20, 14);
+  sb.resize({0, 30, 240, 600});
+  sb.set_root("");
+  bool opened_folder = false;
+  bool opened_remote = false;
+  sb.set_empty_actions([&] { opened_folder = true; }, [&] { opened_remote = true; });
+  RecordingPainter rp;
+  sb.draw(rp, light, "", "");
+  double btn_x = -1, btn_y = -1;
+  bool has_empty_prompt = false;
+  for (size_t i = 0; i < rp.texts.size(); ++i) {
+    if (rp.texts[i].find("尚未打开") != std::string::npos) has_empty_prompt = true;
+    if (rp.texts[i] == "打开文件夹") {
+      btn_x = rp.text_xs[i] + 4;
+      btn_y = rp.text_ys[i] - 4;
+    }
+  }
+  std::string out_path;
+  check(has_empty_prompt && btn_x > 0 && sb.mouse_down(btn_x, btn_y, out_path, false, false, false) &&
+            opened_folder && !opened_remote,
+        "空文件夹侧边栏展示引导文案与打开文件夹主按钮");
+
+  // 2) ContextMenu 支持分组分隔线与右对齐快捷键提示，并带多层底部投影
+  ui::ContextMenu cm;
+  cm.place({0, 0, 800, 600});
+  cm.open(40, 40, {
+                      {"新建文件", [] {}},
+                      {"", nullptr, true},
+                      {"重命名", [] {}, false, "F2"},
+                  });
+  RecordingPainter mp;
+  cm.draw(mp, light);
+  const bool has_shortcut =
+      std::find(mp.texts.begin(), mp.texts.end(), "F2") != mp.texts.end();
+  const bool has_multi_shadow = mp.fills.size() >= 6;
+  check(has_shortcut && has_multi_shadow, "ContextMenu 展示分组分隔线、右对齐快捷键与多层方向投影");
+}
+
 }  // namespace
 
 int main() {
@@ -4232,6 +4276,7 @@ int main() {
   test_file_dialog_mock_vfs();
   test_remote_panel_interactions();
   test_ref_popup_diff_peek_and_gutter();
+  test_empty_sidebar_retina_image_and_dropdown();
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

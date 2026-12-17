@@ -459,13 +459,15 @@ void Workspace::right_click(double x, double y) {
                          std::vector<int> all;
                          for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) all.push_back(i);
                          close_tabs(std::move(all));
-                       }});
+                       }, false, "Ctrl+K W"});
+      items.push_back({"", nullptr, true});
       items.push_back({"拆分编辑器", [this, idx] {
                          active_ = idx;
                          toggle_split();
                        }});
       items.push_back({"在侧边打开", [this, idx] { open_to_side(idx); }});
       if (!tabs_[i].is_virtual() && !tabs_[i].doc->path().empty()) {
+        items.push_back({"", nullptr, true});
         items.push_back({"在文件树中定位", [this, idx] {
                            if (idx < static_cast<int>(tabs_.size())) {
                              sidebar_open_ = true;
@@ -516,29 +518,29 @@ void Workspace::right_click(double x, double y) {
                          }});
         items.push_back({"", {}, true});
       }
-      items.push_back({"剪切", [this] { copy_selection(true); }});
-      items.push_back({"复制", [this] { copy_selection(false); }});
-      items.push_back({"粘贴", [this] { paste_clipboard(); }});
+      items.push_back({"剪切", [this] { copy_selection(true); }, false, "Ctrl+X"});
+      items.push_back({"复制", [this] { copy_selection(false); }, false, "Ctrl+C"});
+      items.push_back({"粘贴", [this] { paste_clipboard(); }, false, "Ctrl+V"});
       items.push_back({"", {}, true});
-      items.push_back({"转到定义", [this] { goto_definition(); }});
+      items.push_back({"转到定义", [this] { goto_definition(); }, false, "F12"});
       items.push_back({"转到声明", [this] { goto_declaration(); }});
       items.push_back({"转到类型定义", [this] { goto_type_definition(); }});
       items.push_back({"转到实现", [this] { goto_implementation(); }});
-      items.push_back({"查找引用", [this] { find_references(); }});
+      items.push_back({"查找引用", [this] { find_references(); }, false, "Shift+F12"});
       items.push_back({"调用层级", [this] { show_call_hierarchy(); }});
       items.push_back({"类型层级", [this] { show_type_hierarchy(); }});
-      items.push_back({"重命名符号", [this] { rename_symbol(); }});
+      items.push_back({"重命名符号", [this] { rename_symbol(); }, false, "F2"});
       items.push_back({"显示悬停信息", [this] { show_hover_at_cursor(); }});
       items.push_back({"", {}, true});
-      items.push_back({"切换行注释", [this] { toggle_comment(); }});
+      items.push_back({"切换行注释", [this] { toggle_comment(); }, false, "Ctrl+/"});
       items.push_back({"格式化文档", [this] { format_document(); }});
       items.push_back({"格式化选区", [this] { format_selection(); }});
       items.push_back({"", {}, true});
-      items.push_back({"切换断点", [this] { toggle_breakpoint(); }});
+      items.push_back({"切换断点", [this] { toggle_breakpoint(); }, false, "F9"});
       items.push_back({"条件断点", [this] { set_condition_breakpoint(); }});
       items.push_back({"添加日志点", [this] { set_logpoint(); }});
       items.push_back({"", {}, true});
-      items.push_back({"命令面板", [this] { show_commands(); }});
+      items.push_back({"命令面板", [this] { show_commands(); }, false, "Ctrl+Shift+P"});
       ctx_.open(x, y, std::move(items));
       return;
     }
@@ -621,7 +623,17 @@ void Workspace::right_click(double x, double y) {
   }
   items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
-  items.push_back({"重命名", [this, path] { prompt_rename(path); }});
+  items.push_back({"", {}, true});
+  if (!is_dir) {
+    items.push_back({"打开文件", [this, path] { open_or_focus(path, false); }, false, "Enter"});
+    items.push_back({"选择以比较", [this, path] { compare_path_ = path; }});
+    if (!compare_path_.empty() && compare_path_ != path) {
+      const std::string other = compare_path_;
+      items.push_back({"与 " + ws_filename(other) + " 比较",
+                       [this, other, path] { compare_files(other, path); }});
+    }
+    items.push_back({"", {}, true});
+  }
   items.push_back({"复制路径", [this, path] {
                      if (clipboard_) clipboard_->set(path);
                    }});
@@ -629,14 +641,7 @@ void Workspace::right_click(double x, double y) {
                      const std::string rel = ws_rel(path, root_dir_.empty() ? "." : root_dir_);
                      if (clipboard_) clipboard_->set(rel.empty() ? path : rel);
                    }});
-  if (!is_dir) {
-    items.push_back({"选择以比较", [this, path] { compare_path_ = path; }});
-    if (!compare_path_.empty() && compare_path_ != path) {
-      const std::string other = compare_path_;
-      items.push_back({"与 " + ws_filename(other) + " 比较",
-                       [this, other, path] { compare_files(other, path); }});
-    }
-  }
+  items.push_back({"", {}, true});
   if (is_dir) {
     for (size_t i = 0; i < extra_roots_.size(); ++i) {
       if (extra_roots_[i] != path) continue;
@@ -652,7 +657,9 @@ void Workspace::right_click(double x, double y) {
   items.push_back({"在文件管理器中显示", [this, dir] {
                      if (open_externally) open_externally(dir);
                    }});
-  items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }});
+  items.push_back({"", {}, true});
+  items.push_back({"重命名", [this, path] { prompt_rename(path); }, false, "F2"});
+  items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }, false, "Delete"});
   ctx_.open(x, y, std::move(items));
 }
 

@@ -19,6 +19,7 @@ class ContextMenu {
     std::string label;
     std::function<void()> run;
     bool separator = false;
+    std::string shortcut = {};
   };
 
   void open(double x, double y, std::vector<Item> items);
@@ -40,7 +41,8 @@ class ContextMenu {
   int visible_rows() const;
   int max_first() const;
   void ensure_hot_visible();
-  double row_h() const { return lh_ + 9; }
+  double row_h() const { return lh_ <= 21 ? lh_ + 9 : std::round(lh_ + 11); }
+  double item_h(const Item& it) const { return it.separator ? 9.0 : row_h(); }
 
   std::vector<Item> items_;
   double x_ = 0;

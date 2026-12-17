@@ -9,8 +9,8 @@
 namespace ui {
 namespace {
 
-constexpr double kPadX = 14;
-constexpr double kPadY = 4;
+constexpr double kPadX = 16;
+constexpr double kPadY = 6;
 
 double run_width(std::string_view s, double adv, double adv_wide) {
   double w = 0;
@@ -103,35 +103,65 @@ void ContextMenu::set_metrics(double advance, double advance_wide, double line_h
 int ContextMenu::visible_rows() const {
   const int count = static_cast<int>(items_.size());
   if (area_.h <= 0) return count;  // 未注入窗口区域时保留原来的无界行为。
-  return std::clamp(static_cast<int>((area_.h - kPadY * 2) / row_h()), 0, count);
+  const double avail = std::max(0.0, area_.h - kPadY * 2);
+  const int first = std::clamp(first_, 0, std::max(0, count - 1));
+  double used = 0;
+  int vis = 0;
+  for (int i = first; i < count; ++i) {
+    const double ih = item_h(items_[static_cast<size_t>(i)]);
+    if (vis > 0 && used + ih > avail) break;
+    if (ih > avail && vis == 0) break;
+    used += ih;
+    ++vis;
+  }
+  return vis;
 }
 
 int ContextMenu::max_first() const {
-  return std::max(0, static_cast<int>(items_.size()) - visible_rows());
+  const int count = static_cast<int>(items_.size());
+  if (area_.h <= 0 || count == 0) return 0;
+  const double avail = std::max(0.0, area_.h - kPadY * 2);
+  double sum = 0;
+  int first = count;
+  while (first > 0) {
+    const double ih = item_h(items_[static_cast<size_t>(first - 1)]);
+    if (sum + ih > avail && first < count) break;
+    sum += ih;
+    --first;
+  }
+  return first;
 }
 
 Rect ContextMenu::box() const {
   double w = 0;
-  for (const Item& it : items_) w = std::max(w, run_width(it.label, adv_, adv_wide_));
-  w = std::max(140.0, w + kPadX * 2 + 40);
-  if (area_.w > 0) w = std::min(w, area_.w);
-  const double full_h = static_cast<double>(items_.size()) * row_h() + kPadY * 2;
-  double h = full_h;
-  if (area_.h > 0 && visible_rows() < static_cast<int>(items_.size())) {
-    const int rows = visible_rows();
-    h = rows > 0 ? rows * row_h() + kPadY * 2 : area_.h;
+  for (const Item& it : items_) {
+    if (it.separator) continue;
+    double row_w = run_width(it.label, adv_, adv_wide_);
+    if (!it.shortcut.empty()) row_w += 32.0 + run_width(it.shortcut, adv_, adv_wide_);
+    w = std::max(w, row_w);
   }
+  w = std::max(220.0, w + kPadX * 2 + 20.0);
+  if (area_.w > 0) w = std::min(w, area_.w);
+  const int first = std::clamp(first_, 0, max_first());
+  const int end = std::min(static_cast<int>(items_.size()), first + visible_rows());
+  double h = kPadY * 2;
+  for (int i = first; i < end; ++i) h += item_h(items_[static_cast<size_t>(i)]);
+  if (area_.h > 0 && h > area_.h) h = area_.h;
   return {x_, y_, w, h};
 }
 
 int ContextMenu::row_at(double x, double y) const {
   const Rect b = box();
-  if (x < b.x || x > b.right() || y < b.y + kPadY || y > b.bottom()) return -1;
-  const int local = static_cast<int>((y - b.y - kPadY) / row_h());
-  if (local < 0 || local >= visible_rows()) return -1;
+  if (x < b.x || x > b.right() || y < b.y + kPadY || y > b.bottom() - kPadY) return -1;
   const int first = std::clamp(first_, 0, max_first());
-  const int i = first + local;
-  return i < static_cast<int>(items_.size()) ? i : -1;
+  const int end = std::min(static_cast<int>(items_.size()), first + visible_rows());
+  double cur = b.y + kPadY;
+  for (int i = first; i < end; ++i) {
+    const double ih = item_h(items_[static_cast<size_t>(i)]);
+    if (y >= cur && y < cur + ih) return i;
+    cur += ih;
+  }
+  return -1;
 }
 
 void ContextMenu::draw(Painter& p, const Theme& t) {
@@ -140,21 +170,33 @@ void ContextMenu::draw(Painter& p, const Theme& t) {
   const Rect b = box();
   first_ = std::clamp(first_, 0, max_first());
   p.save();
-  draw_soft_shadow(p, b, 8);
-  p.fill_rounded(b, 8, t.elevated);
-  p.frame_rounded(b, 8, t.border, 1);
+  draw_soft_shadow(p, b, 9);
+  p.fill_rounded(b, 9, t.elevated);
+  p.frame_rounded(b, 9, t.border, 1);
   p.clip(b);
   const int end = std::min(static_cast<int>(items_.size()), first_ + visible_rows());
+  double y = b.y + kPadY;
   for (int i = first_; i < end; ++i) {
     const Item& item = items_[static_cast<size_t>(i)];
-    const double y = b.y + kPadY + static_cast<double>(i - first_) * row_h();
+    const double ih = item_h(item);
     if (item.separator) {
-      p.fill({b.x + kPadX, y + row_h() / 2, b.w - kPadX * 2, 1}, t.hairline);
+      p.fill({b.x + 12.0, y + ih / 2.0, b.w - 24.0, 1.0}, t.hairline);
+      y += ih;
       continue;
     }
-    if (i == hot_) p.fill_rounded({b.x + 5, y + 1, b.w - 10, row_h() - 2}, 5, ui_active_row(t));
-    p.text(b.x + kPadX, y + (row_h() - lh_) / 2 + asc_, item.label,
-           i == hot_ ? t.text_primary : t.text_secondary);
+    if (i == hot_) p.fill_rounded({b.x + 6, y + 1, b.w - 12, ih - 2}, 6, ui_active_row(t));
+    const double base = y + (ih - lh_) / 2.0 + asc_;
+    double max_lbl = b.w - kPadX * 2;
+    if (!item.shortcut.empty()) {
+      const double sw = p.text_width(item.shortcut);
+      p.text(b.right() - kPadX - sw, base, item.shortcut, t.text_tertiary);
+      max_lbl = std::max(24.0, max_lbl - sw - 24.0);
+    }
+    p.save();
+    p.clip({b.x + kPadX, y, max_lbl, ih});
+    p.text(b.x + kPadX, base, item.label, i == hot_ ? t.text_primary : t.text_secondary);
+    p.restore();
+    y += ih;
   }
   if (max_first() > 0) {
     const double track_h = std::max(1.0, b.h - 12);

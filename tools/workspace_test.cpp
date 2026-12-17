@@ -103,11 +103,21 @@ void set_env(const char* name, const char* value) {
 
 struct TempDir {
   fs::path path;
+#ifdef _WIN32
   TempDir() {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     path = fs::temp_directory_path() / ("quanta-workspace-test-" + std::to_string(stamp));
     fs::create_directories(path);
   }
+#else
+  TempDir() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path = fs::temp_directory_path() /
+           ("quanta-workspace-test-" + std::to_string(static_cast<long>(::getpid())) + "-" +
+            std::to_string(stamp));
+    fs::create_directories(path);
+  }
+#endif
   ~TempDir() {
     std::error_code ec;
     fs::remove_all(path, ec);
@@ -5843,7 +5853,7 @@ void test_scm_multi_root_refresh(const fs::path& root) {
   workspace.right_click(60, 131);  // 多根树的第三行是新增根，前两项是主根及其文件。
   ui::KeyEvent down;
   down.key = ui::Key::Down;
-  for (int i = 0; i < 5; ++i) workspace.key(down);
+  for (int i = 0; i < 4; ++i) workspace.key(down);
   workspace.key(enter);
   for (int i = 0; i < 2000 && main_statuses <= before_remove; ++i) {
     workspace.poll_scm();
@@ -8903,6 +8913,56 @@ void test_command_arguments(const fs::path& root) {
     check(ws_solo.last_workspace().empty() && ws_solo.root_dir().empty() &&
               ws_solo.tab_count() == 0,
           "close_folder() 清空 last_workspace 与工作区状态并回到欢迎屏");
+
+    // 回归：空工作区停在欢迎屏时绝不扫描 "." 或 "/" 触发 macOS 文稿/下载 TCC 权限提示。
+    ws_solo.resize(1280, 860);
+    PositionPainter pp_empty;
+    ws_solo.draw(pp_empty);
+    const bool scanned_downloads_or_cmake = std::any_of(
+        pp_empty.entries.begin(), pp_empty.entries.end(), [](const auto& e) {
+          return e.text.rfind("CMake:", 0) == 0;
+        });
+    const bool has_ssh_welcome = std::any_of(
+        pp_empty.entries.begin(), pp_empty.entries.end(), [](const auto& e) {
+          return e.text.find("连接远端 SSH") != std::string::npos;
+        });
+    check(!scanned_downloads_or_cmake && has_ssh_welcome,
+          "空欢迎屏绝不回退扫描当前工作目录/根目录触发 CMake 状态栏与系统目录权限弹窗");
+
+    // 回归：Retina 2x 下 ImageTabContent 按 2x 物理像素分辨率重采样，避免先降到 1x 逻辑像素再被拉伸模糊。
+    cairo_surface_t* s_ret = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 800);
+    cairo_surface_set_device_scale(s_ret, 2.0, 2.0);
+    cairo_t* cr_ret = cairo_create(s_ret);
+    ui::CairoPainter cp_ret(cr_ret, 500, 400, 15.0);
+    check(std::abs(cp_ret.pixel_scale() - 2.0) < 1e-3,
+          "CairoPainter::pixel_scale 正确读出 Retina 2x 设备缩放比");
+    core::Document img_doc = core::Document::blank();
+    std::vector<unsigned char> rgba(800u * 800u * 4u, 0u);
+    for (int y = 0; y < 800; ++y) {
+      for (int x = 0; x < 800; ++x) {
+        const unsigned char v = (y % 2 == 0) ? 240u : 20u;
+        const size_t off = (static_cast<size_t>(y) * 800u + x) * 4u;
+        rgba[off + 0] = v;
+        rgba[off + 1] = v;
+        rgba[off + 2] = v;
+        rgba[off + 3] = 255u;
+      }
+    }
+    ui::ImageTabContent img(img_doc, std::move(rgba), 800, 800);
+    img.draw(cp_ret, ui::resolve_theme("Quanta Light"), {0, 0, 400, 400}, false);
+    cairo_surface_flush(s_ret);
+    const unsigned char* px = cairo_image_surface_get_data(s_ret);
+    const int st = cairo_image_surface_get_stride(s_ret);
+    int distinct = 0;
+    unsigned char prev_b = px[100 * st + 400];
+    for (int py = 100; py < 120; ++py) {
+      const unsigned char b = px[py * st + 400];
+      if (std::abs(static_cast<int>(b) - static_cast<int>(prev_b)) > 20) ++distinct;
+      prev_b = b;
+    }
+    check(distinct >= 4, "Retina 2x 下图片预览保留高分物理像素细节不被 1x 中间缓存糊掉");
+    cairo_destroy(cr_ret);
+    cairo_surface_destroy(s_ret);
   }
 }
 
@@ -15408,6 +15468,19 @@ int main(int argc, char** argv) {
   set_env("APPDATA", config.c_str());
   set_env("XDG_CACHE_HOME", cache.c_str());
   set_env("LOCALAPPDATA", cache.c_str());
+  int shard_idx = 1;
+  int shard_total = 1;
+  for (int i = 1; i + 1 < argc; ++i) {
+    if (std::string_view(argv[i]) == "--shard") {
+      std::sscanf(argv[i + 1], "%d/%d", &shard_idx, &shard_total);
+      if (shard_total < 1) shard_total = 1;
+      shard_idx = std::clamp(shard_idx, 1, shard_total);
+    }
+  }
+  auto run_group = [&](int group_idx) {
+    return shard_total == 1 || (group_idx % shard_total) == (shard_idx - 1);
+  };
+  if (run_group(0)) {
   test_named_recovery(temp.path);
   test_deleted_source_recovery(temp.path);
   test_untitled_recovery(temp.path);
@@ -15450,6 +15523,8 @@ int main(int argc, char** argv) {
   test_invalid_launch_json(temp.path);
   test_task_working_directory(temp.path);
   test_process_lifecycle(temp.path);
+  }
+  if (run_group(1)) {
   test_program_streaming_output(temp.path);
   test_python_run_and_repl(temp.path);
   test_python_debugpy_integration(temp.path);
@@ -15505,6 +15580,8 @@ int main(int argc, char** argv) {
   test_scm_workspace_generation(temp.path);
   test_scm_multi_root_refresh(temp.path);
   test_git_diff_does_not_block_open(temp.path);
+  }
+  if (run_group(2)) {
   test_git_diff_latest_request_wins(temp.path);
   test_git_diff_same_file_generation(temp.path);
   test_save_then_close_untitled(temp.path);
@@ -15540,6 +15617,8 @@ int main(int argc, char** argv) {
   test_settings_apply_and_persist(temp.path);
   test_tab_button_clicks(temp.path);
   test_tab_drag_and_overflow(temp.path);
+  }
+  if (run_group(3)) {
   test_custom_keymap();
   test_command_arguments(temp.path);
   test_similar_workspace_roots(temp.path);
@@ -16130,12 +16209,17 @@ int main(int argc, char** argv) {
     ws_stage.draw(pp_opt);
     check(painter_has_text(pp_opt, "暂存的更改") && !painter_has_text(pp_opt, "已暂存 0"),
           "SCM 打勾在同一帧内乐观进入「暂存的更改」");
+    for (int i = 0; i < 200 && !add_entered; ++i) {
+      ws_stage.poll_scm();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     const int wake_before = wake_hits.load();
     add_release = true;
     for (int i = 0; i < 200 && wake_hits.load() == wake_before; ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    check(wake_hits.load() > wake_before, "SCM 后台暂存完成后触发异步唤醒回调");
+    check(add_entered.load() && wake_hits.load() > wake_before,
+          "SCM 后台暂存完成后触发异步唤醒回调");
     ws_stage.poll_scm();
 
     // 6) DiffView 标签只由面包屑渲染一次标题（不重复两行），且 tab_wrap 关时标签保持舒适宽度横向滚动、开时多行折行。
@@ -16270,6 +16354,7 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     check(status_calls.load() > st_before, "保存文件时同步刷新侧栏与 SCM Git 状态");
+  }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

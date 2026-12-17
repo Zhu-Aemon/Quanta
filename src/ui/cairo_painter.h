@@ -29,6 +29,7 @@ class CairoPainter : public Painter {
 
   int width() const override { return w_; }
   int height() const override { return h_; }
+  double pixel_scale() const override;
 
   void save() override;
   void restore() override;

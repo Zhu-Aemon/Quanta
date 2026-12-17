@@ -1333,61 +1333,125 @@ void Workspace::draw_welcome(Painter& p) {
   const double asc = p.ascent();
   const double cw = content_w();
   const double body_h = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
-  const double col = std::clamp(cw - 120.0, 300.0, 680.0);
-  const double x0 = editor_x_ + std::max(28.0, (cw - col) / 2);
-  double y = editor_top_ + std::max(36.0, (body_h - 440.0) / 2);
+  const bool two_col = cw >= 780.0;
+  const double total_w = std::clamp(cw - 96.0, 320.0, two_col ? 920.0 : 640.0);
+  const double x0 = editor_x_ + std::max(32.0, (cw - total_w) / 2.0);
+  const double col_w = two_col ? std::floor((total_w - 48.0) * 0.52) : total_w;
+  const double right_x = x0 + col_w + 48.0;
+  const double right_w = std::max(180.0, total_w - col_w - 48.0);
+  double y = editor_top_ + std::max(44.0, (body_h - 460.0) * 0.42);
 
-  p.fill(Rect{x0, y - lh * 0.5 + 3, 22, 3}, t.accent);
-  p.text(x0 + 30, y + asc, "Quanta", t.text_primary);
-  p.text(x0 + 30 + p.text_width("Quanta") + 12, y + asc, "原生代码编辑器 · C++ / Python / IPython",
-         t.text_tertiary);
-  y += lh * 2.2;
+  // 顶部标题区：复刻 VS Code 欢迎页的克制排版（主标题 + 副标题，无突兀色条）
+  p.text(x0, y + asc, "Quanta", t.text_primary);
+  p.text(x0, y + lh + 4 + asc, "原生代码编辑器 · C++ / Python / IPython", t.text_tertiary);
+  const double start_y = y + lh * 2.0 + 26.0;
+  y = start_y;
 
-  auto section = [&](const char* name) {
-    p.text(x0, y + asc, name, t.text_tertiary);
-    y += lh + 6;
+  auto section = [&](double sx, double& sy, const char* name) {
+    p.text(sx, sy + asc, name, t.text_primary);
+    sy += lh + 10.0;
   };
-  auto item = [&](const std::string& label, const std::string& accel, int id) {
-    const Rect row{x0, y - 4, col, lh + 8};
+  auto action_row = [&](const char* glyph, const std::string& label, const std::string& accel,
+                        int id) {
+    const Rect row{x0 - 8, y - 3, col_w + 16, lh + 8};
     const bool hot = welcome_hover_ == id;
     if (hot) p.fill_rounded(row, 6, ui_hover(t));
-    p.text(x0 + 14, y + asc, label, hot ? t.text_primary : t.text_secondary);
-    if (!accel.empty()) p.text(x0 + col - 14 - p.text_width(accel), y + asc, accel, t.text_tertiary);
+    p.text(x0, y + asc, glyph, t.accent);
+    const double icon_gap = std::max(22.0, p.icon_width(glyph, asc) + 8.0);
+    p.text(x0 + icon_gap, y + asc, label, t.accent);
+    if (!accel.empty()) {
+      p.text(x0 + col_w - p.text_width(accel), y + asc, accel, t.text_tertiary);
+    }
     welcome_hits_.push_back({row, id});
-    y += lh + 8;
+    y += lh + 8.0;
   };
 
-  section("开始");
-  item("新建文件", "Ctrl+N", 1);
-  item("打开文件…", "Ctrl+O", 2);
-  item("打开文件夹…", "Ctrl+K Ctrl+O", 3);
-  item("显示所有命令…", "Ctrl+Shift+P", 4);
-  y += 10;
+  section(x0, y, "开始");
+  action_row("\uf35c", "新建文件", "Ctrl+N", 1);
+  action_row("\uf3d7", "打开文件…", "Ctrl+O", 2);
+  action_row("\uf3d1", "打开文件夹…", "Ctrl+K Ctrl+O", 3);
+  action_row("\uf749", "连接远端 SSH…", "", 5);
+  action_row("\uf5bd", "显示所有命令…", "Ctrl+Shift+P", 4);
+  y += 18.0;
 
-  const std::vector<std::string> recents = recent_file_list();
-  if (!recents.empty()) {
-    section("最近");
-    const size_t n = std::min<size_t>(recents.size(), 5);
-    for (size_t i = 0; i < n; ++i) {
-      const std::string name = ws_filename(recents[i]);
-      const int id = 100 + static_cast<int>(i);
-      const Rect row{x0, y - 4, col, lh + 8};
+  section(x0, y, "最近");
+  int shown = 0;
+  if (!is_remote()) {
+    for (size_t i = 0; i < recent_workspaces_.size() && shown < 5; ++i) {
+      const std::string& dir = recent_workspaces_[i];
+      if (dir.empty() || (!root_dir_.empty() && same_path(dir, root_dir_))) continue;
+      std::string name = ws_filename(dir);
+      if (name.empty()) name = dir;
+      const int id = 200 + static_cast<int>(i);
+      const Rect row{x0 - 8, y - 3, col_w + 16, lh + 8};
       const bool hot = welcome_hover_ == id;
       if (hot) p.fill_rounded(row, 6, ui_hover(t));
-      p.text(x0 + 14, y + asc, name, hot ? t.text_primary : t.text_secondary);
-      // 目录太长就从左边截，保证文件名始终看得见
-      const double avail = col - 28 - p.text_width(name) - 16;
-      std::string dir = ws_parent(recents[i]);
-      while (!dir.empty() && p.text_width(dir) > avail) dir.erase(0, 1);
-      if (!dir.empty()) p.text(x0 + col - 14 - p.text_width(dir), y + asc, dir, t.text_tertiary);
+      p.text(x0, y + asc, name, t.accent);
+      const double avail = col_w - p.text_width(name) - 18.0;
+      std::string shown_dir = dir;
+      while (!shown_dir.empty() && p.text_width(shown_dir) > avail)
+        shown_dir = shown_dir.substr(core::utf8_next(shown_dir, 0));
+      if (!shown_dir.empty())
+        p.text(x0 + p.text_width(name) + 14.0, y + asc, shown_dir, t.text_tertiary);
       welcome_hits_.push_back({row, id});
-      y += lh + 8;
+      y += lh + 8.0;
+      ++shown;
     }
-    y += 10;
+  }
+  const std::vector<std::string> recents = recent_file_list();
+  for (size_t i = 0; i < recents.size() && shown < 6; ++i) {
+    const std::string name = ws_filename(recents[i]);
+    const int id = 100 + static_cast<int>(i);
+    const Rect row{x0 - 8, y - 3, col_w + 16, lh + 8};
+    const bool hot = welcome_hover_ == id;
+    if (hot) p.fill_rounded(row, 6, ui_hover(t));
+    p.text(x0, y + asc, name, t.accent);
+    const double avail = col_w - p.text_width(name) - 18.0;
+    std::string dir = ws_parent(recents[i]);
+    while (!dir.empty() && p.text_width(dir) > avail) dir = dir.substr(core::utf8_next(dir, 0));
+    if (!dir.empty()) p.text(x0 + p.text_width(name) + 14.0, y + asc, dir, t.text_tertiary);
+    welcome_hits_.push_back({row, id});
+    y += lh + 8.0;
+    ++shown;
+  }
+  if (shown == 0) {
+    p.text(x0, y + asc, "暂无最近打开的工作区或文件", t.text_tertiary);
+    y += lh + 8.0;
+  }
+
+  if (two_col) {
+    double ry = start_y;
+    section(right_x, ry, "快速上手");
+    struct GuideCard {
+      const char* glyph;
+      const char* title;
+      const char* desc;
+      int id;
+    };
+    static constexpr GuideCard kGuides[] = {
+        {"\uf3f2", "C++ / Python 开发闭环", "内置 clangd / pylsp 补全、跳转与 F5 断点调试", 4},
+        {"\uf749", "OpenSSH 远程开发", "直连远端 Linux 工程，本地 120Hz 绘制不卡顿", 5},
+        {"\uf5ea", "终端 · IPython · Git 图谱", "libghostty-vt 终端、交互式数据面板与 Rebased 提交图", 4},
+    };
+    const double card_h = lh * 2.0 + 22.0;
+    for (const GuideCard& g : kGuides) {
+      Rect card{right_x, ry, right_w, card_h};
+      p.fill_rounded(card, 8.0, t.panel);
+      p.frame_rounded(card, 8.0, t.border, 1.0);
+      p.text(card.x + 14.0, card.y + 10.0 + asc, g.glyph, t.accent);
+      const double tx = card.x + 14.0 + std::max(22.0, p.icon_width(g.glyph, asc) + 8.0);
+      p.save();
+      p.clip(Rect{tx, card.y, std::max(20.0, card.right() - 12.0 - tx), card.h});
+      p.text(tx, card.y + 10.0 + asc, g.title, t.text_primary);
+      p.text(tx, card.y + 12.0 + lh + asc, g.desc, t.text_tertiary);
+      p.restore();
+      ry += card_h + 10.0;
+    }
+    y = std::max(y, ry);
   }
 
   const std::string tip = "F5 调试 · Ctrl+F5 运行 · Ctrl+Alt+Enter 发送到 IPython · Ctrl+` 终端";
-  p.text(x0, y + lh * 1.2 + asc, tip, t.text_tertiary);
+  p.text(x0, y + 18.0 + asc, tip, t.text_tertiary);
 }
 
 
@@ -1397,7 +1461,13 @@ void Workspace::welcome_activate(int id) {
     case 2: show_open_dialog(); break;
     case 3: show_open_folder(); break;
     case 4: show_commands(); break;
+    case 5: open_remote_sidebar(); break;
     default: {
+      if (id >= 200) {
+        const size_t idx = static_cast<size_t>(id - 200);
+        if (idx < recent_workspaces_.size()) open_folder(recent_workspaces_[idx]);
+        break;
+      }
       const size_t idx = static_cast<size_t>(id - 100);
       const std::vector<std::string> recents = recent_file_list();
       if (idx < recents.size()) open_or_focus(recents[idx]);
