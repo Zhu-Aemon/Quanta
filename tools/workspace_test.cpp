@@ -7387,59 +7387,80 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
     check(last_dap_request(menu_reqs, "next") != nullptr,
           "调试菜单下一步向 DAP 发送 next 请求");
   }
-  const auto click_toolbar = [&](const std::string& label) {
+  // 浮动工具栏现在是图标按钮：用 Nerd Symbols 里的 Codicons，悬停显示文字说明。
+  const auto find_toolbar_icon = [&](const std::string& glyph) {
     PositionPainter p;
     dws.draw(p);
-    for (const auto& e : p.entries) {
-      if (e.text != label || e.baseline > 200) continue;
-      dws.mouse_down(e.x + 1, e.baseline - 5, false);
-      return true;
-    }
-    return false;
+    for (const auto& e : p.entries)
+      if (e.text == glyph && e.baseline < 200) return e;
+    return PositionPainter::Entry{};
+  };
+  const auto click_toolbar_icon = [&](const std::string& glyph) {
+    const PositionPainter::Entry e = find_toolbar_icon(glyph);
+    if (e.text != glyph) return false;
+    dws.mouse_down(e.x + 4, e.baseline, false);
+    return true;
   };
   {
-    PositionPainter p;
-    dws.draw(p);
     bool all = true;
-    for (const char* label : {"继续", "下一步", "进入函数", "跳出函数", "重启", "停止"})
-      if (!painter_has_exact(p, label)) all = false;
-    check(all, "浮动调试工具栏包含继续/下一步/进入函数/跳出函数/重启/停止");
+    for (const char* glyph : {"\ueacf", "\uead1", "\uead6", "\uead4", "\uead5", "\uead2",
+                              "\uead7"})
+      if (find_toolbar_icon(glyph).text != glyph) all = false;
+    check(all, "浮动调试工具栏包含继续/暂停/下一步/进入函数/跳出函数/重启/停止图标");
+    const PositionPainter::Entry step = find_toolbar_icon("\uead6");
+    dws.mouse_move(step.x + 4, step.baseline);
+    PositionPainter tip;
+    dws.draw(tip);
+    check(painter_has_exact(tip, "下一步（单步跳过）"), "浮动调试工具栏图标悬停显示文字说明");
+  }
+  {
+    // 左侧三点手柄：按住拖动整条工具栏，位置随之移动
+    const PositionPainter::Entry grip = find_toolbar_icon("\ueb10");
+    check(grip.text == "\ueb10", "浮动调试工具栏左侧有拖动手柄");
+    const PositionPainter::Entry before = find_toolbar_icon("\uead6");
+    const double gx = grip.x + 6;
+    dws.mouse_down(gx, grip.baseline - 4, false);
+    dws.mouse_move(gx - 40, grip.baseline - 4 - 24);
+    dws.mouse_up(gx - 40, grip.baseline - 4 - 24);
+    PositionPainter moved;
+    dws.draw(moved);
+    double moved_x = -1;
+    for (const auto& e : moved.entries)
+      if (e.text == "\uead6" && e.baseline < 200) moved_x = e.x;
+    check(moved_x >= 0 && moved_x < before.x - 20, "拖动三点手柄能移动浮动调试工具栏");
+    dws.mouse_move(-1, -1);
   }
   {
     const size_t before = dap_requests(transport->outgoing).size();
-    check(click_toolbar("下一步") &&
+    check(click_toolbar_icon("\uead6") &&
               dap_requests(transport->outgoing).size() > before &&
               last_dap_request(dap_requests(transport->outgoing), "next") != nullptr,
           "浮动工具栏下一步发送 next");
   }
   {
     const size_t before = dap_requests(transport->outgoing).size();
-    check(click_toolbar("进入函数") &&
+    check(click_toolbar_icon("\uead4") &&
               dap_requests(transport->outgoing).size() > before &&
               last_dap_request(dap_requests(transport->outgoing), "stepIn") != nullptr,
           "浮动工具栏进入函数发送 stepIn");
   }
   {
     const size_t before = dap_requests(transport->outgoing).size();
-    check(click_toolbar("跳出函数") &&
+    check(click_toolbar_icon("\uead5") &&
               dap_requests(transport->outgoing).size() > before &&
               last_dap_request(dap_requests(transport->outgoing), "stepOut") != nullptr,
           "浮动工具栏跳出函数发送 stepOut");
   }
   {
     const size_t before = dap_requests(transport->outgoing).size();
-    check(click_toolbar("继续") &&
+    check(click_toolbar_icon("\ueacf") &&
               dap_requests(transport->outgoing).size() > before &&
               last_dap_request(dap_requests(transport->outgoing), "continue") != nullptr,
           "浮动工具栏继续发送 continue");
   }
   dws.debug_on_stopped("breakpoint");
-  check(click_toolbar("停止") && !dws.debugging(), "浮动工具栏停止结束调试");
-  {
-    PositionPainter p;
-    dws.draw(p);
-    check(!painter_has_exact(p, "下一步"), "调试结束后浮动工具栏自动隐藏");
-  }
+  check(click_toolbar_icon("\uead7") && !dws.debugging(), "浮动工具栏停止结束调试");
+  check(find_toolbar_icon("\uead6").text != "\uead6", "调试结束后浮动工具栏自动隐藏");
   dap.stop();
 
   // 3) 代码折叠默认关闭（不显示折叠箭头），视图菜单可手动开启/关闭。

@@ -1502,6 +1502,9 @@ void Workspace::on_debug_toolbar_click(int id) {
     case 5:
       debug_stop();
       break;
+    case 6:
+      if (dap_ && debug_active_ && !debug_paused_) dap_->pause();
+      break;
     default:
       break;
   }
@@ -2731,7 +2734,8 @@ void Workspace::open_cmake_build_menu(const Rect& anchor) {
   if (!ensure_cmake_bar_config()) return;
   const std::string current = cmake_bar_.build_target.empty() ? "ALL" : cmake_bar_.build_target;
   std::vector<std::string> options{"ALL"};
-  for (const std::string& target : core::discover_cmake_executables(cmake_bar_.cmake_lists)) {
+  for (const std::string& target :
+       core::discover_cmake_executables(cmake_bar_.cmake_lists, cmake_bar_.build_dir)) {
     if (target.empty() || target == "ALL") continue;
     if (std::find(options.begin(), options.end(), target) == options.end())
       options.push_back(target);
@@ -2748,7 +2752,8 @@ void Workspace::open_cmake_build_menu(const Rect& anchor) {
 void Workspace::open_cmake_debug_menu(const Rect& anchor) {
   if (!ensure_cmake_bar_config()) return;
   std::vector<std::string> options;
-  for (const std::string& target : core::discover_cmake_executables(cmake_bar_.cmake_lists)) {
+  for (const std::string& target :
+       core::discover_cmake_executables(cmake_bar_.cmake_lists, cmake_bar_.build_dir)) {
     if (target.empty()) continue;
     if (std::find(options.begin(), options.end(), target) == options.end())
       options.push_back(target);
@@ -2996,7 +3001,8 @@ void Workspace::add_build_launch_config() {
   const std::string active = active_file_for_tools();
   auto continue_with = [this, root, active](const std::string& lists) {
     if (!lists.empty()) {
-      const std::vector<std::string> targets = core::discover_cmake_executables(lists);
+      const std::vector<std::string> targets = core::discover_cmake_executables(
+          lists, from_path(to_path(lists).parent_path() / "build"));
       if (targets.size() > 1) {
         std::vector<Picker::Item> items;
         for (const std::string& target : targets) {
@@ -3038,7 +3044,8 @@ void Workspace::add_cpp_launch_config(const std::string& cmake_lists) {
       report_launch_write(false, {}, {}, "未找到可用的 CMakeLists.txt，无法新增 C++ 配置", {});
       return;
     }
-    const std::vector<std::string> targets = core::discover_cmake_executables(lists);
+    const std::vector<std::string> targets = core::discover_cmake_executables(
+        lists, from_path(to_path(lists).parent_path() / "build"));
     if (targets.size() > 1) {
       std::vector<Picker::Item> items;
       for (const std::string& target : targets) {

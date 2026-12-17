@@ -2338,6 +2338,27 @@ void test_cmake_discovery_and_build_plan(const fs::path& dir) {
   check(targets.size() == 3 && targets[0] == "demo" && targets[1] == "tool" &&
             targets[2] == "subtool",
         "add_executable 探测支持 WIN32/add_subdirectory 并跳过 ALIAS/IMPORTED/变量/注释");
+  // 条件里关掉的目标不会出现在生成的构建系统里：Makefile 只列 demo/tool，Ninja 只有 demo。
+  write_bytes(ws / "build" / "Makefile",
+              "all: cmake_check_build_system\n"
+              "demo: cmake_check_build_system\n"
+              "tool: cmake_check_build_system\n");
+  const std::vector<std::string> from_make = core::discover_cmake_executables(
+      core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(from_make.size() == 2 && from_make[0] == "demo" && from_make[1] == "tool",
+        "配置过的构建目录按 Makefile 规则过滤掉没被构建的目标");
+  std::remove(core::from_path(ws / "build" / "Makefile").c_str());
+  write_bytes(ws / "build" / "build.ninja",
+              "build CMakeFiles/demo.dir/main.cpp.o: CXX_COMPILER main.cpp\n"
+              "build demo: CXX_EXECUTABLE_LINKER CMakeFiles/demo.dir/main.cpp.o\n");
+  const std::vector<std::string> from_ninja = core::discover_cmake_executables(
+      core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(from_ninja.size() == 1 && from_ninja[0] == "demo",
+        "Ninja 构建目录按 build.ninja 规则过滤目标");
+  std::remove(core::from_path(ws / "build" / "build.ninja").c_str());
+  const std::vector<std::string> unconfigured = core::discover_cmake_executables(
+      core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(unconfigured == targets, "还没生成构建系统的目录仍回退静态扫描结果");
   const std::vector<std::string> projects = core::find_cmake_projects(core::from_path(ws));
   check(projects.size() == 2 && projects[0] == core::from_path(ws / "CMakeLists.txt") &&
             projects[1] == core::from_path(ws / "sub" / "CMakeLists.txt"),

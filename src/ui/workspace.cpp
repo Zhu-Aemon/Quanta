@@ -1704,6 +1704,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     return;
   }
   if (!debug_toolbar_rect_.empty() && inside(debug_toolbar_rect_, x, y)) {
+    if (!debug_toolbar_grip_rect_.empty() && inside(debug_toolbar_grip_rect_, x, y)) {
+      debug_toolbar_drag_ = true;
+      debug_toolbar_drag_x0_ = x;
+      debug_toolbar_drag_y0_ = y;
+      debug_toolbar_drag_off_x0_ = debug_toolbar_off_x_;
+      debug_toolbar_drag_off_y0_ = debug_toolbar_off_y_;
+      return;
+    }
     for (const auto& [rect, id] : debug_toolbar_hits_)
       if (inside(rect, x, y)) {
         on_debug_toolbar_click(id);
@@ -1885,7 +1893,10 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
     if (cmake_hit(status_cmake_action_build_rect_)) {
-      build_project();
+      if (process_running())
+        stop_process();
+      else
+        build_project();
       return;
     }
     if (cmake_hit(status_cmake_action_debug_rect_)) {
@@ -2285,6 +2296,12 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  if (debug_toolbar_drag_) {
+    debug_toolbar_off_x_ = debug_toolbar_drag_off_x0_ + (x - debug_toolbar_drag_x0_);
+    debug_toolbar_off_y_ = debug_toolbar_drag_off_y0_ + (y - debug_toolbar_drag_y0_);
+    move_redraw_ = true;
+    return;
+  }
   if (ipython_drag_) {
     ipython_panel_w_ = std::clamp(static_cast<double>(w_) - x, 280.0, ipython_dock_max_width());
     layout_views();
@@ -2316,6 +2333,9 @@ void Workspace::mouse_move(double x, double y) {
       hot_debug_toolbar_ = id;
       break;
     }
+  if (hot_debug_toolbar_ < 0 && !debug_toolbar_grip_rect_.empty() &&
+      inside(debug_toolbar_grip_rect_, x, y))
+    hot_debug_toolbar_ = 100;
   // 顶部菜单展开时先处理标题悬停切换：欢迎页/搜索框等早退分支会提前 return，
   // 不能因此把用户“打开一个菜单后横扫到下一个菜单”的操作吞掉。
   if (menu_.open()) {
@@ -2360,7 +2380,7 @@ void Workspace::mouse_move(double x, double y) {
         hover = hit.second;
     welcome_hover_ = hover;
     move_redraw_ = true;
-    return;
+    // 不早退：欢迎页露在右边时，左侧文件树 / 活动栏 / 状态栏的悬停照样要更新。
   }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
@@ -2646,6 +2666,7 @@ void Workspace::cancel_drags() {
   panel_drag_ = false;
   ipython_drag_ = false;
   ipython_selecting_ = false;
+  debug_toolbar_drag_ = false;
   if (ipython_term_) ipython_term_->mouse_up();
   ed_scroll_drag_ = false;
   for (Tab& tb : tabs_) {
@@ -2659,6 +2680,7 @@ void Workspace::cancel_drags() {
 
 void Workspace::mouse_up(double x, double y) {
   full_repaint_ = true;
+  debug_toolbar_drag_ = false;
   if (prompt_.active()) {
     prompt_.mouse_up();
     return;

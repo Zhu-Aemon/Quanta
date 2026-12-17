@@ -834,6 +834,20 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
 
   // 和编辑区之间的分隔线
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
+
+  // 头部四个图标只有字形没有文字，悬停给出名字（尤其「全部折叠」）。
+  if (hot_action_ >= 0 && hot_action_ < 4) {
+    static const char* kTips[4] = {"新建文件", "新建文件夹", "刷新", "折叠全部文件夹"};
+    const Rect& b = action_boxes_[hot_action_];
+    const double tip_w = p.text_width(kTips[hot_action_]) + 16;
+    const double tip_h = lh_ + 10;
+    const double tip_x = std::clamp(b.x + b.w / 2 - tip_w / 2, area_.x + 4,
+                                    std::max(area_.x + 4, area_.right() - 4 - tip_w));
+    const Rect box{tip_x, b.bottom() + 6, tip_w, tip_h};
+    p.fill_rounded(box, 5, t.elevated);
+    p.frame_rounded(box, 5, t.border, 1);
+    p.text(box.x + 8, box.y + (tip_h - lh_) / 2 + asc_, kTips[hot_action_], t.text_primary);
+  }
 }
 
 }  // namespace ui
