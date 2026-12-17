@@ -67,6 +67,10 @@ class CairoPainter : public Painter {
   double compact_line_height() const override { return small_lh_; }
   double compact_ascent() const override { return small_asc_; }
 
+  /// 多缓冲交换链专用：把前一帧已提交的 image surface 设为源，使 scroll_copy 单趟直拷到当前帧，
+  /// 避免「先整区拷前帧再原地 memmove」的双倍带宽消耗。设为 nullptr 时走原地 memmove。
+  void set_scroll_source(cairo_surface_t* src) { scroll_src_ = src; }
+
  private:
   enum class RunKind { Latin, Wide, Emoji, Icon };
   struct TextCmd {
@@ -101,6 +105,7 @@ class CairoPainter : public Painter {
                 bool ui_compact, double x, double baseline, Color color);
 
   cairo_t* cr_;
+  cairo_surface_t* scroll_src_ = nullptr;
   int w_;
   int h_;
   std::string latin_family_;

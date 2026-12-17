@@ -205,8 +205,10 @@ if(WIN32)
     src/platform/win32/dialogs.cpp
     src/platform/win32/font_provider_win32.cpp
     src/platform/app_host.cpp
+    src/platform/surface_host.cpp
     ${QUANTA_REMOTE_SOURCES})
   set(QUANTA_ENTRY_SOURCES
+    src/platform/win32/win32_surface.cpp
     src/platform/win32/main_win32.cpp
     src/platform/win32/quanta.rc)
 elseif(APPLE)
@@ -238,6 +240,7 @@ elseif(APPLE)
     src/platform/posix/watch.cpp
     src/platform/posix/tcp.cpp
     src/platform/app_host.cpp
+    src/platform/surface_host.cpp
     src/platform/macos/font_provider_macos.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm
@@ -273,6 +276,7 @@ else()
     src/platform/posix/watch.cpp
     src/platform/posix/tcp.cpp
     src/platform/app_host.cpp
+    src/platform/surface_host.cpp
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/linux/font_provider_linux.cpp

@@ -450,24 +450,56 @@ bool CairoPainter::scroll_copy(Rect r, double dy) {
   const int iw = ix1 - ix;
   const int ih = iy1 - iy;
   const int idy = static_cast<int>(std::lround(dy * sy));
-  if (idy == 0) return true;
   if (iw <= 0 || ih <= 0 || std::abs(idy) >= ih) return false;
+
+  cairo_surface_t* ext = scroll_src_;
+  const bool use_ext = ext && ext != surf && cairo_surface_get_type(ext) == CAIRO_SURFACE_TYPE_IMAGE &&
+                       cairo_image_surface_get_format(ext) == fmt &&
+                       cairo_image_surface_get_width(ext) >= ix1 &&
+                       cairo_image_surface_get_height(ext) >= iy1;
+  if (idy == 0 && !use_ext) return true;
 
   cairo_surface_flush(surf);
   unsigned char* base = cairo_image_surface_get_data(surf);
   const int stride = cairo_image_surface_get_stride(surf);
   const size_t row_bytes = static_cast<size_t>(iw) * 4;
-  if (idy < 0) {
-    const int shift = -idy;
-    for (int y = 0; y < ih - shift; ++y) {
-      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
-                   base + static_cast<size_t>(iy + y + shift) * stride + ix * 4, row_bytes);
+  if (use_ext) {
+    cairo_surface_flush(ext);
+    const unsigned char* sbase = cairo_image_surface_get_data(ext);
+    const int sstride = cairo_image_surface_get_stride(ext);
+    if (!base || !sbase) return false;
+    if (idy == 0) {
+      for (int y = 0; y < ih; ++y) {
+        std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                    sbase + static_cast<size_t>(iy + y) * sstride + ix * 4, row_bytes);
+      }
+    } else if (idy < 0) {
+      const int shift = -idy;
+      for (int y = 0; y < ih - shift; ++y) {
+        std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                    sbase + static_cast<size_t>(iy + y + shift) * sstride + ix * 4, row_bytes);
+      }
+    } else {
+      const int shift = idy;
+      for (int y = shift; y < ih; ++y) {
+        std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                    sbase + static_cast<size_t>(iy + y - shift) * sstride + ix * 4, row_bytes);
+      }
     }
   } else {
-    const int shift = idy;
-    for (int y = ih - 1; y >= shift; --y) {
-      std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
-                   base + static_cast<size_t>(iy + y - shift) * stride + ix * 4, row_bytes);
+    if (!base) return false;
+    if (idy < 0) {
+      const int shift = -idy;
+      for (int y = 0; y < ih - shift; ++y) {
+        std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                     base + static_cast<size_t>(iy + y + shift) * stride + ix * 4, row_bytes);
+      }
+    } else {
+      const int shift = idy;
+      for (int y = ih - 1; y >= shift; --y) {
+        std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
+                     base + static_cast<size_t>(iy + y - shift) * stride + ix * 4, row_bytes);
+      }
     }
   }
   cairo_surface_mark_dirty_rectangle(surf, ix, iy, iw, ih);

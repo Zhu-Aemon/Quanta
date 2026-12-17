@@ -77,7 +77,10 @@ class Workspace {
   /// 保留绘制：返回本帧结构化局部刷新（平移区 + 增量脏矩形）；返回 false 表示无画面变化。
   bool draw_retained(Painter& p, FrameUpdate& update_out);
   bool draw_retained(Painter& p, Rect& damage_out);
-  void invalidate_all() { full_repaint_ = true; }
+  void invalidate_all() {
+    full_repaint_ = true;
+    dirty_regions_ = kRegAll;
+  }
   bool needs_full_repaint() const { return full_repaint_; }
   bool has_render_hold() const;
 
@@ -1382,13 +1385,33 @@ class Workspace {
   bool rename_pending_ = false;
   int rename_request_ = -1;
   double rename_sent_ms_ = 0;
+  enum Region : unsigned {
+    kRegNone = 0,
+    kRegActivity = 1u << 0,
+    kRegSidebar = 1u << 1,
+    kRegTabs = 1u << 2,
+    kRegBreadcrumbs = 1u << 3,
+    kRegEditor = 1u << 4,
+    kRegSplit = 1u << 5,
+    kRegBottom = 1u << 6,
+    kRegIpython = 1u << 7,
+    kRegStatus = 1u << 8,
+    kRegAll = 0x1FFu,
+  };
+  void mark_region(unsigned reg) { dirty_regions_ |= reg; }
+  std::string sync_draw_pre_state(bool check_layout);
+  void draw_sidebar_region(Painter& p, const std::string& active_path);
+  void draw_editor_area_region(Painter& p, bool allow_scroll_blit);
+  void draw_bottom_region(Painter& p);
   int font_px_ = 15;
   bool full_repaint_ = true;
+  unsigned dirty_regions_ = kRegAll;
   uint64_t layout_gen_ = 0;
   struct DrawnState {
     uint64_t layout_gen = ~0ull;
     int w = -1;
     int h = -1;
+    int tab_count = 0;
     int active = -2;
     int split_tab = -2;
     int term_active = -2;
@@ -1401,10 +1424,12 @@ class Workspace {
     bool ipython_open = false;
     bool has_tab = false;
     bool is_virtual = false;
+    bool active_dirty = false;
     unsigned doc_ver = ~0u;
     size_t cursor = 0;
     double scroll = -1.0;
     double hscroll = -1;
+    double split_scroll = -1.0;
     bool wrap = false;
     bool animating = false;
     int hot_tab = -1;

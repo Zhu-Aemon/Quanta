@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "platform/surface_host.h"
 #include "ui/cairo_painter.h"
 #include "ui/workspace.h"
 
@@ -31,7 +32,9 @@ class X11PresentBackend {
                          uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) = 0;
 };
 
-/// X11 双缓冲离屏呈现器：持有逻辑画布（CairoPainter）并委托已挂载的呈现后端把局部变更落屏。
+/// X11 呈现后端适配器：把 X11PresentBackend 接入统一的 SurfaceHost 纯 CPU 渲染主干。
+class X11RenderBackend;
+
 class X11SurfacePresenter {
  public:
   using BackendFactory = std::function<std::unique_ptr<X11PresentBackend>(Display*)>;
@@ -47,32 +50,31 @@ class X11SurfacePresenter {
   void teardown_device();
   void release_gc() {}
 
-  bool has_backbuffer() const { return surface_ != nullptr && backend_ != nullptr; }
-  bool using_shm() const { return backend_ && backend_->using_shm(); }
-  const char* backend_name() const { return backend_ ? backend_->name() : "none"; }
+  bool has_backbuffer() const;
+  bool using_shm() const;
+  const char* backend_name() const;
   void blit(int x = 0, int y = 0, int w = -1, int h = -1);
   bool render(ui::Workspace& ws);
 
-  int width() const { return width_; }
-  int height() const { return height_; }
-  uint64_t blit_count() const { return blit_count_; }
-  uint64_t upload_pixels() const { return upload_pixels_; }
-  ui::Rect last_blit_rect() const { return last_blit_rect_; }
-  ui::CairoPainter* painter() const { return painter_.get(); }
+  int width() const { return host_.width(); }
+  int height() const { return host_.height(); }
+  uint64_t blit_count() const { return blit_count_ + host_.blit_count(); }
+  uint64_t upload_pixels() const { return upload_pixels_ + host_.upload_pixels(); }
+  ui::Rect last_blit_rect() const {
+    return has_manual_blit_ ? last_blit_rect_ : host_.last_blit_rect();
+  }
+  ui::CairoPainter* painter() const { return host_.painter(); }
 
  private:
   Display* dpy_ = nullptr;
   Window win_ = 0;
-  cairo_surface_t* surface_ = nullptr;
-  cairo_t* cr_ = nullptr;
-  std::unique_ptr<X11PresentBackend> backend_;
+  SurfaceHost host_;
+  X11RenderBackend* raw_backend_ = nullptr;
   BackendFactory backend_factory_;
-  std::unique_ptr<ui::CairoPainter> painter_;
-  int width_ = 0;
-  int height_ = 0;
   uint64_t blit_count_ = 0;
   uint64_t upload_pixels_ = 0;
   ui::Rect last_blit_rect_{};
+  bool has_manual_blit_ = false;
 };
 
 struct X11EventDisposition {

@@ -33,6 +33,7 @@
 #include "platform/remote/ssh_config.h"
 #include "platform/shell.h"
 #include "platform/subprocess.h"
+#include "platform/surface_host.h"
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -15761,6 +15762,181 @@ int main(int argc, char** argv) {
       rws.draw_retained(rp, upd);
     }
     check(rvfs.stat_calls == 0, "远端 SSH 模式滚动侧边栏不触发任何 per-frame stat RPC");
+  }
+
+  // 分区域保留绘制与 SurfaceHost 2x Retina 交换链逐像素等价回归：
+  {
+    TempDir reg_temp;
+    const fs::path reg_dir = reg_temp.path / "region_backbone";
+    fs::create_directories(reg_dir);
+    std::string code;
+    code += "int outer_loop(int n) {\n";
+    for (int i = 0; i < 160; ++i) {
+      code += "  int v" + std::to_string(i) + " = n + " + std::to_string(i) + ";\n";
+    }
+    code += "  return n;\n}\n";
+    const fs::path code_path = reg_dir / "main.cpp";
+    write_file(code_path, code);
+    for (int i = 0; i < 50; ++i) {
+      write_file(reg_dir / ("file_" + std::to_string(i) + ".txt"), "hello\n");
+    }
+
+    // 1) Workspace 分区域保留绘制隔离：滚侧栏只画侧栏；打字/移光标不陪跑重画侧栏
+    ui::Workspace ws_reg(ui::resolve_theme("Quanta Dark"));
+    ws_reg.set_smooth_scroll_default(false);
+    ws_reg.resize(1280, 860);
+    ws_reg.open_folder(reg_dir.string());
+    ws_reg.open_path(code_path.string());
+    cairo_surface_t* s_reg = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);
+    cairo_t* cr_reg = cairo_create(s_reg);
+    ui::CairoPainter p_reg(cr_reg, 1280, 860, 15.0);
+    ws_reg.set_metrics(p_reg.advance(), p_reg.advance_wide(), p_reg.line_height(),
+                       p_reg.ascent());
+    ws_reg.resize(1280, 860);
+
+    ui::FrameUpdate upd;
+    check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "分区域保留绘制首帧正常");
+
+    ws_reg.scroll_at(150, 300, 2.0, false, false);
+    check(ws_reg.draw_retained(p_reg, upd) && upd.bounds.right() <= 300.0 && !upd.has_scroll,
+          "滚动侧边栏只重绘侧边栏矩形，不重画编辑器正文");
+
+    ws_reg.mouse_move(700, 300);
+    ws_reg.text("x");
+    check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "编辑器打字触发局部保留绘制");
+    bool touched_sidebar = false;
+    for (const ui::Rect& dr : upd.dirty_rects) {
+      if (dr.x < 288.0 && dr.y >= 30.0 && dr.bottom() <= 834.0 && dr.right() > 48.0) {
+        touched_sidebar = true;
+      }
+    }
+    check(!touched_sidebar, "编辑器打字不再陪跑重画资源管理器侧边栏");
+
+    ui::KeyEvent down_ev;
+    down_ev.key = ui::Key::Down;
+    ws_reg.key(down_ev);
+    check(ws_reg.draw_retained(p_reg, upd) && !upd.empty(), "编辑器移动光标触发局部保留绘制");
+    touched_sidebar = false;
+    for (const ui::Rect& dr : upd.dirty_rects) {
+      if (dr.x < 288.0 && dr.y >= 30.0 && dr.bottom() <= 834.0 && dr.right() > 48.0) {
+        touched_sidebar = true;
+      }
+    }
+    check(!touched_sidebar, "编辑器移动光标不再陪跑重画侧边栏");
+
+    ws_reg.scroll_at(700, 300, 0.001, false, false);
+    check(!ws_reg.draw_retained(p_reg, upd) && upd.empty(),
+          "亚像素滚动未跨整像素边界时 draw_retained 严格跳过");
+
+    cairo_destroy(cr_reg);
+    cairo_surface_destroy(s_reg);
+
+    // 2) SurfaceHost 2 槽交换链 + 2x Retina 单趟 scroll_copy 逐像素等价验证
+    class MemSwapchainBackend final : public platform::RenderSurfaceBackend {
+     public:
+      const char* name() const override { return "mem_swapchain"; }
+      int max_slots() const override { return 2; }
+      bool ensure_buffers(int width, int height, double scale) override {
+        teardown_buffers();
+        const int pw = static_cast<int>(std::lround(width * scale));
+        const int ph = static_cast<int>(std::lround(height * scale));
+        for (int i = 0; i < 2; ++i) {
+          surf_[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+          cairo_surface_set_device_scale(surf_[i], scale, scale);
+        }
+        return true;
+      }
+      void teardown_buffers() override {
+        for (int i = 0; i < 2; ++i) {
+          if (surf_[i]) {
+            cairo_surface_destroy(surf_[i]);
+            surf_[i] = nullptr;
+          }
+        }
+      }
+      int acquire_back_slot(int front_idx) override { return front_idx == 0 ? 1 : 0; }
+      cairo_surface_t* slot_surface(int idx) override {
+        return (idx >= 0 && idx < 2) ? surf_[idx] : nullptr;
+      }
+      void present(int slot_idx, const ui::FrameUpdate& update, uint64_t& blit_count,
+                   uint64_t& upload_pixels, ui::Rect& last_rect) override {
+        front_ = slot_idx;
+        ++blit_count;
+        last_rect = update.bounds;
+        upload_pixels += static_cast<uint64_t>(update.bounds.w * update.bounds.h);
+      }
+      int front_ = 0;
+      cairo_surface_t* surf_[2]{nullptr, nullptr};
+    };
+
+    ui::Workspace ws_swap(ui::resolve_theme("Quanta Dark"));
+    ws_swap.set_smooth_scroll_default(false);
+    ws_swap.resize(1100, 720);
+    ws_swap.open_folder(reg_dir.string());
+    ws_swap.open_path(code_path.string());
+
+    platform::SurfaceHost host;
+    auto backend_uptr = std::make_unique<MemSwapchainBackend>();
+    MemSwapchainBackend* backend = backend_uptr.get();
+    host.set_backend(std::move(backend_uptr));
+    bool recreated = false;
+    check(host.ensure_device(&ws_swap, 1100, 720, 2.0, recreated) && recreated,
+          "SurfaceHost 2x Retina 双缓冲初始化成功");
+    bool presented = false;
+    check(host.render_and_present(ws_swap, 1100, 720, 2.0, presented) && presented,
+          "SurfaceHost 首帧提交成功");
+
+    auto verify_swap_eq = [&](const char* label) {
+      cairo_surface_t* got = backend->slot_surface(backend->front_);
+      cairo_surface_flush(got);
+      const int pw = cairo_image_surface_get_width(got);
+      const int ph = cairo_image_surface_get_height(got);
+      cairo_surface_t* ref = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+      cairo_surface_set_device_scale(ref, 2.0, 2.0);
+      cairo_t* cr_ref = cairo_create(ref);
+      ui::CairoPainter p_ref(cr_ref, 1100, 720, ws_swap.font_px(), ws_swap.glyph_mode());
+      ws_swap.invalidate_all();
+      ws_swap.draw(p_ref);
+      cairo_surface_flush(ref);
+
+      const unsigned char* a = cairo_image_surface_get_data(got);
+      const unsigned char* b = cairo_image_surface_get_data(ref);
+      const int sa = cairo_image_surface_get_stride(got);
+      const int sb = cairo_image_surface_get_stride(ref);
+      int diffs = 0;
+      for (int y = 0; y < ph; ++y) {
+        if (std::memcmp(a + static_cast<size_t>(y) * sa, b + static_cast<size_t>(y) * sb,
+                        static_cast<size_t>(pw) * 4) != 0) {
+          ++diffs;
+        }
+      }
+      cairo_destroy(cr_ref);
+      cairo_surface_destroy(ref);
+      check(diffs == 0, label);
+    };
+
+    const double steps[] = {1.3, 2.4, 3.0, -2.5, -1.7, 4.2, -2.1};
+    for (double d : steps) {
+      ws_swap.scroll_at(700, 300, d, false, false);
+      host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+      check(presented, "SurfaceHost 2x Retina 滚动帧正常提交");
+    }
+    verify_swap_eq("SurfaceHost 2 槽交换链单趟 scroll_copy 连续滚屏后与整帧重绘逐像素完全一致");
+
+    ws_swap.scroll_at(150, 300, 1.5, false, false);
+    host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+    check(presented, "SurfaceHost 侧栏局部滚动帧正常提交");
+    verify_swap_eq("SurfaceHost 侧栏局部重绘后与整帧重绘逐像素完全一致");
+
+    ws_swap.mouse_move(700, 300);
+    ws_swap.text("y");
+    host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+    check(presented, "SurfaceHost 编辑打字局部重绘正常提交");
+    verify_swap_eq("SurfaceHost 编辑打字局部重绘后与整帧重绘逐像素完全一致");
+
+    ws_swap.scroll_at(700, 300, 0.001, false, false);
+    host.render_and_present(ws_swap, 1100, 720, 2.0, presented);
+    check(!presented, "SurfaceHost 亚像素零位移不触发多余槽位交换");
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

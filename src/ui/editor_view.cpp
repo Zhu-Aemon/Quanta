@@ -798,7 +798,10 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const double pos = lh_ > 0.0 ? snapped_px / lh_ : raw_pos;
   const int top_i = static_cast<int>(std::floor(pos));
   const double sub = pos - static_cast<double>(top_i);
-  const int shown = std::min(rows_ + 1, total_v - top_i);
+  const int cover_rows =
+      lh_ > 0.0 ? std::max(rows_ + 1, static_cast<int>(std::ceil((editor_h - (top_ - sub * lh_)) / lh_)))
+                : (rows_ + 1);
+  const int shown = std::min(cover_rows, total_v - top_i);
 
   const std::vector<int> sticky = sticky_rows(pos);
   const double sticky_h = static_cast<double>(sticky.size()) * lh_;
@@ -827,9 +830,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   if (allow_scroll_blit && state_unchanged && scroll_box.h > 4.0 &&
       std::abs(dy_px) < scroll_box.h - 4.0) {
     if (dy_px == 0.0) {
-      // 不足半像素的尾段收敛帧：只更新缩略图视口框和滚动条（不重清 3000px 背景）。
-      blit_mode = true;
-      dirty_strip = Rect{};
+      // 亚像素滚动尚未跨越整像素边界（pos/minimap/scrollbar 与上一帧完全一致），零绘制零交换。
+      last_frame_update_ = FrameUpdate{};
+      return;
     } else if (p.scroll_copy(scroll_box, dy_px)) {
       blit_mode = true;
       // 脏条带按整行边界外扩，绝不从文字字形腰部横切（避免半新半旧像素拼接割裂）。

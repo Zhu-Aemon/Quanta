@@ -695,9 +695,21 @@ void Workspace::key(const KeyEvent& raw_ev) {
                    prompt_.active() || ctx_.active() || dialog_.active() || menu_.open())) {
     ev.ctrl = true;
   }
-  full_repaint_ = true;
-  // Ctrl+K 是组合前缀：在这里一次性取走，任何早退分支都不会把它留到下一次按键。
   const bool pending_chord = std::exchange(chord_k_, false);
+  const bool overlay_input = prompt_.active() || ctx_.active() || picker_.active() ||
+                             ref_popup_.active() || find_.active() || dialog_.active() ||
+                             menu_.open();
+  const bool plain_editor_key =
+      !ev.ctrl && !ev.alt && !ev.super && !pending_chord && keymap_chord_.empty() &&
+      focus_area_ == FocusArea::Editor && !term_focused() && !overlay_input && !comp_.active &&
+      ev.key != Key::Escape && ev.key != Key::F2 && ev.key != Key::F12 && active() &&
+      !active()->is_virtual();
+  if (plain_editor_key) {
+    mark_region((split_on() && focus_right_ ? kRegSplit : kRegEditor) | kRegStatus);
+  } else {
+    full_repaint_ = true;
+  }
+  // Ctrl+K 是组合前缀：在这里一次性取走，任何早退分支都不会把它留到下一次按键。
   if (!keymap_chord_.empty()) {
     const std::string combined = keymap_chord_ + " " + key_spec(ev);
     keymap_chord_.clear();
@@ -717,10 +729,6 @@ void Workspace::key(const KeyEvent& raw_ev) {
     key_eaten_ = true;
     return;
   }
-  // 面板后面的筛选焦点不能把浮层输入吃掉。
-  const bool overlay_input = prompt_.active() || ctx_.active() || picker_.active() ||
-                             ref_popup_.active() || find_.active() || dialog_.active() ||
-                             menu_.open();
   // 侧栏搜索/问题筛选/SCM 提交框统一经 active_focus_ 路由，拦截编辑键防止泄漏到正文。
   if (!overlay_input && active_focus_ && active_focus_->focus_visible() &&
       (focus_area_ == FocusArea::SearchView || focus_area_ == FocusArea::ProblemsFilter ||
@@ -1567,22 +1575,25 @@ void Workspace::key(const KeyEvent& raw_ev) {
 
 
 void Workspace::text(std::string_view s) {
-  full_repaint_ = true;
   chord_k_ = false;  // 开始输入字符就不再等待 Ctrl+K 的第二个键
   // 浮层优先：面板焦点不能把命令面板、查找框或文件对话框的输入吃掉。
   if (picker_.active()) {
+    full_repaint_ = true;
     picker_.text(s);
     return;
   }
   if (prompt_.active()) {
+    full_repaint_ = true;
     prompt_.text(s);
     return;
   }
   if (find_.active()) {
+    full_repaint_ = true;
     find_action(find_.text(s));
     return;
   }
   if (dialog_.active()) {
+    full_repaint_ = true;
     KeyEvent ev;
     ev.text = std::string(s);
     dialog_.key(ev);
@@ -1590,6 +1601,13 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (ctx_.active() || menu_.open()) return;
+  if (focus_area_ == FocusArea::Editor && !term_focused() && active() && !active()->is_virtual()) {
+    mark_region((split_on() && focus_right_ ? kRegSplit : kRegEditor) | kRegStatus);
+  } else if (focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::SearchView) {
+    mark_region(kRegSidebar);
+  } else {
+    full_repaint_ = true;
+  }
   // 当前焦点组件优先接管文本输入（SearchView / ScmCommit / ProblemsFilter / Terminal / Sidebar / Repl / GitLogFilter）。
   if (active_focus_ && active_focus_->focus_visible() && active_focus_->handle_text(s)) return;
   if (Tab* t = active(); t && t->content && t->content->text(s)) return;
@@ -1655,9 +1673,21 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     Workspace& ws;
     ~ScopeCursorSync() { ws.sync_cursor(); }
   } cursor_sync{*this};
-  full_repaint_ = true;
   chord_k_ = false;  // 鼠标操作打断 Ctrl+K 组合
   output_focused_ = false;
+  const bool modal_pre = prompt_.active() || ctx_.active() || picker_.active() ||
+                         ref_popup_.active() || dialog_.active() || menu_.open() || md_.visible();
+  const bool plain_editor_click =
+      !modal_pre && !term_list_open_ && !tabs_.empty() && drag_edge_at(x, y) == 0 &&
+      x >= editor_x_ && x < content_right_ && y >= editor_top_ &&
+      y < work_bottom() - bottom_h_ && !debug_active_ && !diff_peek_.active() &&
+      focus_area_ == FocusArea::Editor && active() && !active()->is_virtual();
+  if (plain_editor_click) {
+    mark_region(split_on() ? (kRegEditor | kRegSplit | kRegStatus | kRegTabs | kRegBreadcrumbs)
+                           : (kRegEditor | kRegStatus));
+  } else {
+    full_repaint_ = true;
+  }
   // 终端下拉展开时先吃点击：行切换、叉关闭、点别处收起
   if (term_list_open_) {
     for (const auto& [row_box, idx] : term_list_hits_) {
@@ -2335,7 +2365,7 @@ void Workspace::set_nav_mod(bool down) {
   if (last_x_ >= 0 && last_y_ >= 0) {
     update_nav_hover(last_x_, last_y_);
     sync_cursor();
-    if (move_redraw_) full_repaint_ = true;
+    if (move_redraw_) mark_region(kRegEditor | kRegSplit);
   } else if (!nav_mod_) {
     for (Tab& t : tabs_) t.view->clear_nav_link();
   }
@@ -2519,6 +2549,8 @@ void Workspace::update_nav_hover(double x, double y) {
 
 
 void Workspace::mouse_move(double x, double y) {
+  unsigned move_regs = kRegNone;
+  bool move_full = false;
   [&] {
   const int prev_cur = last_cursor_;
   const int prev_hot_tab = hot_tab_;
@@ -2563,6 +2595,7 @@ void Workspace::mouse_move(double x, double y) {
     git_hot_changed = true;
   }
   update_nav_hover(x, y);
+  const bool nav_changed = move_redraw_;
   // 基于统一的 Z 序分层裁决指针形状，保证弹窗/输入框/代码区指针永不串位
   const int cur = resolve_cursor(x, y);
   if (cur != last_cursor_) {
@@ -2677,6 +2710,7 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->scrollbar_drag_to(local_y(y), ed_scroll_grab_);
     }
+    move_regs |= kRegEditor | kRegSplit;
     move_redraw_ = true;
     return;
   }
@@ -2832,8 +2866,30 @@ void Workspace::mouse_move(double x, double y) {
                  (!status_cmake_build_rect_.empty() && inside(status_cmake_build_rect_, x, y)) ||
                  (!status_cmake_debug_rect_.empty() && inside(status_cmake_debug_rect_, x, y)) ||
                  (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y));
+  if (move_redraw_) {
+    if (any_overlay || prev_hover || any_drag || any_diff_visible || cur == 1 || cur == 2 ||
+        prev_cur == 1 || prev_cur == 2 ||
+        ((cur == 4 || prev_cur == 4) && !git_hot_changed && !nav_changed)) {
+      move_full = true;
+    } else {
+      if (dragging_ || git_hot_changed || nav_changed)
+        move_regs |= kRegEditor | kRegSplit | kRegStatus;
+      if (hot_tab_ != prev_hot_tab) move_regs |= kRegTabs;
+      if (hot_breadcrumb_ != prev_hot_crumb) move_regs |= kRegBreadcrumbs;
+      if (hot_activity_ != prev_hot_act) move_regs |= kRegActivity;
+      if (hot_status_cmake_ != prev_hot_cmake || y >= work_bottom()) move_regs |= kRegStatus;
+      if (!zen_ && x < editor_x_ && y >= menu_h() && y < work_bottom()) move_regs |= kRegSidebar;
+      if (!zen_ && y >= work_bottom() - bottom_h_ && y < work_bottom()) move_regs |= kRegBottom;
+      if (move_regs == kRegNone) move_full = true;
+    }
+  }
   }();
-  if (move_redraw_) full_repaint_ = true;
+  if (move_redraw_) {
+    if (move_regs != kRegNone && !move_full)
+      mark_region(move_regs);
+    else
+      full_repaint_ = true;
+  }
 }
 
 
@@ -2956,7 +3012,17 @@ void Workspace::cancel_drags() {
 
 
 void Workspace::mouse_up(double x, double y) {
-  full_repaint_ = true;
+  const bool plain_editor_up =
+      (dragging_ || ed_scroll_drag_) && !prompt_.active() && !picker_.active() &&
+      !find_.active() && !dialog_.active() && !search_view_.focus() &&
+      !problems_view_.filter_focus() && !ipython_selecting_ && !panel_.selecting() &&
+      term_select_ < 0 && tab_drag_ < 0 && !split_drag_ && !ipython_drag_ && !panel_drag_ &&
+      !side_drag_ && !tree_drag_;
+  if (plain_editor_up) {
+    mark_region((split_on() && focus_right_ ? kRegSplit : kRegEditor) | kRegStatus);
+  } else {
+    full_repaint_ = true;
+  }
   if (prompt_.active()) {
     prompt_.mouse_up();
     return;
@@ -3166,7 +3232,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   }
   if (any_settings_visible() && inside(settings_.area(), last_x_, last_y_)) {
     if (!horizontal) {
-      full_repaint_ = true;
+      mark_region(active() == &tabs_[static_cast<size_t>(active_)] ? kRegEditor : kRegSplit);
       settings_.scroll(rows);
     }
     return;
@@ -3201,7 +3267,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   }
   if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
       inside(ipython_dock_rect_, last_x_, last_y_)) {
-    full_repaint_ = true;
+    mark_region(kRegIpython);
     if (!data_dock_rect_.empty() && inside(data_dock_rect_, last_x_, last_y_)) {
       if (horizontal && !shift) return;
       data_panel_.scroll(rows);
@@ -3219,7 +3285,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (!zen_ && term().visible() && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_)) {
     // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
     if (horizontal && !shift) return;
-    full_repaint_ = true;
+    mark_region(kRegBottom);
     const double dr = discrete_rows();
     if (dr == 0) return;
     for (auto& tm : terms_) {
@@ -3230,7 +3296,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   if (!zen_ && debug_out_.visible() && !pbody_sc.empty() &&
       inside(pbody_sc, last_x_, last_y_)) {
     if (horizontal && !shift) return;
-    full_repaint_ = true;
+    mark_region(kRegBottom);
     const double dr = discrete_rows();
     if (dr != 0) debug_out_.scroll(dr);
     return;
@@ -3242,16 +3308,17 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       !zen_ && sidebar_open_ && last_y_ >= menu_h() && last_x_ >= side_min && last_x_ < side_max;
   if (dispatch_panel_scroll(in_side, rows, horizontal, shift)) return;
   if (Tab* t = pane_tab_at(last_x_, last_y_)) {
+    const unsigned pane_reg = (t == active()) ? kRegEditor : kRegSplit;
     if (t->content && t->content->kind() != TabKind::Editor) {
       t->content->place(tab_pane_rect(*t));
       const bool img_horiz = t->is_image() ? (horizontal || shift) : horizontal;
       if (t->content->scroll(rows, img_horiz, false, static_cast<int>(last_x_),
                              static_cast<int>(last_y_))) {
-        full_repaint_ = true;
+        mark_region(pane_reg);
       }
       return;
     }
-    if (split_on() || term_split_on()) full_repaint_ = true;
+    if (split_on()) mark_region(pane_reg);
     if (std::fabs(rows - std::round(rows)) > 1e-6)
       t->view->scroll_precise(rows);
     else
@@ -3316,27 +3383,29 @@ void Workspace::clear_panel_hover() {
 }
 
 bool Workspace::dispatch_panel_scroll(bool in_side, double rows, bool horizontal, bool shift) {
-  auto handle_vert = [&](auto& panel, bool hit) -> bool {
+  auto handle_vert = [&](auto& panel, bool hit, unsigned reg) -> bool {
     if (!hit) return false;
     if (horizontal && !shift) return true;
-    full_repaint_ = true;
+    mark_region(reg);
     panel.scroll(rows);
     return true;
   };
-  if (handle_vert(search_view_, in_side && search_view_.visible())) return true;
-  if (handle_vert(debug_panel_, in_side && debug_panel_.visible())) return true;
-  if (handle_vert(outline_, in_side && outline_.visible())) return true;
-  if (handle_vert(remote_panel_, in_side && remote_panel_.visible())) return true;
-  if (handle_vert(scm_, in_side && scm_.visible())) return true;
-  if (handle_vert(sidebar_, in_side && sidebar_.visible())) return true;
+  if (handle_vert(search_view_, in_side && search_view_.visible(), kRegSidebar)) return true;
+  if (handle_vert(debug_panel_, in_side && debug_panel_.visible(), kRegSidebar)) return true;
+  if (handle_vert(outline_, in_side && outline_.visible(), kRegSidebar)) return true;
+  if (handle_vert(remote_panel_, in_side && remote_panel_.visible(), kRegSidebar)) return true;
+  if (handle_vert(scm_, in_side && scm_.visible(), kRegSidebar)) return true;
+  if (handle_vert(sidebar_, in_side && sidebar_.visible(), kRegSidebar)) return true;
   if (handle_vert(problems_view_, problems_view_.visible() &&
                                       last_y_ >= work_bottom() - problems_view_.height() &&
-                                      last_y_ < work_bottom())) {
+                                      last_y_ < work_bottom(),
+                  kRegBottom)) {
     return true;
   }
   if (handle_vert(ports_view_, ports_view_.visible() &&
                                    last_y_ >= work_bottom() - ports_view_.height() &&
-                                   last_y_ < work_bottom())) {
+                                   last_y_ < work_bottom(),
+                  kRegBottom)) {
     return true;
   }
   return false;

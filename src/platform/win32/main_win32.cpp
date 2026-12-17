@@ -36,7 +36,7 @@
 #include "platform/win32/clipboard_win32.h"
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
-#include "ui/cairo_painter.h"
+#include "platform/win32/win32_surface.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -132,20 +132,11 @@ bool is_modifier_vk(WPARAM vk) {
 
 struct App {
   HWND hwnd = nullptr;
-  HDC dc = nullptr;
-  HDC mem_dc = nullptr;
-  HBITMAP bitmap = nullptr;
-  HBITMAP old_bitmap = nullptr;
-  void* bits = nullptr;
-  cairo_surface_t* surface = nullptr;
-  cairo_t* cr = nullptr;
-  std::unique_ptr<ui::CairoPainter> painter;
+  platform::Win32SurfacePresenter surf;
   std::unique_ptr<ui::Workspace> ws;
   platform::ClipboardWin32 clipboard;
   platform::HostServices svc;
   core::FramePacer pacer;
-  int width = 0;
-  int height = 0;
   bool fullscreen = false;
   bool dirty = true;
   bool interactive_dirty = false;
@@ -163,81 +154,18 @@ struct App {
 };
 
 void teardown_device(App& app) {
-  if (app.cr) {
-    cairo_destroy(app.cr);
-    app.cr = nullptr;
-  }
-  if (app.surface) {
-    cairo_surface_destroy(app.surface);
-    app.surface = nullptr;
-  }
-  app.painter.reset();
-  if (app.mem_dc && app.old_bitmap) ::SelectObject(app.mem_dc, app.old_bitmap);
-  if (app.bitmap) {
-    ::DeleteObject(app.bitmap);
-    app.bitmap = nullptr;
-  }
-  if (app.mem_dc) {
-    ::DeleteDC(app.mem_dc);
-    app.mem_dc = nullptr;
-  }
-  app.bits = nullptr;
+  app.surf.teardown_device();
 }
 
-/// 用一个与窗口等大的 DIBSection 做 cairo 目标：画完 BitBlt 上去，省掉一次拷贝。
 void make_device(App& app, int width, int height) {
-  teardown_device(app);
-  if (width <= 0 || height <= 0) return;
-
-  BITMAPINFO bi{};
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = width;
-  bi.bmiHeader.biHeight = -height;  // 负数 = 自顶向下，和 cairo 的行序一致
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-
-  if (!app.dc) app.dc = ::GetDC(app.hwnd);
-  app.mem_dc = ::CreateCompatibleDC(app.dc);
-  app.bitmap = ::CreateDIBSection(app.dc, &bi, DIB_RGB_COLORS, &app.bits, nullptr, 0);
-  if (!app.bitmap || !app.bits) return;
-  // DIBSection 初始是全 0（= 全透明黑）。32 位 DIB 走 BitBlt 时 Windows 会认 alpha，
-  // 透明区就露出窗口底色（黑）。先把 alpha 全部置成不透明，任何没画到的地方也不会发黑。
-  std::memset(app.bits, 0xFF, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
-  app.old_bitmap = static_cast<HBITMAP>(::SelectObject(app.mem_dc, app.bitmap));
-
-  // BitBlt 要求预乘 alpha 的 32 位位图用 BI_RGB；cairo 默认就是预乘 ARGB32
-  app.surface = cairo_image_surface_create_for_data(static_cast<unsigned char*>(app.bits),
-                                                    CAIRO_FORMAT_ARGB32, width, height, width * 4);
-  app.cr = cairo_create(app.surface);
-  app.width = width;
-  app.height = height;
-  app.painter = std::make_unique<ui::CairoPainter>(app.cr, width, height, app.ws->font_px(),
-                                                   app.ws->glyph_mode());
-  app.ws->set_metrics(app.painter->advance(), app.painter->advance_wide(), app.painter->line_height(),
-                      app.painter->ascent());
-  app.ws->resize(width, height);
+  if (!app.ws) return;
+  app.surf.make_device(app.hwnd, *app.ws, width, height);
   app.pacer.reset();
 }
 
 void render(App& app) {
-  if (!app.painter || !app.mem_dc) return;
-  ui::FrameUpdate upd;
-  if (!app.ws->draw_retained(*app.painter, upd) || upd.empty()) return;
-  cairo_surface_flush(app.surface);
-  auto blit_rect = [&](const ui::Rect& r) {
-    const int dx = std::clamp(static_cast<int>(std::floor(r.x)), 0, app.width);
-    const int dy = std::clamp(static_cast<int>(std::floor(r.y)), 0, app.height);
-    const int dw = std::clamp(static_cast<int>(std::ceil(r.right())) - dx, 0, app.width - dx);
-    const int dh = std::clamp(static_cast<int>(std::ceil(r.bottom())) - dy, 0, app.height - dy);
-    if (dw > 0 && dh > 0) ::BitBlt(app.dc, dx, dy, dw, dh, app.mem_dc, dx, dy, SRCCOPY);
-  };
-  if (!upd.has_scroll && !upd.dirty_rects.empty()) {
-    for (const ui::Rect& dr : upd.dirty_rects) blit_rect(dr);
-  } else {
-    blit_rect(upd.bounds);
-  }
-  app.pacer.mark_presented(std::chrono::steady_clock::now());
+  if (!app.ws) return;
+  if (app.surf.render(*app.ws)) app.pacer.mark_presented(std::chrono::steady_clock::now());
 }
 
 void set_title(App& app, const std::string& text) {
@@ -526,7 +454,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Win32 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
   profile("工作区对象初始化");
-  app.ws->on_zoom = [&app] { make_device(app, app.width, app.height); };
+  app.ws->on_zoom = [&app] { make_device(app, app.surf.width(), app.surf.height()); };
   app.ws->on_fullscreen = [&app] {
     if (!app.hwnd) return;
     app.fullscreen = !app.fullscreen;
