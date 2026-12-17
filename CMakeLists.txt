@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(quanta LANGUAGES CXX)
 
+if(NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
+  find_program(QUANTA_CCACHE_BIN ccache)
+  if(QUANTA_CCACHE_BIN)
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${QUANTA_CCACHE_BIN}")
+  endif()
+endif()
+
 # 版本号不手写、不提交：CI 用 tag/提交距离自动传入；本地 CMake 配置时从 git describe 推导。
 set(QUANTA_VERSION "" CACHE STRING "Quanta version (empty = derive from git)")
 if(QUANTA_VERSION STREQUAL "")

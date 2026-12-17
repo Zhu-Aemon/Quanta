@@ -34,12 +34,17 @@ for agent in "$BUILD_DIR"/quanta-agent-linux-*; do
   fi
 done
 
-# 生成 .icns 应用图标（按 macOS Squircle 留白规范在 1024x1024 画布居中留出 ~9% 透明边距，并生成全套 Retina 尺寸）
-ICONSET_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/quanta-iconset.XXXXXX")"
-ICONSET="$ICONSET_ROOT/Quanta.iconset"
-mkdir -p "$ICONSET"
-BASE_1024="$ICONSET_ROOT/icon_1024.png"
-swift - "$ROOT_DIR/assets/logo-512.png" "$BASE_1024" <<'SWIFT'
+# 生成 .icns 应用图标（按结果缓存：只有 logo-512.png 或打包脚本更新时才重跑 swift/sips/iconutil）
+ICNS_CACHE_DIR="$BUILD_DIR/.quanta-icns-cache"
+ICNS_CACHE="$ICNS_CACHE_DIR/Quanta.icns"
+if [ ! -f "$ICNS_CACHE" ] || [ "$ROOT_DIR/assets/logo-512.png" -nt "$ICNS_CACHE" ] || \
+   [ "$0" -nt "$ICNS_CACHE" ]; then
+  mkdir -p "$ICNS_CACHE_DIR"
+  ICONSET_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/quanta-iconset.XXXXXX")"
+  ICONSET="$ICONSET_ROOT/Quanta.iconset"
+  mkdir -p "$ICONSET"
+  BASE_1024="$ICONSET_ROOT/icon_1024.png"
+  swift - "$ROOT_DIR/assets/logo-512.png" "$BASE_1024" <<'SWIFT'
 import AppKit
 import Foundation
 
@@ -66,18 +71,20 @@ NSGraphicsContext.restoreGraphicsState()
 guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
 try png.write(to: URL(fileURLWithPath: dstPath))
 SWIFT
-cp "$BASE_1024" "$ICONSET/icon_512x512@2x.png"
-sips -z 512 512 "$BASE_1024" --out "$ICONSET/icon_512x512.png" >/dev/null
-cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
-sips -z 256 256 "$BASE_1024" --out "$ICONSET/icon_256x256.png" >/dev/null
-cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
-sips -z 128 128 "$BASE_1024" --out "$ICONSET/icon_128x128.png" >/dev/null
-sips -z 64  64  "$BASE_1024" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
-sips -z 32  32  "$BASE_1024" --out "$ICONSET/icon_32x32.png" >/dev/null
-cp "$ICONSET/icon_32x32.png" "$ICONSET/icon_16x16@2x.png"
-sips -z 16  16  "$BASE_1024" --out "$ICONSET/icon_16x16.png" >/dev/null
-iconutil -c icns "$ICONSET" -o "$RES_DIR/Quanta.icns"
-rm -rf "$ICONSET_ROOT"
+  cp "$BASE_1024" "$ICONSET/icon_512x512@2x.png"
+  sips -z 512 512 "$BASE_1024" --out "$ICONSET/icon_512x512.png" >/dev/null
+  cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
+  sips -z 256 256 "$BASE_1024" --out "$ICONSET/icon_256x256.png" >/dev/null
+  cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
+  sips -z 128 128 "$BASE_1024" --out "$ICONSET/icon_128x128.png" >/dev/null
+  sips -z 64  64  "$BASE_1024" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+  sips -z 32  32  "$BASE_1024" --out "$ICONSET/icon_32x32.png" >/dev/null
+  cp "$ICONSET/icon_32x32.png" "$ICONSET/icon_16x16@2x.png"
+  sips -z 16  16  "$BASE_1024" --out "$ICONSET/icon_16x16.png" >/dev/null
+  iconutil -c icns "$ICONSET" -o "$ICNS_CACHE"
+  rm -rf "$ICONSET_ROOT"
+fi
+cp "$ICNS_CACHE" "$RES_DIR/Quanta.icns"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -140,10 +147,12 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 PLIST
 
 # 递归收集非系统动态库（含 /opt/homebrew/* 与 @rpath/@loader_path 依赖）并改写为 @executable_path/../Frameworks/...
-python3 - "$MACOS_DIR/quanta" "$FW_DIR" <<'PY'
-import os, re, shutil, subprocess, sys
+# 按 otool 依赖签名缓存 Frameworks/，避免增量构建每次重复拷贝与 install_name_tool 17 个 dylib。
+FW_CACHE_DIR="$BUILD_DIR/.quanta-fw-cache"
+python3 - "$MACOS_DIR/quanta" "$FW_DIR" "$FW_CACHE_DIR" <<'PY'
+import hashlib, os, re, shutil, subprocess, sys
 
-main_bin, fw_dir = sys.argv[1], sys.argv[2]
+main_bin, fw_dir, cache_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 visited = set()
 copied = {}  # base -> dst
 
@@ -155,6 +164,25 @@ def deps_of(path):
         if dep:
             res.append(dep)
     return res
+
+direct_deps = deps_of(main_bin)
+sig_hash = hashlib.sha256('\n'.join(direct_deps).encode()).hexdigest()[:16]
+sig_file = os.path.join(cache_dir, '.sig')
+if os.path.exists(sig_file) and open(sig_file).read().strip() == sig_hash:
+    cached_bases = [f for f in os.listdir(cache_dir) if f.endswith('.dylib')]
+    if cached_bases:
+        for base in cached_bases:
+            shutil.copy2(os.path.join(cache_dir, base), os.path.join(fw_dir, base))
+            copied[base] = os.path.join(fw_dir, base)
+        for dep in direct_deps:
+            if dep.startswith('/System/') or dep.startswith('/usr/lib/') or dep.startswith('@executable_path/'):
+                continue
+            base = os.path.basename(dep)
+            if base in copied:
+                subprocess.check_call(['install_name_tool', '-change', dep,
+                                       f'@executable_path/../Frameworks/{base}', main_bin],
+                                      stderr=subprocess.DEVNULL)
+        sys.exit(0)
 
 def rpaths_of(path):
     out = subprocess.check_output(['otool', '-l', path], text=True)
@@ -234,6 +262,13 @@ for dep in deps_of(main_bin):
         subprocess.check_call(['install_name_tool', '-change', dep,
                                f'@executable_path/../Frameworks/{base}', main_bin],
                               stderr=subprocess.DEVNULL)
+
+shutil.rmtree(cache_dir, ignore_errors=True)
+os.makedirs(cache_dir, exist_ok=True)
+for base, dst in copied.items():
+    shutil.copy2(dst, os.path.join(cache_dir, base))
+with open(sig_file, 'w') as f:
+    f.write(sig_hash)
 PY
 
 codesign --force --deep --sign - "$APP"
