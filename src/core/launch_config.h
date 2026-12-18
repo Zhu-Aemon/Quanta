@@ -8,6 +8,8 @@
 
 namespace core {
 
+class Vfs;
+
 /// 运行/调试配置（来自 `.quanta/launch.json`，兼容旧 `.vscode/launch.json`；同时兼容 cppdbg 与 debugpy）。
 struct LaunchConfig {
   std::string name;
@@ -78,6 +80,8 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
 
 /// 递归扫描 CMakeLists.txt 里的 option(NAME ...)，返回变量名（去重、保序）。
 std::vector<std::string> discover_cmake_option_names(const std::string& cmake_lists);
+/// 同上，但通过 Vfs 读取，供远端 SSH 工作区使用。
+std::vector<std::string> discover_cmake_option_names(Vfs& vfs, const std::string& cmake_lists);
 
 /// 从 CMakeLists.txt 的 add_executable / add_subdirectory 中探测可执行目标名（去重、保序）。
 /// 给了 build_directory 且里面已有生成的构建系统时，只保留真正会被构建的目标

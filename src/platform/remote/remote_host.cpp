@@ -246,15 +246,19 @@ int pick_ephemeral_local_port() {
 
 std::string build_bootstrap_sh(const std::string& ver) {
   const std::string v = sanitize_version_dir(ver);
+  // 上传完整（收到 __Q_EOF__、解码后非空）才原子替换；本地缺 agent 时客户端直接 EOF，
+  // 远端不能留下 0 字节可执行文件，否则后续连接会一直 exec 空文件失败。
   return "sh -c 'arch=$(uname -m); dir=\"${XDG_CACHE_HOME:-$HOME/.cache}/quanta-agent/" + v +
          "-$arch\"; bin=\"$dir/quanta-agent\"; "
-         "if [ -x \"$bin\" ]; then printf \"__Q_READY__\\n\"; exec \"$bin\"; fi; "
+         "if [ -s \"$bin\" ] && [ -x \"$bin\" ]; then printf \"__Q_READY__\\n\"; exec \"$bin\"; fi; "
          "printf \"__Q_NEED__ %s %s\\n\" \"$(uname -s)\" \"$arch\"; "
-         "mkdir -p \"$dir\" && tmp=\"$bin.tmp.$$\" && "
-         "{ while IFS= read -r l; do case \"$l\" in __Q_EOF__) break;; *) printf \"%s\\n\" \"$l\";; "
-         "esac; done | base64 -d > \"$tmp\"; } && "
-         "chmod +x \"$tmp\" && mv -f \"$tmp\" \"$bin\" && printf \"__Q_READY__\\n\" && "
-         "exec \"$bin\"'";
+         "mkdir -p \"$dir\" || exit 1; tmp=\"$bin.tmp.$$\"; b64=\"$tmp.b64\"; ok=0; "
+         "{ while IFS= read -r l; do case \"$l\" in __Q_EOF__) ok=1; break;; *) printf \"%s\\n\" \"$l\";; "
+         "esac; done; } > \"$b64\"; "
+         "[ \"$ok\" = 1 ] && [ -s \"$b64\" ] && base64 -d \"$b64\" > \"$tmp\" && [ -s \"$tmp\" ] && "
+         "chmod +x \"$tmp\" && mv -f \"$tmp\" \"$bin\" && rm -f \"$b64\" && "
+         "printf \"__Q_READY__\\n\" && exec \"$bin\"; "
+         "rm -f \"$tmp\" \"$b64\"; exit 1'";
 }
 
 struct ChildProc {

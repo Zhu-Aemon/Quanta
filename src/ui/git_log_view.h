@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -87,8 +88,11 @@ class GitLogView {
     bool indented = false;
     std::string label;
     int file_idx = -1;
+    std::string dir;
+    bool collapsed = false;
   };
   std::vector<DetailTreeRow> detail_tree_;
+  std::set<std::string> collapsed_dirs_;
   void rebuild_detail_tree();
 
   bool all_branches_ = true;

@@ -2,7 +2,32 @@
 
 #include <algorithm>
 
+#include "core/text.h"
+
 namespace ui {
+namespace {
+
+std::string fit_port_text(const Painter& p, const std::string& text, double max_w) {
+  if (max_w <= 0.0) return {};
+  if (p.text_width(text) <= max_w) return text;
+  const std::string ell = "…";
+  const double ew = p.text_width(ell);
+  if (ew > max_w) return {};
+  std::string out;
+  double used = 0.0;
+  for (size_t i = 0; i < text.size();) {
+    const size_t len = std::max<size_t>(1, core::utf8_len(static_cast<unsigned char>(text[i])));
+    const std::string part = text.substr(i, len);
+    const double w = p.text_width(part);
+    if (used + w + ew > max_w) break;
+    out += part;
+    used += w;
+    i += len;
+  }
+  return out + ell;
+}
+
+}  // namespace
 
 void Ports::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
   adv_ = advance;
@@ -54,8 +79,11 @@ void Ports::draw(Painter& p, const Theme& t) {
     const double y = area_.y + header_h_ + (i - first) * lh_ - frac_y;
     p.text(col_port, y + p.ascent(), std::to_string(row.port), t.accent);
     const std::string who = row.process.empty() ? "-" : row.process + " (" + std::to_string(row.pid) + ")";
-    p.text(col_pid, y + p.ascent(), who, t.text_primary);
-    p.text(col_addr, y + p.ascent(), row.address, t.text_tertiary);
+    p.text(col_pid, y + p.ascent(),
+           fit_port_text(p, who, std::max(10.0, col_addr - col_pid - 10.0)), t.text_primary);
+    p.text(col_addr, y + p.ascent(),
+           fit_port_text(p, row.address, std::max(10.0, area_.right() - 10.0 - col_addr)),
+           t.text_tertiary);
   }
   p.restore();
 }

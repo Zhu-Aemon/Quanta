@@ -523,6 +523,8 @@ class Workspace {
   void show_settings() { open_settings_tab(); }
   void show_about();
   void set_renderer_name(std::string name) { renderer_name_ = std::move(name); }
+  /// 显式 CLI 主题：初始化工作区加载配置后仍以该主题为准（不影响未显式指定的启动）。
+  void set_theme_override(std::string name) { theme_override_ = std::move(name); }
   void set_cpp_debugger(std::string cmd, bool warn_non_ascii) {
     cpp_dap_command_ = std::move(cmd);
     cpp_dap_warn_non_ascii_ = warn_non_ascii;
@@ -814,6 +816,8 @@ class Workspace {
   void refresh_git_log();
   void open_working_diff(const std::string& path, bool staged, bool untracked, bool conflicted);
   void apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx, bool discard);
+  void close_working_diffs_for(const std::string& rel_path);
+  bool working_diff_has_changes(const std::string& rel_path, bool staged);
   void scm_stage_all(bool stage_all);
   void scm_discard(const std::string& path, bool untracked);
   void scm_discard_all();
@@ -1046,6 +1050,7 @@ class Workspace {
 
   Theme owned_theme_;
   const Theme* theme_;
+  std::string theme_override_;
   Clipboard* clipboard_ = nullptr;
   MenuBar menu_;
   FileDialog dialog_;
@@ -1655,6 +1660,7 @@ class Workspace {
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
   bool dragging_ = false;
   bool output_focused_ = false;
+  bool ports_focused_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键

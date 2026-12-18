@@ -401,6 +401,7 @@ int main(int argc, char** argv) {
     };
   }
   app.ws = std::make_unique<ui::Workspace>(theme);
+  if (cli.theme_explicit) app.ws->set_theme_override(cli.theme_name);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
   app.ws->on_zoom = [&app] { make_device(app, app.surf.width(), app.surf.height()); };
@@ -784,10 +785,22 @@ int main(int argc, char** argv) {
             // 上次拖拽是在窗口外松的手，ButtonRelease 永远不会来，不在这里清掉，
             // 之后每一次点击都会被当成「继续拖」，界面完整却点哪都没反应。
             if ((ev.xbutton.state & Button1Mask) == 0) app.ws->cancel_drags();
-            if (ev.xbutton.button == Button1)
+            if (ev.xbutton.button == Button1) {
+              // X11 不替应用判定双击；按时间 + 位移自己算，供 RefPopup/Sidebar/标签等使用。
+              static Time last_press_time = 0;
+              static int last_press_x = -10000;
+              static int last_press_y = -10000;
+              const bool dbl = last_press_time != 0 && ev.xbutton.time >= last_press_time &&
+                               ev.xbutton.time - last_press_time <= 400 &&
+                               std::abs(ev.xbutton.x - last_press_x) <= 4 &&
+                               std::abs(ev.xbutton.y - last_press_y) <= 4;
+              last_press_time = ev.xbutton.time;
+              last_press_x = ev.xbutton.x;
+              last_press_y = ev.xbutton.y;
               app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0,
                                  (ev.xbutton.state & Mod1Mask) != 0,
-                                 (ev.xbutton.state & ControlMask) != 0);
+                                 (ev.xbutton.state & ControlMask) != 0, dbl);
+            }
             else if (ev.xbutton.button == Button2)
               app.ws->middle_click(ev.xbutton.x, ev.xbutton.y);
             else if (ev.xbutton.button == Button3)

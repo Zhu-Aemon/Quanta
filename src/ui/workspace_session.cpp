@@ -229,6 +229,11 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   close_lsp_document();
   if (debug_active_) debug_stop();
   stop_process();
+  close_ipython_panel();
+  debug_panel_.clear();
+  debug_out_.clear();
+  debug_out_.set_visible(false);
+  debug_out_.set_title("调试");
   tabs_.clear();
   settings_.close();
   active_ = -1;
@@ -1369,6 +1374,7 @@ void Workspace::load_settings() {
     // 若用户手动在项目内建了 .quanta/settings.json（可进 Git 的团队规范），以只读方式叠加覆盖。
     settings_.load(proj_cfg);
   }
+  if (!theme_override_.empty()) settings_.set_theme(theme_override_);
   settings_.take_changed();
   apply_settings_now();
   sidebar_.set_expanded(settings_.expanded());
@@ -1497,6 +1503,9 @@ void Workspace::restore_session() {
     add_tab(std::move(doc));
     ++restored;
   }
+  // 先布局一次让编辑器拿到真实宽高，再恢复光标/滚动；否则在 0 宽度下 ensure_visible
+  // 会把 scroll_x_ 推到一个很大的值，启动后正文被横向裁掉。
+  layout_views();
   for (const SessionCursor& cursor : session_cursors_) {
     for (Tab& tab : tabs_) {
       if (ws_abs(tab.doc->path()) != cursor.path) continue;

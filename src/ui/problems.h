@@ -29,7 +29,7 @@ class Problems {
     bool operator==(const Row&) const = default;
   };
 
-  static constexpr double kHeight = 200;
+  static constexpr double kHeight = 220;
   static constexpr double kHeaderH = 26;
   static constexpr double kFilterH = 24;
 

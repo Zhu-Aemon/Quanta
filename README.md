@@ -288,7 +288,7 @@ open build/Quanta.app
 | 查找 / 替换 | `Ctrl+F` / `Ctrl+H` | 项目内搜索 | `Ctrl+Shift+F` |
 | 转到定义 / 实现 | `F12` / `Ctrl+F12` | 重命名符号 | `F2` |
 | 切换行注释 | `Ctrl+/` | 格式化 | `Ctrl+Shift+I` |
-| 选择所有出现 | `Ctrl+D` | 添加下/上光标 | `Ctrl+Shift+↓` / `Ctrl+Shift+↑` |
+| 选择所有出现 | `Ctrl+D` | 添加下/上光标 | `Ctrl+Alt+↓` / `Ctrl+Alt+↑` |
 | 开始调试 / 继续 | `F5` | 切换断点 | `F9` |
 | 单步跳过 / 进入 | `F10` / `F11` | 下一个问题 | `F8` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` | 禅模式 | `Ctrl+K Z` |

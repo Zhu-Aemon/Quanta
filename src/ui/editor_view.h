@@ -630,6 +630,8 @@ class EditorView {
   }
   /// 根据当前视觉滚动位置计算顶部粘性作用域行（最多 3 行）。
   std::vector<int> sticky_rows(double pos) const;
+  /// 粘性头占用的顶部高度；正文/命中测试统一从 top_ + 该高度开始，避免首行被粘性头裁掉半截。
+  double sticky_height_at(double pos) const;
 
   std::vector<size_t> matches_;
   std::vector<size_t> match_lens_;

@@ -128,6 +128,9 @@ class DiffView {
   };
   std::vector<HunkBtnHit> hunk_hits_;
   int hot_hunk_btn_ = -1;
+  int hover_hunk_row_ = -1;
+  bool hover_known_ = false;
+  bool hover_ever_ = false;
 
   Rect area_;
   double adv_ = 8;

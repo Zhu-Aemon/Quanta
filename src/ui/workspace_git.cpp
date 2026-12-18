@@ -361,6 +361,10 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string full = ws_join(root, path);
   if (untracked) {
+    if (vfs_ref().stat(full).is_dir) {
+      notify("未跟踪目录：" + path + "（可在资源管理器展开查看）");
+      return;
+    }
     open_or_focus(full);
     return;
   }
@@ -414,7 +418,16 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
   hact.on_discard_hunk = [this, rel, staged](int idx) { apply_git_hunk(rel, staged, idx, true); };
   hact.on_toggle_file = [this, rel, staged] {
     scm_act(rel, staged);
-    open_working_diff(rel, !staged, false, false);
+    // 当前回调所在的 diff 视图（key=staged/working）切换后立即过期；标记 close 让
+    // Workspace 的 mouse_down 在回调返回后安全关闭它，不能在回调里直接删 tabs_。
+    auto key_for = [&rel](bool st) { return std::string(st ? "staged:" : "working:") + rel; };
+    for (Tab& tb : tabs_) {
+      const auto& tc = tb.content;
+      if (tc && tc->key() == key_for(staged)) {
+        if (DiffView* dv = tc->as_diff()) dv->close();
+      }
+    }
+    if (working_diff_has_changes(rel, !staged)) open_working_diff(rel, !staged, false, false);
   };
   hact.on_open_file = [this, full] { open_or_focus(full); };
   t->diff()->set_hunk_actions(std::move(hact));
@@ -459,7 +472,53 @@ void Workspace::apply_git_hunk(const std::string& rel_path, bool staged, int hun
   }
   scm_refresh();
   refresh_git_marks();
-  open_working_diff(rel_path, staged, false, false);
+  // 操作后旧 diff 可能已过期。当前回调来自这一侧 diff，不能直接删当前 tab：
+  // 仍有变更就原 tab 刷新；没有变更就 close() 交给 mouse_down 收尾，并关掉对侧过期 tab。
+  std::string rel = rel_path;
+  std::replace(rel.begin(), rel.end(), '\\', '/');
+  const std::string cur_key = std::string(staged ? "staged:" : "working:") + rel;
+  const std::string other_key = std::string(staged ? "working:" : "staged:") + rel;
+  std::vector<int> other_stale;
+  for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) {
+    const auto& tc = tabs_[static_cast<size_t>(i)].content;
+    if (tc && tc->key() == other_key) other_stale.push_back(i);
+  }
+  if (!other_stale.empty()) close_tabs(std::move(other_stale));
+  if (working_diff_has_changes(rel_path, staged)) {
+    open_working_diff(rel_path, staged, false, false);
+  } else {
+    for (Tab& tb : tabs_) {
+      const auto& tc = tb.content;
+      if (tc && tc->key() == cur_key) {
+        if (DiffView* dv = tc->as_diff()) dv->close();
+      }
+    }
+  }
+}
+
+void Workspace::close_working_diffs_for(const std::string& rel_path) {
+  std::string rel = rel_path;
+  std::replace(rel.begin(), rel.end(), '\\', '/');
+  std::vector<int> stale;
+  for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) {
+    const auto& tc = tabs_[static_cast<size_t>(i)].content;
+    const std::string k = tc ? tc->key() : std::string();
+    if (k == "working:" + rel || k == "staged:" + rel) stale.push_back(i);
+  }
+  if (!stale.empty()) close_tabs(std::move(stale));
+}
+
+bool Workspace::working_diff_has_changes(const std::string& rel_path, bool staged) {
+  if (!git_run_) return false;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  std::string rel = rel_path;
+  std::replace(rel.begin(), rel.end(), '\\', '/');
+  const std::string cmd =
+      std::string("git -C ") + shell_quote(root) + (staged ? " diff --cached -- " : " diff -- ") +
+      shell_quote(rel) + devnull_err(is_remote());
+  const std::string patch = git_run_(cmd);
+  const size_t first = patch.find_first_not_of(" \t\r\n");
+  return first != std::string::npos;
 }
 
 void Workspace::scm_stage_all(bool stage_all) {
@@ -499,8 +558,11 @@ void Workspace::scm_discard(const std::string& path, bool untracked) {
                          }
                        }
                      }
+                     close_working_diffs_for(path);
                      scm_refresh();
                      refresh_git_marks();
+                     if (working_diff_has_changes(path, false))
+                       open_working_diff(path, false, untracked, false);
                    }});
   items.push_back({"取消", "", {}});
   picker_.open("放弃更改确认", std::move(items));
@@ -573,11 +635,15 @@ void Workspace::show_branch_picker() {
     return;
   }
   const std::string qroot = shell_quote(root_dir_);
+  // git for-each-ref 的 --format 不解析 %x1f 这类十六进制转义（会原样输出），
+  // 直接放 0x1f 控制字节作分隔符；ref 名/相对日期/主题里都不会出现该字节。
+  const std::string branch_format =
+      "%(HEAD)\x1f%(refname:short)\x1f%(refname)\x1f%(upstream:short)\x1f"
+      "%(upstream:track)\x1f%(committerdate:relative)\x1f%(subject)";
   const std::string raw = git_run_(
       "git -C " + qroot + " for-each-ref --sort=-committerdate --format=" +
-      shell_quote("%(HEAD)%x1f%(refname:short)%x1f%(refname)%x1f%(upstream:short)%x1f"
-                  "%(upstream:track)%x1f%(committerdate:relative)%x1f%(subject)") +
-      " refs/heads refs/remotes refs/tags" + devnull_err(is_remote()));
+      shell_quote(branch_format) + " refs/heads refs/remotes refs/tags" +
+      devnull_err(is_remote()));
   auto branches = core::parse_git_branches(raw);
   std::vector<Picker::Item> items;
   items.push_back({"＋ 新建分支…", "从当前 HEAD 创建并切换", [this] {

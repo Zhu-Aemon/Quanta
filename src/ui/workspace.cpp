@@ -1400,6 +1400,12 @@ void Workspace::key(const KeyEvent& raw_ev) {
     if (t->is_virtual()) return;
   }
   if (completion_key(ev)) return;
+  // 端口面板点击后同样拦截会改正文的按键（Enter/Backspace/Delete/Tab/字符），
+  // 侧栏/全局快捷键（Ctrl/Alt/F 键）仍照常工作。
+  if (ports_focused_ && !ev.ctrl && !ev.alt && !ev.super &&
+      (ev.key == Key::Enter || ev.key == Key::Backspace || ev.key == Key::Delete ||
+       ev.key == Key::Tab || !ev.text.empty()))
+    return;
   editor_key(ev);
 }
 
@@ -1431,6 +1437,8 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (ctx_.active() || menu_.open()) return;
+  // 点击端口面板后键盘输入不应漏进后台编辑器；点其他地方时 set_focus 会清掉该状态。
+  if (ports_focused_) return;
   if (focus_area_ == FocusArea::Editor && !term_focused() && active() && !active()->is_virtual()) {
     mark_region((split_on() && focus_right_ ? kRegSplit : kRegEditor) | kRegStatus);
   } else if (focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::SearchView) {
@@ -1783,6 +1791,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     const int prob = problems_view_.mouse_down(x, y);
     if (problems_view_.list_focus()) set_focus(FocusArea::ProblemsList);
     open_problem(prob);
+    return;
+  }
+  if (ports_view_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
+    set_focus(FocusArea::Editor);
+    ports_focused_ = true;
     return;
   }
   if (panel_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
@@ -3646,6 +3659,7 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
 
 void Workspace::set_focus(FocusArea target) {
   output_focused_ = false;
+  ports_focused_ = false;
   if (active_focus_ && target != focus_area_) active_focus_->on_focus_lost();
   focus_area_ = target;
   if (target != FocusArea::Ipython &&

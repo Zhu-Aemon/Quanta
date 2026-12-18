@@ -2244,6 +2244,7 @@ void Workspace::toggle_problems() {
     if (term_focused()) set_focus(FocusArea::Editor);
     panel_.set_visible(false);
     debug_out_.set_visible(false);
+    ports_view_.set_visible(false);
     refresh_problems();
   }
   layout_views();

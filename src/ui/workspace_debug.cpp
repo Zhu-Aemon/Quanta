@@ -1792,7 +1792,11 @@ void Workspace::end_debug_session(const std::string& note) {
 }
 
 
-void Workspace::debug_on_terminated() { end_debug_session("调试会话结束"); }
+void Workspace::debug_on_terminated() {
+  // 程序正常退出后 gdb DAP adaptor 不会自己结束，必须主动回收，否则会留僵尸 gdb 进程。
+  if (dap_) dap_->stop();
+  end_debug_session("调试会话结束");
+}
 
 
 void Workspace::debug_on_adapter_exit() {
@@ -2057,6 +2061,8 @@ void Workspace::toggle_panel() {
   if (term_focused()) set_focus(FocusArea::Editor);
   else sync_term_focus();
   debug_out_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
   panel_max_ = false;
   panel_.toggle();
   layout_views();
@@ -3353,11 +3359,92 @@ void Workspace::run_project_build(bool clean) {
     bdir = ws_abs(bdir);
     const bool ninja = tool_checker && tool_checker("ninja");
     auto q = [](const std::string& s) { return core::shell::target_quote(true, s); };
-    std::string cmd = "cmake -S " + q(src) + " -B " + q(bdir);
-    if (ninja) cmd += " -G Ninja";
-    cmd += " && cmake --build " + q(bdir);
-    if (clean) cmd += " --clean-first";
-    cmd += " --parallel";
+    auto trim_s = [](std::string v) {
+      const size_t a = v.find_first_not_of(" \t\r\n");
+      if (a == std::string::npos) return std::string();
+      const size_t b = v.find_last_not_of(" \t\r\n");
+      return v.substr(a, b - a + 1);
+    };
+    auto norm_dir = [&](std::string v) {
+      v = trim_s(v);
+      std::replace(v.begin(), v.end(), '\\', '/');
+      while (v.size() > 1 && v.back() == '/') v.pop_back();
+      return v;
+    };
+    const std::string cache_path = ws_join(bdir, "CMakeCache.txt");
+    bool configured = vfs_ref().stat(cache_path).is_regular;
+    std::string cache_text;
+    if (configured && !vfs_ref().read_file(cache_path, cache_text)) configured = false;
+    auto cache_val = [&](const std::string& key) -> std::string {
+      std::istringstream iss(cache_text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.rfind(key, 0) != 0) continue;
+        const size_t eq = line.find('=');
+        if (eq != std::string::npos) return trim_s(line.substr(eq + 1));
+      }
+      return {};
+    };
+    const std::string cached_home = cache_val("CMAKE_HOME_DIRECTORY:");
+    const std::string cached_dir = cache_val("CMAKE_CACHEFILE_DIR:");
+    const bool stale_cache =
+        (!cached_home.empty() && norm_dir(cached_home) != norm_dir(src)) ||
+        (!cached_dir.empty() && norm_dir(cached_dir) != norm_dir(bdir));
+    bool cmake_changed = false;
+    if (configured && !stale_cache) {
+      const int64_t cache_mtime = vfs_ref().stat(cache_path).mtime_ns;
+      std::vector<std::string> level{src};
+      for (int depth = 0; depth < 8 && !level.empty() && !cmake_changed; ++depth) {
+        std::vector<std::string> next;
+        for (const std::string& dir : level) {
+          for (const core::DirEntry& e : vfs_ref().list_dir(dir)) {
+            if (e.name.empty() || e.name[0] == '.') continue;
+            if (e.dir) {
+              if (e.name == "CMakeFiles" || e.name == "build" || e.name == "build_tests" ||
+                  e.name == "build-release" || e.name.rfind("build-", 0) == 0 ||
+                  e.name.rfind("build_", 0) == 0 || e.name.rfind("cmake-build", 0) == 0)
+                continue;
+              const std::string sub = ws_join(dir, e.name);
+              if (norm_dir(sub) != norm_dir(bdir)) next.push_back(sub);
+            } else if (e.name == "CMakeLists.txt" ||
+                       (e.name.size() > 6 && e.name.compare(e.name.size() - 6, 6, ".cmake") == 0)) {
+              const core::FileStat st = vfs_ref().stat(ws_join(dir, e.name));
+              if (st.is_regular && st.mtime_ns > cache_mtime) {
+                cmake_changed = true;
+                break;
+              }
+            }
+          }
+          if (cmake_changed) break;
+        }
+        level = std::move(next);
+      }
+    }
+    const bool reconfigure = stale_cache || !configured || cmake_changed;
+    auto build_cmd = [&]() {
+      std::string out = "cmake --build " + q(bdir);
+      if (clean) out += " --clean-first";
+      out += " --parallel";
+      return out;
+    };
+    std::string cmd;
+    if (!reconfigure) {
+      cmd = build_cmd();
+    } else {
+      if (stale_cache) {
+        cmd += "cmake -E rm -f " + q(cache_path) + " && cmake -E rm -rf " + q(ws_join(bdir, "CMakeFiles")) +
+               " && ";
+      }
+      cmd += "cmake -S " + q(src) + " -B " + q(bdir);
+      if ((!configured || stale_cache) && ninja) cmd += " -G Ninja";
+      if (!configured || stale_cache) cmd += " -DCMAKE_BUILD_TYPE=Debug";
+      cmd += " -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
+      if (configured && !stale_cache && cmake_changed) {
+        for (const std::string& name : core::discover_cmake_option_names(vfs_ref(), lists))
+          cmd += " -U " + q(name);
+      }
+      cmd += " && " + build_cmd();
+    }
     active_cmake_lists_ = lists;
     active_build_dir_ = bdir;
     panel_.set_visible(true);
@@ -3899,7 +3986,8 @@ void Workspace::evaluate_expression() {
   prompt_.open("调试控制台：在当前选中帧求值", "", [this](const std::string& expr) {
     if (expr.empty() || !dap_) return;
     ++manual_evals_;
-    dap_->evaluate(expr, "repl");
+    // 求值表达式语义（不是 gdb 命令）：用 watch 上下文，x + y / add(3,4) 都能直接求值。
+    dap_->evaluate(expr, "watch");
   });
 }
 

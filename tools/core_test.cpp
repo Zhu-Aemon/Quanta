@@ -652,6 +652,34 @@ void test_dap_evaluation_epoch() {
   raw->alive_ = false;
 }
 
+void test_dap_function_call_stop_ignored() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::DapClient client;
+  client.attach(std::move(transport));
+  int stops = 0;
+  int continued = 0;
+  std::vector<std::string> values;
+  client.on_stopped = [&](const std::string&, int, const std::string&) { ++stops; };
+  client.on_continued = [&] { ++continued; };
+  client.on_evaluate = [&](const std::string& v) { values.push_back(v); };
+  check(client.start("mock", "."), "DAP 函数调用停止事件测试启动");
+  client.evaluate("add(5, 6)", "repl");
+  const auto push_event = [&](const std::string& body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  };
+  push_event(R"({"type":"event","event":"continued","body":{"threadId":1}})");
+  push_event(R"({"type":"event","event":"stopped","body":{"threadId":1,"reason":"function call"}})");
+  const std::string body =
+      "{\"type\":\"response\",\"request_seq\":2,\"success\":true,"
+      "\"body\":{\"result\":\"11\"}}";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(stops == 0 && continued == 0 && values == std::vector<std::string>{"11"},
+        "gdb 函数调用求值期间的临时 continued/function call stopped 不打断在途求值");
+  raw->alive_ = false;
+}
+
 void test_python_completer_protocol() {
   FakeTransport raw;
   core::PythonCompleter completer;
@@ -2861,6 +2889,7 @@ int main() {
   test_dap_configuration_order();
   test_dap_restart_discards_old_events();
   test_dap_evaluation_epoch();
+  test_dap_function_call_stop_ignored();
   test_dap_debug_console_context_and_output_category();
   test_python_completer_protocol();
   test_dap_frame_request_epochs();

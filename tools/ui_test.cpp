@@ -3785,6 +3785,11 @@ void test_editor_sticky_scroll_and_gutter() {
           "Sticky Scroll 槽位 0 连同左侧行号 1 一起冻结");
     check(!find_text_at_row_slot(rp, 1, "for"),
           "for 尚未滑入槽位 0 时不提前重复冻结在槽位 1");
+    double body_bool_y = -1;
+    for (size_t i = 0; i < rp.texts.size(); ++i)
+      if (rp.texts[i].find("bool ready") != std::string::npos) body_bool_y = rp.text_ys[i];
+    check(body_bool_y >= 20.0 + 14.0 + 4.0,
+          "Sticky 头下方正文首行整体下移，不被粘性头遮挡半截");
   }
 
   // 2) scroll = 3.0 (第 4 行 for 刚滑入槽位 0 覆盖区):

@@ -451,6 +451,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     if (app.hwnd) ::PostMessageW(app.hwnd, WM_APP + 1, 0, 0);
   };
   app.ws = std::make_unique<ui::Workspace>(theme);
+  if (cli.theme_explicit) app.ws->set_theme_override(cli.theme_name);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Win32 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
   profile("工作区对象初始化");

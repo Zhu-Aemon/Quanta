@@ -26,6 +26,7 @@ namespace platform {
 /// 三端共享的命令行解析结果（--help / --version / --theme / --light / --dark / --png）。
 struct CliArgs {
   std::string theme_name;
+  bool theme_explicit = false;
   std::string png_out;
   std::vector<std::string> files;
   bool exited = false;

@@ -122,6 +122,7 @@ class DapClient {
   std::map<int, std::string> requests_;  // seq -> command
   std::map<int, unsigned> request_epochs_;  // 求值/栈/作用域/变量请求 -> 栈帧代次
   unsigned evaluation_epoch_ = 0;
+  int pending_evaluates_ = 0;  // 在途 evaluate 数：gdb 函数调用求值会夹临时 continued，不能被当用户继续执行。
   std::vector<DapExceptionFilter> exception_filters_;
   bool exception_filters_known_ = false;
   std::string buffer_;
