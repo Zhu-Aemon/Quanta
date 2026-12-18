@@ -740,8 +740,6 @@ void Workspace::ipython_completion_tick() {
     const bool force_now = ipy_comp_force_;
     ipy_comp_force_ = false;
     if (!trigger) return;
-    // 远端 SSH 下仅在显式 Tab 或显式点/属性后走异步请求，避免每次敲字都在网络往返。
-    if (is_remote() && !force_now && last != '.') return;
     ipy_comp_query_ = code;
     ++ipy_comp_seq_;
     core::Json req = core::Json::object();

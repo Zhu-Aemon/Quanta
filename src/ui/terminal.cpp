@@ -766,6 +766,21 @@ bool Terminal::prompt_input(std::string& code) const {
     start_row = cursor_vp_y_;
   for (int row = start_row; row >= 0; --row) {
     std::string line = lines[static_cast<size_t>(row)];
+    // 当前输入行只取到光标所在列，去掉 prompt_toolkit 的历史建议灰字（AutoSuggestFromHistory），
+    // 否则补全请求会带上整条建议文本、返回空结果导致弹不出候选。
+    if (row == start_row && cursor_vp_valid_ && cursor_vp_y_ == row && cursor_vp_x_ >= 0) {
+      int cells = 0;
+      size_t cut = 0;
+      while (cut < line.size()) {
+        const size_t n = core::utf8_len(static_cast<unsigned char>(line[cut]));
+        if (n == 0) break;
+        const int w = core::utf8_wide(line, cut) ? 2 : 1;
+        if (cells + w > cursor_vp_x_) break;
+        cells += w;
+        cut += n;
+      }
+      line.resize(cut);
+    }
     while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
     const size_t in = line.rfind("In [");
     if (in != std::string::npos) {
