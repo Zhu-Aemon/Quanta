@@ -495,6 +495,7 @@ class Workspace {
     Completion,
     FindBar,
     DiffPeek,
+    DebugToolbar,
     Splitter,
     ActivityBar,
     Sidebar,

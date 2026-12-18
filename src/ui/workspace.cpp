@@ -1484,11 +1484,17 @@ int Workspace::drag_edge_at(double x, double y) const {
   if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
       std::abs(x - ipython_dock_rect_.x) <= 6 && y >= menu_h() && y < work_bottom())
     return 1;
-  if (!panel_max_ && !panel_box().empty()) {
-    // 判宽一点：手抖偏两三像素也抓得住，状态栏最后几像素归它
-    const bool on_panel = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 6 && y >= editor_top_
-                                       : std::abs(y - (work_bottom() - bottom_h_)) <= 8;
-    if (on_panel) return 2;
+  if (!panel_max_) {
+    // 判宽一点：手抖偏两三像素也抓得住，状态栏最后几像素归它。
+    // 必须限定在面板自身的水平/垂直范围，否则文件树底部落到面板上边界时会误判成
+    // 上下拖拽指针并吃掉点击。
+    const Rect pb = panel_box();
+    if (!pb.empty()) {
+      const bool on_panel =
+          panel_right_ ? std::abs(x - pb.x) <= 6 && y >= pb.y && y < pb.bottom()
+                       : std::abs(y - pb.y) <= 8 && x >= pb.x && x < pb.right();
+      if (on_panel) return 2;
+    }
   }
   if (split_on()) {
     const double limit_y = work_bottom() - bottom_h_;
@@ -2236,6 +2242,9 @@ Workspace::UiLayer Workspace::hit_layer_at(double x, double y) const {
   if (picker_.active()) return UiLayer::Picker;
   if (find_.active() && find_.hit(x, y)) return UiLayer::FindBar;
   if (diff_peek_.active() && diff_peek_.hit(x, y)) return UiLayer::DiffPeek;
+  if (!zen_ && debug_active_ && !debug_toolbar_rect_.empty() &&
+      inside(debug_toolbar_rect_, x, y))
+    return UiLayer::DebugToolbar;
   if (drag_edge_at(x, y) != 0 || side_drag_ || panel_drag_ || split_drag_ || ipython_drag_)
     return UiLayer::Splitter;
   if (!zen_ && !activity_hidden_ && x >= activity_left() && x < activity_left() + kActivityW &&
@@ -2281,6 +2290,8 @@ int Workspace::resolve_cursor(double x, double y) const {
   if (ipython_drag_) return 1;
   const UiLayer layer = hit_layer_at(x, y);
   switch (layer) {
+    case UiLayer::DebugToolbar:
+      return 4;  // 手型指针，不能沿用编辑器正文的工字型文本光标
     case UiLayer::Splitter:
       return drag_edge_at(x, y);
     case UiLayer::Prompt:

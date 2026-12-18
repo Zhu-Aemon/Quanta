@@ -7433,7 +7433,11 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
       if (find_toolbar_icon(glyph).text != glyph) all = false;
     check(all, "浮动调试工具栏包含继续/暂停/下一步/进入函数/跳出函数/重启/停止图标");
     const PositionPainter::Entry step = find_toolbar_icon("\uead6");
+    int cursor_kind = -1;
+    dws.on_cursor = [&](int kind) { cursor_kind = kind; };
     dws.mouse_move(step.x + 4, step.baseline);
+    check(cursor_kind == 4, "浮动调试工具栏按钮悬停显示手型指针而不是文本工字光标");
+    dws.on_cursor = nullptr;
     PositionPainter tip;
     dws.draw(tip);
     check(painter_has_exact(tip, "下一步（单步跳过）"), "浮动调试工具栏图标悬停显示文字说明");

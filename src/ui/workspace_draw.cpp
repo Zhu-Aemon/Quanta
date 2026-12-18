@@ -2240,16 +2240,22 @@ void Workspace::draw_debug_toolbar(Painter& p) {
     const char* tip;
     int id;
     bool enabled;
+    Color color;
   };
+  const bool light = is_light_theme(*theme_);
+  const Color green = theme_->syntax_string;
+  const Color amber = light ? Color::hex(0xB7791F) : Color::hex(0xE5B567);
+  const Color step_blue = theme_->accent;
+  const Color red = theme_->syntax_error;
   // 用 Nerd Symbols 里的 VS Code Codicons：继续 / 暂停 / 下一步 / 进入 / 跳出 / 重启 / 停止。
   const Button buttons[] = {
-      {"\ueacf", "继续", 0, debug_paused_},
-      {"\uead1", "暂停", 6, !debug_paused_},
-      {"\uead6", "下一步（单步跳过）", 1, debug_paused_},
-      {"\uead4", "进入函数（单步进入）", 2, debug_paused_},
-      {"\uead5", "跳出函数", 3, debug_paused_},
-      {"\uead2", "重启", 4, true},
-      {"\uead7", "停止", 5, true},
+      {"\ueacf", "继续", 0, debug_paused_, green},
+      {"\uead1", "暂停", 6, !debug_paused_, amber},
+      {"\uead6", "下一步（单步跳过）", 1, debug_paused_, step_blue},
+      {"\uead4", "进入函数（单步进入）", 2, debug_paused_, step_blue},
+      {"\uead5", "跳出函数", 3, debug_paused_, step_blue},
+      {"\uead2", "重启", 4, true, amber},
+      {"\uead7", "停止", 5, true, red},
   };
   constexpr size_t kCount = sizeof(buttons) / sizeof(buttons[0]);
   UiFontScope ui_font(p);
@@ -2300,9 +2306,9 @@ void Workspace::draw_debug_toolbar(Painter& p) {
         p.fill_rounded(r, 5, ui_hover(*theme_));
         hot_rect = r;
       }
-      const Color fg = !buttons[i].enabled
-                           ? theme_->text_tertiary.with_alpha(0.4)
-                           : (hot ? theme_->text_primary : theme_->text_secondary);
+      Color fg = !buttons[i].enabled ? buttons[i].color.with_alpha(0.32) : buttons[i].color;
+      if (hot && buttons[i].enabled) fg = fg.with_alpha(1.0);
+      // codicon debug-stop（）本身就是方块字形，按红色绘制即可。
       p.text(r.x + (r.w - p.text_width(buttons[i].glyph)) / 2.0,
              r.y + (r.h - p.line_height()) / 2.0 + p.ascent(), buttons[i].glyph, fg);
     }
