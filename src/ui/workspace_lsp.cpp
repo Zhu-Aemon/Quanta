@@ -161,7 +161,7 @@ void Workspace::format_selection() {
     layout_views();
     return;
   }
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const std::string before = t->doc->text();
   const std::string after = formatter_(path, before, first, last);
   panel_.set_visible(true);
@@ -184,7 +184,7 @@ void Workspace::format_selection() {
 void Workspace::format_document() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const std::string ext = lower_ext(path);
   if (ext == ".json" || ext == ".jsonc") {
     // JSON 自带格式化器（解析后 2 空格缩进输出），不依赖外部工具；
@@ -337,7 +337,7 @@ void Workspace::collect_problems(const std::string& output) {
 
 void Workspace::apply_problem_marks() {
   for (Tab& t : tabs_) {
-    const std::string full = absolute_path(t.doc->path());
+    const std::string full = ws_abs(t.doc->path());
     std::vector<EditorView::Mark> marks;
     const auto it = lsp_diagnostics_.find(full);
     if (it != lsp_diagnostics_.end()) {
@@ -348,7 +348,7 @@ void Workspace::apply_problem_marks() {
       }
     }
     for (const Problem& p : problems_) {
-      if (absolute_path(p.path) != full) continue;
+      if (ws_abs(p.path) != full) continue;
       if (p.row < 0 || p.row >= t.doc->line_count()) continue;
       const size_t lb = t.doc->line_begin(p.row);
       const size_t le = t.doc->line_end(p.row);
@@ -362,7 +362,7 @@ void Workspace::apply_problem_marks() {
 void Workspace::goto_problem(int dir) {
   const std::vector<Problems::Row> rows = problem_rows();
   const Tab* t = active();
-  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  const std::string path = t ? ws_abs(t->doc->path()) : std::string();
   const int row = t ? t->view->cursor_row() : 0;
   const int col = t ? static_cast<int>(t->view->cursor_column()) : 0;
   const int index = Problems::next_problem(rows, path, row, col, dir);
@@ -471,19 +471,17 @@ void Workspace::request_completion(bool manual, char trigger) {
     lsp_dirty_ = true;
     return;
   }
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   py_comp_path_.clear();
   // Python 优先用项目解释器的 Jedi 辅助进程（不依赖 pylsp 插件健康；失败再回退 LSP）。
   if (t->view->lang() == core::Lang::Python && python_completer_) {
-    const std::string pyroot =
-        !root_dir_.empty() ? root_dir_
-                           : from_path(to_path(path).parent_path());
+    const std::string pyroot = !root_dir_.empty() ? ws_abs(root_dir_) : ws_parent(path);
     std::string helper_cwd = pyroot;
-    if (ascii_alias_factory && !helper_cwd.empty()) {
+    if (!is_remote() && ascii_alias_factory && !helper_cwd.empty()) {
       const std::string alias = ascii_alias_factory(helper_cwd);
       if (!alias.empty()) helper_cwd = alias;
     }
-    const std::string python = python_launcher(pyroot);
+    const std::string python = python_launcher(pyroot, is_remote() ? &vfs_ref() : nullptr);
     if (python_completer_->start(python, helper_cwd)) {
       const size_t off = t->view->caret();
       const int row = t->doc->row_of(off);
@@ -541,7 +539,7 @@ void Workspace::on_python_completion(int id, std::vector<core::PythonCompletion>
   if (!py_comp_path_.empty()) {
     const Tab* active_tab = active();
     if (!active_tab || active_tab->is_virtual() ||
-        absolute_path(active_tab->doc->path()) != py_comp_path_) {
+        ws_abs(active_tab->doc->path()) != py_comp_path_) {
       comp_.pending = false;
       py_comp_path_.clear();
       lsp_dirty_ = true;
@@ -979,7 +977,7 @@ void Workspace::close_lsp_document() {
 void Workspace::lsp_sync_now() {
   Tab* t = active();
   if (!t || t->doc->path().empty()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running() || lsp_synced_path_ != path) return;
   if (lsp_synced_version_ == t->doc->version()) return;
@@ -1030,7 +1028,7 @@ bool Workspace::completion_key(const KeyEvent& ev) {
 void Workspace::show_hover_at_cursor() {
   Tab* t = active();
   if (!t) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c) return;
   lsp_sync_now();  // 刚敲的字要先同步，否则服务器看到的是旧文本
@@ -1050,7 +1048,7 @@ void Workspace::show_hover_at_cursor() {
 void Workspace::request_navigation(int kind, bool peek) {
   Tab* t = active();
   if (!t) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
   lsp_sync_now();  // 位置必须对应服务器刚收到的文本，不能落在防抖队列里。
@@ -1219,7 +1217,7 @@ void Workspace::switch_header_source() {
     notify("请先打开一个 C/C++ 源文件或头文件");
     return;
   }
-  const std::string full = absolute_path(t->doc->path());
+  const std::string full = ws_abs(t->doc->path());
   const std::vector<std::string> candidates = core::switch_header_candidates(full);
   if (candidates.empty()) {
     notify("没有找到同名的头文件或源文件");
@@ -1241,7 +1239,7 @@ void Workspace::switch_header_source() {
 void Workspace::find_references() {
   Tab* t = active();
   if (!t) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
   lsp_sync_now();
@@ -1313,7 +1311,7 @@ void Workspace::on_lsp_document_symbols(int id, std::vector<core::LspDocumentSym
   Tab* t = active();
   if (!t) return;
   const unsigned version = for_picker ? doc_syms_version_ : outline_lsp_version_;
-  const std::string path = for_picker ? doc_syms_path_ : absolute_path(t->doc->path());
+  const std::string path = for_picker ? doc_syms_path_ : ws_abs(t->doc->path());
   if (t->doc->version() != version) return;
   if (!syms.empty()) {
     doc_syms_cache_ = syms;
@@ -1346,7 +1344,7 @@ void Workspace::on_lsp_document_symbols(int id, std::vector<core::LspDocumentSym
 void Workspace::show_symbols() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const unsigned version = t->doc->version();
   if (!path.empty() && doc_syms_path_ == path && doc_syms_version_ == version &&
       !doc_syms_cache_.empty()) {
@@ -1435,7 +1433,7 @@ void Workspace::workspace_symbols() {
 void Workspace::rename_symbol() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) {
     panel_.set_visible(true);
@@ -1468,7 +1466,7 @@ void Workspace::rename_symbol() {
 void Workspace::show_code_actions() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) {
     panel_.set_visible(true);
@@ -1533,7 +1531,7 @@ void Workspace::run_code_action(const core::Json& action) {
   }
   // clangd 的重构（Extract 之类）只给命令，执行后把返回的 WorkspaceEdit 应用回来
   Tab* t = active();
-  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  const std::string path = t ? ws_abs(t->doc->path()) : std::string();
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
   c->execute_command(*command);
@@ -1857,7 +1855,7 @@ void Workspace::show_references_popup(const std::string& symbol,
     bool found_open = false;
     for (const Tab& tb : tabs_) {
       if (!tb.is_virtual() && !tb.doc->path().empty() &&
-          same_path(absolute_path(tb.doc->path()), p)) {
+          same_path(ws_abs(tb.doc->path()), p)) {
         content = tb.doc->text();
         found_open = true;
         break;
@@ -1917,7 +1915,7 @@ void Workspace::show_references_popup(const std::string& symbol,
         bool found_open = false;
         for (const Tab& tb : tabs_) {
           if (!tb.is_virtual() && !tb.doc->path().empty() &&
-              same_path(absolute_path(tb.doc->path()), target.path)) {
+              same_path(ws_abs(tb.doc->path()), target.path)) {
             content = tb.doc->text();
             found_open = true;
             break;
@@ -2044,7 +2042,7 @@ void Workspace::show_call_hierarchy() {
     notify("请先打开一个源文件");
     return;
   }
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) {
     notify("语言服务器未运行，无法查询调用层级");
@@ -2060,7 +2058,7 @@ void Workspace::show_call_hierarchy() {
 void Workspace::request_calls(bool incoming) {
   Tab* t = active();
   if (!t || call_item_.raw.is_null()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) {
     notify("语言服务器未运行");
@@ -2144,7 +2142,7 @@ void Workspace::show_type_hierarchy() {
     notify("请先打开一个源文件");
     return;
   }
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) {
     notify("语言服务器未运行，无法查询类型层级");
@@ -2160,7 +2158,7 @@ void Workspace::show_type_hierarchy() {
 void Workspace::request_types(bool super) {
   Tab* t = active();
   if (!t || type_item_.raw.is_null()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) {
     notify("语言服务器未运行");
@@ -2257,7 +2255,7 @@ std::vector<Problems::Row> Workspace::problem_rows() {
   for (const auto& [full, diagnostics] : lsp_diagnostics_) {
     const core::Document* doc = nullptr;
     for (const Tab& t : tabs_) {
-      if (absolute_path(t.doc->path()) == full) {
+      if (ws_abs(t.doc->path()) == full) {
         doc = t.doc.get();
         break;
       }
@@ -2288,7 +2286,7 @@ void Workspace::refresh_problems() { problems_view_.set_rows(problem_rows()); }
 void Workspace::open_problem_row(const Problems::Row& row) {
   open_or_focus(row.path);
   Tab* t = active();
-  if (t && absolute_path(t->doc->path()) == row.path) {
+  if (t && ws_abs(t->doc->path()) == row.path) {
     size_t col = static_cast<size_t>(std::max(0, row.col));
     if (row.character >= 0 && t->doc->line_count() > 0) {
       const int line_row = std::clamp(row.row, 0, t->doc->line_count() - 1);
@@ -2443,7 +2441,7 @@ core::LspClient* Workspace::lsp_for(const std::string& path) const {
 void Workspace::request_signature() {
   Tab* t = active();
   if (!t || t->is_virtual() || t->doc->path().empty()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
   lsp_sync_now();  // 先把刚敲的括号同步过去，否则服务器看到的还是旧文本
@@ -2465,7 +2463,7 @@ void Workspace::restart_language_server() {
     notify("请先打开一个 C++ 或 Python 文件");
     return;
   }
-  core::LspClient* client = lsp_for(absolute_path(t->doc->path()));
+  core::LspClient* client = lsp_for(ws_abs(t->doc->path()));
   if (!client) {
     notify("当前文件类型没有对应的语言服务器");
     return;
@@ -2680,7 +2678,7 @@ bool Workspace::lsp_tick() {
 void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags) {
   lsp_dirty_ = true;
   // clangd 也会推送未打开头文件的诊断；先原样保存，不能依赖对应标签存在。
-  lsp_diagnostics_[absolute_path(path)] = std::move(diags);
+  lsp_diagnostics_[ws_abs(path)] = std::move(diags);
   apply_problem_marks();
   if (problems_view_.visible()) refresh_problems();
 }

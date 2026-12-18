@@ -205,6 +205,13 @@ std::string dir_change_stamp(const std::string& path) {
 
 std::string cmake_project_label(const std::string& root, const std::string& cmake_lists) {
   if (cmake_lists.empty()) return ".";
+  // POSIX 绝对路径（含远端 SSH 路径，Windows 客户端也走这里）不能交给本地 fs，避免盘符/反斜杠。
+  if (!root.empty() && root.front() == '/' && cmake_lists.front() == '/') {
+    const std::string rel = core::posix_relative(core::posix_parent(cmake_lists), root);
+    if (!rel.empty() && rel != ".") return rel;
+    const std::string base = core::posix_filename(root);
+    return base.empty() ? "." : base;
+  }
   const std::filesystem::path rel =
       to_path(cmake_lists).parent_path().lexically_relative(to_path(root));
   std::string text = generic_path_label(rel);
@@ -2618,12 +2625,109 @@ void Workspace::refresh_cmake_bar(bool force) {
     return;
   }
   if (is_remote()) {
-    // 远端工作区避免在绘制热路径用 std::filesystem 扫 /home，只在工作区切换或显式失效时重读。
+    // 远端工作区避免在绘制热路径反复 RPC，只在工作区切换或显式失效时重读配置。
     if (!force && !cmake_bar_dirty_ && root == cmake_bar_root_) return;
     cmake_bar_dirty_ = false;
     cmake_bar_root_ = root;
     cmake_bar_stamp_.clear();
-    cmake_bar_ = CmakeBarState{};
+    CmakeBarState state;
+    state.root = root;
+    auto cache_build_type = [&](const std::string& bdir) {
+      std::string text;
+      if (!vfs_ref().read_file(ws_join(bdir, "CMakeCache.txt"), text)) return std::string();
+      std::istringstream iss(text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.rfind("CMAKE_BUILD_TYPE:", 0) != 0) continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string value = trim_simple(line.substr(eq + 1));
+        if (!value.empty()) return value;
+      }
+      return std::string();
+    };
+    auto remote_label = [&](const std::string& lists) {
+      const std::string rel = vfs_ref().relative_path(ws_parent(lists), root);
+      if (!rel.empty() && rel != ".") return rel;
+      const std::string base = vfs_ref().filename(root);
+      return base.empty() ? std::string(".") : base;
+    };
+    const core::LaunchLoadResult doc = load_launch_config_ws(root);
+    const core::LaunchConfig* chosen = nullptr;
+    if (doc.ok) {
+      if (!active_cpp_config_.empty()) {
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+      if (!chosen && !active_cmake_lists_.empty()) {
+        const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
+          if (!lists.empty() && ws_same(lists, wanted)) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+      if (!chosen) {
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+    }
+    std::string lists;
+    std::string build;
+    if (chosen) {
+      lists = config_cmake_lists_path(root, chosen->cmake_lists, &vfs_ref());
+      build = resolve_config_path(root, chosen->build_directory, &vfs_ref());
+      if (build.empty() && !lists.empty()) build = ws_join(ws_parent(lists), "build");
+      state.config_name = chosen->name;
+      state.target = chosen->target;
+      state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
+      if (!chosen->build_type.empty()) state.build_type = chosen->build_type;
+    } else {
+      if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
+      if (lists.empty()) {
+        const std::string root_lists = ws_join(root, "CMakeLists.txt");
+        if (vfs_ref().stat(root_lists).is_regular)
+          lists = canonical_cmake_lists(root_lists);
+        else {
+          for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+            if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+                e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+                e.name.rfind("cmake-build", 0) == 0)
+              continue;
+            const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+            if (vfs_ref().stat(sub).is_regular) {
+              lists = canonical_cmake_lists(sub);
+              break;
+            }
+          }
+        }
+      }
+      if (build.empty() && !lists.empty())
+        build = active_build_dir_.empty() ? ws_join(ws_parent(lists), "build") : active_build_dir_;
+      state.build_target = "ALL";
+    }
+    if (!lists.empty()) {
+      state.visible = true;
+      state.cmake_lists = lists;
+      state.build_dir = ws_abs(build);
+      if (state.build_type.empty()) state.build_type = cache_build_type(state.build_dir);
+      if (state.build_type.empty()) state.build_type = "Debug";
+      state.project_label = remote_label(lists);
+    }
+    cmake_bar_ = std::move(state);
     return;
   }
   const std::string primary = core::launch_config_path(root);
@@ -2796,7 +2900,22 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
                        }});
     }
   }
-  for (const std::string& project : core::find_cmake_projects(root)) {
+  std::vector<std::string> projects;
+  if (is_remote()) {
+    const std::string root_lists = ws_join(root, "CMakeLists.txt");
+    if (vfs_ref().stat(root_lists).is_regular) projects.push_back(root_lists);
+    for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+      if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+          e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+          e.name.rfind("cmake-build", 0) == 0)
+        continue;
+      const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+      if (vfs_ref().stat(sub).is_regular) projects.push_back(sub);
+    }
+  } else {
+    projects = core::find_cmake_projects(root);
+  }
+  for (const std::string& project : projects) {
     const std::string canonical = canonical_cmake_lists(project);
     bool listed = false;
     for (const std::string& existing : configured) {
@@ -2809,7 +2928,9 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
+    const std::string label = is_remote()
+                                  ? ws_rel(canonical, root)
+                                  : (ec || rel.empty() ? canonical : generic_path_label(rel));
     items.push_back({label, [this, canonical] {
                        add_cpp_launch_config(canonical);
                        invalidate_cmake_bar();
@@ -3593,7 +3714,22 @@ void Workspace::select_cpp_build_target() {
                        }});
     }
   }
-  for (const std::string& project : core::find_cmake_projects(root)) {
+  std::vector<std::string> projects;
+  if (is_remote()) {
+    const std::string root_lists = ws_join(root, "CMakeLists.txt");
+    if (vfs_ref().stat(root_lists).is_regular) projects.push_back(root_lists);
+    for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+      if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+          e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+          e.name.rfind("cmake-build", 0) == 0)
+        continue;
+      const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+      if (vfs_ref().stat(sub).is_regular) projects.push_back(sub);
+    }
+  } else {
+    projects = core::find_cmake_projects(root);
+  }
+  for (const std::string& project : projects) {
     const std::string canonical = canonical_cmake_lists(project);
     bool listed = false;
     for (const std::string& existing : configured)
@@ -3605,7 +3741,9 @@ void Workspace::select_cpp_build_target() {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
+    const std::string label = is_remote()
+                                  ? ws_rel(canonical, root)
+                                  : (ec || rel.empty() ? canonical : generic_path_label(rel));
     const std::string build = ws_join(ws_parent(canonical), "build");
     items.push_back({label, canonical, [this, canonical, build] {
                        active_cmake_lists_ = canonical;

@@ -474,20 +474,20 @@ void Workspace::right_click(double x, double y) {
                              side_tab_ = SideTab::Explorer;
                              layout_views();
                              const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
-                             sidebar_.reveal(absolute_path(p));
+                             sidebar_.reveal(ws_abs(p));
                            }
                          }});
         items.push_back({"在文件管理器中显示", [this, idx] {
                            if (idx >= static_cast<int>(tabs_.size())) return;
                            const std::string path =
-                               absolute_path(tabs_[static_cast<size_t>(idx)].doc->path());
+                               ws_abs(tabs_[static_cast<size_t>(idx)].doc->path());
                            if (open_externally)
                              open_externally(core::from_path(to_path(path).parent_path()));
                          }});
         items.push_back({"复制路径", [this, idx] {
                            if (idx >= static_cast<int>(tabs_.size()) || !clipboard_) return;
                            const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
-                           clipboard_->set(absolute_path(p));
+                           clipboard_->set(ws_abs(p));
                          }});
       }
       ctx_.open(x, y, std::move(items));
@@ -963,14 +963,14 @@ void Workspace::key(const KeyEvent& raw_ev) {
     }
     if (chord && !ev.ctrl && (ev.code == 'r' || ev.code == 'R')) {
       sidebar_.set_visible(true);
-      if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+      if (Tab* t = active()) sidebar_.reveal(ws_abs(t->doc->path()));
       layout_views();
       key_eaten_ = true;
       return;
     }
     if (chord && !ev.ctrl && (ev.code == 'p' || ev.code == 'P')) {
       // 复制出去多半是要贴到别处，给绝对路径才用得着
-      if (Tab* t = active(); t && clipboard_) clipboard_->set(absolute_path(t->doc->path()));
+      if (Tab* t = active(); t && clipboard_) clipboard_->set(ws_abs(t->doc->path()));
       key_eaten_ = true;
       return;
     }
@@ -1291,7 +1291,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
         if (ev.shift) {
           sidebar_.set_visible(true);
           set_focus(FocusArea::Sidebar);
-          if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+          if (Tab* t = active()) sidebar_.reveal(ws_abs(t->doc->path()));
           else sidebar_.focus_row();
           layout_views();
         }
@@ -2199,7 +2199,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     if (alt) t->view->block_begin();
     if (ctrl) {
       def_from_click_ = true;
-      def_click_path_ = absolute_path(t->doc->path());
+      def_click_path_ = ws_abs(t->doc->path());
       def_click_row_ = t->view->cursor_row();
       const core::LspPosition lp = document_position();
       def_click_col_ = lp.character;

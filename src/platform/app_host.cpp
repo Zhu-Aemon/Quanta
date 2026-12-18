@@ -241,6 +241,7 @@ void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
   ws.set_process_host(&svc.proc);
   svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
   svc.lsp_py.attach(&svc.lsp_py_transport);
+  svc.py_complete.set_remote_mode(false);
   svc.py_complete.attach(&svc.py_complete_transport);
   ws.set_python_completer(&svc.py_complete);
   svc.dap.attach(std::make_unique<Subprocess>());
@@ -342,6 +343,7 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
   svc.py_complete_remote_transport = rs->create_lsp_transport(false);
   svc.lsp_cpp.attach(svc.lsp_cpp_remote_transport.get());
   svc.lsp_py.attach(svc.lsp_py_remote_transport.get());
+  svc.py_complete.set_remote_mode(true);
   svc.py_complete.attach(svc.py_complete_remote_transport.get());
   ws.set_python_completer(&svc.py_complete);
   svc.dap.attach(rs->create_lsp_transport(true));

@@ -215,7 +215,7 @@ void Workspace::start_search(SearchTarget target, const std::string& query) {
   for (const Tab& tab : tabs_) {
     // 只快照脏文档；干净文件仍由后台读磁盘，避免无谓复制整个工作区。
     if (tab.doc->dirty() && !tab.doc->path().empty())
-      documents.push_back(core::SearchDocument{absolute_path(tab.doc->path()), tab.doc->text()});
+      documents.push_back(core::SearchDocument{ws_abs(tab.doc->path()), tab.doc->text()});
   }
   // 侧栏两个过滤框叠加在 settings.json 的排除规则之上：用户当场写的优先。
   std::vector<std::string> excludes = search_excludes();
@@ -1231,7 +1231,7 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
 void Workspace::show_file_history() {
   Tab* t = active();
   if (!t) return;
-  const std::string full = absolute_path(t->doc->path());
+  const std::string full = ws_abs(t->doc->path());
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   std::vector<Picker::Item> items;
   // 本地快照排在前面：这些是没提交过的保存记录，回到旧版本最快
@@ -1354,7 +1354,7 @@ void Workspace::refresh_timeline() {
   std::vector<Sidebar::TimelineItem> items;
   Tab* t = active();
   if (t && !t->doc->path().empty()) {
-    const std::string full = absolute_path(t->doc->path());
+    const std::string full = ws_abs(t->doc->path());
     const std::string root = root_for(full);
     std::error_code ec;
     const std::filesystem::path dir = io_path(file_history_dir(t->doc->path()));
@@ -1660,7 +1660,7 @@ void Workspace::refresh_git_marks() {
     t->view->set_git_marks({});
     return;
   }
-  git_diff_pending_path_ = absolute_path(t->doc->path());
+  git_diff_pending_path_ = ws_abs(t->doc->path());
   git_diff_pending_root_ = root_for(git_diff_pending_path_);
   git_diff_pending_generation_ = git_diff_generation_;
   poll_git_marks();
@@ -1680,7 +1680,7 @@ bool Workspace::poll_git_marks() {
       marks = std::move(git_diff_result_marks_);
     }
     if (Tab* t = active(); generation == git_diff_generation_ && t &&
-                          absolute_path(t->doc->path()) == path) {
+                          ws_abs(t->doc->path()) == path) {
       t->view->set_git_marks(std::move(marks));
       changed = true;
     }
@@ -1742,7 +1742,7 @@ bool Workspace::poll_git_marks() {
 void Workspace::open_gutter_diff_peek(int row, double anchor_y) {
   Tab* t = active();
   if (!t || t->is_virtual() || !git_run_) return;
-  const std::string full = absolute_path(t->doc->path());
+  const std::string full = ws_abs(t->doc->path());
   const std::string root = root_for(full);
   const std::string out =
       git_run_("git -C " + shell_quote(root) + " diff -U2 -- " + shell_quote(full));

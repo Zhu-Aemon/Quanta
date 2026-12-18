@@ -696,7 +696,7 @@ std::string Workspace::sync_draw_pre_state(bool check_layout) {
     // 本地大纲先显示；LSP 运行且文件稳定片刻后，用 documentSymbol 结果替换（更准）。
     if (t && !outline_lsp_pending_ && version != outline_lsp_version_ &&
         now_ms() - outline_local_ms_ > 250) {
-      const std::string path = absolute_path(t->doc->path());
+      const std::string path = ws_abs(t->doc->path());
       core::LspClient* client = lsp_for(path);
       if (client && client->running()) {
         outline_lsp_pending_ = true;
@@ -720,7 +720,7 @@ std::string Workspace::sync_draw_pre_state(bool check_layout) {
                       !ctx_.active() && !menu_.open() && focus_area_ == FocusArea::Editor &&
                       !zen_;
   for (Tab& t : tabs_) {
-    const auto it = breakpoints_.find(absolute_path(t.doc->path()));
+    const auto it = breakpoints_.find(ws_abs(t.doc->path()));
     t.view->set_breakpoints(it == breakpoints_.end() ? std::set<int>() : it->second);
     t.view->set_debug_row(debug_row_);
     t.view->set_ime_preedit(ed_ime && &t == act ? ime_preedit_ : std::string(),

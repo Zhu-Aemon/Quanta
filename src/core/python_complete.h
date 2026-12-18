@@ -22,6 +22,8 @@ struct PythonCompletion {
 class PythonCompleter {
  public:
   void attach(LspTransport* transport) { transport_ = transport; }
+  /// 远端 Linux 的辅助进程命令必须按 POSIX sh 语法引用（Windows 客户端也一样）。
+  void set_remote_mode(bool remote) { remote_ = remote; }
   /// 启动或复用指定解释器/目录的辅助进程；命令变化或进程退出会重启。
   bool start(const std::string& python_command, const std::string& cwd);
   void stop();
@@ -39,6 +41,7 @@ class PythonCompleter {
  private:
   void handle_line(const std::string& line);
   LspTransport* transport_ = nullptr;
+  bool remote_ = false;
   std::string command_;
   std::string cwd_;
   std::string buffer_;
