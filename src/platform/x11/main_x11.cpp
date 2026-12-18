@@ -286,7 +286,10 @@ void handle_key(App& app, XKeyEvent& ev) {
   out.ctrl = (ev.state & ControlMask) != 0;
   out.shift = (ev.state & ShiftMask) != 0;
   out.alt = (ev.state & Mod1Mask) != 0;
-  if (out.code == 0 && out.ctrl && n == 1 && static_cast<unsigned char>(buf[0]) >= 1 &&
+  // 只给「按键值认不出来」的 Ctrl+字母补 code；Ctrl+Backspace 会在 buf 里得到 0x08，
+  // 以前被误当成 Ctrl+H 打开替换框，反而删不了词。
+  if (out.code == 0 && out.key == ui::Key::Unknown && out.ctrl && n == 1 &&
+      static_cast<unsigned char>(buf[0]) >= 1 &&
       static_cast<unsigned char>(buf[0]) <= 26) {
     out.code = static_cast<char>('a' + static_cast<unsigned char>(buf[0]) - 1);
   }

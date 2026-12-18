@@ -1687,6 +1687,7 @@ bool Workspace::data_tick() {
         data_tick_content_valid_ || data_tick_oversize_ || !data_tick_dir_.empty();
     if (changed) {
       data_panel_.clear();
+      clear_ipython_inline_figure();
       data_tick_dir_.clear();
       data_tick_content_.clear();
       data_tick_content_valid_ = false;
@@ -1713,6 +1714,7 @@ bool Workspace::data_tick() {
       if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
           !data_panel_.snapshot().error.empty()) {
         data_panel_.clear();
+        clear_ipython_inline_figure();
         data_tick_content_.clear();
         data_tick_content_valid_ = false;
         data_tick_oversize_ = false;
@@ -1739,6 +1741,7 @@ bool Workspace::data_tick() {
         }
       }
     }
+    refresh_ipython_inline_figure();
     changed = true;
   };
 
@@ -1868,6 +1871,77 @@ void Workspace::open_data_figure(int index) {
   open_or_focus(path);
 }
 
+
+bool Workspace::load_inline_ipython_figure(const std::string& rel_file) {
+  if (ipython_bridge_dir_.empty() || rel_file.empty()) return false;
+  const std::string full = vfs_ref().join_path(ipython_bridge_dir_, rel_file);
+  std::string bytes;
+  if (!ws_read_file(full, bytes) || bytes.empty()) return false;
+  PngMemReader reader{reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), 0};
+  cairo_surface_t* surface = cairo_image_surface_create_from_png_stream(read_png_mem, &reader);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return false;
+  }
+  const int iw = cairo_image_surface_get_width(surface);
+  const int ih = cairo_image_surface_get_height(surface);
+  const int stride = cairo_image_surface_get_stride(surface);
+  const unsigned char* data = cairo_image_surface_get_data(surface);
+  if (iw <= 0 || ih <= 0 || !data) {
+    cairo_surface_destroy(surface);
+    return false;
+  }
+  ipython_figure_pixels_.assign(data, data + static_cast<size_t>(stride) * static_cast<size_t>(ih));
+  ipython_figure_w_ = iw;
+  ipython_figure_h_ = ih;
+  cairo_surface_destroy(surface);
+  return true;
+}
+
+void Workspace::clear_ipython_inline_figure() {
+  const bool changed = ipython_figure_index_ >= 0 || !ipython_figure_file_.empty() ||
+                       !ipython_figure_pixels_.empty() || !ipython_figure_rect_.empty() ||
+                       ipython_figure_w_ != 0 || ipython_figure_h_ != 0;
+  ipython_figure_index_ = -1;
+  ipython_figure_file_.clear();
+  ipython_figure_pixels_.clear();
+  ipython_figure_w_ = 0;
+  ipython_figure_h_ = 0;
+  ipython_figure_rect_ = Rect{};
+  if (changed) {
+    full_repaint_ = true;
+    layout_views();
+  }
+}
+
+void Workspace::refresh_ipython_inline_figure() {
+  const auto& figs = data_panel_.snapshot().figures;
+  if (figs.empty()) {
+    clear_ipython_inline_figure();
+    return;
+  }
+  const int index = static_cast<int>(figs.size()) - 1;
+  const std::string rel = figs[static_cast<size_t>(index)].file;
+  if (index == ipython_figure_index_ && rel == ipython_figure_file_ &&
+      !ipython_figure_pixels_.empty())
+    return;
+  const std::string old_file = ipython_figure_file_;
+  const int old_index = ipython_figure_index_;
+  if (load_inline_ipython_figure(rel)) {
+    ipython_figure_index_ = index;
+    ipython_figure_file_ = rel;
+  } else {
+    ipython_figure_index_ = -1;
+    ipython_figure_file_.clear();
+    ipython_figure_pixels_.clear();
+    ipython_figure_w_ = 0;
+    ipython_figure_h_ = 0;
+  }
+  if (old_file != ipython_figure_file_ || old_index != ipython_figure_index_) {
+    full_repaint_ = true;
+    layout_views();
+  }
+}
 
 Workspace::Tab* Workspace::pane_tab_at(double x, double y, int* index_out) {
   if (tabs_.empty()) return nullptr;
@@ -2511,6 +2585,7 @@ void Workspace::apply_open_folder(const std::string& path) {
     vfs_ref().remove_file(vfs_ref().join_path(ipython_bridge_dir_, "snapshot.json"));
     ipython_bridge_dir_.clear();
   }
+  clear_ipython_inline_figure();
   ++data_poll_gen_;
   if (data_poll_thread_.joinable()) data_poll_thread_.join();
   if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();

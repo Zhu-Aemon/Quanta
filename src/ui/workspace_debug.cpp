@@ -498,6 +498,7 @@ void Workspace::start_ipython_console(bool clear_terminal) {
   ++data_poll_gen_;
   data_poll_needed_ = true;
   data_panel_.clear();
+  clear_ipython_inline_figure();
   data_tick_content_.clear();
   data_tick_content_valid_ = false;
   data_tick_oversize_ = false;
