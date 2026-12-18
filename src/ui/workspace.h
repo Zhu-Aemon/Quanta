@@ -226,11 +226,6 @@ class Workspace {
   Rect ipython_dock_rect() const { return ipython_dock_rect_; }
   Rect ipython_data_rect() const { return data_dock_rect_; }
   Rect ipython_console_rect() const { return ipython_console_body_rect_; }
-  Rect ipython_figure_rect() const { return ipython_figure_rect_; }
-  bool ipython_inline_figure_visible() const {
-    return !ipython_figure_rect_.empty() && ipython_figure_w_ > 0 && ipython_figure_h_ > 0 &&
-           !ipython_figure_pixels_.empty();
-  }
   bool panel_docked_right() const { return panel_right_; }
   bool sidebar_docked_right() const { return sidebar_right_; }
   /// 当前 IPython 会话的桥接缓存目录（供数据面板轮询 snapshot.json）；安装失败时为空。
@@ -244,10 +239,6 @@ class Workspace {
   /// 打开变量只读预览标签（同名复用）或 matplotlib 图预览标签。
   void open_data_variable(int index);
   void open_data_figure(int index);
-  /// 从桥接目录加载最新 matplotlib 图并内嵌显示在 IPython 控制台下方。
-  void refresh_ipython_inline_figure();
-  void clear_ipython_inline_figure();
-  bool load_inline_ipython_figure(const std::string& rel_file);
   /// Ctrl+Alt+Enter：把当前行/选区发送到 IPython 控制台。
   void send_to_repl();
   /// 在 IPython 中运行当前文件（%run -i），运行后留在控制台继续查变量。
@@ -935,6 +926,10 @@ class Workspace {
   void ensure_ipython_terminal();
   void open_ipython_panel(bool focus_console);
   void start_ipython_console(bool clear_terminal);
+  bool read_png_argb(const std::string& full_path, std::vector<unsigned char>& pixels, int& width,
+                     int& height);
+  void handle_ipython_feed(std::string_view bytes);
+  std::string ipython_marker_buf_;
   void queue_ipython_payload(const std::string& payload);
   void draw_ipython_dock(Painter& p);
   void schedule_ipython_completion(bool force = false);
@@ -1152,13 +1147,7 @@ class Workspace {
   Rect ipython_console_rect_{};
   Rect ipython_console_header_rect_{};
   Rect ipython_console_body_rect_{};
-  Rect ipython_term_rect_{};
-  Rect ipython_figure_rect_{};
-  int ipython_figure_index_ = -1;
-  std::string ipython_figure_file_;
-  std::vector<unsigned char> ipython_figure_pixels_;
-  int ipython_figure_w_ = 0;
-  int ipython_figure_h_ = 0;
+  Rect ipython_term_full_rect_{};
   Rect ipython_data_toggle_btn_{};
   Rect ipython_data_close_btn_{};
   Rect ipython_restart_btn_{};

@@ -396,6 +396,30 @@ def install(ip):
             })
         return variables
 
+    # 强制非交互 Agg 后端并吞掉 plt.show() 的非交互告警：图由 Quanta 终端内嵌显示。
+    try:
+        import matplotlib as _q_mpl
+        _q_mpl.use("Agg", force=True)
+        import matplotlib.pyplot as _q_plt
+        _q_plt.show = lambda *args, **kwargs: None
+    except BaseException:
+        pass
+
+    def emit_inline_marker(rel, path):
+        try:
+            with _q_open(path, "rb") as handle:
+                head = handle.read(24)
+            if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n":
+                return
+            width = int.from_bytes(head[16:20], "big")
+            height = int.from_bytes(head[20:24], "big")
+            if width <= 0 or height <= 0:
+                return
+            payload = rel + "\x1f" + str(width) + "\x1f" + str(height)
+            _q_os.write(1, b"\x1b]7777;quanta-image;" + payload.encode("utf-8") + b"\x07")
+        except BaseException:
+            pass
+
     def figure_files():
         try:
             names = _q_os.listdir(fig_dir)
@@ -445,12 +469,14 @@ def install(ip):
                     continue
                 if fig is None:
                     continue
-                path = _q_os.path.join(fig_dir, "fig_%04d.png" % next_seq)
+                seq = next_seq
+                path = _q_os.path.join(fig_dir, "fig_%04d.png" % seq)
                 saved = False
                 try:
-                    fig.savefig(path)
+                    fig.savefig(path, bbox_inches="tight", pad_inches=0.1)
                     saved = True
                     next_seq += 1
+                    emit_inline_marker("figures/fig_%04d.png" % seq, path)
                 except BaseException as exc:
                     errors.append("保存图失败: " + text(exc, 200))
                     if not saved:

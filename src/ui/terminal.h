@@ -40,6 +40,21 @@ class Terminal {
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
   const Rect& area() const { return area_; }
+  /// 仅绘制/命中该子区域（IPython 数据面板打开时把顶部行裁掉，网格尺寸保持不变，
+  /// 避免终端 resize/SIGWINCH 导致换行与历史丢失）。
+  void set_clip_rect(const Rect& r) { clip_rect_ = r; }
+  const Rect& clip_rect() const { return clip_rect_; }
+  /// 固定 VT 网格行数（不随可见区域高度变化），数据面板开关只改可见区域，
+  /// 这样不会触发 SIGWINCH 让 IPython 清屏/丢历史。
+  void set_fixed_rows(int rows) {
+    if (fixed_rows_ == rows) return;
+    fixed_rows_ = rows;
+    sync_grid_size();
+  }
+  int rows_for_height(double height) const {
+    return std::max(1, static_cast<int>(std::floor(
+                           (height - header_h_ - kPadY * 2) / std::max(8.0, lh_))));
+  }
   double height() const { return visible_ ? kHeight : 0; }
 
   /// 解析一段原始输出（含 VT/ANSI/OSC/DCS 控制序列）。
@@ -55,6 +70,10 @@ class Terminal {
   /// 若网格列数或行数变化，返回 true 并给出最新 PTY 尺寸。
   bool take_resize(int& cols, int& rows);
   void clear();
+  /// 在当前光标行插入一张内嵌图（如 IPython matplotlib 输出）：自动占位换行，
+  /// 并锚定到回滚缓冲的绝对行，随输出滚动/回滚一起移动。
+  void add_inline_image(std::string file, std::vector<unsigned char> argb32, int width, int height);
+  size_t inline_image_count() const { return inline_images_.size(); }
   void set_running(bool v) {
     if (running_ == v) return;
     running_ = v;
@@ -156,6 +175,19 @@ class Terminal {
   size_t fed_bytes_ = 0;
 
   bool theme_synced_ = false;
+  struct InlineImage {
+    std::string file;
+    int anchor_row = 0;  // 回滚缓冲绝对行号（含滚动偏移）
+    int rows = 1;        // 占用的终端行数
+    int width = 0;
+    int height = 0;
+    std::vector<unsigned char> pixels;
+  };
+  std::vector<InlineImage> inline_images_;
+  Rect clip_rect_{};
+  int fixed_rows_ = 0;
+  int view_row_offset_ = 0;
+  Rect effective_body() const;
   bool has_prev_frame_ = false;
   bool prev_had_scrollbar_ = false;
   Rect prev_area_{};

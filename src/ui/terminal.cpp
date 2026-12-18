@@ -225,7 +225,8 @@ void Terminal::sync_grid_size() {
   const double inner_w = std::max(0.0, area_.w - kPadX * 2);
   const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
   const int cols = std::max(2, static_cast<int>(std::floor(inner_w / adv_)));
-  const int rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
+  const int visible_rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
+  const int rows = fixed_rows_ > 0 ? std::max(1, fixed_rows_) : visible_rows;
   const uint32_t cw = static_cast<uint32_t>(std::max(1L, std::lround(adv_)));
   const uint32_t ch = static_cast<uint32_t>(std::max(1L, std::lround(lh_)));
   const bool changed = (cols != vt_.cols() || rows != vt_.rows());
@@ -365,7 +366,41 @@ void Terminal::clear() {
   fed_bytes_ = 0;
   has_prev_frame_ = false;
   hold_started_at_ = {};
+  inline_images_.clear();
   vt_.reset();
+  ++ui_rev_;
+}
+
+void Terminal::add_inline_image(std::string file, std::vector<unsigned char> argb32, int width,
+                                int height) {
+  if (!visible_ || area_.w <= 0 || width <= 0 || height <= 0 || argb32.empty()) return;
+  const double inner_w = std::max(1.0, area_.w - kPadX * 2);
+  const double img_h = inner_w * static_cast<double>(height) / static_cast<double>(width);
+  const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
+  const int visible_rows =
+      std::max(2, static_cast<int>(std::floor(inner_h / std::max(1.0, lh_))));
+  // 优先按控制台宽度等比放大；图太高时收一点尺寸，保证整张图和下一行提示符同时可见。
+  const int max_rows = std::max(2, visible_rows - 1);
+  int rows = std::max(2, static_cast<int>(std::ceil(img_h / std::max(1.0, lh_))));
+  if (rows > max_rows) rows = max_rows;
+  size_t total = 0, off = 0, len = 0;
+  vt_.scrollbar(total, off, len);
+  int cx = 0, cy = 0;
+  if (!vt_.cursor_position(cx, cy)) cy = std::max(0, vt_.rows() - 1);
+  const int anchor = static_cast<int>(off) + std::max(0, cy);
+  std::string blank;
+  blank.reserve(static_cast<size_t>(rows) * 2);
+  for (int i = 0; i < rows; ++i) blank += "\r\n";
+  feed(blank);
+  InlineImage image;
+  image.file = std::move(file);
+  image.anchor_row = anchor;
+  image.rows = rows;
+  image.width = width;
+  image.height = height;
+  image.pixels = std::move(argb32);
+  inline_images_.push_back(std::move(image));
+  has_prev_frame_ = false;
   ++ui_rev_;
 }
 
@@ -536,7 +571,7 @@ size_t Terminal::search_offset_at(double x) const {
 
 void Terminal::pixel_to_cell(double x, double y, int& col, int& row, int bias_x) const {
   const double x0 = area_.x + kPadX;
-  const double y0 = area_.y + header_h_ + kPadY;
+  const double y0 = area_.y + header_h_ + kPadY - view_row_offset_ * lh_;
   double dx = x - x0;
   if (bias_x < 0) dx -= 0.5;
   const int max_col = std::max(0, vt_.cols() - 1);
@@ -844,6 +879,16 @@ void Terminal::draw(Painter& p, const Theme& t) {
   draw_impl(p, t, true, unused);
 }
 
+Rect Terminal::effective_body() const {
+  const Rect base{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)};
+  if (clip_rect_.empty()) return base;
+  const double x0 = std::max(base.x, clip_rect_.x);
+  const double y0 = std::max(base.y, clip_rect_.y);
+  const double x1 = std::min(base.right(), clip_rect_.right());
+  const double y1 = std::min(base.bottom(), clip_rect_.bottom());
+  return {x0, y0, std::max(0.0, x1 - x0), std::max(0.0, y1 - y0)};
+}
+
 bool Terminal::draw_incremental(Painter& p, const Theme& t, Rect& damage_out) {
   damage_out = Rect{};
   if (!visible_) return false;
@@ -854,7 +899,8 @@ bool Terminal::draw_incremental(Painter& p, const Theme& t, Rect& damage_out) {
                              !same_color(t.text_primary, last_fg_) ||
                              !same_color(t.accent, last_accent_);
   const bool need_full = !has_prev_frame_ || show_header_ || search_open_ || has_sb ||
-                         prev_had_scrollbar_ || theme_changed || !same_rect(prev_area_, area_);
+                         prev_had_scrollbar_ || theme_changed || !same_rect(prev_area_, area_) ||
+                         !inline_images_.empty();
   return draw_impl(p, t, need_full, damage_out);
 }
 
@@ -864,27 +910,34 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
   sync_theme(t);
   sync_grid_size();
 
+  view_row_offset_ = 0;
+  if (fixed_rows_ > 0) {
+    const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
+    const int visible_rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
+    const int grid_rows = vt_.rows();
+    if (grid_rows > visible_rows) {
+      int cx = 0, cy = 0;
+      if (vt_.cursor_position(cx, cy) && cy >= visible_rows)
+        view_row_offset_ = std::min(cy - visible_rows + 1, grid_rows - visible_rows);
+    }
+  }
   const double x0 = area_.x + kPadX;
-  const double y0 = area_.y + header_h_ + kPadY;
+  const double y0 = area_.y + header_h_ + kPadY - view_row_offset_ * lh_;
+  const Rect body_clip = effective_body();
 
   if (force_all) {
-    p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.border);
+    if (clip_rect_.empty()) p.fill(Rect{area_.x, area_.y, area_.w, 1}, t.border);
     if (show_header_) {
       p.fill(Rect{area_.x, area_.y + 1, area_.w, header_h_ - 1}, t.sidebar);
       p.fill(Rect{area_.x, area_.y + header_h_ - 1, area_.w, 1}, t.border);
       p.text(area_.x + 12, area_.y + (header_h_ - lh_) / 2 + asc_,
              running_ ? "终端" : "终端（已退出）", t.text_primary);
     }
-    const double body_top = area_.y + header_h_ + (show_header_ ? 0.0 : 1.0);
-    if (y0 > body_top) p.fill(Rect{area_.x, body_top, area_.w, y0 - body_top}, t.panel);
-    const double rows_bottom = std::round(y0 + vt_.rows() * lh_);
-    if (area_.bottom() > rows_bottom) {
-      p.fill(Rect{area_.x, rows_bottom, area_.w, area_.bottom() - rows_bottom}, t.panel);
-    }
+    if (!body_clip.empty()) p.fill(body_clip, t.panel);
   }
 
   p.save();
-  p.clip(Rect{area_.x, area_.y + header_h_, area_.w, std::max(0.0, area_.h - header_h_)});
+  p.clip(body_clip);
 
   if (search_open_ && !search_.empty()) {
     vt_.viewport_search_matches(search_highlights_);
@@ -1182,16 +1235,34 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
     last_cursor_rect_ = Rect{x0, y0, adv_, lh_};
   }
 
-  // 回滚滚动条指示（仅当处于历史回滚位置或存在较多历史行时显示）。
   size_t sb_total = 0, sb_off = 0, sb_len = 0;
   vt_.scrollbar(sb_total, sb_off, sb_len);
+  if (!inline_images_.empty()) {
+    const Rect clip = body_clip;
+    p.save();
+    p.clip(clip);
+    for (const InlineImage& image : inline_images_) {
+      const int top_row = image.anchor_row - static_cast<int>(sb_off);
+      if (top_row + image.rows <= 0 || top_row >= static_cast<int>(std::max<size_t>(1, sb_len)))
+        continue;
+      const double full_h = image.rows * lh_;
+      const double full_w = std::min(area_.w - kPadX * 2.0,
+                                     full_h * image.width / std::max(1, image.height));
+      const Rect dst{area_.x + (area_.w - full_w) * 0.5, y0 + top_row * lh_, full_w, full_h};
+      if (dst.bottom() < clip.y || dst.y > clip.bottom()) continue;
+      p.fill(dst, t.panel);
+      p.image(dst, image.pixels.data(), image.width, image.height);
+    }
+    p.restore();
+  }
+  // 回滚滚动条指示（仅当处于历史回滚位置或存在较多历史行时显示）。
   const bool has_sb = sb_total > sb_len && sb_len > 0 && sb_off + sb_len < sb_total;
-  if (has_sb) {
-    const double track_h = std::max(10.0, area_.h - header_h_ - 8);
+  if (has_sb && !body_clip.empty()) {
+    const double track_h = std::max(10.0, body_clip.h - 8);
     const double thumb_h =
         std::clamp(track_h * (static_cast<double>(sb_len) / sb_total), 18.0, track_h);
     const double frac = static_cast<double>(sb_off) / std::max<size_t>(1, sb_total - sb_len);
-    const double thumb_y = area_.y + header_h_ + 4 + (track_h - thumb_h) * frac;
+    const double thumb_y = body_clip.y + 4 + (track_h - thumb_h) * frac;
     Color tc = t.text_secondary;
     tc.a = 0.45;
     p.fill_rounded(Rect{area_.right() - 6, thumb_y, 3.5, thumb_h}, 1.75, tc);
@@ -1201,7 +1272,7 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
   p.restore();
   if (search_open_) draw_search_bar(p, t);
 
-  if (force_all) damage_out = area_;
+  if (force_all) damage_out = body_clip.empty() ? area_ : body_clip;
   has_prev_frame_ = true;
   prev_area_ = area_;
   return force_all || rendered;

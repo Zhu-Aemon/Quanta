@@ -498,7 +498,6 @@ void Workspace::start_ipython_console(bool clear_terminal) {
   ++data_poll_gen_;
   data_poll_needed_ = true;
   data_panel_.clear();
-  clear_ipython_inline_figure();
   data_tick_content_.clear();
   data_tick_content_valid_ = false;
   data_tick_oversize_ = false;
@@ -599,7 +598,52 @@ bool Workspace::ipython_wants_start(std::string& dir, std::string& command) {
 
 void Workspace::ipython_feed(std::string_view bytes) {
   if (!ipython_term_) return;
-  ipython_term_->feed(bytes);
+  std::string data = ipython_marker_buf_;
+  ipython_marker_buf_.clear();
+  data.append(bytes.data(), bytes.size());
+  const std::string prefix = "\x1b]7777;quanta-image;";
+  auto feed_raw = [&](const std::string& raw) {
+    if (!raw.empty()) ipython_term_->feed(raw);
+  };
+  size_t pos = 0;
+  while (pos < data.size()) {
+    const size_t start = data.find(prefix, pos);
+    if (start == std::string::npos) {
+      size_t keep = 0;
+      const size_t max_keep = std::min(prefix.size() - 1, data.size() - pos);
+      for (size_t k = max_keep; k > 0; --k) {
+        if (data.compare(data.size() - k, k, prefix, 0, k) == 0) {
+          keep = k;
+          break;
+        }
+      }
+      feed_raw(data.substr(pos, data.size() - pos - keep));
+      if (keep > 0) ipython_marker_buf_ = data.substr(data.size() - keep);
+      break;
+    }
+    feed_raw(data.substr(pos, start - pos));
+    const size_t bel = data.find('\x07', start + prefix.size());
+    if (bel == std::string::npos) {
+      ipython_marker_buf_ = data.substr(start);
+      break;
+    }
+    const std::string payload = data.substr(start + prefix.size(), bel - start - prefix.size());
+    const size_t sep1 = payload.find('\x1f');
+    const size_t sep2 = sep1 == std::string::npos ? std::string::npos : payload.find('\x1f', sep1 + 1);
+    if (sep1 != std::string::npos && sep2 != std::string::npos && !ipython_bridge_dir_.empty()) {
+      const std::string file = payload.substr(0, sep1);
+      int want_w = std::atoi(payload.substr(sep1 + 1, sep2 - sep1 - 1).c_str());
+      int want_h = std::atoi(payload.substr(sep2 + 1).c_str());
+      std::vector<unsigned char> pixels;
+      int iw = 0, ih = 0;
+      const std::string full = vfs_ref().join_path(ipython_bridge_dir_, file);
+      if (want_w > 0 && want_h > 0 && read_png_argb(full, pixels, iw, ih)) {
+        ipython_term_->add_inline_image(file, std::move(pixels), iw, ih);
+        full_repaint_ = true;
+      }
+    }
+    pos = bel + 1;
+  }
   data_poll_needed_ = true;
   if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())
     mark_region(kRegIpython);

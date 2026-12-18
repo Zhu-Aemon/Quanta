@@ -636,6 +636,20 @@ void VtTerminal::scrollbar(size_t& total_rows, size_t& offset_rows, size_t& visi
   }
 }
 
+bool VtTerminal::cursor_position(int& x, int& y) const {
+  if (!impl_->term || !impl_->render_state) return false;
+  if (ghostty_render_state_update(impl_->render_state, impl_->term) != GHOSTTY_SUCCESS)
+    return false;
+  GhosttyRenderStateCursor cur = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
+  if (ghostty_render_state_get(impl_->render_state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cur) !=
+          GHOSTTY_SUCCESS ||
+      !cur.viewport_has_value)
+    return false;
+  x = static_cast<int>(cur.viewport_x);
+  y = static_cast<int>(cur.viewport_y);
+  return true;
+}
+
 bool VtTerminal::viewport_active() const {
   if (!impl_->term) return true;
   bool active = true;

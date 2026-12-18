@@ -12383,9 +12383,6 @@ void test_ipython_data_panel_ui(const fs::path& root) {
   check(shown("df") && shown("DataFrame") && shown("(3, 2)") && shown("alpha") &&
             shown("int") && shown("alpha = 42") && shown("fig_0001.png"),
         "数据面板：列出变量名/类型/形状/摘要与图文件名");
-  check(ws.ipython_inline_figure_visible() && !ws.ipython_figure_rect().empty() &&
-            shown("图 1  ·  点击查看大图"),
-        "数据面板：最新 matplotlib 图直接内嵌显示在 IPython 控制台下方");
   check(click_python_activity(ws) && !shown("变量 (2)"),
         "数据面板：数据图标再次点击收起右侧 IPython 面板");
   ws.set_focus(ui::Workspace::FocusArea::Editor);
@@ -12475,12 +12472,12 @@ void test_ipython_data_panel_ui(const fs::path& root) {
             ws.tab_count() == tabs_before_fig + 1 &&
             ws.title().find("fig_0001.png") != std::string::npos,
         "数据面板：点击图项打开图片预览标签");
+  // 模拟桥接脚本在 cell 结束输出的内嵌图标记：图应作为终端输出的一部分插入。
+  ws.ipython_feed("\x1b]7777;quanta-image;figures/fig_0001.png\x1f" "120\x1f" "80\x07");
   ImagePainter img;
   ws.draw(img);
-  check(img.images >= 1 && img.last_w == 120 && img.last_h == 80,
-        "数据面板：图项打开的 PNG 能解码并绘制");
-  check(img.images >= 2 && ws.ipython_inline_figure_visible(),
-        "数据面板：内嵌图与图片预览标签同时绘制");
+  check(img.images >= 2 && img.last_w == 120 && img.last_h == 80,
+        "图项打开的 PNG 与 IPython 终端内嵌图都能解码并绘制");
 
   fs::remove(bridge / "figures" / "fig_0001.png", ec);
   const int tabs_before_missing = ws.tab_count();

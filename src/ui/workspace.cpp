@@ -1721,12 +1721,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       }
       return;
     }
-    if (!ipython_figure_rect_.empty() && inside(ipython_figure_rect_, x, y)) {
-      if (ipython_figure_index_ >= 0) open_data_figure(ipython_figure_index_);
-      return;
-    }
-    if (ipython_term_ && !ipython_term_rect_.empty() &&
-        inside(ipython_term_rect_, x, y)) {
+    if (ipython_term_ && !ipython_console_body_rect_.empty() &&
+        inside(ipython_console_body_rect_, x, y)) {
       set_focus(FocusArea::Ipython);
       ipython_term_->mouse_down_ex(x, y, shift, ctrl, alt, 1);
       ipython_selecting_ = true;
@@ -2311,8 +2307,8 @@ int Workspace::resolve_cursor(double x, double y) const {
       if (side_tab_ == SideTab::Scm) return scm_.hit_input(x, y) ? 3 : 0;
       return 0;
     case UiLayer::IpythonDock:
-      if (!ipython_figure_rect_.empty() && inside(ipython_figure_rect_, x, y)) return 4;
-      return (!ipython_term_rect_.empty() && inside(ipython_term_rect_, x, y)) ? 3 : 0;
+      return (!ipython_console_body_rect_.empty() && inside(ipython_console_body_rect_, x, y)) ? 3
+                                                                                              : 0;
     case UiLayer::BottomPanel: {
       if (problems_view_.visible()) return inside(problems_view_.filter_rect(), x, y) ? 3 : 0;
       const Rect pbody = panel_body();
@@ -3181,8 +3177,8 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       data_panel_.scroll(rows);
       return;
     }
-    if (ipython_term_ && !ipython_term_rect_.empty() &&
-        inside(ipython_term_rect_, last_x_, last_y_)) {
+    if (ipython_term_ && !ipython_console_body_rect_.empty() &&
+        inside(ipython_console_body_rect_, last_x_, last_y_)) {
       if (horizontal && !shift) return;
       const double dr = discrete_rows();
       if (dr != 0) ipython_term_->scroll(last_x_, last_y_, dr, shift);

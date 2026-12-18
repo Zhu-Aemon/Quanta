@@ -349,18 +349,11 @@ void Workspace::layout_views() {
     ipython_console_body_rect_ =
         Rect{ipython_console_rect_.x, ipython_console_rect_.y + header_h,
              ipython_console_rect_.w, std::max(0.0, ipython_console_rect_.h - header_h)};
-    ipython_term_rect_ = ipython_console_body_rect_;
-    ipython_figure_rect_ = Rect{};
-    if (ipython_figure_index_ >= 0 && ipython_figure_w_ > 0 && ipython_figure_h_ > 0 &&
-        !ipython_figure_pixels_.empty() && ipython_console_body_rect_.h >= 260.0) {
-      const double fig_h =
-          std::clamp(ipython_console_body_rect_.h * 0.42, 140.0, 300.0);
-      ipython_figure_rect_ = Rect{ipython_console_body_rect_.x,
-                                  ipython_console_body_rect_.bottom() - fig_h,
-                                  ipython_console_body_rect_.w, fig_h};
-      ipython_term_rect_.h =
-          std::max(40.0, ipython_console_body_rect_.h - fig_h);
-    }
+    // 终端网格始终按 dock 全高计算，数据面板开关只改裁剪区，不改变 PTY 行列，
+    // 避免 SIGWINCH 打断 IPython 重绘/吞掉历史。
+    ipython_term_full_rect_ =
+        Rect{ipython_dock_rect_.x, ipython_dock_rect_.y + header_h, ipython_dock_rect_.w,
+             std::max(0.0, ipython_dock_rect_.h - header_h)};
     const double bh = std::max(18.0, header_h - 8.0);
     const double by = ipython_console_header_rect_.y + (header_h - bh) * 0.5;
     const double close_w = 26.0;
@@ -388,8 +381,7 @@ void Workspace::layout_views() {
     ipython_console_rect_ = Rect{};
     ipython_console_header_rect_ = Rect{};
     ipython_console_body_rect_ = Rect{};
-    ipython_term_rect_ = Rect{};
-    ipython_figure_rect_ = Rect{};
+    ipython_term_full_rect_ = Rect{};
     ipython_data_toggle_btn_ = Rect{};
     ipython_data_close_btn_ = Rect{};
     ipython_restart_btn_ = Rect{};
@@ -402,9 +394,16 @@ void Workspace::layout_views() {
     ipython_term_->set_show_header(false);
     ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
     const bool term_show =
-        !zen_ && ipython_panel_open_ && !ipython_term_rect_.empty();
+        !zen_ && ipython_panel_open_ && !ipython_term_full_rect_.empty();
     ipython_term_->set_visible(term_show);
-    if (term_show) ipython_term_->resize(ipython_term_rect_);
+    if (term_show) {
+      ipython_term_->set_fixed_rows(
+          ipython_term_->rows_for_height(ipython_term_full_rect_.h));
+      ipython_term_->resize(ipython_console_body_rect_);
+      ipython_term_->set_clip_rect(Rect{});
+    } else {
+      ipython_term_->set_clip_rect(Rect{});
+    }
   }
   double panel_h =
       (zen_ || panel_right_)
@@ -667,37 +666,6 @@ void Workspace::draw_ipython_dock(Painter& p) {
     draw_btn(ipython_close_btn_, 3, "×");
   }
   if (ipython_term_ && ipython_term_->visible()) ipython_term_->draw(p, t);
-  if (!ipython_figure_rect_.empty() && ipython_inline_figure_visible()) {
-    const Rect& fr = ipython_figure_rect_;
-    p.fill(fr, t.window);
-    p.fill(Rect{fr.x, fr.y, fr.w, 1}, t.border);
-    const double hh = lh_ + 6.0;
-    p.fill(Rect{fr.x, fr.y + 1, fr.w, hh}, t.sidebar);
-    p.fill(Rect{fr.x, fr.y + 1 + hh, fr.w, 1}, t.hairline);
-    {
-      UiFontScope ui_font(p);
-      const int total = static_cast<int>(data_panel_.snapshot().figures.size());
-      const std::string label =
-          "图 " + std::to_string(ipython_figure_index_ + 1) +
-          (total > 1 ? "/" + std::to_string(total) : "") + "  ·  点击查看大图";
-      p.text(fr.x + 10.0, fr.y + 1.0 + (hh - p.line_height()) / 2.0 + p.ascent(), label,
-             t.text_secondary);
-    }
-    const Rect inner{fr.x + 6.0, fr.y + hh + 7.0, fr.w - 12.0, fr.h - hh - 14.0};
-    if (!inner.empty() && ipython_figure_w_ > 0 && ipython_figure_h_ > 0) {
-      const double scale = std::min(inner.w / ipython_figure_w_,
-                                    inner.h / ipython_figure_h_);
-      const double dw = std::floor(ipython_figure_w_ * scale);
-      const double dh = std::floor(ipython_figure_h_ * scale);
-      const Rect dst{std::round(inner.x + (inner.w - dw) * 0.5),
-                     std::round(inner.y + (inner.h - dh) * 0.5), dw, dh};
-      if (dst.w > 0 && dst.h > 0) {
-        p.image(dst, ipython_figure_pixels_.data(), ipython_figure_w_, ipython_figure_h_);
-        p.frame(dst, t.hairline, 1.0);
-      }
-    }
-    p.fill(Rect{fr.x, fr.bottom() - 1, fr.w, 1}, t.border);
-  }
   p.fill(Rect{ipython_dock_rect_.x, ipython_dock_rect_.y, 1, ipython_dock_rect_.h}, t.border);
 }
 
