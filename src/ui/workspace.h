@@ -23,6 +23,7 @@
 #include "core/lsp_client.h"
 #include "core/python_complete.h"
 #include "core/search.h"
+#include "core/launch_config.h"
 #include "core/vfs.h"
 #include "ui/clipboard.h"
 #include "ui/diff_peek.h"
@@ -751,6 +752,14 @@ class Workspace {
   void run_project_build(bool clean);
   void choose_cmake_lists_then(const std::string& action,
                                std::function<void(const std::string&)> on_chosen);
+  core::LaunchLoadResult load_launch_config_ws(const std::string& root);
+  bool upsert_remote_launch_config(const core::LaunchAddRequest& req, std::string* written_path,
+                                   std::vector<std::string>* added_names, std::string* error,
+                                   std::string* warning);
+  bool update_remote_launch_config(const std::string& name, const core::LaunchConfigPatch& patch,
+                                   std::string* error, std::string* resulting_name);
+  std::vector<std::string> discover_cmake_targets_ws(const std::string& cmake_lists,
+                                                     const std::string& build_dir = {});
   void write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
                                const std::string& target, const std::string& active_file);
   void write_python_launch_config(const std::string& root, const std::string& python_program,

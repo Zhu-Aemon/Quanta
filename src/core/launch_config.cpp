@@ -4,6 +4,7 @@
 #include <cctype>
 #include <filesystem>
 #include <set>
+#include <sstream>
 #include <system_error>
 
 #include "core/file.h"
@@ -89,10 +90,18 @@ std::string workspace_expr(const std::string& workspace_root, const std::string&
   return abs_path;
 }
 
-std::string expand_workspace_vars(std::string value, const std::string& workspace_root) {
-  const fs::path root = fs::path(to_path(workspace_root)).lexically_normal();
-  const std::string folder = from_path(root);
-  const std::string folder_name = from_path(root.filename());
+std::string expand_workspace_vars(std::string value, const std::string& workspace_root,
+                                  Vfs* vfs = nullptr) {
+  std::string folder;
+  std::string folder_name;
+  if (vfs) {
+    folder = vfs->normalize_path(workspace_root);
+    folder_name = vfs->filename(folder);
+  } else {
+    const fs::path root = fs::path(to_path(workspace_root)).lexically_normal();
+    folder = from_path(root);
+    folder_name = from_path(root.filename());
+  }
   auto replace_all = [&](const std::string& key, const std::string& replacement) {
     for (size_t at = value.find(key); at != std::string::npos; at = value.find(key))
       value.replace(at, key.size(), replacement);
@@ -195,6 +204,7 @@ LaunchConfig parse_config(const Json& item, bool default_just_my_code) {
 
 struct ExpandVars {
   std::string workspace_root;
+  std::string workspace_name;
   std::string file_dir;
   std::string file_base;
   std::string file_stem;
@@ -203,9 +213,28 @@ struct ExpandVars {
   std::string target_path;
 };
 
-ExpandVars basic_vars(const std::string& workspace_root, const std::string& active_file) {
+ExpandVars basic_vars(const std::string& workspace_root, const std::string& active_file,
+                      Vfs* vfs = nullptr) {
   ExpandVars vars;
+  if (vfs) {
+    vars.workspace_root = vfs->normalize_path(workspace_root);
+    vars.workspace_name = vfs->filename(vars.workspace_root);
+    if (!active_file.empty()) {
+      vars.file_path = vfs->normalize_path(active_file, vars.workspace_root);
+      vars.file_dir = vfs->parent_path(vars.file_path);
+      vars.file_base = vfs->filename(vars.file_path);
+      const size_t dot = vars.file_base.rfind('.');
+      vars.file_stem = (dot == std::string::npos || dot == 0)
+                           ? vars.file_base
+                           : vars.file_base.substr(0, dot);
+      vars.file_ext = (dot == std::string::npos || dot == 0)
+                          ? std::string()
+                          : vars.file_base.substr(dot);
+    }
+    return vars;
+  }
   vars.workspace_root = abs_normal(workspace_root);
+  vars.workspace_name = from_path(fs::path(to_path(vars.workspace_root)).filename());
   if (!active_file.empty()) {
     const fs::path file = fs::path(to_path(abs_normal(active_file)));
     vars.file_path = from_path(file);
@@ -218,9 +247,8 @@ ExpandVars basic_vars(const std::string& workspace_root, const std::string& acti
 }
 
 std::string expand_vars(std::string value, const ExpandVars& vars) {
-  const fs::path root = fs::path(to_path(vars.workspace_root)).lexically_normal();
-  const std::string folder = from_path(root);
-  const std::string folder_name = from_path(root.filename());
+  const std::string folder = vars.workspace_root;
+  const std::string folder_name = vars.workspace_name;
   const std::pair<const char*, const std::string*> pairs[] = {
       {"${workspaceFolderBasename}", &folder_name},
       {"${workspaceFolder}", &folder},
@@ -510,9 +538,16 @@ LaunchLoadResult load_launch_config(const std::string& workspace_root) {
     result.exists = false;
     return result;
   }
+  result = parse_launch_config_text(read_all(path), path, result.from_legacy);
+  return result;
+}
+
+LaunchLoadResult parse_launch_config_text(const std::string& text, const std::string& path,
+                                          bool from_legacy) {
+  LaunchLoadResult result;
   result.exists = true;
+  result.from_legacy = from_legacy;
   result.path = path;
-  const std::string text = read_all(path);
   std::string parse_error;
   const Json root_json = Json::parse(text, &parse_error);
   if (!parse_error.empty()) {
@@ -539,6 +574,24 @@ LaunchLoadResult load_launch_config(const std::string& workspace_root) {
     if (!item.is_object()) continue;
     result.configs.push_back(parse_config(item, top_just));
   }
+  return result;
+}
+
+LaunchLoadResult load_launch_config(Vfs& vfs, const std::string& workspace_root) {
+  LaunchLoadResult result;
+  const std::string root = vfs.normalize_path(workspace_root.empty() ? "." : workspace_root);
+  const std::string primary = vfs.join_path(vfs.join_path(root, ".quanta"), "launch.json");
+  const std::string legacy = vfs.join_path(vfs.join_path(root, ".vscode"), "launch.json");
+  auto read_nonempty = [&](const std::string& p, std::string& out) {
+    out.clear();
+    if (!vfs.stat(p).is_regular) return false;
+    if (!vfs.read_file(p, out)) return false;
+    return !trim_copy(out).empty();
+  };
+  std::string text;
+  if (read_nonempty(primary, text)) return parse_launch_config_text(text, primary, false);
+  if (read_nonempty(legacy, text)) return parse_launch_config_text(text, legacy, true);
+  result.exists = false;
   return result;
 }
 
@@ -628,6 +681,68 @@ std::string find_cmake_target_binary(const std::string& build_dir, const std::st
 
 }  // namespace
 
+std::string find_cmake_target_binary_vfs(Vfs& vfs, const std::string& build_dir,
+                                        const std::string& target, const std::string& build_type) {
+  if (build_dir.empty() || target.empty()) return {};
+  const std::string exe = shell::exe_name(target);
+  auto looks_exe = [&](const std::string& p) {
+    const FileStat st = vfs.stat(p);
+    return st.is_regular && !st.is_dir;
+  };
+  std::vector<std::string> direct;
+  if (!build_type.empty()) {
+    direct.push_back(vfs.join_path(build_dir, build_type + "/" + exe));
+    direct.push_back(vfs.join_path(build_dir, "bin/" + build_type + "/" + exe));
+  }
+  direct.push_back(vfs.join_path(build_dir, exe));
+  direct.push_back(vfs.join_path(build_dir, "bin/" + exe));
+  for (const char* cfg : {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}) {
+    if (build_type == cfg) continue;
+    direct.push_back(vfs.join_path(build_dir, std::string(cfg) + "/" + exe));
+    direct.push_back(vfs.join_path(build_dir, "bin/" + std::string(cfg) + "/" + exe));
+  }
+  std::string cache;
+  if (vfs.read_file(vfs.join_path(build_dir, "CMakeCache.txt"), cache)) {
+    std::istringstream iss(cache);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (line.rfind("CMAKE_RUNTIME_OUTPUT_DIRECTORY", 0) != 0) continue;
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      std::string dir = trim_copy(line.substr(eq + 1));
+      if (dir.empty() || dir.find("$<") != std::string::npos) continue;
+      if (dir.front() != '/') dir = vfs.join_path(build_dir, dir);
+      direct.push_back(vfs.join_path(dir, exe));
+      if (!build_type.empty()) direct.push_back(vfs.join_path(dir, build_type + "/" + exe));
+    }
+  }
+  for (const std::string& c : direct)
+    if (looks_exe(c)) return vfs.normalize_path(c);
+  std::vector<std::string> level{build_dir};
+  for (int depth = 0; depth <= 4 && !level.empty(); ++depth) {
+    std::vector<std::string> next;
+    for (const std::string& dir : level) {
+      for (const DirEntry& e : vfs.list_dir(dir)) {
+        if (e.name.empty()) continue;
+        if (e.dir) {
+          if (e.name == "CMakeFiles" || e.name == "CMakeTmp" || e.name == "CMakeScripts" ||
+              e.name == ".git" || e.name == "_deps" || e.name == "Testing" ||
+              (e.name.size() > 4 && e.name.compare(e.name.size() - 4, 4, ".dir") == 0))
+            continue;
+          next.push_back(vfs.join_path(dir, e.name));
+        } else if (e.name == exe) {
+          const std::string p = vfs.join_path(dir, e.name);
+          if (looks_exe(p)) return vfs.normalize_path(p);
+        }
+      }
+    }
+    level = std::move(next);
+  }
+  if (vfs.stat(vfs.join_path(build_dir, "bin")).is_dir)
+    return vfs.normalize_path(vfs.join_path(build_dir, "bin/" + exe));
+  return vfs.normalize_path(vfs.join_path(build_dir, exe));
+}
+
 bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptions& opts,
                            ResolvedLaunch& out, std::string* error) {
   const auto fail = [&](const std::string& message) {
@@ -672,30 +787,49 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
   const std::string root = abs_normal(opts.workspace_root.empty() ? "." : opts.workspace_root);
   const std::string active = opts.active_file.empty() ? std::string() : abs_normal(opts.active_file);
   LaunchConfig cfg = *chosen;
-  ExpandVars vars = basic_vars(root, active);
+  ExpandVars vars = basic_vars(root, active, opts.vfs);
 
+  Vfs* rvfs = opts.vfs;
   auto expanded_basic = [&](const std::string& value) { return expand_vars(value, vars); };
+  auto resolve_path = [&](const std::string& base, const std::string& value) -> std::string {
+    if (value.empty()) return {};
+    if (rvfs) return rvfs->normalize_path(value, base);
+    return resolve_against(base, value);
+  };
+  auto discover_targets = [&](const std::string& lists, const std::string& bdir) {
+    if (rvfs) return discover_cmake_executables(*rvfs, lists, bdir);
+    return discover_cmake_executables(lists, bdir);
+  };
 
   std::string cmake_lists;
-  if (!cfg.cmake_lists.empty())
-    cmake_lists = resolve_cmake_lists(root, expanded_basic(cfg.cmake_lists));
+  if (!cfg.cmake_lists.empty()) {
+    const std::string raw = expanded_basic(cfg.cmake_lists);
+    if (rvfs) {
+      cmake_lists = rvfs->normalize_path(raw, root);
+      if (rvfs->stat(cmake_lists).is_dir) cmake_lists = rvfs->join_path(cmake_lists, "CMakeLists.txt");
+    } else {
+      cmake_lists = resolve_cmake_lists(root, raw);
+    }
+  }
 
   std::string build_dir_raw = expanded_basic(cfg.build_directory);
   std::string build_dir;
   if (!build_dir_raw.empty())
-    build_dir = resolve_against(root, build_dir_raw);
+    build_dir = resolve_path(root, build_dir_raw);
   else if (!cmake_lists.empty() || !cfg.target.empty() || !cfg.program.empty())
-    build_dir = default_build_directory(root, cmake_lists);
+    build_dir = rvfs ? rvfs->join_path(rvfs->parent_path(cmake_lists), "build")
+                     : default_build_directory(root, cmake_lists);
 
   std::string target = trim_copy(expanded_basic(cfg.target));
   if (target.empty() && !cmake_lists.empty()) {
-    const std::vector<std::string> targets = discover_cmake_executables(cmake_lists, build_dir);
+    const std::vector<std::string> targets = discover_targets(cmake_lists, build_dir);
     if (targets.size() == 1) target = targets.front();
   }
   std::string target_path;
   if (!target.empty() && !build_dir.empty()) {
     std::string bt = expanded_basic(cfg.build_type);
-    target_path = find_cmake_target_binary(build_dir, target, trim_copy(bt));
+    target_path = rvfs ? find_cmake_target_binary_vfs(*rvfs, build_dir, target, trim_copy(bt))
+                       : find_cmake_target_binary(build_dir, target, trim_copy(bt));
   }
 
   const bool wants_target_path = cfg.program.find("${command:cmake.launchTargetPath}") !=
@@ -703,7 +837,7 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
   if (wants_target_path && target_path.empty()) {
     if (cmake_lists.empty())
       return fail("配置「" + cfg.name + "」缺少 target / cmakeLists，无法解析 ${command:cmake.launchTargetPath}");
-    const std::vector<std::string> targets = discover_cmake_executables(cmake_lists, build_dir);
+    const std::vector<std::string> targets = discover_targets(cmake_lists, build_dir);
     if (targets.size() > 1)
       return fail("配置「" + cfg.name + "」的 CMakeLists 有多个可执行目标，请显式填写 target");
     return fail("配置「" + cfg.name + "」缺少可执行 target，无法解析 program");
@@ -711,7 +845,7 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
   vars.target_path = target_path;
 
   std::string cwd_raw = expanded_basic(cfg.cwd);
-  std::string cwd = cwd_raw.empty() ? root : resolve_against(root, cwd_raw);
+  std::string cwd = cwd_raw.empty() ? root : resolve_path(root, cwd_raw);
   std::string program_raw = expanded_basic(cfg.program);
   program_raw = trim_copy(program_raw);
 
@@ -727,7 +861,7 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
 
   std::string program;
   if (!program_raw.empty()) {
-    program = resolve_against(cwd, program_raw);
+    program = resolve_path(cwd, program_raw);
   } else if (cpp && !target_path.empty()) {
     program = target_path;
   } else if (python && is_python_file(active)) {
@@ -746,7 +880,7 @@ bool resolve_launch_config(const LaunchLoadResult& doc, const LaunchResolveOptio
     (void)name;
     value = expanded_basic(value);
   }
-  if (!cfg.env_file.empty()) cfg.env_file = resolve_against(root, expanded_basic(cfg.env_file));
+  if (!cfg.env_file.empty()) cfg.env_file = resolve_path(root, expanded_basic(cfg.env_file));
 
   out = ResolvedLaunch{};
   out.config = std::move(cfg);
@@ -799,6 +933,53 @@ std::vector<std::string> discover_cmake_executables(const std::string& cmake_lis
   const std::string makefile = read_all(from_path(fs::path(to_path(build_directory)) / "Makefile"));
   const std::string ninja = read_all(from_path(fs::path(to_path(build_directory)) / "build.ninja"));
   // 还没有生成构建系统（没配置过）时无从判断，保留静态扫描结果。
+  if (makefile.empty() && ninja.empty()) return targets;
+  std::vector<std::string> built;
+  for (const std::string& target : targets)
+    if (build_files_mention_target(makefile, ninja, target)) built.push_back(target);
+  return built;
+}
+
+void scan_cmake_targets_vfs(Vfs& vfs, const std::string& file, int depth,
+                            std::set<std::string>& visited, std::vector<std::string>& targets,
+                            std::set<std::string>& seen) {
+  if (depth > 6 || targets.size() >= 100) return;
+  if (!visited.insert(file).second) return;
+  std::string text;
+  if (!vfs.read_file(file, text) || text.empty()) return;
+  for (const auto& args : collect_cmake_commands(text, "add_executable")) {
+    if (args.empty()) continue;
+    const std::string name = args[0];
+    if (name.find("${") != std::string::npos || name.empty()) continue;
+    if (args.size() > 1) {
+      const std::string second = lower_ascii(args[1]);
+      if (second == "alias" || second == "imported") continue;
+    }
+    if (seen.insert(name).second) targets.push_back(name);
+  }
+  for (const auto& args : collect_cmake_commands(text, "add_subdirectory")) {
+    if (args.empty()) continue;
+    const std::string sub = args[0];
+    if (sub.find("${") != std::string::npos || sub.empty()) continue;
+    std::string dir = sub.front() == '/' ? sub : vfs.join_path(vfs.parent_path(file), sub);
+    scan_cmake_targets_vfs(vfs, vfs.join_path(dir, "CMakeLists.txt"), depth + 1, visited,
+                           targets, seen);
+  }
+}
+
+std::vector<std::string> discover_cmake_executables(Vfs& vfs, const std::string& cmake_lists,
+                                                    const std::string& build_directory) {
+  std::vector<std::string> targets;
+  std::set<std::string> visited;
+  std::set<std::string> seen;
+  if (cmake_lists.empty()) return targets;
+  std::string path = cmake_lists;
+  if (vfs.stat(path).is_dir) path = vfs.join_path(path, "CMakeLists.txt");
+  scan_cmake_targets_vfs(vfs, path, 0, visited, targets, seen);
+  if (build_directory.empty()) return targets;
+  std::string makefile, ninja;
+  vfs.read_file(vfs.join_path(build_directory, "Makefile"), makefile);
+  vfs.read_file(vfs.join_path(build_directory, "build.ninja"), ninja);
   if (makefile.empty() && ninja.empty()) return targets;
   std::vector<std::string> built;
   for (const std::string& target : targets)
@@ -1315,6 +1496,52 @@ bool set_python_interpreter(const std::string& workspace_root, const std::string
   fs::create_directories(io_path(from_path(fs::path(to_path(root)) / ".quanta")), ec);
   if (ec) return fail("无法创建 .quanta 目录：" + ec.message());
   if (!write_all(primary, doc.dump_pretty(2) + "\n"))
+    return fail("写入 launch.json 失败：" + primary);
+  return true;
+}
+
+bool set_python_interpreter(Vfs& vfs, const std::string& workspace_root, const std::string& path,
+                            std::string* error) {
+  if (error) error->clear();
+  const auto fail = [&](const std::string& message) {
+    if (error) *error = message;
+    return false;
+  };
+  const std::string root = vfs.normalize_path(workspace_root.empty() ? "." : workspace_root);
+  const std::string primary = vfs.join_path(vfs.join_path(root, ".quanta"), "launch.json");
+  const std::string legacy = vfs.join_path(vfs.join_path(root, ".vscode"), "launch.json");
+  auto read_nonempty = [&](const std::string& p, std::string& out) {
+    out.clear();
+    if (!vfs.stat(p).is_regular) return false;
+    if (!vfs.read_file(p, out)) return false;
+    return !trim_copy(out).empty();
+  };
+  std::string text;
+  const std::string read_path = read_nonempty(primary, text) ? primary : legacy;
+  bool exists = !trim_copy(text).empty();
+  Json doc = Json::object();
+  if (exists) {
+    std::string parse_error;
+    doc = Json::parse(text, &parse_error);
+    if (!parse_error.empty()) return fail("launch.json 解析失败，未写入：" + parse_error);
+    if (!doc.is_object()) return fail("launch.json 根必须是 JSON 对象，未写入");
+  } else {
+    if (trim_copy(path).empty()) return true;
+    doc.set("version", Json("0.2.0"));
+    doc.set("configurations", Json::array());
+  }
+  const std::string value = trim_copy(path);
+  if (value.empty()) {
+    Json rebuilt = Json::object();
+    if (const auto* items = doc.object_items())
+      for (const auto& [key, field] : *items)
+        if (key != "pythonInterpreter") rebuilt.set(key, field);
+    doc = std::move(rebuilt);
+  } else {
+    doc.set("pythonInterpreter", Json(value));
+  }
+  if (!vfs.mkdir_p(vfs.join_path(root, ".quanta"))) return fail("无法创建 .quanta 目录");
+  if (!vfs.write_file_atomic(primary, doc.dump_pretty(2) + "\n", error))
     return fail("写入 launch.json 失败：" + primary);
   return true;
 }

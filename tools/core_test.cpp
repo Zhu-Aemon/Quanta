@@ -2625,6 +2625,29 @@ void test_launch_cmake_bin_and_empty_json(const fs::path& dir) {
   check(res.target_path == core::from_path(bin), "target_path 同样指向实际二进制");
   check(res.config.name == "C++: demo (Debug)",
         "默认 F5 优先挑有 target 的 C++ 配置，跳过缺 target 的模板配置");
+
+  // Vfs 版本（远端 SSH 走同一套）：load/resolve/discover/set_python_interpreter。
+  core::Vfs& lvfs = core::local_vfs();
+  const core::LaunchLoadResult vdoc = core::load_launch_config(lvfs, core::from_path(ws));
+  core::LaunchResolveOptions vopts = opts;
+  vopts.vfs = &lvfs;
+  core::ResolvedLaunch vres;
+  check(vdoc.ok && vdoc.configs.size() == 2 &&
+            core::resolve_launch_config(vdoc, vopts, vres, &err) &&
+            vres.program == core::from_path(bin),
+        "Vfs 版 launch 配置读取与解析可识别 build/bin 目标");
+  const std::vector<std::string> vtargets = core::discover_cmake_executables(
+      lvfs, core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(vtargets == std::vector<std::string>{"demo"}, "Vfs 版可执行目标扫描返回 demo");
+  std::string perr;
+  check(core::set_python_interpreter(lvfs, core::from_path(ws), "/usr/bin/python3", &perr) &&
+            core::read_all(core::from_path(ws / ".quanta/launch.json"))
+                    .find("\"pythonInterpreter\": \"/usr/bin/python3\"") != std::string::npos,
+        "Vfs 版解释器设置写入 launch.json");
+  check(core::set_python_interpreter(lvfs, core::from_path(ws), "", &perr) &&
+            core::read_all(core::from_path(ws / ".quanta/launch.json"))
+                    .find("pythonInterpreter") == std::string::npos,
+        "Vfs 版清空解释器覆盖移除 pythonInterpreter");
 }
 
 void test_launch_config_upsert(const fs::path& dir) {

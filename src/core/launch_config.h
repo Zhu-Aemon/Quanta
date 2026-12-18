@@ -56,11 +56,17 @@ bool is_quanta_launch_config_path(const std::string& path);
 /// 读取配置：优先 `.quanta/launch.json`，不存在时兼容读取旧 `.vscode/launch.json`；
 /// JSONC 注释由 core::Json::parse 处理。
 LaunchLoadResult load_launch_config(const std::string& workspace_root);
+/// 从已读到的 JSON 文本解析 launch 配置（远端工作区通过 Vfs 读到文本后用这个）。
+LaunchLoadResult parse_launch_config_text(const std::string& text, const std::string& path,
+                                          bool from_legacy = false);
+/// 通过 Vfs 读取远端工作区的 `.quanta/launch.json`（兼容 `.vscode/launch.json`）。
+LaunchLoadResult load_launch_config(Vfs& vfs, const std::string& workspace_root);
 
 struct LaunchResolveOptions {
   std::string workspace_root;
   std::string active_file;
   std::string selected_name;
+  Vfs* vfs = nullptr;  ///< 远端工作区传入，用于解析远端路径/目标二进制
 };
 
 struct ResolvedLaunch {
@@ -87,6 +93,9 @@ std::vector<std::string> discover_cmake_option_names(Vfs& vfs, const std::string
 /// 给了 build_directory 且里面已有生成的构建系统时，只保留真正会被构建的目标
 /// （被 if()/option() 关掉的 add_executable 不会出现在 Makefile / build.ninja 里）。
 std::vector<std::string> discover_cmake_executables(const std::string& cmake_lists,
+                                                    const std::string& build_directory = {});
+/// 同上，通过 Vfs 扫描（远端工作区用）。
+std::vector<std::string> discover_cmake_executables(Vfs& vfs, const std::string& cmake_lists,
                                                     const std::string& build_directory = {});
 
 /// 在工作区里查找 CMakeLists.txt（跳过 build/.git/out 等目录，根优先）。
@@ -134,6 +143,9 @@ bool update_launch_config(const std::string& workspace_root, const std::string& 
 
 /// 设置/清除 `.quanta/launch.json` 顶层 pythonInterpreter（空串=清除覆盖，恢复自动发现）。
 bool set_python_interpreter(const std::string& workspace_root, const std::string& path,
+                            std::string* error = nullptr);
+/// 同上，但通过 Vfs 读写远端工作区配置。
+bool set_python_interpreter(Vfs& vfs, const std::string& workspace_root, const std::string& path,
                             std::string* error = nullptr);
 
 }  // namespace core
