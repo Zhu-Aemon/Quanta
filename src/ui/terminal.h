@@ -176,6 +176,7 @@ class Terminal {
     std::vector<unsigned char> pixels;
   };
   std::vector<InlineImage> inline_images_;
+  std::string inline_ctrl_tail_;
   Rect clip_rect_{};
   bool suppress_row_resize_ = false;
   bool resize_sent_ = false;

@@ -299,6 +299,21 @@ void Terminal::sync_theme(const Theme& t) {
 void Terminal::feed(std::string_view bytes) {
   if (bytes.empty()) return;
   fed_bytes_ = std::min(kMaxBufferBytes, fed_bytes_ + bytes.size());
+  if (!inline_images_.empty()) {
+    // 屏幕/滚动缓冲区被清空（IPython 的 clear、Ctrl+L 等）时内嵌图也要一并清掉；
+    // 保留 8 字节尾巴处理控制序列跨 chunk 的情况。
+    std::string scan = inline_ctrl_tail_;
+    scan.append(bytes.data(), bytes.size());
+    if (scan.find("\x1b[2J") != std::string::npos ||
+        scan.find("\x1b[3J") != std::string::npos) {
+      inline_images_.clear();
+      has_prev_frame_ = false;
+      ++ui_rev_;
+    }
+    inline_ctrl_tail_ = scan.size() > 8 ? scan.substr(scan.size() - 8) : scan;
+  } else {
+    inline_ctrl_tail_.clear();
+  }
   const bool was_held = vt_.render_hold();
   vt_.feed(bytes);
   const bool now_held = vt_.render_hold();
@@ -370,6 +385,7 @@ void Terminal::clear() {
   has_prev_frame_ = false;
   hold_started_at_ = {};
   inline_images_.clear();
+  inline_ctrl_tail_.clear();
   vt_.reset();
   ++ui_rev_;
 }

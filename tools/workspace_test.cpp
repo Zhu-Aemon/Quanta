@@ -12478,6 +12478,10 @@ void test_ipython_data_panel_ui(const fs::path& root) {
   ws.draw(img);
   check(img.images >= 2 && img.last_w == 120 && img.last_h == 80,
         "图项打开的 PNG 与 IPython 终端内嵌图都能解码并绘制");
+  ws.ipython_feed("\x1b[2J\x1b[H");
+  ImagePainter cleared;
+  ws.draw(cleared);
+  check(cleared.images == 1, "IPython 执行 clear 清屏时内嵌图一并清掉");
 
   fs::remove(bridge / "figures" / "fig_0001.png", ec);
   const int tabs_before_missing = ws.tab_count();
