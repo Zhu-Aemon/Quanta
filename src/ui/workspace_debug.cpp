@@ -477,6 +477,7 @@ void Workspace::ensure_ipython_terminal() {
     ipython_term_ = std::make_unique<Terminal>();
     ipython_term_->set_clipboard(clipboard_);
     ipython_term_->set_show_header(false);
+    ipython_term_->set_suppress_row_resize(true);
     ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
   }
   if (ipython_shell_id_ <= 0) ipython_shell_id_ = term_next_id_++;

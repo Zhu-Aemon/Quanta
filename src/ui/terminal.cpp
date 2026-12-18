@@ -225,16 +225,19 @@ void Terminal::sync_grid_size() {
   const double inner_w = std::max(0.0, area_.w - kPadX * 2);
   const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
   const int cols = std::max(2, static_cast<int>(std::floor(inner_w / adv_)));
-  const int visible_rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
-  const int rows = fixed_rows_ > 0 ? std::max(1, fixed_rows_) : visible_rows;
+  const int rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
   const uint32_t cw = static_cast<uint32_t>(std::max(1L, std::lround(adv_)));
   const uint32_t ch = static_cast<uint32_t>(std::max(1L, std::lround(lh_)));
   const bool changed = (cols != vt_.cols() || rows != vt_.rows());
   vt_.resize(cols, rows, cw, ch);
   if (changed) {
+    const bool cols_changed = cols != last_resize_cols_;
     last_resize_cols_ = cols;
     last_resize_rows_ = rows;
-    pending_resize_ = true;
+    if (!resize_sent_ || !suppress_row_resize_ || cols_changed) {
+      pending_resize_ = true;
+      resize_sent_ = true;
+    }
   }
 }
 
@@ -571,7 +574,7 @@ size_t Terminal::search_offset_at(double x) const {
 
 void Terminal::pixel_to_cell(double x, double y, int& col, int& row, int bias_x) const {
   const double x0 = area_.x + kPadX;
-  const double y0 = area_.y + header_h_ + kPadY - view_row_offset_ * lh_;
+  const double y0 = area_.y + header_h_ + kPadY;
   double dx = x - x0;
   if (bias_x < 0) dx -= 0.5;
   const int max_col = std::max(0, vt_.cols() - 1);
@@ -910,19 +913,8 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
   sync_theme(t);
   sync_grid_size();
 
-  view_row_offset_ = 0;
-  if (fixed_rows_ > 0) {
-    const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
-    const int visible_rows = std::max(1, static_cast<int>(std::floor(inner_h / lh_)));
-    const int grid_rows = vt_.rows();
-    if (grid_rows > visible_rows) {
-      int cx = 0, cy = 0;
-      if (vt_.cursor_position(cx, cy) && cy >= visible_rows)
-        view_row_offset_ = std::min(cy - visible_rows + 1, grid_rows - visible_rows);
-    }
-  }
   const double x0 = area_.x + kPadX;
-  const double y0 = area_.y + header_h_ + kPadY - view_row_offset_ * lh_;
+  const double y0 = area_.y + header_h_ + kPadY;
   const Rect body_clip = effective_body();
 
   if (force_all) {

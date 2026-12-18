@@ -1147,7 +1147,6 @@ class Workspace {
   Rect ipython_console_rect_{};
   Rect ipython_console_header_rect_{};
   Rect ipython_console_body_rect_{};
-  Rect ipython_term_full_rect_{};
   Rect ipython_data_toggle_btn_{};
   Rect ipython_data_close_btn_{};
   Rect ipython_restart_btn_{};

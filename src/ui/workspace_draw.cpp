@@ -349,11 +349,6 @@ void Workspace::layout_views() {
     ipython_console_body_rect_ =
         Rect{ipython_console_rect_.x, ipython_console_rect_.y + header_h,
              ipython_console_rect_.w, std::max(0.0, ipython_console_rect_.h - header_h)};
-    // 终端网格始终按 dock 全高计算，数据面板开关只改裁剪区，不改变 PTY 行列，
-    // 避免 SIGWINCH 打断 IPython 重绘/吞掉历史。
-    ipython_term_full_rect_ =
-        Rect{ipython_dock_rect_.x, ipython_dock_rect_.y + header_h, ipython_dock_rect_.w,
-             std::max(0.0, ipython_dock_rect_.h - header_h)};
     const double bh = std::max(18.0, header_h - 8.0);
     const double by = ipython_console_header_rect_.y + (header_h - bh) * 0.5;
     const double close_w = 26.0;
@@ -381,7 +376,6 @@ void Workspace::layout_views() {
     ipython_console_rect_ = Rect{};
     ipython_console_header_rect_ = Rect{};
     ipython_console_body_rect_ = Rect{};
-    ipython_term_full_rect_ = Rect{};
     ipython_data_toggle_btn_ = Rect{};
     ipython_data_close_btn_ = Rect{};
     ipython_restart_btn_ = Rect{};
@@ -394,16 +388,9 @@ void Workspace::layout_views() {
     ipython_term_->set_show_header(false);
     ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
     const bool term_show =
-        !zen_ && ipython_panel_open_ && !ipython_term_full_rect_.empty();
+        !zen_ && ipython_panel_open_ && !ipython_console_body_rect_.empty();
     ipython_term_->set_visible(term_show);
-    if (term_show) {
-      ipython_term_->set_fixed_rows(
-          ipython_term_->rows_for_height(ipython_term_full_rect_.h));
-      ipython_term_->resize(ipython_console_body_rect_);
-      ipython_term_->set_clip_rect(Rect{});
-    } else {
-      ipython_term_->set_clip_rect(Rect{});
-    }
+    if (term_show) ipython_term_->resize(ipython_console_body_rect_);
   }
   double panel_h =
       (zen_ || panel_right_)

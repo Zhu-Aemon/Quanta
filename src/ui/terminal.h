@@ -44,17 +44,9 @@ class Terminal {
   /// 避免终端 resize/SIGWINCH 导致换行与历史丢失）。
   void set_clip_rect(const Rect& r) { clip_rect_ = r; }
   const Rect& clip_rect() const { return clip_rect_; }
-  /// 固定 VT 网格行数（不随可见区域高度变化），数据面板开关只改可见区域，
-  /// 这样不会触发 SIGWINCH 让 IPython 清屏/丢历史。
-  void set_fixed_rows(int rows) {
-    if (fixed_rows_ == rows) return;
-    fixed_rows_ = rows;
-    sync_grid_size();
-  }
-  int rows_for_height(double height) const {
-    return std::max(1, static_cast<int>(std::floor(
-                           (height - header_h_ - kPadY * 2) / std::max(8.0, lh_))));
-  }
+  /// IPython 面板只随宽度变化通知 PTY 尺寸：数据面板开关改行数时不发 SIGWINCH，
+  /// 避免 prompt_toolkit 清屏导致历史输出消失。
+  void set_suppress_row_resize(bool v) { suppress_row_resize_ = v; }
   double height() const { return visible_ ? kHeight : 0; }
 
   /// 解析一段原始输出（含 VT/ANSI/OSC/DCS 控制序列）。
@@ -185,8 +177,8 @@ class Terminal {
   };
   std::vector<InlineImage> inline_images_;
   Rect clip_rect_{};
-  int fixed_rows_ = 0;
-  int view_row_offset_ = 0;
+  bool suppress_row_resize_ = false;
+  bool resize_sent_ = false;
   Rect effective_body() const;
   bool has_prev_frame_ = false;
   bool prev_had_scrollbar_ = false;
