@@ -290,8 +290,9 @@ struct WlApp {
   bool has_configure = false;
   bool configured_once = false;
   bool fullscreen = false;
-  double preferred_scale = 1.0;
-  double active_scale = 1.0;
+  double preferred_scale = 1.0;  // compositor 通报的显示器缩放（如 Hyprland scale=1）
+  double active_scale = 1.0;     // 实际 Cairo 矢量缩放（ui_scale，如 1.5）
+  double rel_scale = 1.0;        // active_scale / preferred_scale（窗口逻辑 <-> UI 逻辑换算）
 
   // wl_surface.frame VSync 回调状态。
   wl_callback* frame_cb = nullptr;
@@ -557,10 +558,18 @@ void apply_cursor(WlApp& app, int kind) {
 
 void ensure_device(WlApp& app) {
   if (!app.ws || !app.shm_backend) return;
-  const double sc = resolve_wayland_scale(app);
-  app.active_scale = sc;
+  const double ui_sc = resolve_wayland_scale(app);
+  const double comp_sc = std::clamp(app.preferred_scale, 1.0, 3.0);
+  const double rel = ui_sc / comp_sc;
+  const int ws_w = std::max(1, static_cast<int>(std::lround(app.logical_w / rel)));
+  const int ws_h = std::max(1, static_cast<int>(std::lround(app.logical_h / rel)));
+  const int buf_w = std::max(1, static_cast<int>(std::lround(app.logical_w * comp_sc)));
+  const int buf_h = std::max(1, static_cast<int>(std::lround(app.logical_h * comp_sc)));
+  app.active_scale = ui_sc;
+  app.rel_scale = rel;
+  app.shm_backend->set_window_geometry(app.logical_w, app.logical_h, buf_w, buf_h);
   bool recreated = false;
-  app.host.ensure_device(app.ws.get(), app.logical_w, app.logical_h, sc, recreated);
+  app.host.ensure_device(app.ws.get(), ws_w, ws_h, ui_sc, recreated);
   if (recreated) app.pacer.reset();
 }
 
@@ -592,7 +601,7 @@ void update_ime_rect(WlApp& app) {
   if (!app.fim || !app.fim->available() || !app.ws) return;
   int x = 0, y = 0, h = 0;
   if (!app.ws->ime_caret_rect(x, y, h)) return;
-  const double sc = std::max(1.0, app.active_scale);
+  const double sc = std::max(0.25, app.rel_scale);
   app.fim->set_cursor_rect(static_cast<int>(std::lround(x * sc)),
                            static_cast<int>(std::lround(std::max(0, y - h) * sc)), 1,
                            std::max(1, static_cast<int>(std::lround(h * sc))));
@@ -614,8 +623,9 @@ void ptr_enter(void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t
                wl_fixed_t sy) {
   auto* app = static_cast<WlApp*>(data);
   app->pointer_enter_serial = serial;
-  app->ptr_x = wl_fixed_to_double(sx);
-  app->ptr_y = wl_fixed_to_double(sy);
+  const double inv = 1.0 / std::max(0.25, app->rel_scale);
+  app->ptr_x = wl_fixed_to_double(sx) * inv;
+  app->ptr_y = wl_fixed_to_double(sy) * inv;
   apply_cursor(*app, app->cursor_kind);
 }
 
@@ -633,8 +643,9 @@ void ptr_leave(void* data, wl_pointer*, uint32_t, wl_surface*) {
 
 void ptr_motion(void* data, wl_pointer*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
   auto* app = static_cast<WlApp*>(data);
-  app->ptr_x = wl_fixed_to_double(sx);
-  app->ptr_y = wl_fixed_to_double(sy);
+  const double inv = 1.0 / std::max(0.25, app->rel_scale);
+  app->ptr_x = wl_fixed_to_double(sx) * inv;
+  app->ptr_y = wl_fixed_to_double(sy) * inv;
   app->ptr_moved_in_frame = true;
 }
 
@@ -1109,6 +1120,8 @@ int run_wayland_app(int argc, char** argv) {
   app.ws->on_ui_scale = [&app] {
     ensure_device(app);
     update_ime_rect(app);
+    app.dirty = true;
+    app.interactive_dirty = true;
   };
   app.ws->on_fullscreen = [&app] {
     if (!app.toplevel) return;

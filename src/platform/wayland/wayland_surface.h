@@ -38,6 +38,13 @@ class WaylandShmBackend final : public RenderSurfaceBackend {
     surface_ = surface;
     viewport_ = viewport;
   }
+  /// 设置 compositor 逻辑窗口尺寸与物理像素尺寸（分离 ui_scale 与 compositor_scale，避免 viewport 抵消放大）。
+  void set_window_geometry(int win_logical_w, int win_logical_h, int buf_px_w, int buf_px_h) {
+    win_logical_w_ = win_logical_w;
+    win_logical_h_ = win_logical_h;
+    target_px_w_ = buf_px_w;
+    target_px_h_ = buf_px_h;
+  }
 
   /// 在 wl_surface.commit 前调用（例如注册 wl_surface.frame 回调）。
   std::function<void()> on_before_commit;
@@ -66,6 +73,10 @@ class WaylandShmBackend final : public RenderSurfaceBackend {
   Slot slots_[kSlotCount]{};
   int logical_w_ = 0;
   int logical_h_ = 0;
+  int win_logical_w_ = 0;
+  int win_logical_h_ = 0;
+  int target_px_w_ = 0;
+  int target_px_h_ = 0;
   int px_w_ = 0;
   int px_h_ = 0;
   double scale_ = 1.0;

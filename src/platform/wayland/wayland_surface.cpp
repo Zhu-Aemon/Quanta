@@ -75,8 +75,10 @@ bool WaylandShmBackend::ensure_buffers(int width, int height, double scale) {
   logical_w_ = std::max(1, width);
   logical_h_ = std::max(1, height);
   scale_ = std::clamp(scale, 1.0, 3.0);
-  px_w_ = std::max(1, static_cast<int>(std::lround(logical_w_ * scale_)));
-  px_h_ = std::max(1, static_cast<int>(std::lround(logical_h_ * scale_)));
+  px_w_ = target_px_w_ > 0 ? target_px_w_
+                           : std::max(1, static_cast<int>(std::lround(logical_w_ * scale_)));
+  px_h_ = target_px_h_ > 0 ? target_px_h_
+                           : std::max(1, static_cast<int>(std::lround(logical_h_ * scale_)));
   const int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, px_w_);
   if (stride <= 0) return false;
   const size_t size = static_cast<size_t>(stride) * static_cast<size_t>(px_h_);
@@ -173,7 +175,9 @@ void WaylandShmBackend::present(int slot_idx, const ui::FrameUpdate& update, uin
   cairo_surface_flush(s.surface);
   wl_surface_attach(surface_, s.buffer, 0, 0);
   if (viewport_) {
-    wp_viewport_set_destination(viewport_, logical_w_, logical_h_);
+    const int dst_w = win_logical_w_ > 0 ? win_logical_w_ : logical_w_;
+    const int dst_h = win_logical_h_ > 0 ? win_logical_h_ : logical_h_;
+    wp_viewport_set_destination(viewport_, dst_w, dst_h);
   } else {
     wl_surface_set_buffer_scale(surface_, std::max(1, static_cast<int>(std::lround(scale_))));
   }
