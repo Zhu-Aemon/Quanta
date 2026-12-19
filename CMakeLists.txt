@@ -325,6 +325,45 @@ else()
   set(QUANTA_ENTRY_SOURCES
     src/platform/x11/x11_surface.cpp
     src/platform/x11/main_x11.cpp)
+  pkg_check_modules(WL_CLIENT IMPORTED_TARGET wayland-client)
+  pkg_check_modules(WL_CURSOR IMPORTED_TARGET wayland-cursor)
+  pkg_check_modules(XKBCOMMON IMPORTED_TARGET xkbcommon)
+  pkg_check_modules(WL_PROTOCOLS wayland-protocols)
+  find_program(WAYLAND_SCANNER wayland-scanner)
+  if(WL_CLIENT_FOUND AND WL_CURSOR_FOUND AND XKBCOMMON_FOUND AND WL_PROTOCOLS_FOUND AND WAYLAND_SCANNER)
+    enable_language(C)
+    pkg_get_variable(WL_PROTO_DIR wayland-protocols pkgdatadir)
+    set(WL_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+    file(MAKE_DIRECTORY "${WL_GEN_DIR}")
+    set(WL_PROTO_SPECS
+      "xdg-shell:${WL_PROTO_DIR}/stable/xdg-shell/xdg-shell.xml"
+      "viewporter:${WL_PROTO_DIR}/stable/viewporter/viewporter.xml"
+      "fractional-scale-v1:${WL_PROTO_DIR}/staging/fractional-scale/fractional-scale-v1.xml"
+      "xdg-decoration-unstable-v1:${WL_PROTO_DIR}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml")
+    set(WL_GEN_SOURCES)
+    set(WL_GEN_HEADERS)
+    foreach(spec IN LISTS WL_PROTO_SPECS)
+      string(REPLACE ":" ";" parts "${spec}")
+      list(GET parts 0 pname)
+      list(GET parts 1 pxml)
+      set(phdr "${WL_GEN_DIR}/${pname}-client-protocol.h")
+      set(psrc "${WL_GEN_DIR}/${pname}-protocol.c")
+      add_custom_command(
+        OUTPUT "${phdr}" "${psrc}"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${pxml}" "${phdr}"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${pxml}" "${psrc}"
+        DEPENDS "${pxml}"
+        COMMENT "生成 Wayland 协议代码 (${pname})")
+      list(APPEND WL_GEN_HEADERS "${phdr}")
+      list(APPEND WL_GEN_SOURCES "${psrc}")
+    endforeach()
+    set(QUANTA_HAVE_WAYLAND TRUE)
+    list(APPEND QUANTA_ENTRY_SOURCES
+      src/platform/wayland/wayland_surface.cpp
+      src/platform/wayland/wayland_app.cpp
+      ${WL_GEN_SOURCES}
+      ${WL_GEN_HEADERS})
+  endif()
 endif()
 
 add_library(quanta_workspace STATIC ${QUANTA_WORKSPACE_SOURCES})
@@ -345,6 +384,11 @@ else()
   add_executable(quanta ${QUANTA_ENTRY_SOURCES})
 endif()
 target_link_libraries(quanta PRIVATE quanta_platform_shared)
+if(QUANTA_HAVE_WAYLAND)
+  target_include_directories(quanta PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  target_link_libraries(quanta PRIVATE PkgConfig::WL_CLIENT PkgConfig::WL_CURSOR PkgConfig::XKBCOMMON)
+  target_compile_definitions(quanta PRIVATE QUANTA_HAVE_WAYLAND=1)
+endif()
 target_compile_options(quanta PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(NOT WIN32 AND NOT APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
   target_link_options(quanta PRIVATE -s)

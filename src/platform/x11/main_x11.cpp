@@ -28,6 +28,9 @@
 
 #include "core/frame_pacer.h"
 #include "core/shell.h"
+#ifdef QUANTA_HAVE_WAYLAND
+#include "platform/wayland/wayland_app.h"
+#endif
 #include "core/version.h"
 #include "platform/app_host.h"
 #include "platform/linux/dialogs.h"
@@ -378,6 +381,45 @@ Display* open_x_display() {
 
 int main(int argc, char** argv) {
   if (const auto ask_rc = platform::maybe_run_ssh_askpass_helper(argc, argv)) return *ask_rc;
+  // 过滤后端选择开关（--wayland / --x11），避免被 parse_cli_args 当作文件路径打开。
+  bool force_x11 = false;
+  bool force_wayland = false;
+  bool headless_or_meta = false;
+  std::vector<char*> filtered_argv;
+  filtered_argv.reserve(static_cast<size_t>(argc) + 1);
+  if (argc > 0) filtered_argv.push_back(argv[0]);
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view a = argv[i] ? argv[i] : "";
+    if (a == "--x11") {
+      force_x11 = true;
+      continue;
+    }
+    if (a == "--wayland") {
+      force_wayland = true;
+      continue;
+    }
+    if (a == "--png" || a == "--help" || a == "-h" || a == "--version" || a == "-v") {
+      headless_or_meta = true;
+    }
+    filtered_argv.push_back(argv[i]);
+  }
+  filtered_argv.push_back(nullptr);
+  argc = static_cast<int>(filtered_argv.size()) - 1;
+  argv = filtered_argv.data();
+  if (const char* be = std::getenv("QUANTA_BACKEND"); be && *be) {
+    if (std::strcmp(be, "x11") == 0) force_x11 = true;
+    if (std::strcmp(be, "wayland") == 0) force_wayland = true;
+  }
+#ifdef QUANTA_HAVE_WAYLAND
+  if (!headless_or_meta && !force_x11 && (force_wayland || std::getenv("WAYLAND_DISPLAY"))) {
+    const int wl_rc = platform::run_wayland_app(argc, argv);
+    if (wl_rc >= 0) return wl_rc;
+    std::fprintf(stderr, "wayland: 初始化失败，回落至 X11/XWayland 后端\n");
+  }
+#else
+  (void)force_wayland;
+  (void)headless_or_meta;
+#endif
   // 语言服务器/调试适配器退出后继续写管道会收到 SIGPIPE；默认动作会直接杀进程。
   std::signal(SIGPIPE, SIG_IGN);
   locate_assets();
