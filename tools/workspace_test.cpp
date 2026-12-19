@@ -14823,6 +14823,21 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
         shm_b->present(dpy, win, disj, 1.0, bc, up, lr);
         check(bc == 1 && up == 1280ULL * 30ULL + 48ULL * 804ULL,
               "ShmPresentBackend 按 dirty_rects 分块提交而不上传外接框整窗像素");
+
+        // 含 has_scroll 的帧（如 scroll_copy 平移编辑器正文）：必须把 update.bounds 提交给窗口，
+        // 绝不能只传 dirty_rects 导致窗口正文原地冻结。
+        ui::FrameUpdate scr;
+        scr.bounds = ui::Rect{240, 86, 800, 600};
+        scr.has_scroll = true;
+        scr.scroll_rect = ui::Rect{240, 86, 780, 600};
+        scr.scroll_dy = -40;
+        scr.dirty_rects.push_back(ui::Rect{240, 646, 780, 40});
+        bc = 0;
+        up = 0;
+        shm_b->present(dpy, win, scr, 1.0, bc, up, lr);
+        check(bc == 1 && up == 800ULL * 600ULL,
+              "ShmPresentBackend 含 has_scroll 时提交完整 bounds 避免滚动区冻结");
+
         shm_b->destroy(dpy);
         if (sh_s) cairo_surface_destroy(sh_s);
       }

@@ -201,7 +201,9 @@ class ShmPresentBackend final : public X11PresentBackend {
   void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
                uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) override {
     if (!dpy || !win || !blit_gc_ || !shm_attached_ || !ximg_) return;
-    if (update.dirty_rects.empty()) {
+    // scroll_copy 只平移了本地 CPU SHM 缓冲区，未移动 X11 窗口像素；
+    // 含滚动帧必须把 update.bounds（编辑区）一并提交给窗口，否则正文区不会跟随滚动。
+    if (update.has_scroll || update.dirty_rects.empty()) {
       int bx = 0, by = 0, bw = 0, bh = 0;
       clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
       blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);

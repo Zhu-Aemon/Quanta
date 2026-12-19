@@ -3802,15 +3802,19 @@ void test_editor_sticky_scroll_and_gutter() {
           "Sticky Scroll 槽位 0 连同左侧行号 1 一起冻结");
     check(!find_text_at_row_slot(rp, 1, "for"),
           "for 尚未滑入槽位 0 时不提前重复冻结在槽位 1");
-    double body_bool_y = -1;
+    // 正文坐标保持连续，不因 sticky 头出现而整体下跳产生双倍行或空白断层。
+    double body_for_y = -1;
     for (size_t i = 0; i < rp.texts.size(); ++i)
-      if (rp.texts[i].find("bool ready") != std::string::npos) body_bool_y = rp.text_ys[i];
-    check(body_bool_y >= 20.0 + 14.0 + 4.0,
-          "Sticky 头下方正文首行整体下移，不被粘性头遮挡半截");
+      if (rp.texts[i].find("for") != std::string::npos && rp.text_xs[i] >= 60.0) {
+        body_for_y = rp.text_ys[i];
+        break;
+      }
+    check(std::abs(body_for_y - (8.0 + 20.0 + 14.0)) < 1.0,
+          "Sticky 头下方正文坐标保持连续，不因冻结层数跳动");
   }
 
   // 2) scroll = 3.0 (第 4 行 for 刚滑入槽位 0 覆盖区):
-  //    for 必须立刻接管槽位 1 并把行号冻结为 "4"，绝不消失一帧后再出现
+  //    for 必须立刻接管槽位 1 并把行号冻结为 "4"，且冻结头下方不再重复露出第二个 for
   {
     RecordingPainter rp;
     view.scroll_precise(1.0);
@@ -3819,6 +3823,12 @@ void test_editor_sticky_scroll_and_gutter() {
           "scroll=3 时槽位 0 保持 void test_fn() 及其行号 1");
     check(find_text_at_row_slot(rp, 1, "for") && count_sticky_gutter_at_slot(rp, 1, "4"),
           "scroll=3 for 滑入顶部覆盖区时立即在槽位 1 冻结并显示行号 4");
+    bool dup_below_sticky = false;
+    for (size_t i = 0; i < rp.texts.size(); ++i)
+      if (rp.texts[i].find("for") != std::string::npos && rp.text_xs[i] >= 60.0 &&
+          rp.text_ys[i] >= 40.0)
+        dup_below_sticky = true;
+    check(!dup_below_sticky, "冻结头下方不重复绘制已冻结的 for 行");
   }
 
   // 3) scroll = 4.0 (第 5 行 ready=poll() 在顶部, 第 7 行 } 在槽位 2 下面):
