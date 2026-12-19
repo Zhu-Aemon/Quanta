@@ -384,6 +384,8 @@ const wl_data_source_listener kDataSourceListener = {
 };
 
 std::string ClipboardWayland::get() {
+  // 自身拥有 Wayland 选区时直接返回本地缓存，避免 read_offer_mime 同步等待自己的 source_send 死锁超时。
+  if (source_) return content_;
   if (!app_ || !sel_offer_) return content_;
   const char* mime = nullptr;
   if (has_mime(sel_mimes_, "text/plain;charset=utf-8"))
@@ -397,7 +399,7 @@ std::string ClipboardWayland::get() {
 }
 
 std::string ClipboardWayland::get_image() {
-  if (!app_ || !sel_offer_) return {};
+  if (source_ || !app_ || !sel_offer_) return {};
   if (!has_mime(sel_mimes_, "image/png")) return {};
   return read_offer_mime(*app_, sel_offer_, "image/png");
 }
