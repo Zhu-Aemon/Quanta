@@ -99,6 +99,9 @@ struct App {
   bool im_dirty = false;
   int wheel_rows = 3;
   double scale = 1.0;
+  double refresh_hz = 60.0;
+  int last_cfg_x = -100000;
+  int last_cfg_y = -100000;
   Atom utf8_string = 0;
   Atom net_wm_name = 0;
   std::string last_title;
@@ -672,6 +675,7 @@ int main(int argc, char** argv) {
   set_title(app, app.ws->title());
   XMapWindow(app.dpy, app.win);
   make_device(app, init_w, init_h);
+  app.refresh_hz = platform::detect_x11_refresh_hz(app.dpy, app.win);
 
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动。
   // IC 必须在窗口映射之后创建：映射前建的 IC 拿不到焦点，fcitx5 会把键全吃掉又不转发。
@@ -734,6 +738,12 @@ int main(int argc, char** argv) {
               // 窗口放大后只重建 surface 不重画，屏幕上就是「左上角一块界面 + 其余全白」，
               // 点哪里都不变，看起来就是卡死。
               size_changed = true;
+            }
+            if (std::abs(ev.xconfigure.x - app.last_cfg_x) > 64 ||
+                std::abs(ev.xconfigure.y - app.last_cfg_y) > 64) {
+              app.last_cfg_x = ev.xconfigure.x;
+              app.last_cfg_y = ev.xconfigure.y;
+              app.refresh_hz = platform::detect_x11_refresh_hz(app.dpy, app.win);
             }
             app.win_root_valid = false;
             update_ime_rect(app);
@@ -983,8 +993,11 @@ int main(int argc, char** argv) {
       app.im_dirty = false;
     }
 
-    // scroll_copy 像素平移与高频指针移动共用刷新节拍：SHM 6250us (160Hz)，非 SHM 16ms (~62.5Hz)。
-    const long long anim_interval_us = app.surf.using_shm() ? 6250LL : 16000LL;
+    // 动态匹配当前显示器刷新率（XRandR）；悬停高亮封顶 60Hz，不随高刷屏白烧 CPU。
+    const long long anim_interval_us =
+        platform::refresh_hz_to_interval_us(app.refresh_hz, app.surf.using_shm());
+    const long long motion_interval_us =
+        std::max(anim_interval_us, core::FramePacer::kMotionIntervalUs);
     const auto loop_now = std::chrono::steady_clock::now();
     if (app.ws->animating() && app.pacer.anim_wake_us(loop_now, anim_interval_us) == 0) {
       dirty = true;
@@ -994,8 +1007,9 @@ int main(int argc, char** argv) {
                                            ? core::FrameUrgency::Discrete
                                            : (motion_dirty ? core::FrameUrgency::Motion
                                                            : core::FrameUrgency::Passive);
-    const core::FrameDecision dec = app.pacer.evaluate(
-        dirty, urgency, app.ws->has_render_hold(), app.ws->animating(), loop_now, anim_interval_us);
+    const core::FrameDecision dec =
+        app.pacer.evaluate(dirty, urgency, app.ws->has_render_hold(), app.ws->animating(), loop_now,
+                           anim_interval_us, motion_interval_us);
     if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);
@@ -1063,7 +1077,7 @@ int main(int argc, char** argv) {
     const long long wait_us =
         std::min(static_cast<long long>(wait_ms) * 1000LL,
                  app.pacer.next_wake_us(dec, app.ws->animating(), std::chrono::steady_clock::now(),
-                                        anim_interval_us));
+                                        anim_interval_us, 200000LL, 2000LL, motion_interval_us));
     struct timespec ts{
         static_cast<time_t>(wait_us / 1000000LL),
         static_cast<long>((wait_us % 1000000LL) * 1000LL),

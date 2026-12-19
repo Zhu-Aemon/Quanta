@@ -120,5 +120,9 @@ X11DisplayProfile detect_x11_display_profile(Display* dpy);
 bool detect_x11_smooth_scroll(Display* dpy);
 double detect_x11_scale(Display* dpy);
 double resolve_x11_scale(Display* dpy, double configured_scale);
+/// 通过 XRandR 读取窗口所在显示器的真实刷新率（Hz，钳制在 [30, 360]，失败回落 60Hz）。
+double detect_x11_refresh_hz(Display* dpy, Window win);
+/// 将刷新率转换为帧周期微秒数（非 SHM / 远程场景不低于 16000us）。
+long long refresh_hz_to_interval_us(double hz, bool using_shm);
 
 }  // namespace platform

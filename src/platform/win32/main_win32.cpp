@@ -141,6 +141,8 @@ struct App {
   bool dirty = true;
   bool interactive_dirty = false;
   bool motion_dirty = false;
+  double refresh_hz = 60.0;
+  HMONITOR last_monitor = nullptr;
   std::string last_title;
   // 鼠标位置先记下来，主循环每帧只处理最新一次：拖动时消息以 1kHz 到达，
   // 每条都触发重绘（1.9ms/帧）会把界面拖到卡死。
@@ -564,6 +566,28 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
       break;
     }
 
+    if (app.hwnd) {
+      HMONITOR mon = ::MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST);
+      if (mon && mon != app.last_monitor) {
+        app.last_monitor = mon;
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (::GetMonitorInfoW(mon, &mi) &&
+            ::EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 360) {
+          app.refresh_hz = static_cast<double>(dm.dmDisplayFrequency);
+        } else {
+          app.refresh_hz = 60.0;
+        }
+      }
+    }
+    const long long anim_interval_us =
+        std::max(2700LL, static_cast<long long>(std::llround(1000000.0 / app.refresh_hz)));
+    const long long motion_interval_us =
+        std::max(anim_interval_us, core::FramePacer::kMotionIntervalUs);
+
     const bool has_work = app.dirty || app.svc.has_activity(*app.ws);
     const core::FrameUrgency urgency = app.interactive_dirty
                                            ? core::FrameUrgency::Discrete
@@ -571,7 +595,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
                                                                : core::FrameUrgency::Passive);
     const core::FrameDecision dec =
         app.pacer.evaluate(has_work, urgency, app.ws->has_render_hold(), app.ws->animating(),
-                           std::chrono::steady_clock::now());
+                           std::chrono::steady_clock::now(), anim_interval_us,
+                           motion_interval_us);
     if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);

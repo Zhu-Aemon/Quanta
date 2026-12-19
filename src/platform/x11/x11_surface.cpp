@@ -3,6 +3,9 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
+#ifdef QUANTA_HAVE_XRANDR
+#include <X11/extensions/Xrandr.h>
+#endif
 #include <cairo-xlib.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
@@ -157,6 +160,8 @@ class ShmPresentBackend final : public X11PresentBackend {
     XGCValues gcv{};
     gcv.graphics_exposures = False;
     blit_gc_ = XCreateGC(dpy, win, GCGraphicsExposures, &gcv);
+    copy_gc_ = XCreateGC(dpy, win, GCGraphicsExposures, &gcv);
+    win_initialized_ = false;
     out_surface = cairo_image_surface_create_for_data(
         reinterpret_cast<unsigned char*>(shm_info_.shmaddr), CAIRO_FORMAT_RGB24, width, height,
         simg->bytes_per_line);
@@ -187,8 +192,13 @@ class ShmPresentBackend final : public X11PresentBackend {
       XFreeGC(dpy, blit_gc_);
       blit_gc_ = nullptr;
     }
+    if (copy_gc_ && dpy) {
+      XFreeGC(dpy, copy_gc_);
+      copy_gc_ = nullptr;
+    }
     width_ = 0;
     height_ = 0;
+    win_initialized_ = false;
   }
 
   void sync_before_draw(Display* dpy) override {
@@ -201,9 +211,48 @@ class ShmPresentBackend final : public X11PresentBackend {
   void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
                uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) override {
     if (!dpy || !win || !blit_gc_ || !shm_attached_ || !ximg_) return;
-    // scroll_copy 只平移了本地 CPU SHM 缓冲区，未移动 X11 窗口像素；
-    // 含滚动帧必须把 update.bounds（编辑区）一并提交给窗口，否则正文区不会跟随滚动。
-    if (update.has_scroll || update.dirty_rects.empty()) {
+    // 窗口已初始化且为滚动增量帧时，用服务端 XCopyArea 平移已有像素，
+    // 仅对 dirty_rects 走 XShmPutImage，把 XWayland / 合成器 damage 面积压到最小。
+    if (win_initialized_ && update.has_scroll && !update.scroll_rect.empty() &&
+        !update.dirty_rects.empty() && copy_gc_) {
+      int sx = 0, sy = 0, sw = 0, sh = 0;
+      clamp_ui_rect(width_, height_, update.scroll_rect, scale, sx, sy, sw, sh);
+      const int idy = static_cast<int>(std::lround(update.scroll_dy * std::max(1.0, scale)));
+      if (sw > 0 && sh > std::abs(idy)) {
+        if (idy < 0) {
+          const int shift = -idy;
+          XCopyArea(dpy, win, win, copy_gc_, sx, sy + shift, static_cast<unsigned>(sw),
+                    static_cast<unsigned>(sh - shift), sx, sy);
+        } else if (idy > 0) {
+          const int shift = idy;
+          XCopyArea(dpy, win, win, copy_gc_, sx, sy, static_cast<unsigned>(sw),
+                    static_cast<unsigned>(sh - shift), sx, sy + shift);
+        }
+        bool any = false;
+        for (const ui::Rect& dr : update.dirty_rects) {
+          int rx = 0, ry = 0, rw = 0, rh = 0;
+          clamp_ui_rect(width_, height_, dr, scale, rx, ry, rw, rh);
+          if (rw <= 0 || rh <= 0) continue;
+          XShmPutImage(dpy, win, blit_gc_, ximg_, rx, ry, rx, ry, static_cast<unsigned>(rw),
+                       static_cast<unsigned>(rh), False);
+          upload_pixels += static_cast<uint64_t>(rw) * static_cast<uint64_t>(rh);
+          any = true;
+        }
+        if (any || idy != 0) {
+          XFlush(dpy);
+          shm_busy_ = true;
+          ++blit_count;
+          int bx = 0, by = 0, bw = 0, bh = 0;
+          clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
+          last_rect = ui::Rect{static_cast<double>(bx), static_cast<double>(by),
+                               static_cast<double>(bw), static_cast<double>(bh)};
+        }
+        return;
+      }
+    }
+    // 首帧未初始化且含滚动（scroll_copy 未移窗口像素）、或整屏平移/无脏矩形列表时回落提交 update.bounds。
+    if ((update.has_scroll && !win_initialized_) || update.has_scroll ||
+        update.dirty_rects.empty()) {
       int bx = 0, by = 0, bw = 0, bh = 0;
       clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
       blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);
@@ -246,14 +295,17 @@ class ShmPresentBackend final : public X11PresentBackend {
     upload_pixels += static_cast<uint64_t>(bw) * static_cast<uint64_t>(bh);
     last_rect = ui::Rect{static_cast<double>(bx), static_cast<double>(by),
                          static_cast<double>(bw), static_cast<double>(bh)};
+    if (bx == 0 && by == 0 && bw == width_ && bh == height_) win_initialized_ = true;
   }
 
  private:
   XImage* ximg_ = nullptr;
   XShmSegmentInfo shm_info_{};
   GC blit_gc_ = nullptr;
+  GC copy_gc_ = nullptr;
   bool shm_attached_ = false;
   bool shm_busy_ = false;
+  bool win_initialized_ = false;
   int width_ = 0;
   int height_ = 0;
 };
@@ -793,6 +845,74 @@ X11EventDisposition classify_x11_dirty_event(int ev_type, unsigned int button, b
     default:
       return {};
   }
+}
+
+double detect_x11_refresh_hz(Display* dpy, Window win) {
+#ifdef QUANTA_HAVE_XRANDR
+  if (!dpy) return 60.0;
+  int ev_base = 0, err_base = 0;
+  if (!XRRQueryExtension(dpy, &ev_base, &err_base)) return 60.0;
+  const Window root = DefaultRootWindow(dpy);
+  int cx = 0, cy = 0;
+  bool have_center = false;
+  if (win) {
+    XWindowAttributes wa{};
+    if (XGetWindowAttributes(dpy, win, &wa)) {
+      int rx = 0, ry = 0;
+      Window child = 0;
+      if (XTranslateCoordinates(dpy, win, root, wa.width / 2, wa.height / 2, &rx, &ry, &child)) {
+        cx = rx;
+        cy = ry;
+        have_center = true;
+      }
+    }
+  }
+  double best_hz = 0.0;
+  if (XRRScreenResources* res = XRRGetScreenResourcesCurrent(dpy, root)) {
+    for (int i = 0; i < res->ncrtc; ++i) {
+      XRRCrtcInfo* ci = XRRGetCrtcInfo(dpy, res, res->crtcs[i]);
+      if (!ci) continue;
+      const bool inside_crtc = have_center && ci->mode != None && cx >= ci->x &&
+                               cx < ci->x + static_cast<int>(ci->width) && cy >= ci->y &&
+                               cy < ci->y + static_cast<int>(ci->height);
+      if (ci->mode != None && (inside_crtc || best_hz <= 0.0)) {
+        for (int m = 0; m < res->nmode; ++m) {
+          if (res->modes[m].id != ci->mode) continue;
+          const XRRModeInfo& mi = res->modes[m];
+          const double denom = static_cast<double>(mi.hTotal) * static_cast<double>(mi.vTotal);
+          if (denom > 0.0 && mi.dotClock > 0) {
+            best_hz = static_cast<double>(mi.dotClock) / denom;
+          }
+          break;
+        }
+      }
+      XRRFreeCrtcInfo(ci);
+      if (inside_crtc && best_hz > 0.0) break;
+    }
+    XRRFreeScreenResources(res);
+  }
+  if (best_hz <= 0.0) {
+    if (XRRScreenConfiguration* sc = XRRGetScreenInfo(dpy, root)) {
+      const short rate = XRRConfigCurrentRate(sc);
+      if (rate > 0) best_hz = static_cast<double>(rate);
+      XRRFreeScreenConfigInfo(sc);
+    }
+  }
+  if (best_hz > 0.0 && std::isfinite(best_hz)) {
+    return std::clamp(best_hz, 30.0, 360.0);
+  }
+#else
+  (void)dpy;
+  (void)win;
+#endif
+  return 60.0;
+}
+
+long long refresh_hz_to_interval_us(double hz, bool using_shm) {
+  const double clamped = std::isfinite(hz) ? std::clamp(hz, 30.0, 360.0) : 60.0;
+  const long long interval_us = static_cast<long long>(std::llround(1000000.0 / clamped));
+  // 非 SHM（如纯远程 TCP X11）维持 >=16ms 下限，避免网络带宽被高刷动画打满。
+  return using_shm ? std::max(2700LL, interval_us) : std::max(16000LL, interval_us);
 }
 
 }  // namespace platform

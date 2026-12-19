@@ -14824,8 +14824,7 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
         check(bc == 1 && up == 1280ULL * 30ULL + 48ULL * 804ULL,
               "ShmPresentBackend 按 dirty_rects 分块提交而不上传外接框整窗像素");
 
-        // 含 has_scroll 的帧（如 scroll_copy 平移编辑器正文）：必须把 update.bounds 提交给窗口，
-        // 绝不能只传 dirty_rects 导致窗口正文原地冻结。
+        // 含 has_scroll 的帧：未整窗初始化前提交完整 bounds；初始化后走 XCopyArea + 仅上传 dirty_rects。
         ui::FrameUpdate scr;
         scr.bounds = ui::Rect{240, 86, 800, 600};
         scr.has_scroll = true;
@@ -14836,7 +14835,17 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
         up = 0;
         shm_b->present(dpy, win, scr, 1.0, bc, up, lr);
         check(bc == 1 && up == 800ULL * 600ULL,
-              "ShmPresentBackend 含 has_scroll 时提交完整 bounds 避免滚动区冻结");
+              "ShmPresentBackend 未整窗初始化时 has_scroll 提交完整 bounds");
+        shm_b->blit_rect(dpy, win, 0, 0, 1280, 860, bc, up, lr);
+        bc = 0;
+        up = 0;
+        shm_b->present(dpy, win, scr, 1.0, bc, up, lr);
+        check(bc == 1 && up == 780ULL * 40ULL,
+              "ShmPresentBackend 整窗初始化后 has_scroll 走 XCopyArea 且仅上传 dirty_rects");
+        check(platform::refresh_hz_to_interval_us(160.0, true) == 6250 &&
+                  platform::refresh_hz_to_interval_us(60.0, true) == 16667 &&
+                  platform::refresh_hz_to_interval_us(160.0, false) == 16000,
+              "refresh_hz_to_interval_us 动态换算 SHM 帧周期并保护非 SHM 下限");
 
         shm_b->destroy(dpy);
         if (sh_s) cairo_surface_destroy(sh_s);

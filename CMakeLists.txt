@@ -287,6 +287,7 @@ elseif(APPLE)
 else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
   pkg_check_modules(Xext REQUIRED IMPORTED_TARGET xext)
+  pkg_check_modules(XRANDR IMPORTED_TARGET xrandr)
   pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
   # libjpeg 的 soname 各家不一样（Debian libjpeg.so.62、Ubuntu libjpeg.so.8），静态链上省得
@@ -299,6 +300,10 @@ else()
   endif()
   list(APPEND QUANTA_GRAPHICS_LIBS "${QUANTA_JPEG_LIB}" webp)
   set(QUANTA_OS_LIBS PkgConfig::X11 PkgConfig::Xext PkgConfig::GIO PkgConfig::FREETYPE util)
+  if(XRANDR_FOUND)
+    list(APPEND QUANTA_OS_LIBS PkgConfig::XRANDR)
+    add_compile_definitions(QUANTA_HAVE_XRANDR=1)
+  endif()
   set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp

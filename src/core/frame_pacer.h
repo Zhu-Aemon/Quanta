@@ -28,17 +28,21 @@ class FramePacer {
   static constexpr int kRenderHoldMaxMs = 50;
   static constexpr int kAnimIntervalMs = 16;
   static constexpr long long kAnimIntervalUs = 16000LL;
+  /// 悬停等连续指针输入上限 60Hz：高刷屏下不必为悬停高亮白跑 160/240 FPS。
+  static constexpr long long kMotionIntervalUs = 16667LL;
 
   FrameDecision evaluate(bool dirty, bool interactive, bool render_hold, bool animating,
                          std::chrono::steady_clock::time_point now) {
     return evaluate(dirty, interactive ? FrameUrgency::Discrete : FrameUrgency::Passive,
-                    render_hold, animating, now, kAnimIntervalUs);
+                    render_hold, animating, now, kAnimIntervalUs, kMotionIntervalUs);
   }
 
   FrameDecision evaluate(bool dirty, FrameUrgency urgency, bool render_hold, bool animating,
                          std::chrono::steady_clock::time_point now,
-                         long long frame_interval_us = kAnimIntervalUs) {
+                         long long frame_interval_us = kAnimIntervalUs,
+                         long long motion_interval_us = kMotionIntervalUs) {
     if (frame_interval_us <= 0) frame_interval_us = kAnimIntervalUs;
+    if (motion_interval_us <= 0) motion_interval_us = frame_interval_us;
     const int interval_wake_ms =
         std::max(1, static_cast<int>((frame_interval_us + 999LL) / 1000LL));
 
@@ -50,7 +54,7 @@ class FramePacer {
     }
 
     if (urgency == FrameUrgency::Motion && dirty) {
-      const long long rem_us = anim_wake_us(now, frame_interval_us);
+      const long long rem_us = anim_wake_us(now, motion_interval_us);
       if (!has_presented_ || rem_us == 0) {
         deferred_ = false;
         motion_deferred_ = false;
@@ -63,7 +67,7 @@ class FramePacer {
     }
 
     if (motion_deferred_) {
-      const long long rem_us = anim_wake_us(now, frame_interval_us);
+      const long long rem_us = anim_wake_us(now, motion_interval_us);
       if (!has_presented_ || rem_us == 0) {
         deferred_ = false;
         motion_deferred_ = false;
@@ -134,15 +138,21 @@ class FramePacer {
   bool has_pending() const { return deferred_ || motion_deferred_; }
   bool motion_pending() const { return motion_deferred_; }
 
-  /// 统一计算主循环下一帧唤醒超时（微秒）：动画与合并中的指针悬停均对齐 frame_interval_us，
-  /// 并保留 min_sleep_us 下限避免空转打满单核。
+  /// 统一计算主循环下一帧唤醒超时（微秒）：动画对齐 frame_interval_us，
+  /// 合并中的指针悬停对齐 motion_interval_us，并保留 min_sleep_us 下限避免空转打满单核。
   long long next_wake_us(const FrameDecision& dec, bool animating,
                          std::chrono::steady_clock::time_point now, long long frame_interval_us,
-                         long long fallback_us = 200000LL, long long min_sleep_us = 2000LL) const {
+                         long long fallback_us = 200000LL, long long min_sleep_us = 2000LL,
+                         long long motion_interval_us = -1LL) const {
     long long wait_us = dec.next_wake_ms >= 0 ? static_cast<long long>(dec.next_wake_ms) * 1000LL
                                               : fallback_us;
-    if (animating || motion_deferred_) {
+    if (animating) {
       const long long rem_us = anim_wake_us(now, frame_interval_us);
+      wait_us = std::min(wait_us, std::max(min_sleep_us, rem_us));
+    }
+    if (motion_deferred_) {
+      const long long mi = motion_interval_us > 0 ? motion_interval_us : frame_interval_us;
+      const long long rem_us = anim_wake_us(now, mi);
       wait_us = std::min(wait_us, std::max(min_sleep_us, rem_us));
     }
     return wait_us;

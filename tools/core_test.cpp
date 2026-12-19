@@ -1968,27 +1968,28 @@ void test_frame_pacer() {
   check(pacer.anim_wake_us(t_anim + std::chrono::microseconds(6250), 6250) == 0,
         "FramePacer 微秒级节拍到点返回 0");
 
-  // 6) FrameUrgency::Motion 按刷新节拍节流并保留尾帧，Discrete 可立即抢占
+  // 6) FrameUrgency::Motion 独立 60Hz 封顶，不随高刷动画节拍白烧 CPU；Discrete 可立即抢占
   pacer.reset();
   const auto tm0 = t0 + std::chrono::milliseconds(500);
-  d = pacer.evaluate(true, core::FrameUrgency::Motion, false, false, tm0, 6250);
+  d = pacer.evaluate(true, core::FrameUrgency::Motion, false, false, tm0, 6250, 16667);
   check(d.draw_now && !pacer.motion_pending(), "FramePacer Motion 首帧立即出帧");
   pacer.mark_presented(tm0);
   d = pacer.evaluate(true, core::FrameUrgency::Motion, false, false,
-                     tm0 + std::chrono::microseconds(2000), 6250);
+                     tm0 + std::chrono::microseconds(6250), 6250, 16667);
   check(!d.draw_now && pacer.motion_pending() && pacer.has_pending(),
-        "FramePacer Motion 在节拍窗口内暂缓合并并标记 motion_pending");
-  const long long wake_u = pacer.next_wake_us(d, false, tm0 + std::chrono::microseconds(2000), 6250);
-  check(wake_u == 4250, "FramePacer next_wake_us 对齐 Motion 剩余微秒");
+        "FramePacer Motion 独立按 motion_interval_us(60Hz) 节流而不随 160Hz 放行");
+  const long long wake_u =
+      pacer.next_wake_us(d, false, tm0 + std::chrono::microseconds(6250), 6250, 200000, 2000, 16667);
+  check(wake_u == 10417, "FramePacer next_wake_us 对齐 Motion 独立剩余微秒");
   d = pacer.evaluate(false, core::FrameUrgency::Passive, false, false,
-                     tm0 + std::chrono::microseconds(6250), 6250);
+                     tm0 + std::chrono::microseconds(16667), 6250, 16667);
   check(d.draw_now && !pacer.motion_pending(), "FramePacer Motion 到点后通过 Passive 自动补画尾帧");
-  pacer.mark_presented(tm0 + std::chrono::microseconds(6250));
+  pacer.mark_presented(tm0 + std::chrono::microseconds(16667));
   d = pacer.evaluate(true, core::FrameUrgency::Motion, false, false,
-                     tm0 + std::chrono::microseconds(7000), 6250);
+                     tm0 + std::chrono::microseconds(17500), 6250, 16667);
   check(!d.draw_now && pacer.motion_pending(), "FramePacer Motion 再次进入节拍窗口");
   d = pacer.evaluate(true, core::FrameUrgency::Discrete, false, false,
-                     tm0 + std::chrono::microseconds(7500), 6250);
+                     tm0 + std::chrono::microseconds(18000), 6250, 16667);
   check(d.draw_now && !pacer.motion_pending(), "FramePacer Discrete 可立即抢占合并中的 Motion");
 }
 
