@@ -14665,6 +14665,63 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
   check(ws.draw_retained(cp, dmg) && dmg.w < 1280.0,
         "动画帧仅局部重绘编辑区而不退化为整窗重绘");
 
+  // 悬停无变化（侧栏同处/空处、顶栏空白、右侧边缘）不得触发重绘或整窗 blit；
+  // 真实切换悬停目标（如菜单标题/活动栏图标）仍需精确局部重绘。
+  {
+    ui::Workspace mws(ui::resolve_theme("Quanta Light"));
+    mws.set_smooth_scroll_default(false);
+    mws.open_folder(dir.string());
+    mws.open_or_focus(file.string());
+    cairo_surface_t* ms = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+    cairo_t* mcr = cairo_create(ms);
+    ui::CairoPainter mcp(mcr, 1280, 860, 15);
+    mws.set_metrics(mcp.advance(), mcp.advance_wide(), mcp.line_height(), mcp.ascent());
+    mws.resize(1280, 860);
+    ui::FrameUpdate mupd;
+    check(mws.draw_retained(mcp, mupd), "mouse_move 回归测试首帧绘制成功");
+
+    mws.mouse_move(120, 700);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(125, 702);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "侧栏空白处移动鼠标不触发冗余重绘");
+
+    mws.mouse_move(1100, 15);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(1110, 16);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "菜单栏右侧空白处移动鼠标不触发冗余重绘");
+
+    mws.mouse_move(1275, 400);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(1276, 420);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "编辑区右边缘移动鼠标不触发冗余重绘");
+
+    mws.mouse_move(30, 15);
+    check(mws.take_move_redraw() && mws.draw_retained(mcp, mupd),
+          "移入菜单栏标题正常触发悬停重绘");
+    mws.mouse_move(31, 15);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "同一菜单栏标题内微移不再重复重绘");
+
+    // 先落到活动栏图标 0（清掉菜单栏标题悬停），再切到图标 1，必须仅局部重绘活动栏窄条。
+    mws.mouse_move(24, 52);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(24, 100);
+    const bool act_moved = mws.take_move_redraw();
+    const bool act_drew = mws.draw_retained(mcp, mupd);
+    check(act_moved && act_drew && mupd.bounds.w <= 60.0,
+          "活动栏图标切换仅触发窄条局部重绘而不退化为整窗");
+
+    cairo_destroy(mcr);
+    cairo_surface_destroy(ms);
+  }
+
   cairo_destroy(cr);
   cairo_surface_destroy(surf);
 

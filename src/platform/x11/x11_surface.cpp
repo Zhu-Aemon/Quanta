@@ -200,9 +200,33 @@ class ShmPresentBackend final : public X11PresentBackend {
 
   void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
                uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) override {
-    int bx = 0, by = 0, bw = 0, bh = 0;
-    clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
-    blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);
+    if (!dpy || !win || !blit_gc_ || !shm_attached_ || !ximg_) return;
+    if (update.dirty_rects.empty()) {
+      int bx = 0, by = 0, bw = 0, bh = 0;
+      clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
+      blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);
+      return;
+    }
+    // 按实际脏矩形逐块提交 XShmPutImage，避免对角两块小区域更新把外接框里的整窗像素都推给合成器。
+    bool any = false;
+    for (const ui::Rect& dr : update.dirty_rects) {
+      int rx = 0, ry = 0, rw = 0, rh = 0;
+      clamp_ui_rect(width_, height_, dr, scale, rx, ry, rw, rh);
+      if (rw <= 0 || rh <= 0) continue;
+      XShmPutImage(dpy, win, blit_gc_, ximg_, rx, ry, rx, ry, static_cast<unsigned>(rw),
+                   static_cast<unsigned>(rh), False);
+      upload_pixels += static_cast<uint64_t>(rw) * static_cast<uint64_t>(rh);
+      any = true;
+    }
+    if (any) {
+      XFlush(dpy);
+      shm_busy_ = true;
+      ++blit_count;
+      int bx = 0, by = 0, bw = 0, bh = 0;
+      clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
+      last_rect = ui::Rect{static_cast<double>(bx), static_cast<double>(by),
+                           static_cast<double>(bw), static_cast<double>(bh)};
+    }
   }
 
   void blit_rect(Display* dpy, Window win, int x, int y, int w, int h, uint64_t& blit_count,

@@ -692,6 +692,7 @@ int main(int argc, char** argv) {
   bool running = true;
   bool dirty = true;
   bool interactive_dirty = false;
+  bool motion_pending = false;
   while (running) {
     // 把队列里的 X 事件一次处理完，再轮询子进程，最后统一重绘一次
     if (app.fim) app.fim->pump();
@@ -952,8 +953,13 @@ int main(int argc, char** argv) {
         const platform::X11EventDisposition disp = platform::classify_x11_dirty_event(
             ev.type, ev.type == ButtonRelease ? ev.xbutton.button : 0U, size_changed, move_redraw,
             client_dirty, drop_opened);
-        if (disp.dirty) dirty = true;
-        if (disp.interactive) interactive_dirty = true;
+        if (ev.type == MotionNotify) {
+          // 鼠标移动按刷新节拍合并（SHM 160Hz / 非 SHM 62.5Hz），不让高回报率鼠标打满 XSync + SHM。
+          if (disp.dirty) motion_pending = true;
+        } else {
+          if (disp.dirty) dirty = true;
+          if (disp.interactive) interactive_dirty = true;
+        }
       }
     }
     if (app.modal_quit) {
@@ -984,6 +990,11 @@ int main(int argc, char** argv) {
     if (app.ws->animating() && app.pacer.anim_wake_us(loop_now, anim_interval_us) == 0) {
       dirty = true;
     }
+    if (motion_pending && app.pacer.anim_wake_us(loop_now, anim_interval_us) == 0) {
+      dirty = true;
+      interactive_dirty = true;
+      motion_pending = false;
+    }
 
     const core::FrameDecision dec = app.pacer.evaluate(
         dirty, interactive_dirty, app.ws->has_render_hold(), app.ws->animating(), loop_now);
@@ -993,6 +1004,7 @@ int main(int argc, char** argv) {
       app.pacer.mark_presented(std::chrono::steady_clock::now());
       dirty = false;
       interactive_dirty = false;
+      motion_pending = false;
     } else if (dirty) {
       dirty = false;
     }
@@ -1050,9 +1062,9 @@ int main(int argc, char** argv) {
     } else if (gctx) {
       wait_ms = std::min(wait_ms, 50);
     }
-    // 动画期间按上次落屏时间用微秒精度对齐 160Hz (6250us)，同时保留 >=2ms 休眠避免打满单核。
+    // 动画与合并中的鼠标悬停帧均按上次落屏时间用微秒精度对齐刷新节拍，保留 >=2ms 休眠避免打满单核。
     long long wait_us = static_cast<long long>(wait_ms) * 1000LL;
-    if (app.ws->animating()) {
+    if (app.ws->animating() || motion_pending) {
       const long long rem_us =
           app.pacer.anim_wake_us(std::chrono::steady_clock::now(), anim_interval_us);
       wait_us = std::min(wait_us, std::max(2000LL, rem_us));
