@@ -2226,10 +2226,35 @@ void Workspace::set_nav_mod(bool down) {
   if (last_x_ >= 0 && last_y_ >= 0) {
     update_nav_hover(last_x_, last_y_);
     sync_cursor();
-    if (move_redraw_) mark_region(kRegEditor | kRegSplit);
   } else if (!nav_mod_) {
     for (Tab& t : tabs_) t.view->clear_nav_link();
   }
+}
+
+bool Workspace::has_visual_change() const {
+  return full_repaint_ || lsp_dirty_ || dirty_regions_ != kRegNone || overlay_move_dirty_ ||
+         current_drawn_state() != drawn_state_;
+}
+
+bool Workspace::take_move_redraw() {
+  if (overlay_move_dirty_) {
+    overlay_move_dirty_ = false;
+    return true;
+  }
+  const DrawnState cur = current_drawn_state();
+  const bool need = full_repaint_ || lsp_dirty_ || dirty_regions_ != kRegNone ||
+                    cur != drawn_state_;
+  if (!need) return false;
+  if (move_ack_valid_ && full_repaint_ == move_ack_full_ && lsp_dirty_ == move_ack_lsp_ &&
+      dirty_regions_ == move_ack_regs_ && cur == move_ack_state_) {
+    return false;
+  }
+  move_ack_state_ = cur;
+  move_ack_full_ = full_repaint_;
+  move_ack_lsp_ = lsp_dirty_;
+  move_ack_regs_ = dirty_regions_;
+  move_ack_valid_ = true;
+  return true;
 }
 
 
@@ -2377,10 +2402,7 @@ void Workspace::update_nav_hover(double x, double y) {
       active_t->is_virtual() || active_t->is_image() || x < editor_x_ || x >= content_right_ ||
       y < editor_top_ || y >= work_bottom() - bottom_h_) {
     for (Tab& tb : tabs_) {
-      if (tb.view->has_nav_link()) {
-        tb.view->clear_nav_link();
-        move_redraw_ = true;
-      }
+      if (tb.view->has_nav_link()) tb.view->clear_nav_link();
     }
     return;
   }
@@ -2400,54 +2422,17 @@ void Workspace::update_nav_hover(double x, double y) {
   }
   for (Tab& tb : tabs_) {
     if (&tb == target) {
-      if (tb.view->has_nav_link() != (end > begin)) move_redraw_ = true;
-      const bool prev = tb.view->has_nav_link();
       tb.view->set_nav_link(begin, end);
-      if (prev || end > begin) move_redraw_ = true;
     } else if (tb.view->has_nav_link()) {
       tb.view->clear_nav_link();
-      move_redraw_ = true;
     }
   }
 }
 
 
 void Workspace::mouse_move(double x, double y) {
-  unsigned move_regs = kRegNone;
-  bool move_full = false;
-  [&] {
-  const int prev_cur = last_cursor_;
-  const double prev_x = last_x_;
-  const double prev_y = last_y_;
-  const int prev_hot_tab = hot_tab_;
-  const int prev_hot_crumb = hot_breadcrumb_;
-  const int prev_hot_act = hot_activity_;
-  const int prev_hot_cmake = hot_status_cmake_;
-  const int prev_hot_bottom = hot_bottom_hit_;
-  const int prev_hot_term_row = hot_term_row_;
-  const int prev_hot_ipython_btn = hot_ipython_btn_;
-  const int prev_hot_debug_toolbar = hot_debug_toolbar_;
-  const int prev_hot_menu_title = menu_.hot_title();
-  const bool prev_hot_status_git =
-      !status_git_rect_.empty() && inside(status_git_rect_, prev_x, prev_y);
-  const bool prev_hot_status_git_graph =
-      !status_git_graph_rect_.empty() && inside(status_git_graph_rect_, prev_x, prev_y);
-  const bool prev_hot_status_remote =
-      !status_remote_rect_.empty() && inside(status_remote_rect_, prev_x, prev_y);
-  const bool prev_hot_status_python =
-      !status_python_rect_.empty() && inside(status_python_rect_, prev_x, prev_y);
-  const int prev_welcome = welcome_hover_;
-  const bool prev_hover = !hover_text_.empty() || sig_box_ || peek_show_;
-  const bool any_drag = side_drag_ || panel_drag_ || split_drag_ || ipython_drag_ ||
-                        ed_scroll_drag_ || tab_drag_ >= 0 || term_select_ >= 0 || dragging_ ||
-                        panel_.selecting() || !tree_drag_path_.empty();
-  const bool any_overlay = prompt_.active() || picker_.active() || ref_popup_.active() ||
-                           diff_peek_.active() || find_.active() || dialog_.active() ||
-                           menu_.open() || ctx_.active() || ipy_comp_active_ ||
-                           (search_view_.visible() && search_view_.focus()) ||
-                           (problems_view_.visible() && problems_view_.filter_focus());
-  move_redraw_ = false;
-  bool git_hot_changed = false;
+  // 单一真相源：仅更新 UI 状态，不再手工维护 move_redraw_ / move_regs 影子表；
+  // 是否有可见变化统一由 DrawnState 差异（has_visual_change / draw_retained）裁决。
   const UiLayer hit_layer = hit_layer_at(x, y);
   // 只有当 EditorPane 位于最顶层且不被任何浮层/面板遮挡时，才更新行号槽 Git diff 悬停与 Cmd/Ctrl 下划线
   if (hit_layer == UiLayer::EditorPane && !zen_ && x >= editor_x_ && x < content_right_ &&
@@ -2461,21 +2446,15 @@ void Workspace::mouse_move(double x, double y) {
                                  : editor_top_);
       int git_row = -1;
       if (t->view->git_mark_at(lx, ly, git_row)) {
-        if (t->view->hot_git_row() != git_row) {
-          t->view->set_hot_git_row(git_row);
-          git_hot_changed = true;
-        }
+        if (t->view->hot_git_row() != git_row) t->view->set_hot_git_row(git_row);
       } else if (t->view->hot_git_row() != -1) {
         t->view->set_hot_git_row(-1);
-        git_hot_changed = true;
       }
     }
   } else if (Tab* t = active(); t && t->view->hot_git_row() != -1) {
     t->view->set_hot_git_row(-1);
-    git_hot_changed = true;
   }
   update_nav_hover(x, y);
-  const bool nav_changed = move_redraw_;
   // 基于统一的 Z 序分层裁决指针形状，保证弹窗/输入框/代码区指针永不串位
   const int cur = resolve_cursor(x, y);
   if (cur != last_cursor_) {
@@ -2492,24 +2471,21 @@ void Workspace::mouse_move(double x, double y) {
   if (debug_toolbar_drag_) {
     debug_toolbar_off_x_ = debug_toolbar_drag_off_x0_ + (x - debug_toolbar_drag_x0_);
     debug_toolbar_off_y_ = debug_toolbar_drag_off_y0_ + (y - debug_toolbar_drag_y0_);
-    move_redraw_ = true;
+    full_repaint_ = true;
     return;
   }
   if (ipython_drag_) {
     ipython_panel_w_ = std::clamp(static_cast<double>(w_) - x, 280.0, ipython_dock_max_width());
     layout_views();
-    move_redraw_ = true;
     return;
   }
   if (ipython_selecting_ && ipython_term_) ipython_term_->mouse_move(x, y);
   if (panel_.selecting() || panel_.dragging_scrollbar()) {
     panel_.mouse_move(x, y);
-    move_redraw_ = true;
     return;
   }
   if (debug_out_.selecting() || debug_out_.dragging_scrollbar()) {
     debug_out_.mouse_move(x, y);
-    move_redraw_ = true;
     return;
   }
   hot_ipython_btn_ = 0;
@@ -2540,48 +2516,38 @@ void Workspace::mouse_move(double x, double y) {
     menu_.mouse_move(x, y);
     clear_panel_hover();
     hot_activity_ = -1;
-    move_redraw_ = true;
+    overlay_move_dirty_ = true;
     return;
   }
   if (prompt_.active()) {
     prompt_.mouse_move(x, y);
-    move_redraw_ = true;
+    overlay_move_dirty_ = true;
     return;
   }
   if (ref_popup_.active()) {
-    move_redraw_ = ref_popup_.mouse_move(x, y);
+    if (ref_popup_.mouse_move(x, y)) overlay_move_dirty_ = true;
     return;
   }
   if (diff_peek_.active()) {
-    if (diff_peek_.mouse_move(x, y)) move_redraw_ = true;
+    if (diff_peek_.mouse_move(x, y)) overlay_move_dirty_ = true;
   }
   if (picker_.active()) {
-    move_redraw_ = picker_.mouse_move(x, y);
+    if (picker_.mouse_move(x, y)) overlay_move_dirty_ = true;
     return;
   }
   if (find_.active()) {
     find_.mouse_move(x, y);
-    move_redraw_ = true;
+    overlay_move_dirty_ = true;
     return;
   }
   // 搜索框有焦点时仍然要让侧栏边界拖拽照常生效，否则在搜索页上拉不动宽度。
   if (search_view_.visible() && search_view_.focus() && !side_drag_ && !panel_drag_ &&
       !split_drag_) {
-    const uint64_t prev_rev = search_view_.revision();
     search_view_.mouse_move(x, y);
-    if (search_view_.revision() != prev_rev) {
-      move_regs |= kRegSidebar;
-      move_redraw_ = true;
-    }
     return;
   }
   if (problems_view_.visible() && problems_view_.filter_focus()) {
-    const uint64_t prev_rev = problems_view_.revision();
     problems_view_.mouse_move(x, y);
-    if (problems_view_.revision() != prev_rev) {
-      move_regs |= kRegBottom;
-      move_redraw_ = true;
-    }
     return;
   }
   // 欢迎页仅占用编辑区：绝不能在这里提前 return，否则无标签页时侧栏/活动栏/状态栏的悬停会全部失效。
@@ -2596,20 +2562,18 @@ void Workspace::mouse_move(double x, double y) {
           hover = hit.second;
     }
     welcome_hover_ = hover;
-    if (welcome_hover_ != prev_welcome) move_redraw_ = true;
     // 不早退：欢迎页露在右边时，左侧文件树 / 活动栏 / 状态栏的悬停照样要更新。
   } else {
     welcome_hover_ = -1;
   }
   if (term_select_ >= 0 && term_select_ < static_cast<int>(terms_.size())) {
     terms_[static_cast<size_t>(term_select_)]->mouse_move(x, y);
-    move_redraw_ = true;
     return;
   }
   if (Tab* t = active(); t && t->image() && t->image()->dragging()) {
     t->image()->place(tab_pane_rect(*t));
     t->image()->mouse_move(x, y);
-    move_redraw_ = true;
+    full_repaint_ = true;
     return;
   }
   if (ed_scroll_drag_) {
@@ -2619,15 +2583,12 @@ void Workspace::mouse_move(double x, double y) {
       else
         t->view->scrollbar_drag_to(local_y(y), ed_scroll_grab_);
     }
-    move_regs |= kRegEditor | kRegSplit;
-    move_redraw_ = true;
     return;
   }
   if (side_drag_) {
     side_w_ = std::clamp(sidebar_right_ ? static_cast<double>(w_) - x : x - kActivityW,
                          Sidebar::kMinWidth, Sidebar::kMaxWidth);
     layout_views();
-    move_redraw_ = true;
     return;
   }
   if (split_drag_) {
@@ -2640,7 +2601,6 @@ void Workspace::mouse_move(double x, double y) {
       split_ratio_ = std::clamp((x - editor_x_) / span, 0.15, 0.85);
     }
     layout_views();
-    move_redraw_ = true;
     return;
   }
   if (panel_drag_) {
@@ -2650,7 +2610,6 @@ void Workspace::mouse_move(double x, double y) {
       panel_h_want_ =
           std::clamp(work_bottom() - y, 120.0, std::max(120.0, work_bottom() - editor_top_ - 120));
     layout_views();
-    move_redraw_ = true;
     return;
   }
   if (tab_drag_ >= 0 && y >= menu_h() && y < menu_h() + tab_h()) {
@@ -2680,37 +2639,28 @@ void Workspace::mouse_move(double x, double y) {
     clear_panel_hover();
     hot_activity_ = -1;
     if (dialog_.active()) dialog_.mouse_move(x, y);
-    move_redraw_ = true;
+    overlay_move_dirty_ = true;
     return;
   }
   if (!tree_drag_path_.empty() && !tree_drag_ &&
       (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
     tree_drag_ = true;
-  const uint64_t prev_sidebar_rev = sidebar_.revision();
-  const uint64_t prev_search_rev = search_view_.revision();
-  const uint64_t prev_scm_rev = scm_.revision();
-  const uint64_t prev_debug_rev = debug_panel_.revision();
-  const uint64_t prev_data_rev = data_panel_.revision();
-  const uint64_t prev_outline_rev = outline_.revision();
-  const uint64_t prev_problems_rev = problems_view_.revision();
   sidebar_.mouse_move(x, y);
   if (search_view_.visible()) search_view_.mouse_move(x, y);
-  bool content_hot_changed = false;
-  bool split_content_hot_changed = false;
   if (Tab* t = active(); t && t->content && t->content->kind() != TabKind::Editor) {
-    content_hot_changed = t->content->mouse_move_changed(x, y);
+    (void)t->content->mouse_move_changed(x, y);
   }
   if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
     Tab& st = tabs_[static_cast<size_t>(split_tab_)];
     if (st.content && st.content->kind() != TabKind::Editor) {
-      split_content_hot_changed = st.content->mouse_move_changed(x, y);
+      (void)st.content->mouse_move_changed(x, y);
     }
   }
   scm_.mouse_move(x, y);
   debug_panel_.mouse_move(x, y);
   data_panel_.mouse_move(x, y);
   outline_.mouse_move(x, y);
-  const bool remote_hot_changed = remote_panel_.mouse_move(x, y);
+  (void)remote_panel_.mouse_move(x, y);
   problems_view_.mouse_move(x, y);
   hot_bottom_hit_ = -1;
   if (!panel_box().empty() && y >= panel_box().y && y < panel_box().y + bottom_tab_h() &&
@@ -2760,68 +2710,6 @@ void Workspace::mouse_move(double x, double y) {
     hot_status_cmake_ = 3;
   else if (!status_cmake_type_rect_.empty() && inside(status_cmake_type_rect_, x, y))
     hot_status_cmake_ = 4;
-  const bool hot_status_git =
-      !status_git_rect_.empty() && inside(status_git_rect_, x, y);
-  const bool hot_status_git_graph =
-      !status_git_graph_rect_.empty() && inside(status_git_graph_rect_, x, y);
-  const bool hot_status_remote =
-      !status_remote_rect_.empty() && inside(status_remote_rect_, x, y);
-  const bool hot_status_python =
-      !status_python_rect_.empty() && inside(status_python_rect_, x, y);
-  const bool menu_title_changed = menu_.hot_title() != prev_hot_menu_title;
-  const bool sidebar_hot_changed =
-      remote_hot_changed || sidebar_.revision() != prev_sidebar_rev ||
-      search_view_.revision() != prev_search_rev || scm_.revision() != prev_scm_rev ||
-      debug_panel_.revision() != prev_debug_rev || outline_.revision() != prev_outline_rev;
-  const bool bottom_hot_changed =
-      problems_view_.revision() != prev_problems_rev || hot_bottom_hit_ != prev_hot_bottom ||
-      hot_term_row_ != prev_hot_term_row;
-  const bool ipython_hot_changed =
-      hot_ipython_btn_ != prev_hot_ipython_btn || data_panel_.revision() != prev_data_rev;
-  const bool status_hot_changed =
-      hot_status_cmake_ != prev_hot_cmake || hot_status_git != prev_hot_status_git ||
-      hot_status_git_graph != prev_hot_status_git_graph ||
-      hot_status_remote != prev_hot_status_remote || hot_status_python != prev_hot_status_python;
-  const bool debug_toolbar_changed = hot_debug_toolbar_ != prev_hot_debug_toolbar;
-  const bool cursor_kind_changed = cur != prev_cur;
-  // 仅在真实悬停/拖拽/浮层视觉状态变化时置脏；空移过顶栏/侧栏/底栏/分屏边缘不再触发整窗重绘。
-  move_redraw_ = move_redraw_ || git_hot_changed || any_drag || any_overlay || prev_hover ||
-                 content_hot_changed || split_content_hot_changed ||
-                 welcome_hover_ != prev_welcome || menu_title_changed ||
-                 sidebar_hot_changed || bottom_hot_changed || ipython_hot_changed ||
-                 status_hot_changed || debug_toolbar_changed ||
-                 (cursor_kind_changed &&
-                  (cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2 ||
-                   cur == 4 || prev_cur == 4)) ||
-                 hot_tab_ != prev_hot_tab || hot_breadcrumb_ != prev_hot_crumb ||
-                 hot_activity_ != prev_hot_act;
-  if (move_redraw_) {
-    if (any_overlay || prev_hover || any_drag || menu_title_changed || debug_toolbar_changed ||
-        (cursor_kind_changed && (cur == 1 || cur == 2 || prev_cur == 1 || prev_cur == 2)) ||
-        (cursor_kind_changed && (cur == 4 || prev_cur == 4) && !git_hot_changed && !nav_changed)) {
-      move_full = true;
-    } else {
-      if (dragging_ || git_hot_changed || nav_changed || welcome_hover_ != prev_welcome ||
-          content_hot_changed)
-        move_regs |= kRegEditor | (split_on() ? kRegSplit : kRegNone) | kRegStatus;
-      if (split_content_hot_changed) move_regs |= kRegSplit;
-      if (hot_tab_ != prev_hot_tab) move_regs |= kRegTabs;
-      if (hot_breadcrumb_ != prev_hot_crumb) move_regs |= kRegBreadcrumbs;
-      if (hot_activity_ != prev_hot_act) move_regs |= kRegActivity;
-      if (status_hot_changed) move_regs |= kRegStatus;
-      if (sidebar_hot_changed) move_regs |= kRegSidebar;
-      if (bottom_hot_changed) move_regs |= kRegBottom;
-      if (ipython_hot_changed) move_regs |= kRegIpython;
-      if (move_regs == kRegNone) move_full = true;
-    }
-  }
-  }();
-  if (move_redraw_) {
-    if (move_regs != kRegNone && !move_full)
-      mark_region(move_regs);
-    else
-      full_repaint_ = true;
-  }
 }
 
 

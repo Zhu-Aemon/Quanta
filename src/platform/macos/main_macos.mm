@@ -129,6 +129,7 @@ struct MacApp {
   int last_cursor = 0;
   bool dirty = true;
   bool interactive_dirty = false;
+  bool motion_dirty = false;
   bool presented_this_vsync = false;
   bool wake_armed = false;
   int idle_vsyncs = 0;
@@ -202,7 +203,7 @@ static void stop_app_loop() {
 }
 
 static void render_frame(MacApp& app);
-static void pump_all(MacApp& app, bool interactive = false);
+static void pump_all(MacApp& app, core::FrameUrgency urgency = core::FrameUrgency::Passive);
 
 static void request_interactive_render(MacApp& app) {
   app.dirty = true;
@@ -214,14 +215,29 @@ static void request_interactive_render(MacApp& app) {
   }
 }
 
+static void request_motion_render(MacApp& app) {
+  app.dirty = true;
+  app.motion_dirty = true;
+  app.idle_vsyncs = 0;
+  if (@available(macOS 14.0, *)) {
+    CADisplayLink* dl = static_cast<CADisplayLink*>(app.display_link);
+    if (dl && dl.paused) dl.paused = NO;
+  }
+}
+
 static void flush_runloop_pass(MacApp& app) {
-  if (!app.ws || (!app.dirty && !app.interactive_dirty)) return;
+  if (!app.ws || (!app.dirty && !app.interactive_dirty && !app.motion_dirty)) return;
   if (app.interactive_dirty) {
     if (app.presented_this_vsync && app.display_link) return;
     app.interactive_dirty = false;
-    pump_all(app, true);
+    app.motion_dirty = false;
+    pump_all(app, core::FrameUrgency::Discrete);
+  } else if (app.motion_dirty) {
+    if (app.presented_this_vsync && app.display_link) return;
+    app.motion_dirty = false;
+    pump_all(app, core::FrameUrgency::Motion);
   } else if (app.dirty) {
-    pump_all(app, false);
+    pump_all(app, core::FrameUrgency::Passive);
   }
 }
 
@@ -234,7 +250,7 @@ static void schedule_pacer_wake(MacApp& app, int delay_ms) {
     g_app->wake_armed = false;
     if (g_app->ws && g_app->ws->animating()) g_app->dirty = true;
     if (g_app->dirty || g_app->pacer.has_pending() || (g_app->ws && g_app->ws->animating())) {
-      pump_all(*g_app, false);
+      pump_all(*g_app, core::FrameUrgency::Passive);
     }
   });
 }
@@ -256,7 +272,7 @@ static void render_frame(MacApp& app) {
   }
 }
 
-static void pump_all(MacApp& app, bool interactive) {
+static void pump_all(MacApp& app, core::FrameUrgency urgency) {
   if (!app.ws) return;
   try {
     if (app.mouse_dragging && app.ws->auto_scroll(app.mouse_x, app.mouse_y)) app.dirty = true;
@@ -279,7 +295,7 @@ static void pump_all(MacApp& app, bool interactive) {
   }
 
   const core::FrameDecision dec = app.pacer.evaluate(
-      app.dirty, interactive, app.ws->has_render_hold(), app.ws->animating(),
+      app.dirty, urgency, app.ws->has_render_hold(), app.ws->animating(),
       std::chrono::steady_clock::now());
   if (dec.draw_now) {
     render_frame(app);
@@ -376,7 +392,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     if (utf8 && *utf8) g_app->ws->open_path(utf8);
   }
   g_app->dirty = true;
-  pump_all(*g_app, true);
+  pump_all(*g_app, core::FrameUrgency::Discrete);
   [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
 }
 
@@ -480,7 +496,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
-  request_interactive_render(*g_app);
+  request_motion_render(*g_app);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
@@ -491,7 +507,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   g_app->mouse_x = p.x;
   g_app->mouse_y = p.y;
   g_app->ws->mouse_move(p.x, p.y);
-  if (g_app->ws->take_move_redraw()) request_interactive_render(*g_app);
+  if (g_app->ws->take_move_redraw()) request_motion_render(*g_app);
 }
 
 - (void)flagsChanged:(NSEvent*)event {
@@ -568,10 +584,15 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     g_app->dirty = true;
     g_app->interactive_dirty = true;
   }
-  if (g_app->dirty || g_app->interactive_dirty) {
-    const bool inter = g_app->interactive_dirty;
+  if (g_app->dirty || g_app->interactive_dirty || g_app->motion_dirty ||
+      g_app->pacer.motion_pending()) {
+    const core::FrameUrgency urg = g_app->interactive_dirty
+                                       ? core::FrameUrgency::Discrete
+                                       : (g_app->motion_dirty ? core::FrameUrgency::Motion
+                                                              : core::FrameUrgency::Passive);
     g_app->interactive_dirty = false;
-    pump_all(*g_app, inter);
+    g_app->motion_dirty = false;
+    pump_all(*g_app, urg);
     g_app->idle_vsyncs = 0;
   } else if (!g_app->ws || (!g_app->ws->animating() && !g_app->pacer.has_pending())) {
     if (++g_app->idle_vsyncs >= 3) {
@@ -729,7 +750,7 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
   }
   if (any) {
     g_app->dirty = true;
-    pump_all(*g_app, true);
+    pump_all(*g_app, core::FrameUrgency::Discrete);
   }
   return any ? YES : NO;
 }
@@ -849,7 +870,7 @@ int main(int argc, char** argv) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     app.menu_target = platform::build_native_macos_menu(*app.ws, [&app] {
       app.dirty = true;
-      pump_all(app, true);
+      pump_all(app, core::FrameUrgency::Discrete);
     });
 
     if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIconFile"]) {

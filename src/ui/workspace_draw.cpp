@@ -957,6 +957,8 @@ void Workspace::draw(Painter& p) {
     }
   }
   drawn_state_ = current_drawn_state();
+  move_ack_valid_ = false;
+  overlay_move_dirty_ = false;
   full_repaint_ = false;
   lsp_dirty_ = false;
   dirty_regions_ = kRegNone;
@@ -996,6 +998,14 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
       git_diff_ready_ || git_log_ready_ || !hot_scm_tip.empty();
 
   // 各区域完全自报版本号，Workspace 不再探测或枚举子控件私有字段，避免新旧面板状态漏记。
+  s.menu_rev = menu_.revision();
+  {
+    uint64_t h = rev_mix(0, debug_active_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(hot_debug_toolbar_));
+    h = rev_mix_double(h, debug_toolbar_off_x_);
+    h = rev_mix_double(h, debug_toolbar_off_y_);
+    s.debug_toolbar_rev = h;
+  }
   {
     uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_activity_));
     h = rev_mix(h, scm_.change_count());
@@ -1163,6 +1173,7 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
   const DrawnState cur = current_drawn_state();
 
   unsigned regs = dirty_regions_;
+  if (cur.menu_rev != drawn_state_.menu_rev) regs |= kRegMenu;
   if (cur.activity_rev != drawn_state_.activity_rev) regs |= kRegActivity;
   if (cur.sidebar_rev != drawn_state_.sidebar_rev) regs |= kRegSidebar;
   if (cur.tabs_rev != drawn_state_.tabs_rev) regs |= kRegTabs;
@@ -1183,7 +1194,9 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
 
   const bool structural_same =
       !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
-      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
+      !drawn_state_.overlays_open &&
+      cur.debug_toolbar_rev == drawn_state_.debug_toolbar_rev &&
+      cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
       cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
       cur.term_split == drawn_state_.term_split &&
@@ -1244,6 +1257,8 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
       update_out.dirty_rects.push_back(editor_pane);
     }
     drawn_state_ = cur;
+    move_ack_valid_ = false;
+    overlay_move_dirty_ = false;
     dirty_regions_ = kRegNone;
     return true;
   }
@@ -1268,6 +1283,14 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
 
     const double wb = work_bottom();
     const double top_menu_h = menu_h();
+    if ((regs & kRegMenu) && !zen_ && !native_menu_ && !menu_.open() && menu_h() > 0) {
+      const Rect mr{0.0, 0.0, static_cast<double>(w_), menu_h()};
+      p.save();
+      p.clip(mr);
+      menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
+      p.restore();
+      add_dirty_rect(mr);
+    }
     if ((regs & kRegActivity) && !activity_hidden_) {
       const Rect ar{activity_left(), top_menu_h, kActivityW, std::max(0.0, wb - top_menu_h)};
       p.save();
@@ -1374,6 +1397,8 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
     }
 
     drawn_state_ = current_drawn_state();
+    move_ack_valid_ = false;
+    overlay_move_dirty_ = false;
     dirty_regions_ = kRegNone;
     return !update_out.empty();
   }

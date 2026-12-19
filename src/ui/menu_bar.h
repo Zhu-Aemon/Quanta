@@ -6,6 +6,7 @@
 
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/retained.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -39,6 +40,13 @@ class MenuBar {
   const std::vector<Menu>& menus() const { return menus_; }
   bool open() const { return open_ >= 0; }
   int hot_title() const { return hot_title_; }
+  uint64_t revision() const {
+    uint64_t h = rev_mix(0, static_cast<uint64_t>(open_ + 2));
+    h = rev_mix(h, static_cast<uint64_t>(hot_title_ + 2));
+    h = rev_mix(h, static_cast<uint64_t>(hot_entry_ + 2));
+    h = rev_mix(h, static_cast<uint64_t>(first_ + 2));
+    return h;
+  }
   /// Alt+F / Alt+E 这类助记键：直接展开对应菜单。
   void open_index(int index);
   void close();

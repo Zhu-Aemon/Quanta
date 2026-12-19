@@ -14704,6 +14704,7 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     mws.mouse_move(30, 15);
     check(mws.take_move_redraw() && mws.draw_retained(mcp, mupd),
           "移入菜单栏标题正常触发悬停重绘");
+    check(mupd.bounds.h <= 40.0, "菜单栏标题悬停仅局部重绘顶部菜单栏");
     mws.mouse_move(31, 15);
     check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
           "同一菜单栏标题内微移不再重复重绘");
@@ -14806,6 +14807,43 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     }
     check(pres.blit_count() == before_blits + 1,
           "X11 滚轮 Release 与后续空闲 pump 不再产生第 2 次 blit");
+
+    // 跨后端局部脏矩形契约：同时改动顶部菜单栏与左侧活动栏两块互不相连区域时，
+    // ShmPresentBackend 与 RemoteCopyPresentBackend 都必须逐块提交 dirty_rects 而非外接框整窗像素。
+    {
+      ui::FrameUpdate disj;
+      disj.bounds = ui::Rect{0, 0, 1280, 860};
+      disj.dirty_rects.push_back(ui::Rect{0, 0, 1280, 30});
+      disj.dirty_rects.push_back(ui::Rect{0, 30, 48, 804});
+      uint64_t bc = 0, up = 0;
+      ui::Rect lr;
+      auto shm_b = platform::create_x11_shm_backend();
+      cairo_surface_t* sh_s = nullptr;
+      if (shm_b && shm_b->create(dpy, win, 1280, 860, sh_s)) {
+        shm_b->present(dpy, win, disj, 1.0, bc, up, lr);
+        check(bc == 1 && up == 1280ULL * 30ULL + 48ULL * 804ULL,
+              "ShmPresentBackend 按 dirty_rects 分块提交而不上传外接框整窗像素");
+        shm_b->destroy(dpy);
+        if (sh_s) cairo_surface_destroy(sh_s);
+      }
+      auto copy_b = platform::create_x11_remote_copy_backend();
+      cairo_surface_t* cp_s = nullptr;
+      bc = 0;
+      up = 0;
+      if (copy_b && copy_b->create(dpy, win, 1280, 860, cp_s)) {
+        // 首帧初始化整窗，第二帧验证脏矩形上传量精确等于两块之和。
+        ui::FrameUpdate init_u;
+        init_u.bounds = ui::Rect{0, 0, 1280, 860};
+        copy_b->present(dpy, win, init_u, 1.0, bc, up, lr);
+        bc = 0;
+        up = 0;
+        copy_b->present(dpy, win, disj, 1.0, bc, up, lr);
+        check(bc == 1 && up == 1280ULL * 30ULL + 48ULL * 804ULL,
+              "RemoteCopyPresentBackend 按 dirty_rects 分块提交而不上传外接框整窗像素");
+        copy_b->destroy(dpy);
+        if (cp_s) cairo_surface_destroy(cp_s);
+      }
+    }
 
     pres.teardown_device();
     pres.release_gc();

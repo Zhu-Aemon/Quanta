@@ -140,6 +140,7 @@ struct App {
   bool fullscreen = false;
   bool dirty = true;
   bool interactive_dirty = false;
+  bool motion_dirty = false;
   std::string last_title;
   // 鼠标位置先记下来，主循环每帧只处理最新一次：拖动时消息以 1kHz 到达，
   // 每条都触发重绘（1.9ms/帧）会把界面拖到卡死。
@@ -549,7 +550,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
       app.ws->mouse_move(app.mouse_x, app.mouse_y);
       if (app.ws->take_move_redraw()) {
         app.dirty = true;
-        app.interactive_dirty = true;
+        app.motion_dirty = true;
       }
     }
     // 拖选到编辑区边缘外时持续滚屏，不要求鼠标继续移动。
@@ -564,16 +565,22 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     }
 
     const bool has_work = app.dirty || app.svc.has_activity(*app.ws);
+    const core::FrameUrgency urgency = app.interactive_dirty
+                                           ? core::FrameUrgency::Discrete
+                                           : (app.motion_dirty ? core::FrameUrgency::Motion
+                                                               : core::FrameUrgency::Passive);
     const core::FrameDecision dec =
-        app.pacer.evaluate(has_work, app.interactive_dirty, app.ws->has_render_hold(),
-                           app.ws->animating(), std::chrono::steady_clock::now());
+        app.pacer.evaluate(has_work, urgency, app.ws->has_render_hold(), app.ws->animating(),
+                           std::chrono::steady_clock::now());
     if (dec.draw_now) {
       set_title(app, app.ws->title());
       render(app);
       app.dirty = false;
       app.interactive_dirty = false;
+      app.motion_dirty = false;
     } else if (has_work) {
       app.dirty = false;
+      app.motion_dirty = false;
     }
 
     const DWORD wait_ms =
