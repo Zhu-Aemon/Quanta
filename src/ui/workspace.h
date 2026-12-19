@@ -334,10 +334,15 @@ class Workspace {
   void format_selection();
   /// 编辑器字号（Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+滚轮），平台层据此重建画笔。
   int font_px() const { return font_px_; }
+  double ui_scale_setting() const { return settings_.ui_scale(); }
   std::string_view theme_name() const { return owned_theme_.name; }
   const Settings& settings() const { return settings_; }
   void zoom(int delta);
+  void set_ui_scale(double scale);
+  void step_ui_scale(int delta);
+  void pick_ui_scale();
   std::function<void()> on_zoom;
+  std::function<void()> on_ui_scale;
   std::function<void()> on_fullscreen;
   /// 光标悬停到可拖动的分界线/链接/差异块时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本 4=手型。
   std::function<void(int)> on_cursor;
@@ -1164,6 +1169,7 @@ class Workspace {
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
   GlyphRasterMode applied_glyph_mode_ = GlyphRasterMode::Default;
+  double applied_ui_scale_ = 0.0;
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
   RemotePanel remote_panel_;

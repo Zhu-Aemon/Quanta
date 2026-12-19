@@ -26,7 +26,7 @@ class X11PresentBackend {
                       cairo_surface_t*& out_surface) = 0;
   virtual void destroy(Display* dpy) = 0;
   virtual void sync_before_draw(Display* dpy) { (void)dpy; }
-  virtual void present(Display* dpy, Window win, const ui::FrameUpdate& update,
+  virtual void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
                        uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) = 0;
   virtual void blit_rect(Display* dpy, Window win, int x, int y, int w, int h,
                          uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) = 0;
@@ -46,7 +46,8 @@ class X11SurfacePresenter {
   X11SurfacePresenter& operator=(const X11SurfacePresenter&) = delete;
 
   void set_backend_factory(BackendFactory factory) { backend_factory_ = std::move(factory); }
-  void make_device(Display* dpy, Window win, ui::Workspace& ws, int width, int height);
+  void make_device(Display* dpy, Window win, ui::Workspace& ws, int width, int height,
+                   double scale = 1.0);
   void teardown_device();
   void release_gc() {}
 
@@ -58,6 +59,9 @@ class X11SurfacePresenter {
 
   int width() const { return host_.width(); }
   int height() const { return host_.height(); }
+  int pixel_width() const { return pixel_width_; }
+  int pixel_height() const { return pixel_height_; }
+  double scale() const { return host_.scale(); }
   uint64_t blit_count() const { return blit_count_ + host_.blit_count(); }
   uint64_t upload_pixels() const { return upload_pixels_ + host_.upload_pixels(); }
   ui::Rect last_blit_rect() const {
@@ -71,6 +75,8 @@ class X11SurfacePresenter {
   SurfaceHost host_;
   X11RenderBackend* raw_backend_ = nullptr;
   BackendFactory backend_factory_;
+  int pixel_width_ = 0;
+  int pixel_height_ = 0;
   uint64_t blit_count_ = 0;
   uint64_t upload_pixels_ = 0;
   ui::Rect last_blit_rect_{};
@@ -112,5 +118,7 @@ X11DisplayCaps probe_x11_display_caps(Display* dpy);
 X11DisplayProfile resolve_x11_display_profile(const X11DisplayCaps& caps);
 X11DisplayProfile detect_x11_display_profile(Display* dpy);
 bool detect_x11_smooth_scroll(Display* dpy);
+double detect_x11_scale(Display* dpy);
+double resolve_x11_scale(Display* dpy, double configured_scale);
 
 }  // namespace platform

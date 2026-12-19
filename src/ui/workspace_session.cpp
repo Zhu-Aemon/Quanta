@@ -475,6 +475,10 @@ void Workspace::init_commands() {
       {"view.zoomIn", [this] { zoom(1); }},
       {"view.zoomOut", [this] { zoom(-1); }},
       {"view.zoomReset", [this] { zoom(0); }},
+      {"view.uiScaleIn", [this] { step_ui_scale(1); }},
+      {"view.uiScaleOut", [this] { step_ui_scale(-1); }},
+      {"view.uiScaleReset", [this] { set_ui_scale(0.0); }},
+      {"view.uiScale", [this] { pick_ui_scale(); }},
       {"view.minimap", [this] { toggle_minimap(); }},
       {"view.wordWrap", [this] { toggle_word_wrap(); }},
       {"view.tabWrap", [this] {
@@ -776,6 +780,7 @@ void Workspace::build_menus() {
   view.entries.push_back({"放大字号", "Ctrl+=", [this] { zoom(1); }});
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
   view.entries.push_back({"重置缩放", "Ctrl+0", [this] { zoom(0); }});
+  view.entries.push_back({"界面缩放…", "", [this] { pick_ui_scale(); }});
   view.entries.push_back({"", "", {}, true});
   for (const ThemeEntry& e : all_themes()) {
     view.entries.push_back({e.name, "", [this, name = std::string(e.name)] {
@@ -1050,11 +1055,64 @@ void Workspace::zoom(int delta) {
   if (on_zoom) on_zoom();
 }
 
+void Workspace::set_ui_scale(double scale) {
+  const double clamped = scale <= 0.0 ? 0.0 : std::clamp(scale, 1.0, 3.0);
+  if (std::abs(settings_.ui_scale() - clamped) < 1e-4 &&
+      std::abs(applied_ui_scale_ - clamped) < 1e-4) {
+    return;
+  }
+  settings_.set_ui_scale(clamped);
+  apply_settings_now();
+  save_settings();
+  save_global_state();
+}
+
+void Workspace::step_ui_scale(int delta) {
+  static constexpr double kSteps[5] = {1.0, 1.25, 1.5, 1.75, 2.0};
+  const double cur = settings_.ui_scale() > 0.0 ? settings_.ui_scale() : 1.0;
+  int idx = 0;
+  double best = 99.0;
+  for (int i = 0; i < 5; ++i) {
+    const double d = std::abs(cur - kSteps[i]);
+    if (d < best) {
+      best = d;
+      idx = i;
+    }
+  }
+  idx = std::clamp(idx + (delta >= 0 ? 1 : -1), 0, 4);
+  set_ui_scale(kSteps[idx]);
+}
+
+void Workspace::pick_ui_scale() {
+  struct Opt {
+    const char* label;
+    double val;
+  };
+  static constexpr Opt kOpts[6] = {
+      {"自动（跟随系统 DPI / 环境变量）", 0.0},
+      {"100%", 1.0},
+      {"125%", 1.25},
+      {"150%", 1.5},
+      {"175%", 1.75},
+      {"200%", 2.0},
+  };
+  std::vector<Picker::Item> items;
+  for (const Opt& o : kOpts) {
+    const bool active =
+        (o.val == 0.0 && settings_.ui_scale() <= 0.0) ||
+        (o.val > 0.0 && std::abs(settings_.ui_scale() - o.val) < 1e-4);
+    items.push_back(
+        {o.label, active ? "当前" : "", [this, v = o.val] { set_ui_scale(v); }});
+  }
+  picker_.open("选择界面缩放倍率", std::move(items));
+}
 
 void Workspace::apply_settings() {
   if (!settings_.take_changed()) return;
+  const bool ui_scale_changed = std::abs(settings_.ui_scale() - applied_ui_scale_) > 1e-4;
   apply_settings_now();
   save_settings();
+  if (ui_scale_changed) save_global_state();
 }
 
 
@@ -1062,13 +1120,22 @@ void Workspace::apply_settings_now() {
   set_theme(resolve_theme(settings_.theme()));
   const bool font_changed = settings_.font_px() != font_px_;
   const bool glyph_changed = settings_.resolved_glyph_mode() != applied_glyph_mode_;
+  const bool ui_scale_changed = std::abs(settings_.ui_scale() - applied_ui_scale_) > 1e-4;
   const bool tab_wrap_changed = settings_.tab_wrap() != tab_wrap_;
   if (font_changed) font_px_ = settings_.font_px();
   if (glyph_changed) applied_glyph_mode_ = settings_.resolved_glyph_mode();
+  if (ui_scale_changed) {
+    applied_ui_scale_ = settings_.ui_scale();
+    full_repaint_ = true;
+  }
   tab_wrap_ = settings_.tab_wrap();
   if ((font_changed || glyph_changed) && metrics_ready_ && on_zoom) {
     // 字号或字形栅格化模式变化都需要重建绘图设备与 scaled font 缓存。
     on_zoom();
+  }
+  if (ui_scale_changed && metrics_ready_) {
+    if (on_ui_scale) on_ui_scale();
+    else if (on_zoom) on_zoom();
   }
   if (tab_wrap_changed) layout_views();
   for (Tab& t : tabs_) {
@@ -1104,6 +1171,10 @@ void Workspace::load_global_state() {
   };
   read_list("workspaces", recent_workspaces_);
   read_list("recent_files", recent_files_);
+  if (const core::Json* sc = j.find("ui_scale")) {
+    settings_.set_ui_scale(Settings::parse_ui_scale(*sc));
+    applied_ui_scale_ = settings_.ui_scale();
+  }
 }
 
 
@@ -1116,6 +1187,10 @@ void Workspace::save_global_state() {
   if (!out) return;
   core::Json j = core::Json::object();
   j.set("last_workspace", core::Json(last_workspace_));
+  if (settings_.ui_scale() > 0.0)
+    j.set("ui_scale", core::Json(settings_.ui_scale()));
+  else
+    j.set("ui_scale", core::Json("auto"));
   core::Json workspaces = core::Json::array();
   for (const std::string& w : recent_workspaces_) workspaces.push(core::Json(w));
   j.set("workspaces", std::move(workspaces));
@@ -1349,7 +1424,7 @@ void Workspace::load_settings() {
       core::Json filtered = core::Json::object();
       for (const auto& [k, v] : *map) {
         if (k == "theme" || k == "font_size" || k == "glyph_mode" || k == "vnc_glyph_mode" ||
-            k == "smooth_scroll" || k == "sidebar_width") {
+            k == "smooth_scroll" || k == "sidebar_width" || k == "ui_scale") {
           continue;
         }
         filtered.set(k, v);
@@ -1357,12 +1432,22 @@ void Workspace::load_settings() {
       cfg = std::move(filtered);
     }
   };
+  // 界面缩放是单机显示器级的全局设置（存在 state.json），不随单个工程或远端工程状态覆盖本机显示器。
   if (is_remote()) {
     // 远端工程的字体字号、主题、光栅化与侧栏宽度不覆盖本机显示设置（例如 4K Linux 与 Mac 互连）。
     strip_display_local(j);
     strip_display_local(proj_cfg);
-  } else if (has_state && has_proj) {
-    strip_display_local(proj_cfg);
+  } else {
+    if (j.find("ui_scale") != nullptr) {
+      if (const auto* map = j.object_items()) {
+        core::Json filtered = core::Json::object();
+        for (const auto& [k, v] : *map) {
+          if (k != "ui_scale") filtered.set(k, v);
+        }
+        j = std::move(filtered);
+      }
+    }
+    if (has_state && has_proj) strip_display_local(proj_cfg);
   }
   settings_.load(j);
   if (has_state && has_proj) {

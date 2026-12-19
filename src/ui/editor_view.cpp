@@ -796,9 +796,11 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   } else {
     draw_scroll_ = scroll_pos_;
   }
+  const double dpr = std::max(1.0, p.pixel_scale());
   const double raw_pos =
       std::clamp(draw_scroll_, 0.0, static_cast<double>(std::max(0, total_v - 1)));
-  const double snapped_px = std::round(raw_pos * lh_);
+  // 按设备像素格对齐滚动偏移：在 1.25x / 1.5x / 2x 缩放下 scroll_copy 位移严格是整数物理像素。
+  const double snapped_px = std::round(raw_pos * lh_ * dpr) / dpr;
   const double pos = lh_ > 0.0 ? snapped_px / lh_ : raw_pos;
   const int top_i = static_cast<int>(std::floor(pos));
   const double sub = pos - static_cast<double>(top_i);

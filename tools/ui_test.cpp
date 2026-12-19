@@ -1629,6 +1629,23 @@ void test_settings_editor_display_toggles() {
   check(settings.tab_wrap() && settings.save().find("tab_wrap")->boolean(),
         "设置加载与保存 tab_wrap 开关");
 
+  check(settings.ui_scale() == 0.0, "默认界面缩放为自动（0.0）");
+  {
+    core::Json jsc = core::Json::object();
+    jsc.set("ui_scale", core::Json("150%"));
+    settings.load(jsc);
+    check(std::abs(settings.ui_scale() - 1.5) < 1e-4, "设置加载百分比字符串 150% 解析为 1.5");
+    jsc.set("ui_scale", core::Json(2.0));
+    settings.load(jsc);
+    check(std::abs(settings.ui_scale() - 2.0) < 1e-4 &&
+              std::abs(settings.save().find("ui_scale")->number() - 2.0) < 1e-4,
+          "设置加载与保存数值倍率 2.0");
+    jsc.set("ui_scale", core::Json("auto"));
+    settings.load(jsc);
+    check(settings.ui_scale() == 0.0 && settings.save().find("ui_scale")->str() == "auto",
+          "设置加载与保存 auto 回退为 0.0");
+  }
+
   ui::DiffView diff_tab;
   diff_tab.set_metrics(8, 16, 20, 14);
   diff_tab.place({0, 0, 800, 300});

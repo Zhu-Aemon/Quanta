@@ -88,7 +88,7 @@ class Settings {
   void set_smooth_scroll_default(bool on) {
     if (!smooth_scroll_set_) smooth_scroll_ = on;
   }
-  const std::string& glyph_mode() const { return glyph_mode_; }
+  std::string glyph_mode() const { return glyph_mode_; }
   void set_glyph_mode(std::string mode) {
     if (mode == "quantized") mode = "subpixel_quantized";
     if (mode == "subpixel_quantized" || mode == "aliased" || mode == "default")
@@ -103,6 +103,10 @@ class Settings {
     if (glyph_mode_ == "default") return GlyphRasterMode::Default;
     return default_glyph_mode_;
   }
+  static double parse_ui_scale(const core::Json& v);
+  /// 界面缩放倍率：0.0 表示自动（Linux 读 Xft.dpi/GDK_SCALE），> 0 为显式倍率（1.0~3.0）。
+  double ui_scale() const { return ui_scale_; }
+  void set_ui_scale(double scale);
   bool trim_trailing_whitespace() const { return trim_trailing_; }
   bool insert_final_newline() const { return insert_final_newline_; }
   bool format_on_save() const { return format_on_save_; }
@@ -146,7 +150,7 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 15;
+  static constexpr int kItems = 16;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -184,6 +188,7 @@ class Settings {
   bool render_ws_ = true;
   std::string glyph_mode_ = "auto";
   GlyphRasterMode default_glyph_mode_ = GlyphRasterMode::Default;
+  double ui_scale_ = 0.0;
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

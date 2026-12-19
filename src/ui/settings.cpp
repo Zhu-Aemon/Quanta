@@ -81,8 +81,38 @@ std::string Settings::value_text(int index) const {
                         ? "无抗锯齿"
                         : (glyph_mode_ == "default" ? "标准抗锯齿" : "自动"));
     case 14: return tab_wrap_ ? "开" : "关";
+    case 15:
+      if (ui_scale_ <= 0.0) return "自动";
+      return std::to_string(static_cast<int>(std::lround(ui_scale_ * 100.0))) + "%";
     default: return {};
   }
+}
+
+double Settings::parse_ui_scale(const core::Json& v) {
+  if (v.is_string()) {
+    const std::string& s = v.str();
+    if (s == "auto" || s == "自动" || s.empty()) return 0.0;
+    try {
+      size_t pos = 0;
+      double val = std::stod(s, &pos);
+      if (pos < s.size() && s[pos] == '%') val /= 100.0;
+      return val <= 0.0 ? 0.0 : std::clamp(val, 1.0, 3.0);
+    } catch (...) {
+      return 0.0;
+    }
+  }
+  if (v.is_number()) {
+    const double val = v.number();
+    return val <= 0.0 ? 0.0 : std::clamp(val, 1.0, 3.0);
+  }
+  return 0.0;
+}
+
+void Settings::set_ui_scale(double scale) {
+  const double clamped = scale <= 0.0 ? 0.0 : std::clamp(scale, 1.0, 3.0);
+  if (std::abs(ui_scale_ - clamped) < 1e-4) return;
+  ui_scale_ = clamped;
+  ++ui_rev_;
 }
 
 void Settings::cycle(int index, int dir) {
@@ -132,6 +162,21 @@ void Settings::cycle(int index, int dir) {
       break;
     }
     case 14: tab_wrap_ = !tab_wrap_; break;
+    case 15: {
+      static constexpr double kScales[6] = {0.0, 1.0, 1.25, 1.5, 1.75, 2.0};
+      int cur = 0;
+      double best = 99.0;
+      for (int k = 0; k < 6; ++k) {
+        const double d = std::abs(ui_scale_ - kScales[k]);
+        if (d < best) {
+          best = d;
+          cur = k;
+        }
+      }
+      cur = (cur + (dir > 0 ? 1 : 5)) % 6;
+      ui_scale_ = kScales[cur];
+      break;
+    }
     default: return;
   }
   changed_ = true;
@@ -277,7 +322,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "主题",             "行号",         "缩进宽度",       "字号",       "自动换行",
       "自动保存",         "使用 Tab 缩进", "平滑滚动",       "保存时删除行尾空格",
       "保存时补最终换行", "保存时格式化",  "缩进参考线",     "显示空白字符", "字形光栅化",
-      "标签栏自动换行"};
+      "标签栏自动换行",   "界面缩放"};
   static const char* kDescs[kItems] = {
       "切换编辑器、侧边栏与高亮主题配色",
       "在编辑器左侧显示行号槽与代码折叠箭头",
@@ -294,10 +339,11 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "用点显示空格、用箭头显示 Tab",
       "配置字形抗锯齿与覆盖率量化策略（远程桌面默认开启亚像素量化）",
       "开启后标签过多时自动折行显示，否则保持单行并支持横向滚动",
+      "原生矢量缩放整个界面、图标与边框（自动时 Linux 读取 Xft.dpi / GDK_SCALE）",
   };
   static const char* kSecTitle[kItems] = {
       "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
-      nullptr,    nullptr,        "编辑器显示", nullptr, nullptr, nullptr, nullptr};
+      nullptr,    nullptr,        "编辑器显示", nullptr, nullptr, nullptr, nullptr, nullptr};
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -314,7 +360,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   const double seg_w = lh > 21.0 ? std::round(lh * 1.6) : 34.0;
   const double btn_w = lh > 21.0 ? std::round(lh * 1.3) : 28.0;
   auto ctrl_width = [&](int i) -> double {
-    if (i == 0 || i == 13)
+    if (i == 0 || i == 13 || i == 15)
       return arrow_w * 2 + std::max(120.0, p.text_width(value_text(i)) + 20.0);
     if (i == 2) return seg_w * 3.0;
     if (i == 3) return btn_w * 2 + std::max(56.0, p.text_width(value_text(i)) + 16.0);
@@ -384,7 +430,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     const double ctrl_base = ctrl_y + (ctrl_h - lh) / 2.0 + asc;
     const double right = card.right() - 16.0;
 
-    if (i == 0 || i == 13) {
+    if (i == 0 || i == 13 || i == 15) {
       // 分段左右箭头选择器：<  值  >
       const std::string val = value_text(i);
       const double label_w = std::max(120.0, p.text_width(val) + 20.0);
@@ -532,6 +578,9 @@ void Settings::load(const core::Json& j) {
   } else if (const core::Json* legacy = j.find("vnc_glyph_mode")) {
     if (legacy->is_string()) set_glyph_mode(legacy->str());
   }
+  if (const core::Json* v = j.find("ui_scale")) {
+    set_ui_scale(parse_ui_scale(*v));
+  }
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -560,6 +609,10 @@ core::Json Settings::save() const {
   j.set("indent_guides", core::Json(indent_guides_));
   j.set("render_whitespace", core::Json(render_ws_));
   j.set("glyph_mode", core::Json(glyph_mode_));
+  if (ui_scale_ > 0.0)
+    j.set("ui_scale", core::Json(ui_scale_));
+  else
+    j.set("ui_scale", core::Json("auto"));
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));

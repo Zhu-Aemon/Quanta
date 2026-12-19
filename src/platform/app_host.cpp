@@ -433,7 +433,16 @@ CliArgs parse_cli_args(int argc, char** argv, const char* version) {
 int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& files,
                         const std::string& out, int width, int height, int font_px) {
   ensure_font_provider();
-  cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+  double scale = 1.0;
+  if (const char* sc_env = std::getenv("QUANTA_SCALE"); sc_env && *sc_env) {
+    char* end = nullptr;
+    const double v = std::strtod(sc_env, &end);
+    if (end != sc_env && std::isfinite(v) && v >= 1.0) scale = std::clamp(v, 1.0, 3.0);
+  }
+  const int px_w = std::max(1, static_cast<int>(std::lround(width * scale)));
+  const int px_h = std::max(1, static_cast<int>(std::lround(height * scale)));
+  cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px_w, px_h);
+  cairo_surface_set_device_scale(img, scale, scale);
   cairo_t* cr = cairo_create(img);
   {
     ui::GlyphRasterMode gm = ui::GlyphRasterMode::Default;

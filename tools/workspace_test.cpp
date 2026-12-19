@@ -14821,10 +14821,59 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
       check(delta_px > 0 && delta_px < 1280ULL * 860ULL / 4,
             "RemoteCopyPresentBackend 通过 XCopyArea + 最小脏带大幅压低单次滚动上传像素量");
 
+      // 原生设备缩放（1.5x）验证：1920x1290 物理窗口映射为 1280x860 逻辑坐标，
+      // 滚轮局部增量上传像素按物理倍率放大后仍严格低于全屏大小。
+      pres.make_device(dpy, win, xws, 1920, 1290, 1.5);
+      check(pres.pixel_width() == 1920 && pres.pixel_height() == 1290 &&
+                pres.width() == 1280 && pres.height() == 860 &&
+                std::abs(pres.scale() - 1.5) < 1e-4,
+            "X11SurfacePresenter 原生 1.5x 缩放正确换算物理与逻辑尺寸");
+      check(pres.render(xws), "X11SurfacePresenter 1.5x 缩放首帧渲染成功");
+      const uint64_t sc_base = pres.upload_pixels();
+      xws.scroll_at(600, 300, 3, false);
+      check(pres.render(xws), "X11SurfacePresenter 1.5x 缩放增量滚动成功");
+      const uint64_t sc_delta = pres.upload_pixels() - sc_base;
+      check(sc_delta > 0 && sc_delta < 1920ULL * 1290ULL / 4,
+            "X11SurfacePresenter 1.5x 缩放按物理像素夹紧局部脏带");
+
       pres.teardown_device();
       XDestroyWindow(dpy, win);
       XCloseDisplay(dpy);
     }
+    check(std::abs(platform::resolve_x11_scale(nullptr, 1.75) - 1.75) < 1e-4,
+          "显式配置 ui_scale 覆盖默认 1.0");
+  }
+  {
+    TempDir sc_dir;
+    const char* prev_xdg = std::getenv("XDG_CONFIG_HOME");
+    const std::string saved_xdg = prev_xdg ? prev_xdg : "";
+    const std::string tmp_xdg = (sc_dir.path / "cfg").string();
+    set_env("XDG_CONFIG_HOME", tmp_xdg.c_str());
+    const fs::path proj_a = sc_dir.path / "proj_a";
+    const fs::path proj_b = sc_dir.path / "proj_b";
+    fs::create_directories(proj_a);
+    fs::create_directories(proj_b);
+    write_file(proj_b / ".quanta" / "settings.json", "{\"ui_scale\": 2.0}\n");
+    int ui_scale_cb = 0;
+    {
+      ui::Workspace ws_sc(ui::resolve_theme("Quanta Light"));
+      ws_sc.set_metrics(8, 16, 20, 15);
+      ws_sc.resize(1280, 860);
+      ws_sc.on_ui_scale = [&] { ++ui_scale_cb; };
+      ws_sc.open_folder(proj_a.string());
+      ws_sc.set_ui_scale(1.5);
+      check(std::abs(ws_sc.ui_scale_setting() - 1.5) < 1e-4 && ui_scale_cb == 1,
+            "Workspace::set_ui_scale 更新配置并立即触发缩放重建回调");
+    }
+    {
+      ui::Workspace ws_sc2(ui::resolve_theme("Quanta Light"));
+      ws_sc2.set_metrics(8, 16, 20, 15);
+      ws_sc2.resize(1280, 860);
+      ws_sc2.open_folder(proj_b.string());
+      check(std::abs(ws_sc2.ui_scale_setting() - 1.5) < 1e-4,
+            "ui_scale 从全局 state.json 继承且不被单工程 .quanta/settings.json 覆盖");
+    }
+    set_env("XDG_CONFIG_HOME", saved_xdg.c_str());
   }
 
   // 可插拔 GlyphSink 与 X11DisplayCaps 解耦策略回归：

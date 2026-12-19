@@ -98,6 +98,7 @@ struct App {
   bool modal_quit = false;
   bool im_dirty = false;
   int wheel_rows = 3;
+  double scale = 1.0;
   Atom utf8_string = 0;
   Atom net_wm_name = 0;
   std::string last_title;
@@ -161,7 +162,7 @@ void set_title(App& app, const std::string& text) {
 }
 
 void make_device(App& app, int width, int height) {
-  app.surf.make_device(app.dpy, app.win, *app.ws, width, height);
+  app.surf.make_device(app.dpy, app.win, *app.ws, width, height, app.scale);
   app.pacer.reset();
 }
 
@@ -175,9 +176,10 @@ void update_ime_rect(App& app) {
                           &app.win_root_x, &app.win_root_y, &child);
     app.win_root_valid = true;
   }
-  const int rx = app.win_root_x + x;
-  const int ry = app.win_root_y + std::max(0, y - h);
-  app.fim->set_cursor_rect(rx, ry, 1, std::max(1, h));
+  const double sc = std::max(1.0, app.surf.scale());
+  const int rx = app.win_root_x + static_cast<int>(std::lround(x * sc));
+  const int ry = app.win_root_y + static_cast<int>(std::lround(std::max(0, y - h) * sc));
+  app.fim->set_cursor_rect(rx, ry, 1, std::max(1, static_cast<int>(std::lround(h * sc))));
 }
 
 void render(App& app) {
@@ -403,7 +405,14 @@ int main(int argc, char** argv) {
   app.ws = std::make_unique<ui::Workspace>(theme);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
-  app.ws->on_zoom = [&app] { make_device(app, app.surf.width(), app.surf.height()); };
+  app.ws->on_zoom = [&app] {
+    make_device(app, app.surf.pixel_width(), app.surf.pixel_height());
+  };
+  app.ws->on_ui_scale = [&app] {
+    app.scale = platform::resolve_x11_scale(app.dpy, app.ws->ui_scale_setting());
+    make_device(app, app.surf.pixel_width(), app.surf.pixel_height());
+    update_ime_rect(app);
+  };
   app.ws->on_fullscreen = [&app] {
     if (!app.dpy || !app.win) return;
     const bool on = !app.fullscreen;
@@ -446,14 +455,14 @@ int main(int argc, char** argv) {
               app.surf.blit();
             else {
               if (!app.surf.has_backbuffer())
-                make_device(app, app.surf.width(), app.surf.height());
+                make_device(app, app.surf.pixel_width(), app.surf.pixel_height());
               modal_dirty = true;
             }
           }
           break;
         case ConfigureNotify:
-          if (ev.xconfigure.width != app.surf.width() ||
-              ev.xconfigure.height != app.surf.height()) {
+          if (ev.xconfigure.width != app.surf.pixel_width() ||
+              ev.xconfigure.height != app.surf.pixel_height()) {
             make_device(app, ev.xconfigure.width, ev.xconfigure.height);
             modal_dirty = true;
           }
@@ -547,7 +556,12 @@ int main(int argc, char** argv) {
   app.wheel_rows = disp_prof.wheel_rows;
   app.ws->set_smooth_scroll_default(disp_prof.smooth_scroll);
   app.ws->set_glyph_mode_default(disp_prof.glyph_mode);
+  app.scale = platform::resolve_x11_scale(app.dpy, app.ws->ui_scale_setting());
   const int screen = DefaultScreen(app.dpy);
+  const int init_w = std::min(DisplayWidth(app.dpy, screen),
+                              static_cast<int>(std::lround(kDefaultW * app.scale)));
+  const int init_h = std::min(DisplayHeight(app.dpy, screen),
+                              static_cast<int>(std::lround(kDefaultH * app.scale)));
   unsigned long bg_pixel = WhitePixel(app.dpy, screen);
   {
     XColor xc{};
@@ -560,7 +574,8 @@ int main(int argc, char** argv) {
   XSetWindowAttributes swa{};
   swa.background_pixel = bg_pixel;
   swa.bit_gravity = NorthWestGravity;
-  app.win = XCreateWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0, kDefaultW, kDefaultH, 0,
+  app.win = XCreateWindow(app.dpy, RootWindow(app.dpy, screen), 0, 0,
+                          static_cast<unsigned>(init_w), static_cast<unsigned>(init_h), 0,
                           CopyFromParent, InputOutput, CopyFromParent,
                           CWBackPixel | CWBitGravity, &swa);
   {
@@ -652,7 +667,7 @@ int main(int argc, char** argv) {
 
   set_title(app, app.ws->title());
   XMapWindow(app.dpy, app.win);
-  make_device(app, kDefaultW, kDefaultH);
+  make_device(app, init_w, init_h);
 
   // 输入法：XIM 失败就退回 XLookupString（只能是 ASCII），不影响启动。
   // IC 必须在窗口映射之后创建：映射前建的 IC 拿不到焦点，fcitx5 会把键全吃掉又不转发。
@@ -697,7 +712,7 @@ int main(int argc, char** argv) {
               app.surf.blit(ev.xexpose.x, ev.xexpose.y, ev.xexpose.width, ev.xexpose.height);
             } else if (ev.xexpose.count == 0) {
               if (!app.surf.has_backbuffer())
-                make_device(app, app.surf.width(), app.surf.height());
+                make_device(app, app.surf.pixel_width(), app.surf.pixel_height());
               dirty = true;
             }
             break;
@@ -708,8 +723,8 @@ int main(int argc, char** argv) {
             }
             break;
           case ConfigureNotify:
-            if (ev.xconfigure.width != app.surf.width() ||
-                ev.xconfigure.height != app.surf.height()) {
+            if (ev.xconfigure.width != app.surf.pixel_width() ||
+                ev.xconfigure.height != app.surf.pixel_height()) {
               make_device(app, ev.xconfigure.width, ev.xconfigure.height);
               // 窗口放大后只重建 surface 不重画，屏幕上就是「左上角一块界面 + 其余全白」，
               // 点哪里都不变，看起来就是卡死。
@@ -775,7 +790,7 @@ int main(int argc, char** argv) {
             if (app.fim && app.fim->available()) app.fim->focus_out();
             if (app.ic) XUnsetICFocus(app.ic);
             break;
-          case ButtonPress:
+          case ButtonPress: {
             // 仅在尚未获焦时抢一次焦点（无 WM 兜底），避免每次点击都在 XWayland 下触发焦点切换。
             if (!app.focused) {
               XSetInputFocus(app.dpy, app.win, RevertToParent, CurrentTime);
@@ -784,30 +799,37 @@ int main(int argc, char** argv) {
             // 上次拖拽是在窗口外松的手，ButtonRelease 永远不会来，不在这里清掉，
             // 之后每一次点击都会被当成「继续拖」，界面完整却点哪都没反应。
             if ((ev.xbutton.state & Button1Mask) == 0) app.ws->cancel_drags();
+            const double inv_sc = 1.0 / std::max(1.0, app.surf.scale());
+            const double lx = ev.xbutton.x * inv_sc;
+            const double ly = ev.xbutton.y * inv_sc;
             if (ev.xbutton.button == Button1)
-              app.ws->mouse_down(ev.xbutton.x, ev.xbutton.y, (ev.xbutton.state & ShiftMask) != 0,
+              app.ws->mouse_down(lx, ly, (ev.xbutton.state & ShiftMask) != 0,
                                  (ev.xbutton.state & Mod1Mask) != 0,
                                  (ev.xbutton.state & ControlMask) != 0);
             else if (ev.xbutton.button == Button2)
-              app.ws->middle_click(ev.xbutton.x, ev.xbutton.y);
+              app.ws->middle_click(lx, ly);
             else if (ev.xbutton.button == Button3)
-              app.ws->right_click(ev.xbutton.x, ev.xbutton.y);
+              app.ws->right_click(lx, ly);
             else if (ev.xbutton.button == Button4) {
               const bool shift = (ev.xbutton.state & ShiftMask) != 0;
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, -app.wheel_rows, shift, shift);
+                app.ws->scroll_at(lx, ly, -app.wheel_rows, shift, shift);
             } else if (ev.xbutton.button == Button5) {
               const bool shift = (ev.xbutton.state & ShiftMask) != 0;
               if (ev.xbutton.state & ControlMask)
                 app.ws->zoom(-1);
               else
-                app.ws->scroll_at(ev.xbutton.x, ev.xbutton.y, app.wheel_rows, shift, shift);
+                app.ws->scroll_at(lx, ly, app.wheel_rows, shift, shift);
             }
             break;
+          }
           case ButtonRelease:
-            if (ev.xbutton.button == Button1) app.ws->mouse_up(ev.xbutton.x, ev.xbutton.y);
+            if (ev.xbutton.button == Button1) {
+              const double inv_sc = 1.0 / std::max(1.0, app.surf.scale());
+              app.ws->mouse_up(ev.xbutton.x * inv_sc, ev.xbutton.y * inv_sc);
+            }
             break;
           case MotionNotify: {
             // 合并紧邻的连续 MotionNotify，避免高回报率鼠标在慢帧时堆积重绘把 XWayland/桌面拖卡。
@@ -820,8 +842,9 @@ int main(int argc, char** argv) {
             // 就是上次在窗口外松手丢了 ButtonRelease，先清掉再动，否则拖到窗口外
             // 松一次手，界面就会跟着鼠标乱变，看着像卡死。
             if ((ev.xmotion.state & Button1Mask) == 0) app.ws->cancel_drags();
+            const double inv_sc = 1.0 / std::max(1.0, app.surf.scale());
             app.ws->set_nav_mod((ev.xmotion.state & ControlMask) != 0);
-            app.ws->mouse_move(ev.xmotion.x, ev.xmotion.y);
+            app.ws->mouse_move(ev.xmotion.x * inv_sc, ev.xmotion.y * inv_sc);
             if (app.ws->take_move_redraw()) move_redraw = true;
             break;
           }

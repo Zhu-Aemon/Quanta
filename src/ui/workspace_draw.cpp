@@ -1741,12 +1741,15 @@ void Workspace::draw_activity(Painter& p) {
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
       const double clh = p.compact_line_height();
       const double casc = p.compact_ascent();
-      const double bh = std::max(14.0, std::round(clh * 0.88));
-      const double bw = std::max(bh, std::ceil(p.text_width(badge)) + 8.0);
-      const Rect br{b.right() - bw - 4.0, b.bottom() - bh - 5.0, bw, bh};
+      const double bh = std::clamp(std::round(clh * 0.82), 14.0, 17.0);
+      const double bw = std::clamp(std::ceil(p.text_width(badge)) + 7.0, bh, 32.0);
+      const Rect br{b.right() - bw - 3.0, b.bottom() - bh - 4.0, bw, bh};
       p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
+      p.save();
+      p.clip(br);
       p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - clh) / 2.0 + casc, badge,
              Color::hex(0xFFFFFF));
+      p.restore();
     } else if (i == 5 && (is_remote() || remote_reconnecting_)) {
       const Color dot =
           remote_reconnecting_ || !remote_connected_ ? t.syntax_type : t.accent;

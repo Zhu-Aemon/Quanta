@@ -42,12 +42,46 @@ void clamp_rect_bounds(int width, int height, int x, int y, int w, int h, int& b
   bh = std::clamp(h < 0 ? height : h, 0, height - by);
 }
 
-void clamp_ui_rect(int width, int height, const ui::Rect& r, int& bx, int& by, int& bw, int& bh) {
-  const int x0 = static_cast<int>(std::floor(r.x));
-  const int y0 = static_cast<int>(std::floor(r.y));
-  const int w0 = static_cast<int>(std::ceil(r.right())) - x0;
-  const int h0 = static_cast<int>(std::ceil(r.bottom())) - y0;
+void clamp_ui_rect(int width, int height, const ui::Rect& r, double scale, int& bx, int& by,
+                   int& bw, int& bh) {
+  const double sc = std::max(1.0, scale);
+  const int x0 = static_cast<int>(std::floor(r.x * sc));
+  const int y0 = static_cast<int>(std::floor(r.y * sc));
+  const int w0 = static_cast<int>(std::ceil(r.right() * sc)) - x0;
+  const int h0 = static_cast<int>(std::ceil(r.bottom() * sc)) - y0;
   clamp_rect_bounds(width, height, x0, y0, w0, h0, bx, by, bw, bh);
+}
+
+double parse_scale_env(const char* name) {
+  const char* raw = std::getenv(name);
+  if (!raw || !*raw) return 0.0;
+  char* end = nullptr;
+  const double v = std::strtod(raw, &end);
+  if (end == raw || !std::isfinite(v) || v <= 0.0) return 0.0;
+  return std::clamp(v, 1.0, 3.0);
+}
+
+double parse_xft_dpi_scale(Display* dpy) {
+  if (!dpy) return 0.0;
+  const char* rms = XResourceManagerString(dpy);
+  if (!rms || !*rms) return 0.0;
+  std::string_view sv(rms);
+  size_t pos = 0;
+  while (pos < sv.size()) {
+    const size_t nl = sv.find('\n', pos);
+    const std::string_view line =
+        nl == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, nl - pos);
+    pos = nl == std::string_view::npos ? sv.size() : nl + 1;
+    if (line.rfind("Xft.dpi:", 0) != 0) continue;
+    const std::string val(line.substr(8));
+    char* end = nullptr;
+    const double dpi = std::strtod(val.c_str(), &end);
+    if (end != val.c_str() && std::isfinite(dpi) && dpi >= 96.0) {
+      const double snapped = std::round((dpi / 96.0) * 4.0) / 4.0;
+      return std::clamp(snapped, 1.0, 3.0);
+    }
+  }
+  return 0.0;
 }
 
 bool is_remote_tcp_display(Display* dpy) {
@@ -164,10 +198,10 @@ class ShmPresentBackend final : public X11PresentBackend {
     }
   }
 
-  void present(Display* dpy, Window win, const ui::FrameUpdate& update, uint64_t& blit_count,
-               uint64_t& upload_pixels, ui::Rect& last_rect) override {
+  void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
+               uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) override {
     int bx = 0, by = 0, bw = 0, bh = 0;
-    clamp_ui_rect(width_, height_, update.bounds, bx, by, bw, bh);
+    clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
     blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);
   }
 
@@ -260,14 +294,14 @@ class RemoteCopyPresentBackend final : public X11PresentBackend {
     win_initialized_ = false;
   }
 
-  void present(Display* dpy, Window win, const ui::FrameUpdate& update, uint64_t& blit_count,
-               uint64_t& upload_pixels, ui::Rect& last_rect) override {
+  void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
+               uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) override {
     if (!dpy || !win || !blit_gc_ || !ximg_) return;
 
     if (win_initialized_ && update.has_scroll && !update.scroll_rect.empty()) {
       int sx = 0, sy = 0, sw = 0, sh = 0;
-      clamp_ui_rect(width_, height_, update.scroll_rect, sx, sy, sw, sh);
-      const int idy = static_cast<int>(std::lround(update.scroll_dy));
+      clamp_ui_rect(width_, height_, update.scroll_rect, scale, sx, sy, sw, sh);
+      const int idy = static_cast<int>(std::lround(update.scroll_dy * std::max(1.0, scale)));
       if (idy != 0 && sw > 0 && sh > std::abs(idy) && copy_gc_) {
         if (idy < 0) {
           const int shift = -idy;
@@ -282,7 +316,7 @@ class RemoteCopyPresentBackend final : public X11PresentBackend {
       int uploaded = 0;
       for (const ui::Rect& dr : update.dirty_rects) {
         int rx = 0, ry = 0, rw = 0, rh = 0;
-        clamp_ui_rect(width_, height_, dr, rx, ry, rw, rh);
+        clamp_ui_rect(width_, height_, dr, scale, rx, ry, rw, rh);
         if (rw <= 0 || rh <= 0) continue;
         XPutImage(dpy, win, blit_gc_, ximg_, rx, ry, rx, ry, static_cast<unsigned>(rw),
                   static_cast<unsigned>(rh));
@@ -293,7 +327,7 @@ class RemoteCopyPresentBackend final : public X11PresentBackend {
         XFlush(dpy);
         ++blit_count;
         int bx = 0, by = 0, bw = 0, bh = 0;
-        clamp_ui_rect(width_, height_, update.bounds, bx, by, bw, bh);
+        clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
         last_rect = ui::Rect{static_cast<double>(bx), static_cast<double>(by),
                              static_cast<double>(bw), static_cast<double>(bh)};
       }
@@ -302,7 +336,7 @@ class RemoteCopyPresentBackend final : public X11PresentBackend {
 
     if (!win_initialized_ || update.dirty_rects.empty()) {
       int bx = 0, by = 0, bw = 0, bh = 0;
-      clamp_ui_rect(width_, height_, update.bounds, bx, by, bw, bh);
+      clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
       blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);
       win_initialized_ = true;
       return;
@@ -311,7 +345,7 @@ class RemoteCopyPresentBackend final : public X11PresentBackend {
     bool any = false;
     for (const ui::Rect& dr : update.dirty_rects) {
       int rx = 0, ry = 0, rw = 0, rh = 0;
-      clamp_ui_rect(width_, height_, dr, rx, ry, rw, rh);
+      clamp_ui_rect(width_, height_, dr, scale, rx, ry, rw, rh);
       if (rw <= 0 || rh <= 0) continue;
       XPutImage(dpy, win, blit_gc_, ximg_, rx, ry, rx, ry, static_cast<unsigned>(rw),
                 static_cast<unsigned>(rh));
@@ -322,7 +356,7 @@ class RemoteCopyPresentBackend final : public X11PresentBackend {
       XFlush(dpy);
       ++blit_count;
       int bx = 0, by = 0, bw = 0, bh = 0;
-      clamp_ui_rect(width_, height_, update.bounds, bx, by, bw, bh);
+      clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
       last_rect = ui::Rect{static_cast<double>(bx), static_cast<double>(by),
                            static_cast<double>(bw), static_cast<double>(bh)};
       win_initialized_ = true;
@@ -389,10 +423,10 @@ class PixmapXlibBackend final : public X11PresentBackend {
     height_ = 0;
   }
 
-  void present(Display* dpy, Window win, const ui::FrameUpdate& update, uint64_t& blit_count,
-               uint64_t& upload_pixels, ui::Rect& last_rect) override {
+  void present(Display* dpy, Window win, const ui::FrameUpdate& update, double scale,
+               uint64_t& blit_count, uint64_t& upload_pixels, ui::Rect& last_rect) override {
     int bx = 0, by = 0, bw = 0, bh = 0;
-    clamp_ui_rect(width_, height_, update.bounds, bx, by, bw, bh);
+    clamp_ui_rect(width_, height_, update.bounds, scale, bx, by, bw, bh);
     blit_rect(dpy, win, bx, by, bw, bh, blit_count, upload_pixels, last_rect);
   }
 
@@ -458,23 +492,31 @@ class X11RenderBackend final : public RenderSurfaceBackend {
   bool using_shm() const { return impl_ && impl_->using_shm(); }
   bool ready() const { return surface_ != nullptr && impl_ != nullptr; }
 
+  void set_target_pixels(int px_w, int px_h) {
+    target_px_w_ = std::max(1, px_w);
+    target_px_h_ = std::max(1, px_h);
+  }
+
   bool ensure_buffers(int width, int height, double scale) override {
-    (void)scale;
     teardown_buffers();
+    scale_ = std::max(1.0, scale);
+    const int px_w = std::max(target_px_w_, static_cast<int>(std::lround(width * scale_)));
+    const int px_h = std::max(target_px_h_, static_cast<int>(std::lround(height * scale_)));
     std::unique_ptr<X11PresentBackend> chosen =
         factory_ ? factory_(dpy_) : create_x11_present_backend(dpy_);
-    if (!chosen || !chosen->create(dpy_, win_, width, height, surface_)) {
+    if (!chosen || !chosen->create(dpy_, win_, px_w, px_h, surface_)) {
       if (chosen) chosen->destroy(dpy_);
       chosen = create_x11_remote_copy_backend();
-      if (!chosen->create(dpy_, win_, width, height, surface_)) {
+      if (!chosen->create(dpy_, win_, px_w, px_h, surface_)) {
         chosen->destroy(dpy_);
         chosen = create_x11_pixmap_backend();
-        if (!chosen->create(dpy_, win_, width, height, surface_)) {
+        if (!chosen->create(dpy_, win_, px_w, px_h, surface_)) {
           chosen->destroy(dpy_);
           return false;
         }
       }
     }
+    if (surface_) cairo_surface_set_device_scale(surface_, scale_, scale_);
     impl_ = std::move(chosen);
     return surface_ != nullptr;
   }
@@ -505,7 +547,7 @@ class X11RenderBackend final : public RenderSurfaceBackend {
   void present(int slot_idx, const ui::FrameUpdate& update, uint64_t& blit_count,
                uint64_t& upload_pixels, ui::Rect& last_rect) override {
     (void)slot_idx;
-    if (impl_) impl_->present(dpy_, win_, update, blit_count, upload_pixels, last_rect);
+    if (impl_) impl_->present(dpy_, win_, update, scale_, blit_count, upload_pixels, last_rect);
   }
 
   void blit_rect(int x, int y, int w, int h, uint64_t& blit_count, uint64_t& upload_pixels,
@@ -519,19 +561,27 @@ class X11RenderBackend final : public RenderSurfaceBackend {
   X11SurfacePresenter::BackendFactory factory_;
   std::unique_ptr<X11PresentBackend> impl_;
   cairo_surface_t* surface_ = nullptr;
+  double scale_ = 1.0;
+  int target_px_w_ = 0;
+  int target_px_h_ = 0;
 };
 
 void X11SurfacePresenter::teardown_device() {
   host_.set_backend(nullptr);
   raw_backend_ = nullptr;
+  pixel_width_ = 0;
+  pixel_height_ = 0;
 }
 
 void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& ws, int width,
-                                      int height) {
+                                      int height, double scale) {
   dpy_ = dpy;
   win_ = win;
-  width = std::max(1, width);
-  height = std::max(1, height);
+  pixel_width_ = std::max(1, width);
+  pixel_height_ = std::max(1, height);
+  scale = std::max(1.0, scale);
+  const int logical_w = std::max(1, static_cast<int>(std::lround(pixel_width_ / scale)));
+  const int logical_h = std::max(1, static_cast<int>(std::lround(pixel_height_ / scale)));
   if (!raw_backend_) {
     auto b = std::make_unique<X11RenderBackend>(dpy_, win_, backend_factory_);
     raw_backend_ = b.get();
@@ -539,8 +589,9 @@ void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& w
   } else {
     host_.teardown();
   }
+  raw_backend_->set_target_pixels(pixel_width_, pixel_height_);
   bool recreated = false;
-  host_.ensure_device(&ws, width, height, 1.0, recreated);
+  host_.ensure_device(&ws, logical_w, logical_h, scale, recreated);
 }
 
 bool X11SurfacePresenter::has_backbuffer() const {
@@ -678,6 +729,19 @@ X11DisplayProfile detect_x11_display_profile(Display* dpy) {
 
 bool detect_x11_smooth_scroll(Display* dpy) {
   return detect_x11_display_profile(dpy).smooth_scroll;
+}
+
+double detect_x11_scale(Display* dpy) {
+  if (const double s = parse_scale_env("QUANTA_SCALE"); s > 0.0) return s;
+  if (const double s = parse_scale_env("GDK_SCALE"); s > 0.0) return s;
+  if (const double s = parse_scale_env("QT_SCALE_FACTOR"); s > 0.0) return s;
+  if (const double s = parse_xft_dpi_scale(dpy); s > 0.0) return s;
+  return 1.0;
+}
+
+double resolve_x11_scale(Display* dpy, double configured_scale) {
+  if (configured_scale > 0.0) return std::clamp(configured_scale, 1.0, 3.0);
+  return detect_x11_scale(dpy);
 }
 
 X11EventDisposition classify_x11_dirty_event(int ev_type, unsigned int button, bool size_changed,
