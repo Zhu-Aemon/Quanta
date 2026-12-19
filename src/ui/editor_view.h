@@ -171,6 +171,8 @@ class EditorView {
   void set_scroll_row(int row);
   /// 滚轮滚动动画是否还在跑：主循环据此继续出帧。
   bool animating() const { return scroll_animating_; }
+  /// 注入合成器 VSync 帧间隔（ms，如 Wayland wl_callback.done）；消除高刷下 CPU 时钟抖动。
+  void set_anim_dt_ms(double dt_ms) { external_anim_dt_ms_ = dt_ms; }
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
@@ -543,6 +545,7 @@ class EditorView {
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
   double draw_scroll_ = 0;
   bool scroll_animating_ = false;
+  double external_anim_dt_ms_ = -1.0;
   bool smooth_scroll_ = true;
   std::chrono::steady_clock::time_point scroll_anim_start_{};
   void cancel_scroll_animation();

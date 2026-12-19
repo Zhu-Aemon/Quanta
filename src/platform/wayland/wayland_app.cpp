@@ -310,6 +310,9 @@ struct WlApp {
   // wl_surface.frame VSync 回调状态。
   wl_callback* frame_cb = nullptr;
   bool frame_pending = false;
+  bool has_last_frame_time = false;
+  uint32_t last_frame_time_ms = 0;
+  double pending_anim_dt_ms = -1.0;
 
   bool running = true;
   bool dirty = true;
@@ -588,11 +591,22 @@ void ensure_device(WlApp& app) {
   if (recreated) app.pacer.reset();
 }
 
-void frame_done(void* data, wl_callback* cb, uint32_t) {
+void frame_done(void* data, wl_callback* cb, uint32_t time) {
   auto* app = static_cast<WlApp*>(data);
   if (app->frame_cb == cb) app->frame_cb = nullptr;
   wl_callback_destroy(cb);
   app->frame_pending = false;
+  if (app->has_last_frame_time) {
+    const uint32_t diff = time - app->last_frame_time_ms;
+    if (diff > 0 && diff <= 50) {
+      app->pending_anim_dt_ms = static_cast<double>(diff);
+    } else if (diff > 50) {
+      // 刚从空闲恢复的首帧：不拿整段空闲时长当 dt，避免动画首帧大幅跳变。
+      app->pending_anim_dt_ms = -1.0;
+    }
+  }
+  app->last_frame_time_ms = time;
+  app->has_last_frame_time = true;
 }
 
 const wl_callback_listener kFrameListener = {frame_done};
@@ -752,6 +766,10 @@ bool render_now(WlApp& app) {
   if (!app.ws || !app.configured_once) return false;
   ensure_device(app);
   if (!app.host.has_surface()) return false;
+  if (app.ws->animating() && app.pending_anim_dt_ms > 0.0) {
+    app.ws->set_anim_dt_ms(app.pending_anim_dt_ms);
+  }
+  app.pending_anim_dt_ms = -1.0;
   set_title(app, app.ws->title());
   const bool ok = app.host.render_current(*app.ws);
   update_ime_rect(app);
@@ -857,10 +875,13 @@ void ptr_frame(void* data, wl_pointer*) {
       app->motion_dirty = true;
     }
   }
+  const double lh = std::max(12.0, app->host.current_line_height());
+  const double px_per_row = lh * std::max(0.25, app->rel_scale);
+  // 连续滚动（触控板/无极滚轮）按 1:1 窗口像素映射到行数，不再按 /10 放大约 3 倍。
   const double dy_rows =
-      app->axis_has_v120_y ? (app->axis_v120_y / 120.0) * 3.0 : (app->axis_cont_y / 10.0);
-  const double dx_rows =
-      app->axis_has_v120_x ? (app->axis_v120_x / 120.0) * 3.0 : (app->axis_cont_x / 10.0);
+      app->axis_has_v120_y ? (app->axis_v120_y / 120.0) * 3.0 : (app->axis_cont_y / px_per_row);
+  const double dx_rows = app->axis_has_v120_x ? (app->axis_v120_x / 120.0) * 3.0
+                                              : (app->axis_cont_x / (px_per_row * 2.0));
   app->axis_has_v120_y = app->axis_has_v120_x = false;
   app->axis_v120_y = app->axis_v120_x = 0.0;
   app->axis_cont_y = app->axis_cont_x = 0.0;

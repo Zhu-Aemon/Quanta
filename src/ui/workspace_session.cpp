@@ -3039,6 +3039,10 @@ bool Workspace::animating() const {
   return false;
 }
 
+void Workspace::set_anim_dt_ms(double dt_ms) {
+  if (Tab* t = active()) t->view->set_anim_dt_ms(dt_ms);
+}
+
 
 bool Workspace::needs_highlight() const {
   if (md_.visible()) return false;

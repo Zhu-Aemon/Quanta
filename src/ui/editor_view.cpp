@@ -780,24 +780,31 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   rebuild_segs();
   const int total_v = visual_total();
   if (scroll_animating_) {
-    // 指数阻尼趋近目标行：连续滚轮时不重置初速，避免每格重算立方缓动导致的一顿一顿手感。
+    // 指数阻尼趋近目标行：优先消费合成器 VSync 帧间隔，避免高刷下 CPU 绘制抖动放大成顿挫感；
+    // 连续滚轮时不重置初速，tau=52ms 兼顾跟手响应与平滑收尾。
     const auto now = std::chrono::steady_clock::now();
-    const double raw_dt =
-        std::chrono::duration<double, std::milli>(now - scroll_anim_start_).count();
+    double raw_dt = 0.0;
+    if (external_anim_dt_ms_ >= 0.0) {
+      raw_dt = external_anim_dt_ms_;
+      external_anim_dt_ms_ = -1.0;
+    } else {
+      raw_dt = std::chrono::duration<double, std::milli>(now - scroll_anim_start_).count();
+    }
     scroll_anim_start_ = now;
     if (raw_dt >= 120.0) {
       draw_scroll_ = scroll_pos_;
       scroll_animating_ = false;
     } else {
       const double dt_ms = std::max(1.0, raw_dt);
-      const double alpha = 1.0 - std::exp(-dt_ms / 24.0);
+      const double alpha = 1.0 - std::exp(-dt_ms / 52.0);
       draw_scroll_ += (scroll_pos_ - draw_scroll_) * alpha;
-      if (std::abs(scroll_pos_ - draw_scroll_) < 0.015) {
+      if (std::abs(scroll_pos_ - draw_scroll_) < 0.005) {
         draw_scroll_ = scroll_pos_;
         scroll_animating_ = false;
       }
     }
   } else {
+    external_anim_dt_ms_ = -1.0;
     draw_scroll_ = scroll_pos_;
   }
   const double dpr = std::max(1.0, p.pixel_scale());
@@ -2954,8 +2961,7 @@ void EditorView::scroll_rows(int rows) {
   draw_scroll_ = cur_draw;
   scroll_pos_ = static_cast<double>(scroll_);
   if (!scroll_animating_) {
-    // 起步保留 6ms 首帧步进，既有即时跟手反馈，又不至于重演每格跳变 42%。
-    scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(6);
+    scroll_anim_start_ = std::chrono::steady_clock::now();
     scroll_animating_ = true;
   }
 }

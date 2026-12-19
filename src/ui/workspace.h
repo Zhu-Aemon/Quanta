@@ -569,6 +569,8 @@ class Workspace {
   bool needs_highlight() const;
   /// 编辑器滚动动画是否还在跑。
   bool animating() const;
+  /// 注入合成器 VSync 帧间隔（ms）供滚动阻尼插值使用。
+  void set_anim_dt_ms(double dt_ms);
   bool quit() const { return quit_; }
   /// 请求退出：有未保存改动时先弹确认菜单，确认后才置 quit_。
   void request_quit();
