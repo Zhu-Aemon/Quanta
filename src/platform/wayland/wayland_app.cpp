@@ -37,6 +37,7 @@
 #include "platform/process.h"
 #include "platform/surface_host.h"
 #include "platform/wayland/wayland_surface.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "ui/clipboard.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
@@ -229,6 +230,7 @@ struct WlApp {
   zxdg_decoration_manager_v1* deco_mgr = nullptr;
   wp_viewporter* viewporter = nullptr;
   wp_fractional_scale_manager_v1* frac_mgr = nullptr;
+  zwp_text_input_manager_v3* ti_mgr = nullptr;
 
   wl_surface* surface = nullptr;
   xdg_surface* xdg_surf = nullptr;
@@ -236,6 +238,17 @@ struct WlApp {
   zxdg_toplevel_decoration_v1* decoration = nullptr;
   wp_viewport* viewport = nullptr;
   wp_fractional_scale_v1* frac_scale = nullptr;
+  zwp_text_input_v3* text_input = nullptr;
+  bool ti_focused = false;
+  bool ti_has_preedit = false;
+  bool ti_has_commit = false;
+  std::string ti_preedit;
+  int ti_preedit_cursor = 0;
+  std::string ti_commit;
+  int ti_rect_x = -1;
+  int ti_rect_y = -1;
+  int ti_rect_w = -1;
+  int ti_rect_h = -1;
 
   wl_pointer* pointer = nullptr;
   wl_keyboard* keyboard = nullptr;
@@ -600,14 +613,140 @@ void set_title(WlApp& app, const std::string& text) {
 }
 
 void update_ime_rect(WlApp& app) {
-  if (!app.fim || !app.fim->available() || !app.ws) return;
+  if (!app.ws) return;
   int x = 0, y = 0, h = 0;
   if (!app.ws->ime_caret_rect(x, y, h)) return;
   const double sc = std::max(0.25, app.rel_scale);
-  app.fim->set_cursor_rect(static_cast<int>(std::lround(x * sc)),
-                           static_cast<int>(std::lround(std::max(0, y - h) * sc)), 1,
-                           std::max(1, static_cast<int>(std::lround(h * sc))));
+  const int rx = std::max(0, static_cast<int>(std::lround(x * sc)));
+  const int ry = std::max(0, static_cast<int>(std::lround(std::max(0, y - h) * sc)));
+  const int rw = 1;
+  const int rh = std::max(1, static_cast<int>(std::lround(h * sc)));
+  if (app.text_input) {
+    if (!app.ti_focused) return;
+    if (rx == app.ti_rect_x && ry == app.ti_rect_y && rw == app.ti_rect_w && rh == app.ti_rect_h) {
+      return;
+    }
+    app.ti_rect_x = rx;
+    app.ti_rect_y = ry;
+    app.ti_rect_w = rw;
+    app.ti_rect_h = rh;
+    zwp_text_input_v3_set_cursor_rectangle(app.text_input, rx, ry, rw, rh);
+    zwp_text_input_v3_commit(app.text_input);
+    return;
+  }
+  if (!app.fim || !app.fim->available()) return;
+  app.fim->set_cursor_rect(rx, ry, rw, rh);
 }
+
+// ---------- zwp_text_input_v3（原生 Wayland IME，候选窗由 compositor 精确锚定在光标下方） ----------
+void ti_enable_and_commit(WlApp& app) {
+  if (!app.text_input) return;
+  zwp_text_input_v3_enable(app.text_input);
+  zwp_text_input_v3_set_content_type(app.text_input, ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE,
+                                     ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+  app.ti_rect_x = -1;
+  app.ti_rect_y = -1;
+  app.ti_rect_w = -1;
+  app.ti_rect_h = -1;
+  if (app.ws) {
+    int x = 0, y = 0, h = 0;
+    if (app.ws->ime_caret_rect(x, y, h)) {
+      const double sc = std::max(0.25, app.rel_scale);
+      app.ti_rect_x = std::max(0, static_cast<int>(std::lround(x * sc)));
+      app.ti_rect_y = std::max(0, static_cast<int>(std::lround(std::max(0, y - h) * sc)));
+      app.ti_rect_w = 1;
+      app.ti_rect_h = std::max(1, static_cast<int>(std::lround(h * sc)));
+      zwp_text_input_v3_set_cursor_rectangle(app.text_input, app.ti_rect_x, app.ti_rect_y,
+                                             app.ti_rect_w, app.ti_rect_h);
+    }
+  }
+  zwp_text_input_v3_commit(app.text_input);
+}
+
+void ti_enter(void* data, zwp_text_input_v3*, wl_surface*) {
+  auto* app = static_cast<WlApp*>(data);
+  app->ti_focused = true;
+  ti_enable_and_commit(*app);
+}
+
+void ti_leave(void* data, zwp_text_input_v3*, wl_surface*) {
+  auto* app = static_cast<WlApp*>(data);
+  app->ti_focused = false;
+  app->ti_has_preedit = false;
+  app->ti_has_commit = false;
+  app->ti_preedit.clear();
+  app->ti_commit.clear();
+  if (app->ws) {
+    app->ws->set_ime_preedit({}, 0);
+    app->im_dirty = true;
+  }
+  if (app->text_input) {
+    zwp_text_input_v3_disable(app->text_input);
+    zwp_text_input_v3_commit(app->text_input);
+  }
+}
+
+void ti_preedit_string(void* data, zwp_text_input_v3*, const char* text, int32_t cursor_begin,
+                       int32_t) {
+  auto* app = static_cast<WlApp*>(data);
+  app->ti_has_preedit = true;
+  app->ti_preedit = text ? text : "";
+  app->ti_preedit_cursor = std::max(0, static_cast<int>(cursor_begin));
+}
+
+void ti_commit_string(void* data, zwp_text_input_v3*, const char* text) {
+  auto* app = static_cast<WlApp*>(data);
+  app->ti_has_commit = true;
+  app->ti_commit = text ? text : "";
+}
+
+void ti_delete_surrounding(void*, zwp_text_input_v3*, uint32_t, uint32_t) {}
+
+void ti_done(void* data, zwp_text_input_v3*, uint32_t) {
+  auto* app = static_cast<WlApp*>(data);
+  if (!app->ws) return;
+  bool changed = false;
+  if (app->ti_has_commit) {
+    app->ws->set_ime_preedit({}, 0);
+    if (!app->ti_commit.empty()) app->ws->text(app->ti_commit);
+    changed = true;
+  }
+  if (app->ti_has_preedit) {
+    app->ws->set_ime_preedit(app->ti_preedit, app->ti_preedit_cursor);
+    changed = true;
+  } else if (!app->ti_has_commit) {
+    app->ws->set_ime_preedit({}, 0);
+    changed = true;
+  }
+  app->ti_has_commit = false;
+  app->ti_has_preedit = false;
+  app->ti_commit.clear();
+  app->ti_preedit.clear();
+  if (changed) {
+    app->im_dirty = true;
+    // 在 preedit / commit 更新后同步刷新光标矩形，确保候选窗实时跟随最新输入位置。
+    app->ti_rect_x = -1;
+    update_ime_rect(*app);
+  }
+}
+
+const zwp_text_input_v3_listener kTextInputListener = {
+    ti_enter,
+    ti_leave,
+    ti_preedit_string,
+    ti_commit_string,
+    ti_delete_surrounding,
+    ti_done,
+#ifdef ZWP_TEXT_INPUT_V3_ACTION_SINCE_VERSION
+    nullptr,
+#endif
+#ifdef ZWP_TEXT_INPUT_V3_LANGUAGE_SINCE_VERSION
+    nullptr,
+#endif
+#ifdef ZWP_TEXT_INPUT_V3_PREEDIT_HINT_SINCE_VERSION
+    nullptr,
+#endif
+};
 
 bool render_now(WlApp& app) {
   if (!app.ws || !app.configured_once) return false;
@@ -1000,6 +1139,9 @@ void reg_global(void* data, wl_registry* reg, uint32_t name, const char* iface, 
   } else if (std::strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0) {
     app->frac_mgr = static_cast<wp_fractional_scale_manager_v1*>(
         wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1u));
+  } else if (std::strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0) {
+    app->ti_mgr = static_cast<zwp_text_input_manager_v3*>(
+        wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1u));
   }
 }
 
@@ -1027,12 +1169,14 @@ void cleanup(WlApp& app) {
   }
   if (app.data_dev) wl_data_device_destroy(app.data_dev);
   if (app.data_mgr) wl_data_device_manager_destroy(app.data_mgr);
+  if (app.text_input) zwp_text_input_v3_destroy(app.text_input);
   if (app.frac_scale) wp_fractional_scale_v1_destroy(app.frac_scale);
   if (app.viewport) wp_viewport_destroy(app.viewport);
   if (app.decoration) zxdg_toplevel_decoration_v1_destroy(app.decoration);
   if (app.toplevel) xdg_toplevel_destroy(app.toplevel);
   if (app.xdg_surf) xdg_surface_destroy(app.xdg_surf);
   if (app.surface) wl_surface_destroy(app.surface);
+  if (app.ti_mgr) zwp_text_input_manager_v3_destroy(app.ti_mgr);
   if (app.frac_mgr) wp_fractional_scale_manager_v1_destroy(app.frac_mgr);
   if (app.viewporter) wp_viewporter_destroy(app.viewporter);
   if (app.deco_mgr) zxdg_decoration_manager_v1_destroy(app.deco_mgr);
@@ -1181,22 +1325,37 @@ int run_wayland_app(int argc, char** argv) {
   app.shm_backend = backend.get();
   app.host.set_backend(std::move(backend));
 
-  app.fim = std::make_unique<Fcitx5IM>();
-  if (app.fim->available()) {
-    app.fim->on_commit = [&app](const std::string& text) {
-      app.ws->set_ime_preedit({}, 0);
-      app.ws->text(text);
-      app.im_dirty = true;
-    };
-    app.fim->on_preedit = [&app](const std::string& text, int cursor) {
-      app.ws->set_ime_preedit(text, cursor);
-      app.im_dirty = true;
-    };
-    std::fprintf(stderr, "wayland: fcitx5 DBus 输入法已连接\n");
+  const char* ime_env = std::getenv("QUANTA_IME");
+  const bool prefer_dbus_ime = (ime_env && std::strcmp(ime_env, "dbus") == 0);
+  if (app.ti_mgr && app.seat && !prefer_dbus_ime) {
+    app.text_input = zwp_text_input_manager_v3_get_text_input(app.ti_mgr, app.seat);
+    if (app.text_input) {
+      zwp_text_input_v3_add_listener(app.text_input, &kTextInputListener, &app);
+    }
   }
-  std::fprintf(stderr, "wayland: 原生客户端已启动（wl_shm 双缓冲 + %s + %s）\n",
+  if (!app.text_input) {
+    app.fim = std::make_unique<Fcitx5IM>();
+    if (app.fim->available()) {
+      app.fim->on_commit = [&app](const std::string& text) {
+        app.ws->set_ime_preedit({}, 0);
+        app.ws->text(text);
+        app.im_dirty = true;
+      };
+      app.fim->on_preedit = [&app](const std::string& text, int cursor) {
+        app.ws->set_ime_preedit(text, cursor);
+        app.im_dirty = true;
+      };
+      std::fprintf(stderr, "wayland: fcitx5 DBus 输入法已连接\n");
+    }
+  } else {
+    std::fprintf(stderr, "wayland: 已启用原生 zwp_text_input_v3 输入法\n");
+  }
+  const char* ime_name = app.text_input
+                             ? "text-input-v3"
+                             : (app.fim && app.fim->available() ? "fcitx5-dbus" : "ascii");
+  std::fprintf(stderr, "wayland: 原生客户端已启动（wl_shm 双缓冲 + %s + %s + %s）\n",
                app.frac_scale ? "fractional-scale" : "integer-scale",
-               app.viewport ? "wp_viewport" : "buffer-scale");
+               app.viewport ? "wp_viewport" : "buffer-scale", ime_name);
 
   // 等待首次 xdg_surface.configure 并完成首帧呈现。
   while (!app.configured_once && app.running) {

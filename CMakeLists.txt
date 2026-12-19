@@ -339,6 +339,7 @@ else()
       "xdg-shell:${WL_PROTO_DIR}/stable/xdg-shell/xdg-shell.xml"
       "viewporter:${WL_PROTO_DIR}/stable/viewporter/viewporter.xml"
       "fractional-scale-v1:${WL_PROTO_DIR}/staging/fractional-scale/fractional-scale-v1.xml"
+      "text-input-unstable-v3:${WL_PROTO_DIR}/unstable/text-input/text-input-unstable-v3.xml"
       "xdg-decoration-unstable-v1:${WL_PROTO_DIR}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml")
     set(WL_GEN_SOURCES)
     set(WL_GEN_HEADERS)
