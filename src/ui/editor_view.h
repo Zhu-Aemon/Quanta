@@ -545,6 +545,7 @@ class EditorView {
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
   double draw_scroll_ = 0;
   bool scroll_animating_ = false;
+  double scroll_vel_ = 0.0;
   double external_anim_dt_ms_ = -1.0;
   bool smooth_scroll_ = true;
   std::chrono::steady_clock::time_point scroll_anim_start_{};
