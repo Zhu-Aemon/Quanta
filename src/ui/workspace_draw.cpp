@@ -1736,20 +1736,20 @@ void Workspace::draw_activity(Painter& p) {
              b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
     }
     if (i == 2 && scm_.change_count() > 0) {
-      UiCompactScope compact(p);
+      // 角标绑定活动栏图标尺寸而非编辑器 font_size：避免大字号 1x 下数字撑爆药丸，
+      // 开启原生矢量缩放时则随 device scale 同步清晰放大。
+      constexpr double kBadgeFont = 10.5;
+      constexpr double kBadgeH = 16.0;
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
-      const double clh = p.compact_line_height();
-      const double casc = p.compact_ascent();
-      const double bh = std::clamp(std::round(clh * 0.82), 14.0, 17.0);
-      const double bw = std::clamp(std::ceil(p.text_width(badge)) + 7.0, bh, 32.0);
-      const Rect br{b.right() - bw - 3.0, b.bottom() - bh - 4.0, bw, bh};
-      p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
-      p.save();
-      p.clip(br);
-      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - clh) / 2.0 + casc, badge,
-             Color::hex(0xFFFFFF));
-      p.restore();
+      const double tw = p.ui_text_sized_width(badge, kBadgeFont);
+      const double bw = std::max(kBadgeH, std::ceil(tw) + 8.0);
+      const Rect br{b.right() - bw - 3.0, b.bottom() - kBadgeH - 4.0, bw, kBadgeH};
+      p.fill_rounded(br, kBadgeH * 0.5,
+                     scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
+      const double baseline = br.y + (kBadgeH + kBadgeFont * 0.72) * 0.5;
+      p.ui_text_sized(br.x + (br.w - tw) * 0.5, baseline, badge, kBadgeFont,
+                      Color::hex(0xFFFFFF));
     } else if (i == 5 && (is_remote() || remote_reconnecting_)) {
       const Color dot =
           remote_reconnecting_ || !remote_connected_ ? t.syntax_type : t.accent;

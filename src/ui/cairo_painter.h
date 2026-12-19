@@ -56,6 +56,9 @@ class CairoPainter : public Painter {
 
   void icon(double x, double baseline, std::string_view glyph, double size, Color c) override;
   double icon_width(std::string_view glyph, double size) const override;
+  void ui_text_sized(double x, double baseline, std::string_view utf8, double size,
+                     Color c) override;
+  double ui_text_sized_width(std::string_view utf8, double size) const override;
 
   double advance() const override { return adv_; }
   double advance_wide() const { return adv_wide_; }

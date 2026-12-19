@@ -119,6 +119,16 @@ class Painter {
   /// 单个图标字形，按 size 像素见方绘制；给需要比正文更大的地方（活动栏）用。
   virtual void icon(double x, double baseline, std::string_view glyph, double size, Color c) = 0;
   virtual double icon_width(std::string_view glyph, double size) const = 0;
+  /// 固定逻辑字号的 UI 文本（如活动栏角标数字），不随编辑器 font_size 畸变，仅随设备缩放比例放大。
+  virtual void ui_text_sized(double x, double baseline, std::string_view utf8, double size,
+                             Color c) {
+    (void)size;
+    text(x, baseline, utf8, c);
+  }
+  virtual double ui_text_sized_width(std::string_view utf8, double size) const {
+    (void)size;
+    return text_width(utf8);
+  }
 
   virtual double advance() const = 0;
   virtual double line_height() const = 0;

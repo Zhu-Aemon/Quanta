@@ -1010,6 +1010,30 @@ double CairoPainter::icon_width(std::string_view glyph, double size) const {
   return te.x_advance;
 }
 
+void CairoPainter::ui_text_sized(double x, double baseline, std::string_view utf8, double size,
+                                 Color c) {
+  if (utf8.empty()) return;
+  cairo_save(cr_);
+  cairo_set_source_rgba(cr_, c.r, c.g, c.b, c.a);
+  cairo_set_font_face(cr_, ui_latin_ ? ui_latin_ : latin_);
+  cairo_set_font_size(cr_, size);
+  cairo_new_path(cr_);
+  cairo_move_to(cr_, x, baseline);
+  cairo_show_text(cr_, std::string(utf8).c_str());
+  cairo_restore(cr_);
+}
+
+double CairoPainter::ui_text_sized_width(std::string_view utf8, double size) const {
+  if (utf8.empty()) return 0;
+  cairo_save(cr_);
+  cairo_set_font_face(cr_, ui_latin_ ? ui_latin_ : latin_);
+  cairo_set_font_size(cr_, size);
+  cairo_text_extents_t te{};
+  cairo_text_extents(cr_, std::string(utf8).c_str(), &te);
+  cairo_restore(cr_);
+  return te.x_advance;
+}
+
 void CairoPainter::text(double x, double baseline, std::string_view utf8, Color c) {
   draw_text(x, baseline, utf8, c, 0);
 }

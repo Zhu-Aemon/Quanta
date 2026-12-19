@@ -339,7 +339,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       "用点显示空格、用箭头显示 Tab",
       "配置字形抗锯齿与覆盖率量化策略（远程桌面默认开启亚像素量化）",
       "开启后标签过多时自动折行显示，否则保持单行并支持横向滚动",
-      "原生矢量缩放整个界面、图标与边框（自动时 Linux 读取 Xft.dpi / GDK_SCALE）",
+      "原生矢量缩放界面、图标与边框（自动读 Xft.dpi 与 GDK_SCALE）",
   };
   static const char* kSecTitle[kItems] = {
       "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
