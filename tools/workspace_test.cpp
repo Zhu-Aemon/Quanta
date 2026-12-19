@@ -14664,6 +14664,14 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
   dmg = ui::Rect{};
   check(ws.draw_retained(cp, dmg) && dmg.w < 1280.0,
         "动画帧仅局部重绘编辑区而不退化为整窗重绘");
+  ws.set_ime_preedit("", 0);
+  check(!ws.needs_full_repaint(),
+        "空态重复 set_ime_preedit(\"\", 0) 不得置位 full_repaint_（防止 text-input-v3 死循环）");
+  ws.set_ime_preedit("ni", 2);
+  check(ws.needs_full_repaint(), "实际组字变化必须置位 full_repaint_");
+  ws.draw_retained(cp, dmg);
+  ws.set_ime_preedit("", 0);
+  check(ws.needs_full_repaint(), "清空非空组字必须置位 full_repaint_");
 
   // 悬停无变化（侧栏同处/空处、顶栏空白、右侧边缘）不得触发重绘或整窗 blit；
   // 真实切换悬停目标（如菜单标题/活动栏图标）仍需精确局部重绘。

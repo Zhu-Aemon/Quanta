@@ -2772,9 +2772,12 @@ bool Workspace::auto_scroll(double x, double y) {
 
 
 void Workspace::set_ime_preedit(const std::string& text, int cursor_bytes) {
+  const int clamped = std::clamp(cursor_bytes, 0, static_cast<int>(text.size()));
+  // 相同内容（尤其是 "" -> ""）不触发整窗重绘，避免 Wayland text-input-v3.done 引发无限重绘回路。
+  if (ime_preedit_ == text && ime_preedit_cursor_ == clamped) return;
   full_repaint_ = true;
   ime_preedit_ = text;
-  ime_preedit_cursor_ = std::clamp(cursor_bytes, 0, static_cast<int>(text.size()));
+  ime_preedit_cursor_ = clamped;
 }
 
 

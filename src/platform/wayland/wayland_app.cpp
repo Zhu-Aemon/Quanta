@@ -290,6 +290,7 @@ struct WlApp {
   double axis_v120_x = 0.0;
   double axis_cont_y = 0.0;
   double axis_cont_x = 0.0;
+  bool ti_preedit_active = false;
 
   // 拖拽文件（wl_data_device dnd）。
   wl_data_offer* dnd_offer = nullptr;
@@ -690,7 +691,8 @@ void ti_leave(void* data, zwp_text_input_v3*, wl_surface*) {
   app->ti_has_commit = false;
   app->ti_preedit.clear();
   app->ti_commit.clear();
-  if (app->ws) {
+  if (app->ws && app->ti_preedit_active) {
+    app->ti_preedit_active = false;
     app->ws->set_ime_preedit({}, 0);
     app->im_dirty = true;
   }
@@ -721,15 +723,24 @@ void ti_done(void* data, zwp_text_input_v3*, uint32_t) {
   if (!app->ws) return;
   bool changed = false;
   if (app->ti_has_commit) {
-    app->ws->set_ime_preedit({}, 0);
+    if (app->ti_preedit_active) {
+      app->ws->set_ime_preedit({}, 0);
+      app->ti_preedit_active = false;
+    }
     if (!app->ti_commit.empty()) app->ws->text(app->ti_commit);
     changed = true;
   }
   if (app->ti_has_preedit) {
-    app->ws->set_ime_preedit(app->ti_preedit, app->ti_preedit_cursor);
-    changed = true;
-  } else if (!app->ti_has_commit) {
+    const bool non_empty = !app->ti_preedit.empty();
+    if (non_empty || app->ti_preedit_active) {
+      app->ws->set_ime_preedit(app->ti_preedit, app->ti_preedit_cursor);
+      app->ti_preedit_active = non_empty;
+      changed = true;
+    }
+  } else if (!app->ti_has_commit && app->ti_preedit_active) {
+    // 仅在确实存在组字态时才清空并刷新，避免空 done 与 commit 形成无限 4K 整窗重绘回路。
     app->ws->set_ime_preedit({}, 0);
+    app->ti_preedit_active = false;
     changed = true;
   }
   app->ti_has_commit = false;
