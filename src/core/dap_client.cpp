@@ -41,6 +41,7 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   stop();
   requests_.clear();
   request_epochs_.clear();
+  pending_evaluates_ = 0;
   ++evaluation_epoch_;
   buffer_.clear();
   next_seq_ = 1;
@@ -71,6 +72,7 @@ bool DapClient::start_attach(const std::string& host, int port) {
   stop();
   requests_.clear();
   request_epochs_.clear();
+  pending_evaluates_ = 0;
   ++evaluation_epoch_;
   buffer_.clear();
   next_seq_ = 1;
@@ -128,6 +130,7 @@ void DapClient::stop() {
   if (transport_) transport_->stop();
   requests_.clear();
   request_epochs_.clear();
+  pending_evaluates_ = 0;
   ++evaluation_epoch_;
   buffer_.clear();
   pending_launch_ = false;
@@ -217,6 +220,7 @@ void DapClient::evaluate(const std::string& expression, const std::string& conte
   args.set("expression", Json(expression));
   args.set("context", Json(context.empty() ? std::string("watch") : context));
   if (has_selected_frame_) args.set("frameId", Json(selected_frame_));
+  ++pending_evaluates_;
   send_frame_request("evaluate", std::move(args));
 }
 
@@ -371,6 +375,7 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   if (it == requests_.end()) return;
   const std::string command = it->second;
   requests_.erase(it);
+  if (command == "evaluate" && pending_evaluates_ > 0) --pending_evaluates_;
   // 停止过程中只处理 terminate/disconnect 的响应；栈/变量/求值回调会把界面又拉回调试态。
   if (stopping_ && (command == "stackTrace" || command == "scopes" || command == "variables" ||
                     command == "evaluate" || command == "launch"))
@@ -552,6 +557,10 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
   if (event == "stopped") {
     const Json* thread = body.find("threadId");
     const Json* reason = body.find("reason");
+    const std::string reason_s = reason && reason->is_string() ? reason->str() : std::string();
+    // gdb 在对函数调用求值（p foo()）时会发一个 reason=function call 的临时吗 stop 事件；
+    // 不能按用户断点/单步停住处理，否则会清空求值队列/在途响应，结果丢失。
+    if (reason_s == "function call") return;
     thread_id_ = thread ? static_cast<int>(thread->number()) : 1;
     // 新 stop 默认回到栈顶；上一轮在途响应不能污染新停止点。
     ++evaluation_epoch_;
@@ -563,11 +572,14 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     send_frame_request("stackTrace", std::move(args));
     if (on_stopped) {
       // 具体位置等 stackTrace 回来再报，这里先给出原因
-      on_stopped(std::string(), 0, reason && reason->is_string() ? reason->str() : std::string());
+      on_stopped(std::string(), 0, reason_s);
     }
     return;
   }
   if (event == "continued") {
+    // gdb 对函数调用求值（p foo()）会先发一个临时 continued，随后 stopped reason=function call
+    // 和 evaluate 响应；这不是用户点继续，不能清掉在途求值/帧状态。
+    if (pending_evaluates_ > 0) return;
     ++evaluation_epoch_;
     request_epochs_.clear();
     has_selected_frame_ = false;

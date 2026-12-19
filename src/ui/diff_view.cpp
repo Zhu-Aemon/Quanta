@@ -184,6 +184,9 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   hunk_actions_.reset();
   hunk_hits_.clear();
   hot_hunk_btn_ = -1;
+  hover_hunk_row_ = -1;
+  hover_known_ = false;
+  hover_ever_ = false;
   build(old_text, new_text, lang_a, lang_b);
   vscroll_.pos = 0;
   ++vscroll_.rev;
@@ -439,6 +442,9 @@ void DiffView::mouse_move(double x, double y) { (void)mouse_move_changed(x, y); 
 bool DiffView::mouse_move_changed(double x, double y) {
   const bool prev_close = hot_close_;
   const int prev_hunk = hot_hunk_btn_;
+  const int prev_row = hover_hunk_row_;
+  const bool prev_ever = hover_ever_;
+  const bool prev_known = hover_known_;
   if (!visible_) {
     hot_close_ = false;
     hot_hunk_btn_ = -1;
@@ -457,7 +463,34 @@ bool DiffView::mouse_move_changed(double x, double y) {
       break;
     }
   }
-  const bool changed = hot_close_ != prev_close || hot_hunk_btn_ != prev_hunk;
+  hover_hunk_row_ = -1;
+  hover_ever_ = hunk_actions_.has_value();
+  hover_known_ = hover_ever_ && inside(area_, x, y);
+  if (hover_known_) {
+    const double th = title_height();
+    const double top = area_.y + th;
+    const double body_h = std::max(0.0, area_.bottom() - top - 1);
+    if (body_h > 0 && y >= top) {
+      const int vis = rows_visible();
+      const int count = total_rows();
+      const int first = vscroll_.first_row(count);
+      const int row_i = first + static_cast<int>(std::floor((y - top + vscroll_.frac_y(lh_)) / lh_));
+      (void)vis;
+      if (row_i >= 0 && row_i < count) {
+        const int real = wrap_ && row_i < static_cast<int>(wrapped_.size())
+                             ? wrapped_[static_cast<size_t>(row_i)].row
+                             : row_i;
+        if (real >= 0 && real < static_cast<int>(rows_.size())) {
+          const Row& r = rows_[static_cast<size_t>(real)];
+          if (r.hunk_head && r.hunk_idx >= 0) hover_hunk_row_ = r.hunk_idx;
+        }
+      }
+    }
+  }
+  const bool hover_changed =
+      hunk_actions_.has_value() &&
+      (hover_hunk_row_ != prev_row || hover_ever_ != prev_ever || hover_known_ != prev_known);
+  const bool changed = hot_close_ != prev_close || hot_hunk_btn_ != prev_hunk || hover_changed;
   if (changed) ++ui_rev_;
   return changed;
 }
@@ -742,6 +775,9 @@ void DiffView::draw(Painter& p, const Theme& t) {
       const bool head =
           (!wrap_ || wrapped_[static_cast<size_t>(i)].head) && r.hunk_head && r.hunk_idx >= 0;
       if (!head) continue;
+      // 鼠标进入过 DiffView 后只显示所在 hunk 的按钮（移出区域即全部隐藏），
+      // 避免常驻盖住右侧代码；从未移动鼠标时全显以兼容无鼠标绘制/测试。
+      if (hover_ever_ && (!hover_known_ || r.hunk_idx != hover_hunk_row_)) continue;
       const double y = top + (i - first) * lh_ - frac_y;
       const double bh = std::max(16.0, lh_ - 2.0);
       const double by = y + (lh_ - bh) / 2.0;

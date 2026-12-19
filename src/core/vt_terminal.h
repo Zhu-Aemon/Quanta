@@ -172,6 +172,8 @@ class VtTerminal {
   void scroll_to_bottom();
   void scroll_to_row(size_t row);
   void scrollbar(size_t& total_rows, size_t& offset_rows, size_t& visible_rows) const;
+  /// 当前光标在视口内的网格坐标（不触发整帧渲染）。
+  bool cursor_position(int& x, int& y) const;
   bool viewport_active() const;
   bool alt_screen() const;
   bool mouse_tracking() const;

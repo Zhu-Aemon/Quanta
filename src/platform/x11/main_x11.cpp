@@ -288,7 +288,10 @@ void handle_key(App& app, XKeyEvent& ev) {
   out.ctrl = (ev.state & ControlMask) != 0;
   out.shift = (ev.state & ShiftMask) != 0;
   out.alt = (ev.state & Mod1Mask) != 0;
-  if (out.code == 0 && out.ctrl && n == 1 && static_cast<unsigned char>(buf[0]) >= 1 &&
+  // 只给「按键值认不出来」的 Ctrl+字母补 code；Ctrl+Backspace 会在 buf 里得到 0x08，
+  // 以前被误当成 Ctrl+H 打开替换框，反而删不了词。
+  if (out.code == 0 && out.key == ui::Key::Unknown && out.ctrl && n == 1 &&
+      static_cast<unsigned char>(buf[0]) >= 1 &&
       static_cast<unsigned char>(buf[0]) <= 26) {
     out.code = static_cast<char>('a' + static_cast<unsigned char>(buf[0]) - 1);
   }
@@ -403,6 +406,7 @@ int main(int argc, char** argv) {
     };
   }
   app.ws = std::make_unique<ui::Workspace>(theme);
+  if (cli.theme_explicit) app.ws->set_theme_override(cli.theme_name);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + X11 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
   app.ws->on_zoom = [&app] {
@@ -802,11 +806,22 @@ int main(int argc, char** argv) {
             const double inv_sc = 1.0 / std::max(1.0, app.surf.scale());
             const double lx = ev.xbutton.x * inv_sc;
             const double ly = ev.xbutton.y * inv_sc;
-            if (ev.xbutton.button == Button1)
+            if (ev.xbutton.button == Button1) {
+              // X11 不替应用判定双击；按时间 + 逻辑位移自己算，供 RefPopup/Sidebar/标签等使用。
+              static Time last_press_time = 0;
+              static double last_press_x = -10000.0;
+              static double last_press_y = -10000.0;
+              const bool dbl = last_press_time != 0 && ev.xbutton.time >= last_press_time &&
+                               ev.xbutton.time - last_press_time <= 400 &&
+                               std::abs(lx - last_press_x) <= 4.0 &&
+                               std::abs(ly - last_press_y) <= 4.0;
+              last_press_time = ev.xbutton.time;
+              last_press_x = lx;
+              last_press_y = ly;
               app.ws->mouse_down(lx, ly, (ev.xbutton.state & ShiftMask) != 0,
                                  (ev.xbutton.state & Mod1Mask) != 0,
-                                 (ev.xbutton.state & ControlMask) != 0);
-            else if (ev.xbutton.button == Button2)
+                                 (ev.xbutton.state & ControlMask) != 0, dbl);
+            } else if (ev.xbutton.button == Button2)
               app.ws->middle_click(lx, ly);
             else if (ev.xbutton.button == Button3)
               app.ws->right_click(lx, ly);

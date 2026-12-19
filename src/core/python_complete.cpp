@@ -79,8 +79,9 @@ for raw in sys.stdin:
 
 bool PythonCompleter::start(const std::string& python_command, const std::string& cwd) {
   if (!transport_ || python_command.empty()) return false;
-  const std::string full_command =
-      python_command + " -u -c " + shell::quote(python_complete_helper_script());
+  const std::string full_command = python_command + " -u -c " +
+                                   (remote_ ? shell::posix_quote(python_complete_helper_script())
+                                            : shell::quote(python_complete_helper_script()));
   const bool same = full_command == command_ && cwd == cwd_;
   if (same && transport_->alive() && !fatal_) return true;
   const double now = now_ms();

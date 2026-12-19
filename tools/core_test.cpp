@@ -652,6 +652,34 @@ void test_dap_evaluation_epoch() {
   raw->alive_ = false;
 }
 
+void test_dap_function_call_stop_ignored() {
+  auto transport = std::make_unique<FakeTransport>();
+  FakeTransport* raw = transport.get();
+  core::DapClient client;
+  client.attach(std::move(transport));
+  int stops = 0;
+  int continued = 0;
+  std::vector<std::string> values;
+  client.on_stopped = [&](const std::string&, int, const std::string&) { ++stops; };
+  client.on_continued = [&] { ++continued; };
+  client.on_evaluate = [&](const std::string& v) { values.push_back(v); };
+  check(client.start("mock", "."), "DAP 函数调用停止事件测试启动");
+  client.evaluate("add(5, 6)", "repl");
+  const auto push_event = [&](const std::string& body) {
+    raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  };
+  push_event(R"({"type":"event","event":"continued","body":{"threadId":1}})");
+  push_event(R"({"type":"event","event":"stopped","body":{"threadId":1,"reason":"function call"}})");
+  const std::string body =
+      "{\"type\":\"response\",\"request_seq\":2,\"success\":true,"
+      "\"body\":{\"result\":\"11\"}}";
+  raw->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  client.pump();
+  check(stops == 0 && continued == 0 && values == std::vector<std::string>{"11"},
+        "gdb 函数调用求值期间的临时 continued/function call stopped 不打断在途求值");
+  raw->alive_ = false;
+}
+
 void test_python_completer_protocol() {
   FakeTransport raw;
   core::PythonCompleter completer;
@@ -2597,6 +2625,29 @@ void test_launch_cmake_bin_and_empty_json(const fs::path& dir) {
   check(res.target_path == core::from_path(bin), "target_path 同样指向实际二进制");
   check(res.config.name == "C++: demo (Debug)",
         "默认 F5 优先挑有 target 的 C++ 配置，跳过缺 target 的模板配置");
+
+  // Vfs 版本（远端 SSH 走同一套）：load/resolve/discover/set_python_interpreter。
+  core::Vfs& lvfs = core::local_vfs();
+  const core::LaunchLoadResult vdoc = core::load_launch_config(lvfs, core::from_path(ws));
+  core::LaunchResolveOptions vopts = opts;
+  vopts.vfs = &lvfs;
+  core::ResolvedLaunch vres;
+  check(vdoc.ok && vdoc.configs.size() == 2 &&
+            core::resolve_launch_config(vdoc, vopts, vres, &err) &&
+            vres.program == core::from_path(bin),
+        "Vfs 版 launch 配置读取与解析可识别 build/bin 目标");
+  const std::vector<std::string> vtargets = core::discover_cmake_executables(
+      lvfs, core::from_path(ws / "CMakeLists.txt"), core::from_path(ws / "build"));
+  check(vtargets == std::vector<std::string>{"demo"}, "Vfs 版可执行目标扫描返回 demo");
+  std::string perr;
+  check(core::set_python_interpreter(lvfs, core::from_path(ws), "/usr/bin/python3", &perr) &&
+            core::read_all(core::from_path(ws / ".quanta/launch.json"))
+                    .find("\"pythonInterpreter\": \"/usr/bin/python3\"") != std::string::npos,
+        "Vfs 版解释器设置写入 launch.json");
+  check(core::set_python_interpreter(lvfs, core::from_path(ws), "", &perr) &&
+            core::read_all(core::from_path(ws / ".quanta/launch.json"))
+                    .find("pythonInterpreter") == std::string::npos,
+        "Vfs 版清空解释器覆盖移除 pythonInterpreter");
 }
 
 void test_launch_config_upsert(const fs::path& dir) {
@@ -2861,6 +2912,7 @@ int main() {
   test_dap_configuration_order();
   test_dap_restart_discards_old_events();
   test_dap_evaluation_epoch();
+  test_dap_function_call_stop_ignored();
   test_dap_debug_console_context_and_output_category();
   test_python_completer_protocol();
   test_dap_frame_request_epochs();

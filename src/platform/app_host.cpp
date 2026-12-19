@@ -241,6 +241,7 @@ void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
   ws.set_process_host(&svc.proc);
   svc.lsp_cpp.attach(&svc.lsp_cpp_transport);
   svc.lsp_py.attach(&svc.lsp_py_transport);
+  svc.py_complete.set_remote_mode(false);
   svc.py_complete.attach(&svc.py_complete_transport);
   ws.set_python_completer(&svc.py_complete);
   svc.dap.attach(std::make_unique<Subprocess>());
@@ -281,7 +282,8 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
   RemoteSession* rs = svc.active_remote.get();
   core::Vfs* rvfs = &rs->vfs();
 
-  ws.set_cpp_debugger("gdb", false);
+  // 远端调试由 agent 执行 gdb DAP；不能把命令改写成裸 "gdb"，否则会启动交互式 gdb 让断点全失效。
+  ws.set_cpp_debugger("", false);
   ws.tool_checker = [rs](const std::string& name) { return rs->tool_available(name); };
   ws.ascii_alias_factory = nullptr;
   ws.remove_tree = [rvfs](const std::string& path) { return rvfs->remove_tree(path); };
@@ -341,6 +343,7 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
   svc.py_complete_remote_transport = rs->create_lsp_transport(false);
   svc.lsp_cpp.attach(svc.lsp_cpp_remote_transport.get());
   svc.lsp_py.attach(svc.lsp_py_remote_transport.get());
+  svc.py_complete.set_remote_mode(true);
   svc.py_complete.attach(svc.py_complete_remote_transport.get());
   ws.set_python_completer(&svc.py_complete);
   svc.dap.attach(rs->create_lsp_transport(true));
@@ -401,10 +404,13 @@ CliArgs parse_cli_args(const std::vector<std::string>& raw_args, const char* ver
     }
     if (arg == "--theme" && i + 1 < raw_args.size()) {
       out.theme_name = raw_args[++i];
+      out.theme_explicit = true;
     } else if (arg == "--light") {
       out.theme_name = "Quanta Light";
+      out.theme_explicit = true;
     } else if (arg == "--dark") {
       out.theme_name = "Quanta Dark";
+      out.theme_explicit = true;
     } else if (arg == "--png" && i + 1 < raw_args.size()) {
       out.png_out = raw_args[++i];
     } else if (arg.rfind("-psn_", 0) == 0) {
@@ -456,6 +462,8 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
     ui::CairoPainter painter(cr, width, height, font_px, gm);
     ui::Workspace ws(theme);
     ws.set_persist_enabled(false);
+    // 显式 --png 渲染的主题不能被已保存的工作区/项目配置覆盖。
+    if (theme.name && *theme.name) ws.set_theme_override(theme.name);
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
                    painter.ascent());
     ws.resize(width, height);

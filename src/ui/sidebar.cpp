@@ -1034,6 +1034,20 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
         file_code = it->second;
       else if (const auto it2 = marks_.find(row.node->path); it2 != marks_.end())
         file_code = it2->second;
+      // git status 对未跟踪目录只报 `?? dir/`：展开后的子文件继承目录的 U 修饰。
+      if (file_code == 0) {
+        std::string anc = sidebar_path_key(v.parent_path(row.node->path), v);
+        for (int guard = 0; guard < 64 && !anc.empty(); ++guard) {
+          const auto it = dir_marks_.find(anc);
+          if (it != dir_marks_.end() && it->second == 'U') {
+            file_code = 'U';
+            break;
+          }
+          const std::string parent = sidebar_path_key(v.parent_path(anc), v);
+          if (parent.empty() || parent == anc) break;
+          anc = parent;
+        }
+      }
       double text_right = mark_right;
       double mark_x = mark_right;
       std::string letter;

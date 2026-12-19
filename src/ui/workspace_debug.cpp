@@ -122,14 +122,25 @@ std::string lower_copy(std::string value) {
   return value;
 }
 
+std::string trim_simple(const std::string& v) {
+  const size_t a = v.find_first_not_of(" \t\r\n");
+  if (a == std::string::npos) return {};
+  const size_t b = v.find_last_not_of(" \t\r\n");
+  return v.substr(a, b - a + 1);
+}
+
 bool is_python_path(const std::string& path) {
   const std::string ext = lower_copy(lower_ext(path));
   return ext == ".py" || ext == ".ipy";
 }
 
-std::string expand_workspace_vars(std::string value, const std::string& root) {
-  const std::string folder = absolute_path(root.empty() ? "." : root);
-  const std::string folder_name = from_path(to_path(folder).filename());
+std::string expand_workspace_vars(std::string value, const std::string& root,
+                                  core::Vfs* vfs = nullptr) {
+  const std::string folder =
+      vfs ? vfs->normalize_path(root.empty() ? vfs->home_dir() : root)
+          : absolute_path(root.empty() ? "." : root);
+  const std::string folder_name = vfs ? vfs->filename(folder)
+                                      : from_path(to_path(folder).filename());
   const std::pair<const char*, const std::string*> vars[] = {
       {"${workspaceFolderBasename}", &folder_name},
       {"${workspaceFolder}", &folder},
@@ -142,17 +153,24 @@ std::string expand_workspace_vars(std::string value, const std::string& root) {
   return value;
 }
 
-std::string resolve_config_path(const std::string& root, const std::string& raw) {
+std::string resolve_config_path(const std::string& root, const std::string& raw,
+                                core::Vfs* vfs = nullptr) {
   if (raw.empty()) return {};
-  const std::string expanded = expand_workspace_vars(raw, root);
+  const std::string expanded = expand_workspace_vars(raw, root, vfs);
+  if (vfs) return vfs->normalize_path(expanded, root.empty() ? vfs->home_dir() : root);
   std::filesystem::path path = to_path(expanded);
   if (path.is_relative()) path = to_path(root.empty() ? "." : root) / path;
   return absolute_path(from_path(path.lexically_normal()));
 }
 
-std::string config_cmake_lists_path(const std::string& root, const std::string& raw) {
-  std::string path = resolve_config_path(root, raw);
+std::string config_cmake_lists_path(const std::string& root, const std::string& raw,
+                                    core::Vfs* vfs = nullptr) {
+  std::string path = resolve_config_path(root, raw, vfs);
   if (path.empty()) return {};
+  if (vfs) {
+    if (vfs->stat(path).is_dir) path = vfs->join_path(path, "CMakeLists.txt");
+    return vfs->normalize_path(path);
+  }
   std::error_code ec;
   if (std::filesystem::is_directory(io_path(path), ec) && !ec)
     path = from_path(to_path(path) / "CMakeLists.txt");
@@ -187,6 +205,13 @@ std::string dir_change_stamp(const std::string& path) {
 
 std::string cmake_project_label(const std::string& root, const std::string& cmake_lists) {
   if (cmake_lists.empty()) return ".";
+  // POSIX 绝对路径（含远端 SSH 路径，Windows 客户端也走这里）不能交给本地 fs，避免盘符/反斜杠。
+  if (!root.empty() && root.front() == '/' && cmake_lists.front() == '/') {
+    const std::string rel = core::posix_relative(core::posix_parent(cmake_lists), root);
+    if (!rel.empty() && rel != ".") return rel;
+    const std::string base = core::posix_filename(root);
+    return base.empty() ? "." : base;
+  }
   const std::filesystem::path rel =
       to_path(cmake_lists).parent_path().lexically_relative(to_path(root));
   std::string text = generic_path_label(rel);
@@ -452,6 +477,7 @@ void Workspace::ensure_ipython_terminal() {
     ipython_term_ = std::make_unique<Terminal>();
     ipython_term_->set_clipboard(clipboard_);
     ipython_term_->set_show_header(false);
+    ipython_term_->set_suppress_row_resize(true);
     ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
   }
   if (ipython_shell_id_ <= 0) ipython_shell_id_ = term_next_id_++;
@@ -573,7 +599,52 @@ bool Workspace::ipython_wants_start(std::string& dir, std::string& command) {
 
 void Workspace::ipython_feed(std::string_view bytes) {
   if (!ipython_term_) return;
-  ipython_term_->feed(bytes);
+  std::string data = ipython_marker_buf_;
+  ipython_marker_buf_.clear();
+  data.append(bytes.data(), bytes.size());
+  const std::string prefix = "\x1b]7777;quanta-image;";
+  auto feed_raw = [&](const std::string& raw) {
+    if (!raw.empty()) ipython_term_->feed(raw);
+  };
+  size_t pos = 0;
+  while (pos < data.size()) {
+    const size_t start = data.find(prefix, pos);
+    if (start == std::string::npos) {
+      size_t keep = 0;
+      const size_t max_keep = std::min(prefix.size() - 1, data.size() - pos);
+      for (size_t k = max_keep; k > 0; --k) {
+        if (data.compare(data.size() - k, k, prefix, 0, k) == 0) {
+          keep = k;
+          break;
+        }
+      }
+      feed_raw(data.substr(pos, data.size() - pos - keep));
+      if (keep > 0) ipython_marker_buf_ = data.substr(data.size() - keep);
+      break;
+    }
+    feed_raw(data.substr(pos, start - pos));
+    const size_t bel = data.find('\x07', start + prefix.size());
+    if (bel == std::string::npos) {
+      ipython_marker_buf_ = data.substr(start);
+      break;
+    }
+    const std::string payload = data.substr(start + prefix.size(), bel - start - prefix.size());
+    const size_t sep1 = payload.find('\x1f');
+    const size_t sep2 = sep1 == std::string::npos ? std::string::npos : payload.find('\x1f', sep1 + 1);
+    if (sep1 != std::string::npos && sep2 != std::string::npos && !ipython_bridge_dir_.empty()) {
+      const std::string file = payload.substr(0, sep1);
+      int want_w = std::atoi(payload.substr(sep1 + 1, sep2 - sep1 - 1).c_str());
+      int want_h = std::atoi(payload.substr(sep2 + 1).c_str());
+      std::vector<unsigned char> pixels;
+      int iw = 0, ih = 0;
+      const std::string full = vfs_ref().join_path(ipython_bridge_dir_, file);
+      if (want_w > 0 && want_h > 0 && read_png_argb(full, pixels, iw, ih)) {
+        ipython_term_->add_inline_image(file, std::move(pixels), iw, ih);
+        full_repaint_ = true;
+      }
+    }
+    pos = bel + 1;
+  }
   data_poll_needed_ = true;
   if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())
     mark_region(kRegIpython);
@@ -700,7 +771,7 @@ void Workspace::run_file_in_ipython() {
   }
   // 运行的是磁盘上的当前内容：先落盘，保存失败绝不继续跑旧代码。
   if (t->doc->dirty() && !save_document(*t)) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const auto payload = [&]() {
     if (repl_ipython_) return "%run -i " + quote_for_python(path);
     // 回退到纯 Python -i 时没有 %run 魔法：把脚本 exec 进当前交互命名空间。
@@ -855,7 +926,7 @@ void Workspace::toggle_breakpoint() {
 void Workspace::toggle_breakpoint_at(int line) {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   std::set<int>& lines = breakpoints_[path];
   if (lines.count(line)) {
     lines.erase(line);
@@ -912,7 +983,7 @@ void Workspace::delete_all_breakpoints() {
 void Workspace::set_condition_breakpoint() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const int line = t->view->cursor_row() + 1;
   prompt_.open("断点条件", "", [this, path, line](const std::string& cond) {
     breakpoints_[path].insert(line);
@@ -985,7 +1056,7 @@ void Workspace::dispatch_exception_breakpoints() {
 void Workspace::set_logpoint() {
   Tab* t = active();
   if (!t || t->is_virtual()) return;
-  const std::string path = absolute_path(t->doc->path());
+  const std::string path = ws_abs(t->doc->path());
   const int line = t->view->cursor_row() + 1;
   prompt_.open("日志点消息（用 {表达式} 插值）", "", [this, path, line](const std::string& msg) {
     if (msg.empty()) return;
@@ -1001,6 +1072,8 @@ void Workspace::set_logpoint() {
 void Workspace::setup_ascii_alias(const std::string& real_root) {
   alias_real_root_.clear();
   alias_shadow_root_.clear();
+  // 远端路径只用 POSIX 字符串处理，不能套本地 std::filesystem（Windows 会把 /home 变成盘符路径）。
+  if (is_remote()) return;
   // 平台决定是否需要影子：非 ASCII 或超长路径都会建，短 ASCII 返回空。
   if (!ascii_alias_factory || real_root.empty()) return;
   const std::string shadow = ascii_alias_factory(real_root);
@@ -1014,7 +1087,7 @@ void Workspace::setup_ascii_alias(const std::string& real_root) {
 
 
 std::string Workspace::to_shadow_path(const std::string& path) const {
-  if (alias_shadow_root_.empty() || path.empty()) return path;
+  if (is_remote() || alias_shadow_root_.empty() || path.empty()) return path;
   const std::string full = slash_path(absolute_path(path));
   if (!path_prefix_ci(full, alias_real_root_)) return path;
   return alias_shadow_root_ + full.substr(alias_real_root_.size());
@@ -1022,7 +1095,7 @@ std::string Workspace::to_shadow_path(const std::string& path) const {
 
 
 std::string Workspace::from_shadow_path(const std::string& path) const {
-  if (alias_shadow_root_.empty() || path.empty()) return path;
+  if (is_remote() || alias_shadow_root_.empty() || path.empty()) return path;
   const std::string full = slash_path(path);
   if (!path_prefix_ci(full, alias_shadow_root_)) return path;
   return alias_real_root_ + full.substr(alias_shadow_root_.size());
@@ -1069,7 +1142,7 @@ void Workspace::debug_attach_python(const std::string& endpoint) {
     return;
   }
   Tab* t = active();
-  const std::string path = t ? absolute_path(t->doc->path()) : std::string();
+  const std::string path = t ? ws_abs(t->doc->path()) : std::string();
   debug_adapter_command_.clear();
   debug_active_ = true;
   debug_paused_ = false;
@@ -1093,7 +1166,7 @@ void Workspace::choose_debug_configuration() {
     notify("没有工作区，无法读取 .quanta/launch.json");
     return;
   }
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc = load_launch_config_ws(root);
   if (!doc.exists) {
     notify("没有找到 .quanta/launch.json（兼容旧 .vscode/launch.json）");
     return;
@@ -1191,7 +1264,7 @@ void Workspace::debug_start_or_continue() {
   const std::string fdir = path.empty() ? std::string() : ws_parent(path);
   const std::string lroot =
       !root_dir_.empty() ? root_dir_ : (fdir.empty() ? ws_abs(".") : fdir);
-  const core::LaunchLoadResult doc = core::load_launch_config(lroot);
+  const core::LaunchLoadResult doc = load_launch_config_ws(lroot);
   if (doc.exists && !doc.ok) {
     show_debug_output();
     debug_out_.set_title("调试");
@@ -1306,6 +1379,7 @@ void Workspace::debug_start_or_continue() {
     opts.workspace_root = lroot;
     opts.active_file = path;
     opts.selected_name = debug_config_name_;
+    opts.vfs = is_remote() ? &vfs_ref() : nullptr;
     if (opts.selected_name.empty() && !active_cpp_config_.empty() &&
         (path.empty() || core::lang_of(path) == core::Lang::Cpp)) {
       for (const core::LaunchConfig& cfg : doc.configs) {
@@ -1617,7 +1691,7 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
       t->view->goto_position(top.line - 1, 0);
       t->view->set_debug_row(top.line - 1);
       debug_row_ = top.line - 1;
-      debug_path_ = absolute_path(top.path);
+      debug_path_ = ws_abs(top.path);
     }
   }
   // 停住后按监视列表逐个求值，结果经 debug_show_value 回填监视区
@@ -1660,7 +1734,7 @@ void Workspace::debug_goto_frame(int index) {
       t->view->goto_position(f.line - 1, 0);
       t->view->set_debug_row(f.line - 1);
       debug_row_ = f.line - 1;
-      debug_path_ = absolute_path(f.path);
+      debug_path_ = ws_abs(f.path);
     }
   }
   lsp_dirty_ = true;
@@ -1790,7 +1864,11 @@ void Workspace::end_debug_session(const std::string& note) {
 }
 
 
-void Workspace::debug_on_terminated() { end_debug_session("调试会话结束"); }
+void Workspace::debug_on_terminated() {
+  // 程序正常退出后 gdb DAP adaptor 不会自己结束，必须主动回收，否则会留僵尸 gdb 进程。
+  if (dap_) dap_->stop();
+  end_debug_session("调试会话结束");
+}
 
 
 void Workspace::debug_on_adapter_exit() {
@@ -2055,6 +2133,8 @@ void Workspace::toggle_panel() {
   if (term_focused()) set_focus(FocusArea::Editor);
   else sync_term_focus();
   debug_out_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
   panel_max_ = false;
   panel_.toggle();
   layout_views();
@@ -2351,11 +2431,10 @@ void Workspace::run_cpp_program() {
   const std::string path = active_file_for_tools();
   const std::string ext = path.empty() ? std::string() : lower_ext(path);
   const bool cpp_source = ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
-  const std::string fdir =
-      path.empty() ? std::string() : from_path(to_path(path).parent_path());
+  const std::string fdir = path.empty() ? std::string() : ws_parent(path);
   const std::string lroot =
-      !root_dir_.empty() ? root_dir_ : (fdir.empty() ? absolute_path(".") : fdir);
-  const core::LaunchLoadResult doc = core::load_launch_config(lroot);
+      !root_dir_.empty() ? ws_abs(root_dir_) : (fdir.empty() ? ws_abs(".") : fdir);
+  const core::LaunchLoadResult doc = load_launch_config_ws(lroot);
   if (doc.exists && !doc.ok) {
     panel_.set_visible(true);
     panel_.set_title("运行");
@@ -2398,6 +2477,7 @@ void Workspace::run_cpp_program() {
     opts.workspace_root = lroot;
     opts.active_file = path;
     opts.selected_name = chosen->name;
+    opts.vfs = is_remote() ? &vfs_ref() : nullptr;
     std::string error;
     bool ok = core::resolve_launch_config(doc, opts, resolved, &error);
     if (!ok && chosen->name.empty())
@@ -2421,7 +2501,7 @@ void Workspace::run_cpp_program() {
     const core::LaunchConfig& cfg = resolved.config;
     std::string program = resolved.program;
     if (program.empty()) program = path.empty() ? std::string() : path;
-    if (program.empty() || !std::filesystem::exists(io_path(program))) {
+    if (program.empty() || !ws_stat(program).exists) {
       panel_.set_visible(true);
       panel_.set_title("运行");
       panel_.clear();
@@ -2436,10 +2516,13 @@ void Workspace::run_cpp_program() {
     invalidate_cmake_bar();
     std::vector<std::pair<std::string, std::string>> env = parse_env_file(cfg.env_file);
     for (const auto& [name, value] : cfg.env) set_env_entry(env, name, value);
-    std::string cmd = shell_quote(program);
-    for (const std::string& arg : cfg.args) cmd += " " + shell_quote(arg);
+    const bool remote = is_remote();
+    std::string cmd = core::shell::target_quote(remote, program);
+    for (const std::string& arg : cfg.args)
+      cmd += " " + core::shell::target_quote(remote, arg);
     std::string env_prefix;
-    for (const auto& [name, value] : env) env_prefix += core::shell::env_prefix(name, value);
+    for (const auto& [name, value] : env)
+      env_prefix += core::shell::target_env_prefix(remote, name, value);
     const std::string cwd = resolved.cwd.empty() ? lroot : resolved.cwd;
     panel_.set_visible(true);
     panel_.set_title("运行");
@@ -2447,7 +2530,7 @@ void Workspace::run_cpp_program() {
     panel_.append("$ " + cmd + "\n\n");
     layout_views();
     try {
-      proc_->start(core::shell::in_dir(cwd, env_prefix + cmd));
+      proc_->start(core::shell::target_in_dir(remote, cwd, env_prefix + cmd));
     } catch (const std::exception& e) {
       panel_.append(std::string("启动失败: ") + e.what() + "\n");
     }
@@ -2473,10 +2556,10 @@ void Workspace::rebuild_project() { run_project_build(true); }
 
 
 std::string Workspace::workspace_launch_root() const {
-  if (!root_dir_.empty()) return absolute_path(root_dir_);
+  if (!root_dir_.empty()) return ws_abs(root_dir_);
   const Tab* t = active();
   if (t && !t->is_virtual() && !t->doc->path().empty())
-    return from_path(to_path(absolute_path(t->doc->path())).parent_path());
+    return ws_parent(ws_abs(t->doc->path()));
   return {};
 }
 
@@ -2484,7 +2567,7 @@ std::string Workspace::workspace_launch_root() const {
 std::string Workspace::active_file_for_tools() const {
   const Tab* t = active();
   if (!t || t->is_virtual() || t->doc->path().empty()) return {};
-  return absolute_path(t->doc->path());
+  return ws_abs(t->doc->path());
 }
 
 void Workspace::refresh_python_bar() {
@@ -2532,30 +2615,35 @@ void Workspace::apply_python_interpreter(const std::string& value) {
   } else {
     stored = stored.substr(first, stored.find_last_not_of(" \t\r\n") - first + 1);
     // 相对路径按工作区根解析；裸命令名（python3）保留给 PATH。
-    if (!stored.empty() && to_path(stored).has_parent_path() && !to_path(stored).is_absolute())
-      stored = resolve_config_path(root, stored);
+    if (!stored.empty() &&
+        (stored.find('/') != std::string::npos || stored.find('\\') != std::string::npos) &&
+        !(stored.front() == '/') && !(!is_remote() && to_path(stored).is_absolute()))
+      stored = resolve_config_path(root, stored, &vfs_ref());
   }
   std::string error;
-  if (!core::set_python_interpreter(root, stored, &error)) {
+  const bool set_ok = is_remote()
+                          ? core::set_python_interpreter(vfs_ref(), root, stored, &error)
+                          : core::set_python_interpreter(root, stored, &error);
+  if (!set_ok) {
     notify("设置 Python 解释器失败：" + (error.empty() ? std::string("未知错误") : error));
     return;
   }
   invalidate_python_bar();
   refresh_python_bar();
   if (stored.empty())
-    notify("已恢复自动发现 Python 解释器：" + python_interpreter_display(root));
+    notify("已恢复自动发现 Python 解释器：" + python_interpreter_display(root, &vfs_ref()));
   else
-    notify("Python 默认解释器已设为 " + python_interpreter_display(root));
+    notify("Python 默认解释器已设为 " + python_interpreter_display(root, &vfs_ref()));
 }
 
 void Workspace::open_python_interpreter_menu(const Rect& anchor) {
   const std::string root = workspace_launch_root();
   std::vector<ContextMenu::Item> items;
-  for (const std::string& candidate : python_interpreter_suggestions(root)) {
+  for (const std::string& candidate : python_interpreter_suggestions(root, &vfs_ref())) {
     items.push_back({candidate, [this, candidate] { apply_python_interpreter(candidate); }});
   }
   if (!items.empty()) items.push_back({"", nullptr, true});
-  const std::string current = python_interpreter_display(root);
+  const std::string current = python_interpreter_display(root, &vfs_ref());
   items.push_back({"输入解释器路径…", [this, current] {
                      prompt_.open("Python 解释器路径", current, [this](const std::string& text) {
                        if (!text.empty()) apply_python_interpreter(text);
@@ -2583,12 +2671,109 @@ void Workspace::refresh_cmake_bar(bool force) {
     return;
   }
   if (is_remote()) {
-    // 远端工作区避免在绘制热路径用 std::filesystem 扫 /home，只在工作区切换或显式失效时重读。
+    // 远端工作区避免在绘制热路径反复 RPC，只在工作区切换或显式失效时重读配置。
     if (!force && !cmake_bar_dirty_ && root == cmake_bar_root_) return;
     cmake_bar_dirty_ = false;
     cmake_bar_root_ = root;
     cmake_bar_stamp_.clear();
-    cmake_bar_ = CmakeBarState{};
+    CmakeBarState state;
+    state.root = root;
+    auto cache_build_type = [&](const std::string& bdir) {
+      std::string text;
+      if (!vfs_ref().read_file(ws_join(bdir, "CMakeCache.txt"), text)) return std::string();
+      std::istringstream iss(text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.rfind("CMAKE_BUILD_TYPE:", 0) != 0) continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string value = trim_simple(line.substr(eq + 1));
+        if (!value.empty()) return value;
+      }
+      return std::string();
+    };
+    auto remote_label = [&](const std::string& lists) {
+      const std::string rel = vfs_ref().relative_path(ws_parent(lists), root);
+      if (!rel.empty() && rel != ".") return rel;
+      const std::string base = vfs_ref().filename(root);
+      return base.empty() ? std::string(".") : base;
+    };
+    const core::LaunchLoadResult doc = load_launch_config_ws(root);
+    const core::LaunchConfig* chosen = nullptr;
+    if (doc.ok) {
+      if (!active_cpp_config_.empty()) {
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+      if (!chosen && !active_cmake_lists_.empty()) {
+        const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
+          if (!lists.empty() && ws_same(lists, wanted)) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+      if (!chosen) {
+        for (const core::LaunchConfig& cfg : doc.configs) {
+          if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
+            chosen = &cfg;
+            break;
+          }
+        }
+      }
+    }
+    std::string lists;
+    std::string build;
+    if (chosen) {
+      lists = config_cmake_lists_path(root, chosen->cmake_lists, &vfs_ref());
+      build = resolve_config_path(root, chosen->build_directory, &vfs_ref());
+      if (build.empty() && !lists.empty()) build = ws_join(ws_parent(lists), "build");
+      state.config_name = chosen->name;
+      state.target = chosen->target;
+      state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
+      if (!chosen->build_type.empty()) state.build_type = chosen->build_type;
+    } else {
+      if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
+      if (lists.empty()) {
+        const std::string root_lists = ws_join(root, "CMakeLists.txt");
+        if (vfs_ref().stat(root_lists).is_regular)
+          lists = canonical_cmake_lists(root_lists);
+        else {
+          for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+            if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+                e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+                e.name.rfind("cmake-build", 0) == 0)
+              continue;
+            const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+            if (vfs_ref().stat(sub).is_regular) {
+              lists = canonical_cmake_lists(sub);
+              break;
+            }
+          }
+        }
+      }
+      if (build.empty() && !lists.empty())
+        build = active_build_dir_.empty() ? ws_join(ws_parent(lists), "build") : active_build_dir_;
+      state.build_target = "ALL";
+    }
+    if (!lists.empty()) {
+      state.visible = true;
+      state.cmake_lists = lists;
+      state.build_dir = ws_abs(build);
+      if (state.build_type.empty()) state.build_type = cache_build_type(state.build_dir);
+      if (state.build_type.empty()) state.build_type = "Debug";
+      state.project_label = remote_label(lists);
+    }
+    cmake_bar_ = std::move(state);
     return;
   }
   const std::string primary = core::launch_config_path(root);
@@ -2602,13 +2787,14 @@ void Workspace::refresh_cmake_bar(bool force) {
   cmake_bar_root_ = root;
   CmakeBarState state;
   state.root = root;
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc =
+      load_launch_config_ws(root);
   const core::LaunchConfig* chosen = nullptr;
   if (doc.ok) {
     if (!active_cpp_config_.empty()) {
       for (const core::LaunchConfig& cfg : doc.configs) {
         if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
-            !config_cmake_lists_path(root, cfg.cmake_lists).empty()) {
+            !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
           chosen = &cfg;
           break;
         }
@@ -2618,7 +2804,7 @@ void Workspace::refresh_cmake_bar(bool force) {
       const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
       for (const core::LaunchConfig& cfg : doc.configs) {
         if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-        const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+        const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
         if (!lists.empty() && same_path(lists, wanted)) {
           chosen = &cfg;
           break;
@@ -2628,7 +2814,7 @@ void Workspace::refresh_cmake_bar(bool force) {
     if (!chosen) {
       for (const core::LaunchConfig& cfg : doc.configs) {
         if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
-            !config_cmake_lists_path(root, cfg.cmake_lists).empty()) {
+            !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
           chosen = &cfg;
           break;
         }
@@ -2636,12 +2822,12 @@ void Workspace::refresh_cmake_bar(bool force) {
     }
   }
   if (chosen) {
-    const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists);
-    std::string build = resolve_config_path(root, chosen->build_directory);
-    if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+    const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists, &vfs_ref());
+    std::string build = resolve_config_path(root, chosen->build_directory, &vfs_ref());
+    if (build.empty()) build = ws_join(ws_parent(lists), "build");
     state.visible = true;
     state.cmake_lists = lists;
-    state.build_dir = absolute_path(build);
+    state.build_dir = ws_abs(build);
     state.config_name = chosen->name;
     state.target = chosen->target;
     state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
@@ -2657,23 +2843,36 @@ void Workspace::refresh_cmake_bar(bool force) {
     if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
     if (lists.empty()) {
       if (auto_single_file_root_) {
-        std::error_code ec;
-        const std::string root_lists = from_path(to_path(root) / "CMakeLists.txt");
-        if (std::filesystem::is_regular_file(io_path(root_lists), ec) && !ec)
-          lists = canonical_cmake_lists(root_lists);
-      } else {
+        const std::string root_lists = ws_join(root, "CMakeLists.txt");
+        if (vfs_ref().stat(root_lists).is_regular) lists = canonical_cmake_lists(root_lists);
+      } else if (!is_remote()) {
         const std::vector<std::string> projects = core::find_cmake_projects(root);
         if (!projects.empty()) lists = canonical_cmake_lists(projects.front());
+      } else {
+        const std::string root_lists = ws_join(root, "CMakeLists.txt");
+        if (vfs_ref().stat(root_lists).is_regular) lists = canonical_cmake_lists(root_lists);
+        else {
+          for (const auto& e : vfs_ref().list_dir(root)) {
+            if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+                e.name.rfind("cmake-build", 0) == 0)
+              continue;
+            const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+            if (vfs_ref().stat(sub).is_regular) {
+              lists = canonical_cmake_lists(sub);
+              break;
+            }
+          }
+        }
       }
     }
     if (!lists.empty()) {
       std::string build;
       if (!active_cmake_lists_.empty() && !active_build_dir_.empty())
         build = active_build_dir_;
-      if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+      if (build.empty()) build = ws_join(ws_parent(lists), "build");
       state.visible = true;
       state.cmake_lists = lists;
-      state.build_dir = absolute_path(build);
+      state.build_dir = ws_abs(build);
       state.build_target = "ALL";
       const std::string cached = core::read_cmake_cache_build_type(state.build_dir);
       state.build_type = cached.empty() ? "Debug" : cached;
@@ -2721,25 +2920,25 @@ void Workspace::open_cmake_menu_above(const Rect& anchor, std::vector<ContextMen
 
 void Workspace::open_cmake_project_menu(const Rect& anchor) {
   const std::string root = workspace_launch_root();
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc = load_launch_config_ws(root);
   if (doc.exists && !doc.ok) notify(doc.error);
   std::vector<ContextMenu::Item> items;
   std::vector<std::string> configured;
   if (doc.ok) {
     for (const core::LaunchConfig& cfg : doc.configs) {
       if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-      const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+      const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
       if (lists.empty()) continue;
       configured.push_back(lists);
-      const std::string build = resolve_config_path(root, cfg.build_directory);
+      const std::string build = resolve_config_path(root, cfg.build_directory, &vfs_ref());
       const std::string name = cfg.name;
       const std::string label = name.empty() ? cmake_project_label(root, lists) : name;
       items.push_back({label, [this, lists, build, name] {
                          std::string chosen_build = build;
                          if (chosen_build.empty())
-                           chosen_build = from_path(to_path(lists).parent_path() / "build");
+                           chosen_build = ws_join(ws_parent(lists), "build");
                          active_cmake_lists_ = lists;
-                         active_build_dir_ = absolute_path(chosen_build);
+                         active_build_dir_ = ws_abs(chosen_build);
                          active_cpp_config_ = name;
                          invalidate_cmake_bar();
                          refresh_cmake_bar(true);
@@ -2747,7 +2946,22 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
                        }});
     }
   }
-  for (const std::string& project : core::find_cmake_projects(root)) {
+  std::vector<std::string> projects;
+  if (is_remote()) {
+    const std::string root_lists = ws_join(root, "CMakeLists.txt");
+    if (vfs_ref().stat(root_lists).is_regular) projects.push_back(root_lists);
+    for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+      if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+          e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+          e.name.rfind("cmake-build", 0) == 0)
+        continue;
+      const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+      if (vfs_ref().stat(sub).is_regular) projects.push_back(sub);
+    }
+  } else {
+    projects = core::find_cmake_projects(root);
+  }
+  for (const std::string& project : projects) {
     const std::string canonical = canonical_cmake_lists(project);
     bool listed = false;
     for (const std::string& existing : configured) {
@@ -2760,7 +2974,9 @@ void Workspace::open_cmake_project_menu(const Rect& anchor) {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
+    const std::string label = is_remote()
+                                  ? ws_rel(canonical, root)
+                                  : (ec || rel.empty() ? canonical : generic_path_label(rel));
     items.push_back({label, [this, canonical] {
                        add_cpp_launch_config(canonical);
                        invalidate_cmake_bar();
@@ -2780,7 +2996,7 @@ void Workspace::open_cmake_build_menu(const Rect& anchor) {
   const std::string current = cmake_bar_.build_target.empty() ? "ALL" : cmake_bar_.build_target;
   std::vector<std::string> options{"ALL"};
   for (const std::string& target :
-       core::discover_cmake_executables(cmake_bar_.cmake_lists, cmake_bar_.build_dir)) {
+       discover_cmake_targets_ws(cmake_bar_.cmake_lists, cmake_bar_.build_dir)) {
     if (target.empty() || target == "ALL") continue;
     if (std::find(options.begin(), options.end(), target) == options.end())
       options.push_back(target);
@@ -2798,7 +3014,7 @@ void Workspace::open_cmake_debug_menu(const Rect& anchor) {
   if (!ensure_cmake_bar_config()) return;
   std::vector<std::string> options;
   for (const std::string& target :
-       core::discover_cmake_executables(cmake_bar_.cmake_lists, cmake_bar_.build_dir)) {
+       discover_cmake_targets_ws(cmake_bar_.cmake_lists, cmake_bar_.build_dir)) {
     if (target.empty()) continue;
     if (std::find(options.begin(), options.end(), target) == options.end())
       options.push_back(target);
@@ -2838,7 +3054,10 @@ void Workspace::apply_cmake_build_target(const std::string& build_target) {
   patch.build_target = build_target;
   std::string error;
   std::string resulting;
-  if (!core::update_launch_config(root, name, patch, &error, &resulting)) {
+  const bool upd_ok = is_remote()
+                          ? update_remote_launch_config(name, patch, &error, &resulting)
+                          : core::update_launch_config(root, name, patch, &error, &resulting);
+  if (!upd_ok) {
     notify("更新 buildTarget 失败：" + (error.empty() ? std::string("未知错误") : error));
     return;
   }
@@ -2862,7 +3081,10 @@ void Workspace::apply_cmake_debug_target(const std::string& target) {
   patch.target = target;
   std::string error;
   std::string resulting;
-  if (!core::update_launch_config(root, name, patch, &error, &resulting)) {
+  const bool upd_ok = is_remote()
+                          ? update_remote_launch_config(name, patch, &error, &resulting)
+                          : core::update_launch_config(root, name, patch, &error, &resulting);
+  if (!upd_ok) {
     notify("更新调试目标失败：" + (error.empty() ? std::string("未知错误") : error));
     return;
   }
@@ -2887,7 +3109,10 @@ void Workspace::apply_cmake_build_type(const std::string& build_type) {
   patch.build_type = build_type;
   std::string error;
   std::string resulting;
-  if (!core::update_launch_config(root, name, patch, &error, &resulting)) {
+  const bool upd_ok = is_remote()
+                          ? update_remote_launch_config(name, patch, &error, &resulting)
+                          : core::update_launch_config(root, name, patch, &error, &resulting);
+  if (!upd_ok) {
     notify("更新 buildType 失败：" + (error.empty() ? std::string("未知错误") : error));
     return;
   }
@@ -2902,11 +3127,10 @@ void Workspace::apply_cmake_build_type(const std::string& build_type) {
 
 std::string Workspace::canonical_cmake_lists(const std::string& path) const {
   if (path.empty()) return {};
-  std::string full = absolute_path(path);
-  std::error_code ec;
-  if (std::filesystem::is_directory(io_path(full), ec) && !ec)
-    full = from_path(to_path(full) / "CMakeLists.txt");
-  return absolute_path(full);
+  // 远端路径必须走 VFS 规范化；本地 absolute_path 在 Windows 会把 /home/... 变成 C:\home\...。
+  std::string full = ws_abs(path);
+  if (vfs_ref().stat(full).is_dir) full = ws_join(full, "CMakeLists.txt");
+  return ws_abs(full);
 }
 
 
@@ -2943,24 +3167,346 @@ void Workspace::report_launch_write(bool ok, const std::string& written_path,
 void Workspace::sync_active_after_launch_write(const std::string& root,
                                                const std::vector<std::string>& added_names) {
   if (added_names.empty()) return;
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc = load_launch_config_ws(root);
   if (!doc.ok) return;
   for (const core::LaunchConfig& cfg : doc.configs) {
     if (!cfg.is_cpp()) continue;
     if (std::find(added_names.begin(), added_names.end(), cfg.name) == added_names.end())
       continue;
-    const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+    const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
     if (lists.empty()) continue;
-    std::string build = resolve_config_path(root, cfg.build_directory);
-    if (build.empty()) build = from_path(to_path(lists).parent_path() / "build");
+    std::string build = resolve_config_path(root, cfg.build_directory, &vfs_ref());
+    if (build.empty()) build = ws_join(ws_parent(lists), "build");
     active_cmake_lists_ = lists;
-    active_build_dir_ = absolute_path(build);
+    active_build_dir_ = ws_abs(build);
     active_cpp_config_ = cfg.name;
     invalidate_cmake_bar();
     return;
   }
 }
 
+
+core::LaunchLoadResult Workspace::load_launch_config_ws(const std::string& root) {
+  if (is_remote()) return core::load_launch_config(vfs_ref(), root);
+  return core::load_launch_config(root);
+}
+
+std::vector<std::string> Workspace::discover_cmake_targets_ws(const std::string& cmake_lists,
+                                                              const std::string& build_dir) {
+  if (is_remote()) {
+    const std::string bdir = build_dir.empty() ? ws_join(ws_parent(cmake_lists), "build") : build_dir;
+    return core::discover_cmake_executables(vfs_ref(), cmake_lists, bdir);
+  }
+  return core::discover_cmake_executables(cmake_lists, build_dir);
+}
+
+bool Workspace::upsert_remote_launch_config(const core::LaunchAddRequest& req,
+                                            std::string* written_path,
+                                            std::vector<std::string>* added_names,
+                                            std::string* error, std::string* warning) {
+  if (error) error->clear();
+  if (warning) warning->clear();
+  if (written_path) written_path->clear();
+  if (added_names) added_names->clear();
+  const auto fail = [&](const std::string& msg) {
+    if (error) *error = msg;
+    return false;
+  };
+  if (!req.add_cpp && !req.add_python) return fail("没有指定要新增的配置类型");
+  const std::string root = workspace_launch_root();
+  const std::string quanta_dir = ws_join(root, ".quanta");
+  const std::string path = ws_join(quanta_dir, "launch.json");
+  std::string text;
+  if (vfs_ref().stat(path).is_regular) vfs_ref().read_file(path, text);
+  core::Json doc = core::Json::object();
+  if (!trim_simple(text).empty()) {
+    std::string parse_error;
+    doc = core::Json::parse(text, &parse_error);
+    if (!parse_error.empty()) return fail("launch.json 解析失败，未写入：" + parse_error);
+    if (!doc.is_object()) return fail("launch.json 根必须是 JSON 对象，未写入");
+    const core::Json* list = doc.find("configurations");
+    if (!list || !list->is_array()) return fail("launch.json 缺少 configurations 数组，未写入");
+  } else {
+    doc.set("version", core::Json("0.2.0"));
+    doc.set("configurations", core::Json::array());
+  }
+  core::Json configs = doc.at("configurations");
+  auto field = [](const core::Json& item, const char* key) {
+    const core::Json* v = item.find(key);
+    return v && v->is_string() ? v->str() : std::string();
+  };
+  auto type_is_cpp = [](const std::string& t) {
+    return t == "cppdbg" || t == "gdb" || t == "cppvsdbg";
+  };
+  auto type_is_py = [](const std::string& t) { return t == "python" || t == "debugpy"; };
+  std::set<std::string> names;
+  bool has_py = false, has_cpp = false;
+  for (const core::Json& item : *configs.array_items()) {
+    if (!item.is_object()) continue;
+    const std::string n = field(item, "name");
+    if (!n.empty()) names.insert(n);
+    const std::string t = field(item, "type");
+    if (type_is_py(t)) has_py = true;
+    if (type_is_cpp(t)) has_cpp = true;
+  }
+  auto unique_name = [&](const std::string& base) {
+    if (!names.count(base)) return base;
+    for (int i = 2;; ++i) {
+      const std::string cand = base + " (" + std::to_string(i) + ")";
+      if (!names.count(cand)) return cand;
+    }
+  };
+  auto ws_expr = [&](const std::string& abs) {
+    if (ws_inside(abs, root)) {
+      const std::string rel = ws_rel(abs, root);
+      if (!rel.empty() && rel != ".") return "${workspaceFolder}/" + rel;
+    }
+    return abs;
+  };
+  auto make_python_item = [&](const std::string& program_abs, const std::string& name) {
+    core::Json item = core::Json::object();
+    item.set("name", core::Json(name));
+    item.set("type", core::Json("debugpy"));
+    item.set("request", core::Json("launch"));
+    item.set("program", core::Json(ws_expr(program_abs)));
+    item.set("cwd", core::Json("${workspaceFolder}"));
+    item.set("args", core::Json::array());
+    item.set("env", core::Json::object());
+    item.set("stopOnEntry", core::Json(false));
+    item.set("justMyCode", core::Json(true));
+    item.set("console", core::Json("internalConsole"));
+    return item;
+  };
+  auto add_default_python = [&]() {
+    if (has_py) return;
+    std::string program;
+    if (!req.active_file.empty() && is_python_path(req.active_file)) {
+      program = ws_abs(req.active_file);
+    } else {
+      std::vector<std::string> files;
+      for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+        if (e.dir || e.name.empty() || e.name[0] == '_') continue;
+        if (is_python_path(e.name)) files.push_back(e.name);
+      }
+      std::sort(files.begin(), files.end());
+      if (!files.empty()) program = ws_join(root, files.front());
+    }
+    if (program.empty()) return;
+    const std::string name = unique_name("Python: " + ws_filename(program));
+    configs.push(make_python_item(program, name));
+    names.insert(name);
+    has_py = true;
+    if (added_names) added_names->push_back(name);
+  };
+  if (req.add_cpp) {
+    std::string lists = req.cmake_lists.empty() ? std::string() : ws_abs(req.cmake_lists);
+    if (!lists.empty() && vfs_ref().stat(lists).is_dir) lists = ws_join(lists, "CMakeLists.txt");
+    if (lists.empty() || !vfs_ref().stat(lists).is_regular)
+      return fail("CMakeLists.txt 不存在：" + lists);
+    std::string target = trim_simple(req.target);
+    const std::string bdir = req.build_directory.empty()
+                                 ? ws_join(ws_parent(lists), "build")
+                                 : ws_abs(req.build_directory);
+    if (target.empty()) {
+      const std::vector<std::string> targets = discover_cmake_targets_ws(lists, bdir);
+      if (targets.empty()) return fail("在 " + lists + " 中没有找到 add_executable 目标，请指定 target");
+      if (targets.size() > 1) {
+        std::string list;
+        for (const std::string& t : targets) {
+          if (!list.empty()) list += "、";
+          list += t;
+        }
+        return fail("CMakeLists 包含多个可执行目标（" + list + "），请指定 target");
+      }
+      target = targets.front();
+    }
+    const std::string lists_expr = ws_expr(lists);
+    const std::string build_expr = ws_expr(bdir);
+    int match = -1;
+    for (size_t i = 0; i < configs.size(); ++i) {
+      const core::Json& item = configs[i];
+      if (!item.is_object() || !type_is_cpp(field(item, "type"))) continue;
+      const std::string cl = config_cmake_lists_path(root, field(item, "cmakeLists"), &vfs_ref());
+      const std::string bd = resolve_config_path(root, field(item, "buildDirectory"), &vfs_ref());
+      if (cl == lists && field(item, "target") == target && bd == bdir) {
+        match = static_cast<int>(i);
+        break;
+      }
+    }
+    std::string name;
+    if (match >= 0) {
+      name = field(configs[static_cast<size_t>(match)], "name");
+      if (name.empty()) name = unique_name("C++: " + target + " (Debug)");
+    } else {
+      name = unique_name("C++: " + target + " (Debug)");
+    }
+    core::Json item = core::Json::object();
+    item.set("name", core::Json(name));
+    item.set("type", core::Json("cppdbg"));
+    item.set("request", core::Json("launch"));
+    item.set("program", core::Json("${command:cmake.launchTargetPath}"));
+    item.set("cwd", core::Json("${workspaceFolder}"));
+    item.set("args", core::Json::array());
+    item.set("stopAtEntry", core::Json(false));
+    item.set("environment", core::Json::array());
+    item.set("externalConsole", core::Json(false));
+    item.set("MIMode", core::Json("gdb"));
+    core::Json setup = core::Json::array();
+    {
+      core::Json s1 = core::Json::object();
+      s1.set("description", core::Json("Enable pretty-printing for gdb"));
+      s1.set("text", core::Json("-enable-pretty-printing"));
+      s1.set("ignoreFailures", core::Json(true));
+      setup.push(s1);
+      core::Json s2 = core::Json::object();
+      s2.set("description", core::Json("Set Disassembly Flavor to Intel"));
+      s2.set("text", core::Json("-gdb-set disassembly-flavor intel"));
+      s2.set("ignoreFailures", core::Json(true));
+      setup.push(s2);
+    }
+    item.set("setupCommands", std::move(setup));
+    item.set("cmakeLists", core::Json(lists_expr));
+    item.set("buildDirectory", core::Json(build_expr));
+    item.set("target", core::Json(target));
+    item.set("buildTarget", core::Json("ALL"));
+    item.set("buildType", core::Json("Debug"));
+    core::Json rebuilt = core::Json::array();
+    for (size_t i = 0; i < configs.size(); ++i)
+      rebuilt.push(static_cast<int>(i) == match ? item : configs[i]);
+    if (match < 0) rebuilt.push(item);
+    configs = std::move(rebuilt);
+    names.insert(name);
+    has_cpp = true;
+    if (added_names) added_names->push_back(name);
+    if (req.ensure_other) add_default_python();
+  }
+  if (req.add_python) {
+    std::string program;
+    if (!trim_simple(req.python_program).empty()) program = ws_abs(req.python_program);
+    else if (is_python_path(req.active_file)) program = ws_abs(req.active_file);
+    if (program.empty() || !is_python_path(program))
+      return fail("Python 配置的 program 必须是 .py / .ipy 文件：" + program);
+    if (!vfs_ref().stat(program).is_regular)
+      return fail("Python 文件不存在：" + program);
+    const std::string name = unique_name("Python: " + ws_filename(program));
+    configs.push(make_python_item(program, name));
+    names.insert(name);
+    has_py = true;
+    if (added_names) added_names->push_back(name);
+    if (req.ensure_other && !has_cpp && !req.cmake_lists.empty()) {
+      std::string lists = ws_abs(req.cmake_lists);
+      if (vfs_ref().stat(lists).is_regular) {
+        const std::string bdir = ws_join(ws_parent(lists), "build");
+        std::vector<std::string> targets = discover_cmake_targets_ws(lists, bdir);
+        if (targets.size() == 1) {
+          core::Json item = core::Json::object();
+          const std::string cname = unique_name("C++: " + targets.front() + " (Debug)");
+          item.set("name", core::Json(cname));
+          item.set("type", core::Json("cppdbg"));
+          item.set("request", core::Json("launch"));
+          item.set("program", core::Json("${command:cmake.launchTargetPath}"));
+          item.set("cwd", core::Json("${workspaceFolder}"));
+          item.set("args", core::Json::array());
+          item.set("stopAtEntry", core::Json(false));
+          item.set("environment", core::Json::array());
+          item.set("externalConsole", core::Json(false));
+          item.set("MIMode", core::Json("gdb"));
+          item.set("cmakeLists", core::Json(ws_expr(lists)));
+          item.set("buildDirectory", core::Json(ws_expr(bdir)));
+          item.set("target", core::Json(targets.front()));
+          item.set("buildTarget", core::Json("ALL"));
+          item.set("buildType", core::Json("Debug"));
+          configs.push(item);
+          names.insert(cname);
+          if (added_names) added_names->push_back(cname);
+        }
+      }
+    }
+  }
+  doc.set("configurations", std::move(configs));
+  if (!vfs_ref().mkdir_p(quanta_dir)) return fail("无法创建 .quanta 目录");
+  std::string werr;
+  if (!vfs_ref().write_file_atomic(path, doc.dump_pretty(2) + "\n", &werr))
+    return fail("写入 launch.json 失败：" + path);
+  if (written_path) *written_path = path;
+  return true;
+}
+
+bool Workspace::update_remote_launch_config(const std::string& name,
+                                            const core::LaunchConfigPatch& patch,
+                                            std::string* error, std::string* resulting_name) {
+  if (error) error->clear();
+  if (resulting_name) resulting_name->clear();
+  const auto fail = [&](const std::string& msg) {
+    if (error) *error = msg;
+    return false;
+  };
+  if (name.empty()) return fail("未选择要更新的 C++ 配置");
+  const std::string root = workspace_launch_root();
+  const std::string quanta_dir = ws_join(root, ".quanta");
+  const std::string path = ws_join(quanta_dir, "launch.json");
+  std::string text;
+  if (!vfs_ref().stat(path).is_regular || !vfs_ref().read_file(path, text))
+    return fail("没有找到 .quanta/launch.json");
+  std::string parse_error;
+  core::Json doc = core::Json::parse(text, &parse_error);
+  if (!parse_error.empty()) return fail("launch.json 解析失败，未写入：" + parse_error);
+  if (!doc.is_object()) return fail("launch.json 根必须是 JSON 对象，未写入");
+  const core::Json* list = doc.find("configurations");
+  if (!list || !list->is_array()) return fail("launch.json 缺少 configurations 数组，未写入");
+  core::Json configs = *list;
+  int idx = -1;
+  for (size_t i = 0; i < configs.size(); ++i) {
+    const core::Json& item = configs[i];
+    if (!item.is_object()) continue;
+    const core::Json* nm = item.find("name");
+    if (nm && nm->is_string() && nm->str() == name) {
+      idx = static_cast<int>(i);
+      break;
+    }
+  }
+  if (idx < 0) return fail("找不到配置：" + name);
+  core::Json updated = configs[static_cast<size_t>(idx)];
+  std::string new_name = name;
+  if (patch.update_build_target) {
+    const std::string bt = trim_simple(patch.build_target);
+    if (bt.empty()) return fail("buildTarget 不能为空");
+    updated.set("buildTarget", core::Json(bt));
+  }
+  if (patch.update_build_type) {
+    const std::string bt = trim_simple(patch.build_type);
+    if (bt.empty()) return fail("buildType 不能为空");
+    updated.set("buildType", core::Json(bt));
+  }
+  if (patch.update_target) {
+    const std::string target = trim_simple(patch.target);
+    if (target.empty()) return fail("target 不能为空");
+    updated.set("target", core::Json(target));
+    updated.set("program", core::Json("${command:cmake.launchTargetPath}"));
+    if (name.rfind("C++: ", 0) == 0 && name.size() > 8 &&
+        name.compare(name.size() - 8, 8, " (Debug)") == 0) {
+      const std::string candidate = "C++: " + target + " (Debug)";
+      bool collision = false;
+      for (size_t i = 0; i < configs.size(); ++i) {
+        if (static_cast<int>(i) == idx) continue;
+        const core::Json* nm = configs[i].find("name");
+        if (nm && nm->is_string() && nm->str() == candidate) collision = true;
+      }
+      if (!collision) new_name = candidate;
+    }
+    updated.set("name", core::Json(new_name));
+  }
+  core::Json rebuilt = core::Json::array();
+  for (size_t i = 0; i < configs.size(); ++i)
+    rebuilt.push(static_cast<int>(i) == idx ? updated : configs[i]);
+  doc.set("configurations", std::move(rebuilt));
+  if (!vfs_ref().mkdir_p(quanta_dir)) return fail("无法创建 .quanta 目录");
+  std::string werr;
+  if (!vfs_ref().write_file_atomic(path, doc.dump_pretty(2) + "\n", &werr))
+    return fail("写入 launch.json 失败：" + path);
+  if (resulting_name) *resulting_name = new_name;
+  return true;
+}
 
 void Workspace::write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
                                         const std::string& target,
@@ -2974,7 +3520,10 @@ void Workspace::write_cpp_launch_config(const std::string& root, const std::stri
   req.active_file = active_file;
   std::string written_path, error, warning;
   std::vector<std::string> names;
-  const bool ok = core::upsert_launch_config(root, req, &written_path, &names, &error, &warning);
+  const bool ok = is_remote()
+                      ? upsert_remote_launch_config(req, &written_path, &names, &error, &warning)
+                      : core::upsert_launch_config(root, req, &written_path, &names, &error,
+                                                   &warning);
   if (ok) sync_active_after_launch_write(root, names);
   report_launch_write(ok, written_path, names, error, warning);
 }
@@ -2992,7 +3541,10 @@ void Workspace::write_python_launch_config(const std::string& root,
   req.cmake_lists = cmake_lists;
   std::string written_path, error, warning;
   std::vector<std::string> names;
-  const bool ok = core::upsert_launch_config(root, req, &written_path, &names, &error, &warning);
+  const bool ok = is_remote()
+                      ? upsert_remote_launch_config(req, &written_path, &names, &error, &warning)
+                      : core::upsert_launch_config(root, req, &written_path, &names, &error,
+                                                   &warning);
   if (ok) sync_active_after_launch_write(root, names);
   report_launch_write(ok, written_path, names, error, warning);
 }
@@ -3007,17 +3559,45 @@ void Workspace::choose_cmake_lists_then(const std::string& action,
     return;
   }
   if (!active.empty()) {
-    const std::filesystem::path active_path = to_path(active);
-    if (from_path(active_path.filename()) == "CMakeLists.txt") {
+    if (ws_filename(active) == "CMakeLists.txt") {
       on_chosen(canonical_cmake_lists(active));
       return;
     }
-    std::error_code ec;
-    const std::string sibling = from_path(active_path.parent_path() / "CMakeLists.txt");
-    if (std::filesystem::is_regular_file(io_path(sibling), ec) && !ec) {
+    const std::string sibling = ws_join(ws_parent(active), "CMakeLists.txt");
+    if (vfs_ref().stat(sibling).is_regular) {
       on_chosen(canonical_cmake_lists(sibling));
       return;
     }
+  }
+  if (is_remote()) {
+    std::vector<std::string> remote_projects;
+    const std::string root_lists = ws_join(root, "CMakeLists.txt");
+    if (vfs_ref().stat(root_lists).is_regular) remote_projects.push_back(root_lists);
+    for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+      if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+          e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+          e.name.rfind("cmake-build", 0) == 0)
+        continue;
+      const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+      if (vfs_ref().stat(sub).is_regular) remote_projects.push_back(sub);
+    }
+    if (remote_projects.empty()) {
+      on_chosen({});
+      return;
+    }
+    if (remote_projects.size() == 1) {
+      on_chosen(canonical_cmake_lists(remote_projects.front()));
+      return;
+    }
+    std::vector<Picker::Item> items;
+    for (const std::string& project : remote_projects) {
+      const std::string canonical = canonical_cmake_lists(project);
+      const std::string rel = ws_rel(canonical, root);
+      const std::string label = rel.empty() ? canonical : rel;
+      items.push_back({label, canonical, [canonical, on_chosen] { on_chosen(canonical); }});
+    }
+    picker_.open("选择 CMakeLists.txt（" + action + "）", std::move(items));
+    return;
   }
   const std::vector<std::string> projects = core::find_cmake_projects(root);
   if (projects.empty()) {
@@ -3046,8 +3626,7 @@ void Workspace::add_build_launch_config() {
   const std::string active = active_file_for_tools();
   auto continue_with = [this, root, active](const std::string& lists) {
     if (!lists.empty()) {
-      const std::vector<std::string> targets = core::discover_cmake_executables(
-          lists, from_path(to_path(lists).parent_path() / "build"));
+      const std::vector<std::string> targets = discover_cmake_targets_ws(lists);
       if (targets.size() > 1) {
         std::vector<Picker::Item> items;
         for (const std::string& target : targets) {
@@ -3089,8 +3668,7 @@ void Workspace::add_cpp_launch_config(const std::string& cmake_lists) {
       report_launch_write(false, {}, {}, "未找到可用的 CMakeLists.txt，无法新增 C++ 配置", {});
       return;
     }
-    const std::vector<std::string> targets = core::discover_cmake_executables(
-        lists, from_path(to_path(lists).parent_path() / "build"));
+    const std::vector<std::string> targets = discover_cmake_targets_ws(lists);
     if (targets.size() > 1) {
       std::vector<Picker::Item> items;
       for (const std::string& target : targets) {
@@ -3150,39 +3728,54 @@ void Workspace::add_python_launch_config() {
     picker_.open("选择要调试的 Python 文件", std::move(items));
     return;
   }
-  prompt_.open("Python 文件路径", "main.py", [root, finish](const std::string& text) {
+  prompt_.open("Python 文件路径", "main.py", [this, root, finish](const std::string& text) {
     if (text.empty()) return;
-    finish(resolve_config_path(root, text));
+    finish(resolve_config_path(root, text, &vfs_ref()));
   });
 }
 
 
 void Workspace::select_cpp_build_target() {
   const std::string root = workspace_launch_root();
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc = load_launch_config_ws(root);
   if (doc.exists && !doc.ok) notify(doc.error);
   std::vector<Picker::Item> items;
   std::vector<std::string> configured;
   if (doc.ok) {
     for (const core::LaunchConfig& cfg : doc.configs) {
       if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-      const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+      const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
       if (!lists.empty()) configured.push_back(lists);
-      const std::string build = resolve_config_path(root, cfg.build_directory);
+      const std::string build = resolve_config_path(root, cfg.build_directory, &vfs_ref());
       const std::string label = cfg.name.empty() ? lists : cfg.name;
       items.push_back({label, lists, [this, lists, build, cfg] {
                          std::string chosen_build = build;
                          if (chosen_build.empty())
-                           chosen_build = from_path(to_path(lists).parent_path() / "build");
+                           chosen_build = ws_join(ws_parent(lists), "build");
                          active_cmake_lists_ = lists;
-                         active_build_dir_ = absolute_path(chosen_build);
+                         active_build_dir_ = ws_abs(chosen_build);
                          active_cpp_config_ = cfg.name;
                          invalidate_cmake_bar();
                          notify("当前 C++ 构建目标：" + lists);
                        }});
     }
   }
-  for (const std::string& project : core::find_cmake_projects(root)) {
+  std::vector<std::string> projects;
+  if (is_remote()) {
+    const std::string root_lists = ws_join(root, "CMakeLists.txt");
+    if (vfs_ref().stat(root_lists).is_regular) projects.push_back(root_lists);
+    for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+      if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+          e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+          e.name.rfind("cmake-build", 0) == 0)
+        continue;
+      const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+      if (vfs_ref().stat(sub).is_regular) projects.push_back(sub);
+    }
+  } else {
+    projects = core::find_cmake_projects(root);
+  }
+  for (const std::string& project : projects) {
     const std::string canonical = canonical_cmake_lists(project);
     bool listed = false;
     for (const std::string& existing : configured)
@@ -3194,11 +3787,13 @@ void Workspace::select_cpp_build_target() {
     std::error_code ec;
     const std::filesystem::path rel =
         std::filesystem::relative(to_path(canonical), to_path(root), ec);
-    const std::string label = ec || rel.empty() ? canonical : generic_path_label(rel);
-    const std::string build = from_path(to_path(canonical).parent_path() / "build");
+    const std::string label = is_remote()
+                                  ? ws_rel(canonical, root)
+                                  : (ec || rel.empty() ? canonical : generic_path_label(rel));
+    const std::string build = ws_join(ws_parent(canonical), "build");
     items.push_back({label, canonical, [this, canonical, build] {
                        active_cmake_lists_ = canonical;
-                       active_build_dir_ = absolute_path(build);
+                       active_build_dir_ = ws_abs(build);
                        active_cpp_config_.clear();
                        invalidate_cmake_bar();
                        notify("当前 C++ 构建目标：" + canonical);
@@ -3225,28 +3820,30 @@ void Workspace::apply_cmake_target_context(const std::string& cmake_lists,
   active_cpp_config_.clear();
   invalidate_cmake_bar();
   if (lists.empty()) {
-    if (!build_dir.empty()) active_build_dir_ = absolute_path(build_dir);
+    if (!build_dir.empty()) active_build_dir_ = ws_abs(build_dir);
     return;
   }
   std::string configured_build;
   std::string configured_name;
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  // 远端工作区的 launch.json 归远端所有，本地 std::filesystem 读不到；构建目录交给 CMake 默认/显式参数。
+  const core::LaunchLoadResult doc =
+      load_launch_config_ws(root);
   if (doc.ok) {
     for (const core::LaunchConfig& cfg : doc.configs) {
       if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-      if (!same_path(config_cmake_lists_path(root, cfg.cmake_lists), lists)) continue;
+      if (!same_path(config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()), lists)) continue;
       configured_name = cfg.name;
-      configured_build = resolve_config_path(root, cfg.build_directory);
+      configured_build = resolve_config_path(root, cfg.build_directory, &vfs_ref());
       break;
     }
   }
   active_cpp_config_ = configured_name;
   if (!build_dir.empty())
-    active_build_dir_ = absolute_path(build_dir);
+    active_build_dir_ = ws_abs(build_dir);
   else if (!configured_build.empty())
-    active_build_dir_ = absolute_path(configured_build);
+    active_build_dir_ = ws_abs(configured_build);
   else
-    active_build_dir_ = absolute_path(from_path(to_path(lists).parent_path() / "build"));
+    active_build_dir_ = ws_abs(ws_join(ws_parent(lists), "build"));
 }
 
 
@@ -3295,12 +3892,156 @@ void Workspace::run_project_build(bool clean) {
       root = ws_parent(ws_abs(t->doc->path()));
   }
   if (root.empty()) root = absolute_path(".");
+  if (is_remote()) {
+    // 远端构建计划交给远端 cmake：本地 CMakeCache/源码时间戳都不可用，且不能把 /home 映射成盘符路径。
+    auto find_remote_lists = [&]() -> std::string {
+      if (root.empty()) return {};
+      const std::string at_root = ws_join(root, "CMakeLists.txt");
+      if (vfs_ref().stat(at_root).is_regular) return at_root;
+      // 单层子目录足够覆盖常见的 <repo>/<project>/CMakeLists.txt 布局，避免遍历整棵远端树。
+      for (const auto& e : vfs_ref().list_dir(root)) {
+        if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+            e.name == "build_tests" || e.name.rfind("cmake-build", 0) == 0)
+          continue;
+        const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+        if (vfs_ref().stat(sub).is_regular) return sub;
+      }
+      return {};
+    };
+    std::string lists = active_cmake_lists_;
+    if (lists.empty()) {
+      if (const Tab* t = active(); t && !t->is_virtual() && !t->doc->path().empty() &&
+          ws_filename(t->doc->path()) == "CMakeLists.txt")
+        lists = ws_abs(t->doc->path());
+    }
+    if (lists.empty()) lists = find_remote_lists();
+    if (lists.empty()) {
+      panel_.set_visible(true);
+      panel_.set_title("构建");
+      panel_.clear();
+      panel_.append("远端工作区没有找到 CMakeLists.txt\n");
+      notify("远端工作区没有找到 CMakeLists.txt");
+      layout_views();
+      return;
+    }
+    lists = canonical_cmake_lists(lists);
+    const std::string src = ws_parent(lists);
+    std::string bdir = active_build_dir_;
+    if (bdir.empty() || bdir[0] != '/') bdir = ws_join(src, "build");
+    bdir = ws_abs(bdir);
+    const bool ninja = tool_checker && tool_checker("ninja");
+    auto q = [](const std::string& s) { return core::shell::target_quote(true, s); };
+    auto trim_s = [](std::string v) {
+      const size_t a = v.find_first_not_of(" \t\r\n");
+      if (a == std::string::npos) return std::string();
+      const size_t b = v.find_last_not_of(" \t\r\n");
+      return v.substr(a, b - a + 1);
+    };
+    auto norm_dir = [&](std::string v) {
+      v = trim_s(v);
+      std::replace(v.begin(), v.end(), '\\', '/');
+      while (v.size() > 1 && v.back() == '/') v.pop_back();
+      return v;
+    };
+    const std::string cache_path = ws_join(bdir, "CMakeCache.txt");
+    bool configured = vfs_ref().stat(cache_path).is_regular;
+    std::string cache_text;
+    if (configured && !vfs_ref().read_file(cache_path, cache_text)) configured = false;
+    auto cache_val = [&](const std::string& key) -> std::string {
+      std::istringstream iss(cache_text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.rfind(key, 0) != 0) continue;
+        const size_t eq = line.find('=');
+        if (eq != std::string::npos) return trim_s(line.substr(eq + 1));
+      }
+      return {};
+    };
+    const std::string cached_home = cache_val("CMAKE_HOME_DIRECTORY:");
+    const std::string cached_dir = cache_val("CMAKE_CACHEFILE_DIR:");
+    const bool stale_cache =
+        (!cached_home.empty() && norm_dir(cached_home) != norm_dir(src)) ||
+        (!cached_dir.empty() && norm_dir(cached_dir) != norm_dir(bdir));
+    bool cmake_changed = false;
+    if (configured && !stale_cache) {
+      const int64_t cache_mtime = vfs_ref().stat(cache_path).mtime_ns;
+      std::vector<std::string> level{src};
+      for (int depth = 0; depth < 8 && !level.empty() && !cmake_changed; ++depth) {
+        std::vector<std::string> next;
+        for (const std::string& dir : level) {
+          for (const core::DirEntry& e : vfs_ref().list_dir(dir)) {
+            if (e.name.empty() || e.name[0] == '.') continue;
+            if (e.dir) {
+              if (e.name == "CMakeFiles" || e.name == "build" || e.name == "build_tests" ||
+                  e.name == "build-release" || e.name.rfind("build-", 0) == 0 ||
+                  e.name.rfind("build_", 0) == 0 || e.name.rfind("cmake-build", 0) == 0)
+                continue;
+              const std::string sub = ws_join(dir, e.name);
+              if (norm_dir(sub) != norm_dir(bdir)) next.push_back(sub);
+            } else if (e.name == "CMakeLists.txt" ||
+                       (e.name.size() > 6 && e.name.compare(e.name.size() - 6, 6, ".cmake") == 0)) {
+              const core::FileStat st = vfs_ref().stat(ws_join(dir, e.name));
+              if (st.is_regular && st.mtime_ns > cache_mtime) {
+                cmake_changed = true;
+                break;
+              }
+            }
+          }
+          if (cmake_changed) break;
+        }
+        level = std::move(next);
+      }
+    }
+    const bool reconfigure = stale_cache || !configured || cmake_changed;
+    auto build_cmd = [&]() {
+      std::string out = "cmake --build " + q(bdir);
+      if (clean) out += " --clean-first";
+      out += " --parallel";
+      return out;
+    };
+    std::string cmd;
+    if (!reconfigure) {
+      cmd = build_cmd();
+    } else {
+      if (stale_cache) {
+        cmd += "cmake -E rm -f " + q(cache_path) + " && cmake -E rm -rf " + q(ws_join(bdir, "CMakeFiles")) +
+               " && ";
+      }
+      cmd += "cmake -S " + q(src) + " -B " + q(bdir);
+      if ((!configured || stale_cache) && ninja) cmd += " -G Ninja";
+      if (!configured || stale_cache) cmd += " -DCMAKE_BUILD_TYPE=Debug";
+      cmd += " -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
+      if (configured && !stale_cache && cmake_changed) {
+        for (const std::string& name : core::discover_cmake_option_names(vfs_ref(), lists))
+          cmd += " -U " + q(name);
+      }
+      cmd += " && " + build_cmd();
+    }
+    active_cmake_lists_ = lists;
+    active_build_dir_ = bdir;
+    panel_.set_visible(true);
+    panel_.clear();
+    problems_.clear();
+    problem_carry_.clear();
+    last_exit_ = -1;
+    panel_.set_title((clean ? "重新构建 · " : "构建 · ") + std::string("CMake"));
+    panel_.append("$ " + cmd + "\n\n");
+    layout_views();
+    build_after_exit_ = true;
+    try {
+      proc_->start(cmd);
+    } catch (const std::exception& e) {
+      build_after_exit_ = false;
+      panel_.append(std::string("启动构建失败: ") + e.what() + "\n");
+    }
+    return;
+  }
   const bool ninja = tool_checker && tool_checker("ninja");
   std::string cmake_lists;
   std::string build_dir;
   std::string build_type;
   std::string build_target;
-  const core::LaunchLoadResult doc = core::load_launch_config(root);
+  const core::LaunchLoadResult doc = load_launch_config_ws(root);
   if (!active_cmake_lists_.empty()) {
     cmake_lists = active_cmake_lists_;
     build_dir = active_build_dir_;
@@ -3318,7 +4059,7 @@ void Workspace::run_project_build(bool clean) {
         const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
         for (const core::LaunchConfig& cfg : doc.configs) {
           if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists);
+          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
           if (!lists.empty() && same_path(lists, wanted)) {
             active_cfg = &cfg;
             break;
@@ -3358,6 +4099,7 @@ void Workspace::run_project_build(bool clean) {
         opts.workspace_root = root;
         opts.active_file = active_file_for_tools();
         opts.selected_name = chosen->name;
+        opts.vfs = is_remote() ? &vfs_ref() : nullptr;
         std::string err;
         const bool resolved_ok = core::resolve_launch_config(doc, opts, resolved, &err);
         if (resolved_ok && !resolved.cmake_lists.empty()) {
@@ -3371,13 +4113,13 @@ void Workspace::run_project_build(bool clean) {
           invalidate_cmake_bar();
         } else if (chosen->name.empty() && !chosen->cmake_lists.empty()) {
           // 未命名配置无法按 selected_name 精确匹配，直接解析它的构建字段。
-          const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists);
+          const std::string lists = config_cmake_lists_path(root, chosen->cmake_lists, &vfs_ref());
           if (!lists.empty()) {
-            std::string build = resolve_config_path(root, chosen->build_directory);
+            std::string build = resolve_config_path(root, chosen->build_directory, &vfs_ref());
             if (build.empty())
-              build = from_path(to_path(lists).parent_path() / "build");
+              build = ws_join(ws_parent(lists), "build");
             cmake_lists = lists;
-            build_dir = absolute_path(build);
+            build_dir = ws_abs(build);
             active_cmake_lists_ = cmake_lists;
             active_build_dir_ = build_dir;
             active_cpp_config_ = chosen->name;
@@ -3817,7 +4559,8 @@ void Workspace::evaluate_expression() {
   prompt_.open("调试控制台：在当前选中帧求值", "", [this](const std::string& expr) {
     if (expr.empty() || !dap_) return;
     ++manual_evals_;
-    dap_->evaluate(expr, "repl");
+    // 求值表达式语义（不是 gdb 命令）：用 watch 上下文，x + y / add(3,4) 都能直接求值。
+    dap_->evaluate(expr, "watch");
   });
 }
 

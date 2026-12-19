@@ -323,6 +323,7 @@ inline std::string python_interpreter_value(const std::string& root, core::Vfs* 
 inline std::string python_launcher(const std::string& root, core::Vfs* vfs = nullptr) {
   const std::string value = python_interpreter_value(root, vfs);
   if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos) return value;
+  if (vfs && vfs->is_remote()) return core::shell::posix_quote(value);
   return quote(value);
 }
 

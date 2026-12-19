@@ -132,6 +132,7 @@ void GitLogView::set_selected_files(const std::string& hash,
   if (selected_hash_ != hash) return;
   detail_hash_ = hash;
   detail_files_ = std::move(files);
+  collapsed_dirs_.clear();
   rebuild_detail_tree();
   files_scroll_.pos = 0;
   ++files_scroll_.rev;
@@ -157,6 +158,7 @@ void GitLogView::rebuild_detail_tree() {
     }
   }
   for (const auto& [dir, idxs] : groups) {
+    const bool collapsed = !dir.empty() && collapsed_dirs_.count(dir) != 0;
     if (!dir.empty()) {
       std::string pretty;
       for (char c : dir) {
@@ -165,13 +167,23 @@ void GitLogView::rebuild_detail_tree() {
         else
           pretty.push_back(c);
       }
-      detail_tree_.push_back(DetailTreeRow{true, false, std::move(pretty), -1});
+      DetailTreeRow row;
+      row.is_dir = true;
+      row.label = std::move(pretty);
+      row.dir = dir;
+      row.collapsed = collapsed;
+      detail_tree_.push_back(std::move(row));
     }
+    if (collapsed) continue;
     for (int idx : idxs) {
       const std::string& p = detail_files_[static_cast<size_t>(idx)].path;
       const size_t slash = p.find_last_of('/');
       const std::string name = slash == std::string::npos ? p : p.substr(slash + 1);
-      detail_tree_.push_back(DetailTreeRow{false, !dir.empty(), name, idx});
+      DetailTreeRow row;
+      row.indented = !dir.empty();
+      row.label = name;
+      row.file_idx = idx;
+      detail_tree_.push_back(std::move(row));
     }
   }
 }
@@ -609,8 +621,11 @@ void GitLogView::draw(Painter& p, const Theme& t) {
       const double fy = files_area_.y + (i - f0) * frh - ffrac;
       const double fbase = fy + (frh - lh_) / 2.0 + asc_;
       if (tr.is_dir) {
-        p.text(fdx, fbase, "\uf3d7", t.text_tertiary);
-        const double gap = std::max(18.0, p.icon_width("\uf3d7", asc_) + 6.0);
+        const std::string arrow = tr.collapsed ? "\uf285" : "\uf282";
+        p.text(fdx, fbase, arrow, t.text_tertiary);
+        const double arrow_gap = std::max(14.0, p.icon_width(arrow, asc_) + 4.0);
+        p.text(fdx + arrow_gap, fbase, "\uf3d7", t.text_tertiary);
+        const double gap = arrow_gap + std::max(18.0, p.icon_width("\uf3d7", asc_) + 6.0);
         p.text(fdx + gap, fbase, ellipsize_end(p, tr.label, std::max(20.0, fdw - gap)),
                t.text_secondary);
         continue;
@@ -815,7 +830,16 @@ bool GitLogView::mouse_down(double x, double y, bool double_click) {
     const int tidx = files_scroll_.hit_row(y - files_area_.y, detail_row_h(),
                                            static_cast<int>(detail_tree_.size()));
     if (tidx >= 0 && tidx < static_cast<int>(detail_tree_.size())) {
-      const DetailTreeRow& tr = detail_tree_[static_cast<size_t>(tidx)];
+      const DetailTreeRow tr = detail_tree_[static_cast<size_t>(tidx)];
+      if (tr.is_dir && !tr.dir.empty()) {
+        if (collapsed_dirs_.count(tr.dir))
+          collapsed_dirs_.erase(tr.dir);
+        else
+          collapsed_dirs_.insert(tr.dir);
+        rebuild_detail_tree();
+        ++ui_rev_;
+        return true;
+      }
       if (!tr.is_dir && tr.file_idx >= 0 && actions_.on_open_file_diff) {
         if (const core::GitCommit* c = selected_commit()) {
           actions_.on_open_file_diff(*c, detail_files_[static_cast<size_t>(tr.file_idx)]);

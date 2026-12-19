@@ -229,6 +229,11 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   close_lsp_document();
   if (debug_active_) debug_stop();
   stop_process();
+  close_ipython_panel();
+  debug_panel_.clear();
+  debug_out_.clear();
+  debug_out_.set_visible(false);
+  debug_out_.set_title("调试");
   tabs_.clear();
   settings_.close();
   active_ = -1;
@@ -758,7 +763,7 @@ void Workspace::build_menus() {
                            sidebar_open_ = true;
                            side_tab_ = SideTab::Explorer;
                            layout_views();
-                           if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+                           if (Tab* t = active()) sidebar_.reveal(ws_abs(t->doc->path()));
                          }});
   view.entries.push_back({"禅模式", "Ctrl+K Z", [this] { toggle_zen(); }});
   view.entries.push_back({"大纲", "", [this] { toggle_outline(); }});
@@ -1202,7 +1207,7 @@ void Workspace::save_global_state() {
 
 
 void Workspace::touch_workspace(const std::string& dir) {
-  const std::string abs = absolute_path(dir);
+  const std::string abs = ws_abs(dir);
   last_workspace_ = abs;
   erase_same_path(recent_workspaces_, abs);
   recent_workspaces_.insert(recent_workspaces_.begin(), abs);
@@ -1212,7 +1217,7 @@ void Workspace::touch_workspace(const std::string& dir) {
 
 
 void Workspace::touch_recent_file(const std::string& path) {
-  const std::string abs = absolute_path(path);
+  const std::string abs = ws_abs(path);
   erase_same_path(recent_files_, abs);
   recent_files_.insert(recent_files_.begin(), abs);
   if (recent_files_.size() > 20) recent_files_.resize(20);
@@ -1454,6 +1459,7 @@ void Workspace::load_settings() {
     // 若用户手动在项目内建了 .quanta/settings.json（可进 Git 的团队规范），以只读方式叠加覆盖。
     settings_.load(proj_cfg);
   }
+  if (!theme_override_.empty()) settings_.set_theme(theme_override_);
   settings_.take_changed();
   apply_settings_now();
   sidebar_.set_expanded(settings_.expanded());
@@ -1486,7 +1492,7 @@ void Workspace::save_settings() {
     std::filesystem::create_directories(recovery_dir, ec);
     for (const Tab& t : tabs_) {
       if (t.is_virtual() || !t.doc->dirty()) continue;
-      const std::string full = absolute_path(t.doc->path());
+      const std::string full = ws_abs(t.doc->path());
       core::Json entry = core::Json::object();
       entry.set("path", core::Json(t.doc->path().empty() ? std::string() : full));
       if (!t.doc->path().empty()) {
@@ -1522,7 +1528,7 @@ void Workspace::save_settings() {
   int kept = 0;
   for (const Tab& t : tabs_) {
     if (t.is_virtual() || t.doc->path().empty() || kept >= 12) continue;  // 无标题/虚拟页不记
-    const std::string full = absolute_path(t.doc->path());
+    const std::string full = ws_abs(t.doc->path());
     session.push(core::Json(full));
     core::Json cursor = core::Json::object();
     cursor.set("path", core::Json(full));
@@ -1582,6 +1588,9 @@ void Workspace::restore_session() {
     add_tab(std::move(doc));
     ++restored;
   }
+  // 先布局一次让编辑器拿到真实宽高，再恢复光标/滚动；否则在 0 宽度下 ensure_visible
+  // 会把 scroll_x_ 推到一个很大的值，启动后正文被横向裁掉。
+  layout_views();
   for (const SessionCursor& cursor : session_cursors_) {
     for (Tab& tab : tabs_) {
       if (ws_abs(tab.doc->path()) != cursor.path) continue;
@@ -1945,6 +1954,32 @@ void Workspace::open_data_figure(int index) {
 }
 
 
+bool Workspace::read_png_argb(const std::string& full_path, std::vector<unsigned char>& pixels,
+                              int& width, int& height) {
+  if (full_path.empty()) return false;
+  std::string bytes;
+  if (!ws_read_file(full_path, bytes) || bytes.empty()) return false;
+  PngMemReader reader{reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), 0};
+  cairo_surface_t* surface = cairo_image_surface_create_from_png_stream(read_png_mem, &reader);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return false;
+  }
+  const int iw = cairo_image_surface_get_width(surface);
+  const int ih = cairo_image_surface_get_height(surface);
+  const int stride = cairo_image_surface_get_stride(surface);
+  const unsigned char* data = cairo_image_surface_get_data(surface);
+  if (iw <= 0 || ih <= 0 || !data || stride != iw * 4) {
+    cairo_surface_destroy(surface);
+    return false;
+  }
+  pixels.assign(data, data + static_cast<size_t>(stride) * static_cast<size_t>(ih));
+  width = iw;
+  height = ih;
+  cairo_surface_destroy(surface);
+  return true;
+}
+
 Workspace::Tab* Workspace::pane_tab_at(double x, double y, int* index_out) {
   if (tabs_.empty()) return nullptr;
   int idx = active_;
@@ -2222,7 +2257,7 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
     if (tabs_[static_cast<size_t>(i)].is_settings()) closed_settings = true;
     if (tabs_[static_cast<size_t>(i)].doc->dirty()) discarded_unsaved = true;
     if (const std::string& p = tabs_[static_cast<size_t>(i)].doc->path(); !p.empty()) {
-      if (absolute_path(p) == lsp_synced_path_) close_lsp_document();
+      if (ws_abs(p) == lsp_synced_path_) close_lsp_document();
       closed_paths_.push_back(p);
       if (closed_paths_.size() > 20) closed_paths_.erase(closed_paths_.begin());
     }
@@ -2316,7 +2351,7 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
       }
     }
     const std::string target_path = path.empty() ? t.doc->path() : path;
-    if (!target_path.empty() && core::is_quanta_launch_config_path(absolute_path(target_path))) {
+    if (!target_path.empty() && core::is_quanta_launch_config_path(ws_abs(target_path))) {
       const std::string before = t.doc->text();
       std::string format_error;
       const std::string after = core::format_json_text(before, &format_error);
@@ -2335,7 +2370,7 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
     // 其它 JSON 文件不参与 format_on_save 自动格式化，只能手动格式化。
     if (settings_.format_on_save() && formatter_ && !t.doc->path().empty() && !is_json) {
       const std::string before = t.doc->text();
-      const std::string after = formatter_(absolute_path(t.doc->path()), before, 0, 0);
+      const std::string after = formatter_(ws_abs(t.doc->path()), before, 0, 0);
       if (!after.empty() && after != before) {
         if (t.view) t.view->prepare_edit();
         t.doc->splice(0, before.size(), after);
@@ -2346,8 +2381,8 @@ bool Workspace::save_document(Tab& t, const std::string& path) {
     else
       t.doc->save_as(path);
     // 当前磁盘版本已被用户明确覆盖；下一次外部修改必须重新提醒。
-    disk_warned_.erase(absolute_path(t.doc->path()));
-    const std::string saved = absolute_path(t.doc->path());
+    disk_warned_.erase(ws_abs(t.doc->path()));
+    const std::string saved = ws_abs(t.doc->path());
     const std::string legacy = from_path(to_path(workspace_launch_root()) / ".vscode" / "launch.json");
     if (core::is_quanta_launch_config_path(saved) || same_path(saved, legacy)) {
       cmake_bar_dirty_ = true;
@@ -2753,7 +2788,7 @@ bool Workspace::poll_remote_disk() {
 
   bool changed = sidebar_.visible() && sidebar_.apply_remote_dirs(dirs, files);
   for (Tab& t : tabs_) {
-    const std::string full = absolute_path(t.doc->path());
+    const std::string full = ws_abs(t.doc->path());
     if (full.empty()) continue;
     auto fit = files.find(full);
     if (fit == files.end()) continue;
@@ -2814,7 +2849,7 @@ bool Workspace::disk_tick() {
     std::vector<std::string> files;
     for (const Tab& t : tabs_) {
       if (t.is_virtual()) continue;
-      const std::string full = absolute_path(t.doc->path());
+      const std::string full = ws_abs(t.doc->path());
       if (!full.empty()) files.push_back(full);
     }
     if (dirs.empty() && files.empty()) return changed;
@@ -2846,7 +2881,7 @@ bool Workspace::disk_tick() {
   disk_check_ms_ = now;
   bool changed = sidebar_.visible() && sidebar_.sync_disk();
   for (Tab& t : tabs_) {
-    const std::string full = absolute_path(t.doc->path());
+    const std::string full = ws_abs(t.doc->path());
     if (full.empty()) continue;
     const bool missing = t.doc->disk_missing();
     if (!missing && !t.doc->disk_changed()) continue;
@@ -3026,7 +3061,7 @@ size_t Workspace::caret_offset() {
 void Workspace::remember_cursor() {  Tab* t = active();
   if (!t) return;
   CursorSpot spot;
-  spot.path = absolute_path(t->doc->path());
+  spot.path = ws_abs(t->doc->path());
   // CursorSpot 存的是字节列（goto_position 的约定）；cursor_column() 是 1 基码点列，
   // 只给状态栏用。混用会让中文行上的「返回上一位置」永远错位。
   const size_t off = t->view->caret();

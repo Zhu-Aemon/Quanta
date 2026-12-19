@@ -23,6 +23,7 @@
 #include "core/lsp_client.h"
 #include "core/python_complete.h"
 #include "core/search.h"
+#include "core/launch_config.h"
 #include "core/vfs.h"
 #include "ui/clipboard.h"
 #include "ui/diff_peek.h"
@@ -499,6 +500,7 @@ class Workspace {
     Completion,
     FindBar,
     DiffPeek,
+    DebugToolbar,
     Splitter,
     ActivityBar,
     Sidebar,
@@ -528,6 +530,8 @@ class Workspace {
   void show_settings() { open_settings_tab(); }
   void show_about();
   void set_renderer_name(std::string name) { renderer_name_ = std::move(name); }
+  /// 显式 CLI 主题：初始化工作区加载配置后仍以该主题为准（不影响未显式指定的启动）。
+  void set_theme_override(std::string name) { theme_override_ = std::move(name); }
   void set_cpp_debugger(std::string cmd, bool warn_non_ascii) {
     cpp_dap_command_ = std::move(cmd);
     cpp_dap_warn_non_ascii_ = warn_non_ascii;
@@ -754,6 +758,14 @@ class Workspace {
   void run_project_build(bool clean);
   void choose_cmake_lists_then(const std::string& action,
                                std::function<void(const std::string&)> on_chosen);
+  core::LaunchLoadResult load_launch_config_ws(const std::string& root);
+  bool upsert_remote_launch_config(const core::LaunchAddRequest& req, std::string* written_path,
+                                   std::vector<std::string>* added_names, std::string* error,
+                                   std::string* warning);
+  bool update_remote_launch_config(const std::string& name, const core::LaunchConfigPatch& patch,
+                                   std::string* error, std::string* resulting_name);
+  std::vector<std::string> discover_cmake_targets_ws(const std::string& cmake_lists,
+                                                     const std::string& build_dir = {});
   void write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
                                const std::string& target, const std::string& active_file);
   void write_python_launch_config(const std::string& root, const std::string& python_program,
@@ -819,6 +831,8 @@ class Workspace {
   void refresh_git_log();
   void open_working_diff(const std::string& path, bool staged, bool untracked, bool conflicted);
   void apply_git_hunk(const std::string& rel_path, bool staged, int hunk_idx, bool discard);
+  void close_working_diffs_for(const std::string& rel_path);
+  bool working_diff_has_changes(const std::string& rel_path, bool staged);
   void scm_stage_all(bool stage_all);
   void scm_discard(const std::string& path, bool untracked);
   void scm_discard_all();
@@ -917,6 +931,10 @@ class Workspace {
   void ensure_ipython_terminal();
   void open_ipython_panel(bool focus_console);
   void start_ipython_console(bool clear_terminal);
+  bool read_png_argb(const std::string& full_path, std::vector<unsigned char>& pixels, int& width,
+                     int& height);
+  void handle_ipython_feed(std::string_view bytes);
+  std::string ipython_marker_buf_;
   void queue_ipython_payload(const std::string& payload);
   void draw_ipython_dock(Painter& p);
   void schedule_ipython_completion(bool force = false);
@@ -1051,6 +1069,7 @@ class Workspace {
 
   Theme owned_theme_;
   const Theme* theme_;
+  std::string theme_override_;
   Clipboard* clipboard_ = nullptr;
   MenuBar menu_;
   FileDialog dialog_;
@@ -1661,6 +1680,7 @@ class Workspace {
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
   bool dragging_ = false;
   bool output_focused_ = false;
+  bool ports_focused_ = false;
   bool block_drag_ = false;  // 这次拖动是 Alt+竖列选择
   bool key_eaten_ = false;  // 这个键已经被组合键用掉了
   bool chord_k_ = false;  // 刚按下 Ctrl+K，等第二个键组成组合键

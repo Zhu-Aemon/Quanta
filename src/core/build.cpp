@@ -255,7 +255,7 @@ ProjectBuild plan_cmake_build(const CmakeContext& context, bool ninja_available,
   }
   configure += "cmake -S " + qroot + " -B " + qbuild;
   // 只有全新配置才能选生成器；已有 cache 时加 -G 会因为生成器不匹配直接失败。
-  if (!configured && ninja_available) configure += " -G Ninja";
+  if ((!configured || stale_cache) && ninja_available) configure += " -G Ninja";
   // 已有 cache 且没指定类型时不传 CMAKE_BUILD_TYPE，保留用户缓存的 Release/Debug。
   if (!configured || stale_cache || !wanted_type.empty())
     configure += " -DCMAKE_BUILD_TYPE=" + type_arg;

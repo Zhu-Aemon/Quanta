@@ -77,11 +77,30 @@ jobs:
             sudo rm -rf /tmp/zig* /tmp/vt*
           fi
 
+      - name: 安装 zig（交叉编译远端开发 agent）
+        run: |
+          if ! command -v zig >/dev/null 2>&1; then
+            curl -sSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+            echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+            sudo tar -xf /tmp/zig.tar.xz -C /usr/local
+            sudo ln -sf /usr/local/zig-x86_64-linux-0.17.1/zig /usr/local/bin/zig
+            rm -f /tmp/zig.tar.xz
+          fi
+          zig version
+
       - name: 配置
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DQUANTA_VERSION=${{ steps.version.outputs.value }}
 
       - name: 编译
         run: cmake --build build -j"$(nproc)"
+
+      # Windows 客户端连远端 Linux 时需要随包带上 Linux 版 agent；agent 由本任务用 zig 静态交叉编译。
+      - name: 保存远端开发 agent
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-agent
+          path: build/quanta-agent
+          if-no-files-found: error
 
       - name: 冒烟测试（无头渲染一帧）
         run: |
@@ -219,8 +238,16 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-cairo
             mingw-w64-ucrt-x86_64-fontconfig
+            mingw-w64-ucrt-x86_64-freetype
             mingw-w64-ucrt-x86_64-libwebp
             mingw-w64-ucrt-x86_64-libjpeg-turbo
+
+      # Windows 便携包必须带 Linux agent，否则 SSH 远程开发连接时报“未找到 quanta-agent-linux-x86_64”。
+      - name: 下载远端开发 agent（Linux x86_64）
+        uses: actions/download-artifact@v7
+        with:
+          name: linux-agent
+          path: agents
 
       - name: 下载 libghostty-vt 1.0.2（Windows GNU）
         run: |
@@ -235,6 +262,11 @@ jobs:
 
       - name: 编译
         run: cmake --build build
+
+      - name: 放入远端开发 agent
+        run: |
+          cp agents/quanta-agent build/quanta-agent-linux-x86_64
+          chmod +x build/quanta-agent-linux-x86_64
 
       - name: 冒烟测试（无头渲染一帧）
         run: |
@@ -297,6 +329,8 @@ jobs:
           pkg="quanta-${GITHUB_REF_NAME}-windows-x86_64"
           mkdir -p "dist/$pkg"
           cp build/quanta.exe README.md LICENSE "dist/$pkg/"
+          # SSH 远程开发：Windows 客户端连远端 Linux 时自动上传随包的 musl 静态 agent。
+          cp build/quanta-agent-linux-x86_64 "dist/$pkg/"
           cp -r assets "dist/$pkg/"
           # 把 MSYS2 的运行时 DLL 一起带上，下载解压后双击即可运行
           ldd build/quanta.exe | awk '/=> \/ucrt64\// {print $3}' | sort -u |

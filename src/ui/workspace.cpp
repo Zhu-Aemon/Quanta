@@ -474,20 +474,20 @@ void Workspace::right_click(double x, double y) {
                              side_tab_ = SideTab::Explorer;
                              layout_views();
                              const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
-                             sidebar_.reveal(absolute_path(p));
+                             sidebar_.reveal(ws_abs(p));
                            }
                          }});
         items.push_back({"在文件管理器中显示", [this, idx] {
                            if (idx >= static_cast<int>(tabs_.size())) return;
                            const std::string path =
-                               absolute_path(tabs_[static_cast<size_t>(idx)].doc->path());
+                               ws_abs(tabs_[static_cast<size_t>(idx)].doc->path());
                            if (open_externally)
                              open_externally(core::from_path(to_path(path).parent_path()));
                          }});
         items.push_back({"复制路径", [this, idx] {
                            if (idx >= static_cast<int>(tabs_.size()) || !clipboard_) return;
                            const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
-                           clipboard_->set(absolute_path(p));
+                           clipboard_->set(ws_abs(p));
                          }});
       }
       ctx_.open(x, y, std::move(items));
@@ -963,14 +963,14 @@ void Workspace::key(const KeyEvent& raw_ev) {
     }
     if (chord && !ev.ctrl && (ev.code == 'r' || ev.code == 'R')) {
       sidebar_.set_visible(true);
-      if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+      if (Tab* t = active()) sidebar_.reveal(ws_abs(t->doc->path()));
       layout_views();
       key_eaten_ = true;
       return;
     }
     if (chord && !ev.ctrl && (ev.code == 'p' || ev.code == 'P')) {
       // 复制出去多半是要贴到别处，给绝对路径才用得着
-      if (Tab* t = active(); t && clipboard_) clipboard_->set(absolute_path(t->doc->path()));
+      if (Tab* t = active(); t && clipboard_) clipboard_->set(ws_abs(t->doc->path()));
       key_eaten_ = true;
       return;
     }
@@ -1291,7 +1291,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
         if (ev.shift) {
           sidebar_.set_visible(true);
           set_focus(FocusArea::Sidebar);
-          if (Tab* t = active()) sidebar_.reveal(absolute_path(t->doc->path()));
+          if (Tab* t = active()) sidebar_.reveal(ws_abs(t->doc->path()));
           else sidebar_.focus_row();
           layout_views();
         }
@@ -1400,6 +1400,12 @@ void Workspace::key(const KeyEvent& raw_ev) {
     if (t->is_virtual()) return;
   }
   if (completion_key(ev)) return;
+  // 端口面板点击后同样拦截会改正文的按键（Enter/Backspace/Delete/Tab/字符），
+  // 侧栏/全局快捷键（Ctrl/Alt/F 键）仍照常工作。
+  if (ports_focused_ && !ev.ctrl && !ev.alt && !ev.super &&
+      (ev.key == Key::Enter || ev.key == Key::Backspace || ev.key == Key::Delete ||
+       ev.key == Key::Tab || !ev.text.empty()))
+    return;
   editor_key(ev);
 }
 
@@ -1431,6 +1437,8 @@ void Workspace::text(std::string_view s) {
     return;
   }
   if (ctx_.active() || menu_.open()) return;
+  // 点击端口面板后键盘输入不应漏进后台编辑器；点其他地方时 set_focus 会清掉该状态。
+  if (ports_focused_) return;
   if (focus_area_ == FocusArea::Editor && !term_focused() && active() && !active()->is_virtual()) {
     mark_region((split_on() && focus_right_ ? kRegSplit : kRegEditor) | kRegStatus);
   } else if (focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::SearchView) {
@@ -1476,11 +1484,17 @@ int Workspace::drag_edge_at(double x, double y) const {
   if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
       std::abs(x - ipython_dock_rect_.x) <= 6 && y >= menu_h() && y < work_bottom())
     return 1;
-  if (!panel_max_ && !panel_box().empty()) {
-    // 判宽一点：手抖偏两三像素也抓得住，状态栏最后几像素归它
-    const bool on_panel = panel_right_ ? std::abs(x - (w_ - panel_w_)) <= 6 && y >= editor_top_
-                                       : std::abs(y - (work_bottom() - bottom_h_)) <= 8;
-    if (on_panel) return 2;
+  if (!panel_max_) {
+    // 判宽一点：手抖偏两三像素也抓得住，状态栏最后几像素归它。
+    // 必须限定在面板自身的水平/垂直范围，否则文件树底部落到面板上边界时会误判成
+    // 上下拖拽指针并吃掉点击。
+    const Rect pb = panel_box();
+    if (!pb.empty()) {
+      const bool on_panel =
+          panel_right_ ? std::abs(x - pb.x) <= 6 && y >= pb.y && y < pb.bottom()
+                       : std::abs(y - pb.y) <= 8 && x >= pb.x && x < pb.right();
+      if (on_panel) return 2;
+    }
   }
   if (split_on()) {
     const double limit_y = work_bottom() - bottom_h_;
@@ -1783,6 +1797,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     const int prob = problems_view_.mouse_down(x, y);
     if (problems_view_.list_focus()) set_focus(FocusArea::ProblemsList);
     open_problem(prob);
+    return;
+  }
+  if (ports_view_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
+    set_focus(FocusArea::Editor);
+    ports_focused_ = true;
     return;
   }
   if (panel_.visible() && !pbody_hit.empty() && inside(pbody_hit, x, y)) {
@@ -2186,7 +2205,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     if (alt) t->view->block_begin();
     if (ctrl) {
       def_from_click_ = true;
-      def_click_path_ = absolute_path(t->doc->path());
+      def_click_path_ = ws_abs(t->doc->path());
       def_click_row_ = t->view->cursor_row();
       const core::LspPosition lp = document_position();
       def_click_col_ = lp.character;
@@ -2223,6 +2242,9 @@ Workspace::UiLayer Workspace::hit_layer_at(double x, double y) const {
   if (picker_.active()) return UiLayer::Picker;
   if (find_.active() && find_.hit(x, y)) return UiLayer::FindBar;
   if (diff_peek_.active() && diff_peek_.hit(x, y)) return UiLayer::DiffPeek;
+  if (!zen_ && debug_active_ && !debug_toolbar_rect_.empty() &&
+      inside(debug_toolbar_rect_, x, y))
+    return UiLayer::DebugToolbar;
   if (drag_edge_at(x, y) != 0 || side_drag_ || panel_drag_ || split_drag_ || ipython_drag_)
     return UiLayer::Splitter;
   if (!zen_ && !activity_hidden_ && x >= activity_left() && x < activity_left() + kActivityW &&
@@ -2268,6 +2290,8 @@ int Workspace::resolve_cursor(double x, double y) const {
   if (ipython_drag_) return 1;
   const UiLayer layer = hit_layer_at(x, y);
   switch (layer) {
+    case UiLayer::DebugToolbar:
+      return 4;  // 手型指针，不能沿用编辑器正文的工字型文本光标
     case UiLayer::Splitter:
       return drag_edge_at(x, y);
     case UiLayer::Prompt:
@@ -3646,6 +3670,7 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
 
 void Workspace::set_focus(FocusArea target) {
   output_focused_ = false;
+  ports_focused_ = false;
   if (active_focus_ && target != focus_area_) active_focus_->on_focus_lost();
   focus_area_ = target;
   if (target != FocusArea::Ipython &&

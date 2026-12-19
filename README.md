@@ -255,7 +255,10 @@ cmake -B build -S . -G Ninja && cmake --build build
 ./build/quanta.exe path\\to\\file.cpp
 ```
 
-发布包是一个 zip：`quanta.exe` + `assets/` + 需要的运行库 DLL，解压双击即可。
+发布包是一个 zip：`quanta.exe` + `assets/` + 需要的运行库 DLL + `quanta-agent-linux-x86_64`，解压双击即可。
+其中 Linux agent 用于 SSH 远程开发，连接时自动上传到远端 `~/.cache/quanta-agent/<版本>-<架构>/`。
+从源码构建的 Windows 版本默认不带 agent，可把 Linux 构建出的 `quanta-agent` 复制为
+`build/quanta-agent-linux-x86_64`，或用环境变量 `QUANTA_AGENT_PATH` 指定其路径。
 
 ### macOS（Cocoa + IOSurface）
 
@@ -285,7 +288,7 @@ open build/Quanta.app
 | 查找 / 替换 | `Ctrl+F` / `Ctrl+H` | 项目内搜索 | `Ctrl+Shift+F` |
 | 转到定义 / 实现 | `F12` / `Ctrl+F12` | 重命名符号 | `F2` |
 | 切换行注释 | `Ctrl+/` | 格式化 | `Ctrl+Shift+I` |
-| 选择所有出现 | `Ctrl+D` | 添加下/上光标 | `Ctrl+Shift+↓` / `Ctrl+Shift+↑` |
+| 选择所有出现 | `Ctrl+D` | 添加下/上光标 | `Ctrl+Alt+↓` / `Ctrl+Alt+↑` |
 | 开始调试 / 继续 | `F5` | 切换断点 | `F9` |
 | 单步跳过 / 进入 | `F10` / `F11` | 下一个问题 | `F8` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` | 禅模式 | `Ctrl+K Z` |

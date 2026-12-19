@@ -7433,7 +7433,11 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
       if (find_toolbar_icon(glyph).text != glyph) all = false;
     check(all, "浮动调试工具栏包含继续/暂停/下一步/进入函数/跳出函数/重启/停止图标");
     const PositionPainter::Entry step = find_toolbar_icon("\uead6");
+    int cursor_kind = -1;
+    dws.on_cursor = [&](int kind) { cursor_kind = kind; };
     dws.mouse_move(step.x + 4, step.baseline);
+    check(cursor_kind == 4, "浮动调试工具栏按钮悬停显示手型指针而不是文本工字光标");
+    dws.on_cursor = nullptr;
     PositionPainter tip;
     dws.draw(tip);
     check(painter_has_exact(tip, "下一步（单步跳过）"), "浮动调试工具栏图标悬停显示文字说明");
@@ -12468,10 +12472,16 @@ void test_ipython_data_panel_ui(const fs::path& root) {
             ws.tab_count() == tabs_before_fig + 1 &&
             ws.title().find("fig_0001.png") != std::string::npos,
         "数据面板：点击图项打开图片预览标签");
+  // 模拟桥接脚本在 cell 结束输出的内嵌图标记：图应作为终端输出的一部分插入。
+  ws.ipython_feed("\x1b]7777;quanta-image;figures/fig_0001.png\x1f" "120\x1f" "80\x07");
   ImagePainter img;
   ws.draw(img);
-  check(img.images >= 1 && img.last_w == 120 && img.last_h == 80,
-        "数据面板：图项打开的 PNG 能解码并绘制");
+  check(img.images >= 2 && img.last_w == 120 && img.last_h == 80,
+        "图项打开的 PNG 与 IPython 终端内嵌图都能解码并绘制");
+  ws.ipython_feed("\x1b[2J\x1b[H");
+  ImagePainter cleared;
+  ws.draw(cleared);
+  check(cleared.images == 1, "IPython 执行 clear 清屏时内嵌图一并清掉");
 
   fs::remove(bridge / "figures" / "fig_0001.png", ec);
   const int tabs_before_missing = ws.tab_count();
@@ -15010,6 +15020,103 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
 #endif
 }
 
+void test_real_ssh_remote(const fs::path& root) {
+  (void)root;
+  const char* host_env = std::getenv("QUANTA_TEST_REMOTE_SSH");
+  const char* pass_env = std::getenv("QUANTA_TEST_REMOTE_SSH_PASSWORD");
+  if (!host_env || !*host_env || !pass_env || !*pass_env) {
+    std::printf("SKIP 未设置 QUANTA_TEST_REMOTE_SSH / QUANTA_TEST_REMOTE_SSH_PASSWORD，跳过真实 SSH 远端回归\n");
+    return;
+  }
+  auto sess = platform::RemoteSession::create();
+  // askpass 助手用生产入口 quanta(.exe)，与真实客户端走的同一路径；测试二进制自身只负责回环 IPC 应答。
+  std::string self_exe = platform::current_executable_path();
+  if (const char* self_env = std::getenv("QUANTA_TEST_REMOTE_SELF"); self_env && *self_env) {
+    self_exe = self_env;
+  } else {
+    const std::string sibling =
+        core::from_path(core::to_path(self_exe).parent_path() / "quanta.exe");
+    std::error_code ec;
+    if (fs::is_regular_file(core::to_path(sibling), ec)) self_exe = sibling;
+  }
+  const bool started = sess->start_connect(host_env, self_exe, [] {});
+  check(started, "真实 SSH：RemoteSession 启动 ssh 子进程");
+  if (!started) {
+    std::printf("     启动失败: %s\n", sess->last_error().c_str());
+    return;
+  }
+  int prompts = 0;
+  for (int i = 0; i < 3000; ++i) {
+    platform::AskpassPrompt req;
+    if (sess->askpass().poll_request(req)) {
+      ++prompts;
+      std::printf("     askpass[%d]: %s\n", prompts, req.prompt.c_str());
+      sess->askpass().respond(req.id, true, pass_env);
+    }
+    const auto state = sess->state();
+    if (state == platform::RemoteConnState::Ready ||
+        state == platform::RemoteConnState::Failed ||
+        state == platform::RemoteConnState::Disconnected)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  if (sess->state() != platform::RemoteConnState::Ready) {
+    std::printf("     状态未就绪: state=%d err=%s prompts=%d\n",
+                static_cast<int>(sess->state()), sess->last_error().c_str(), prompts);
+    check(false, "真实 SSH：完成 quanta-agent 上传与握手进入 Ready");
+    sess->disconnect();
+    return;
+  }
+  check(true, "真实 SSH：完成 quanta-agent 上传与握手进入 Ready");
+  check(!sess->home_dir().empty() && !sess->remote_arch().empty(),
+        "真实 SSH：读取远端 HOME 与架构");
+  std::printf("     home=%s arch=%s prompts=%d\n", sess->home_dir().c_str(),
+              sess->remote_arch().c_str(), prompts);
+
+  const std::string dir = "/tmp/quanta-win-e2e";
+  int rc = -1;
+  sess->exec("rm -rf " + dir + " && mkdir -p " + dir, &rc);
+  core::Vfs& vfs = sess->vfs();
+  const std::string file = dir + "/hello.cpp";
+  const bool wrote = vfs.write_file_atomic(file, "int remote_value() { return 21; }\n");
+  std::string text;
+  const bool read_back = vfs.read_file(file, text);
+  check(wrote && read_back && text.find("remote_value") != std::string::npos,
+        "真实 SSH：RemoteVfs 写入并回读远端文件");
+  const auto hits = sess->search({dir}, "remote_value", 20, {}, {}, {});
+  check(hits.hits.size() == 1 && hits.hits[0].line == 1,
+        "真实 SSH：远端 agent 就地搜索命中");
+
+  auto proc = sess->create_process_host();
+  proc->start("printf 'WIN_REMOTE_PROC_OK'");
+  std::string proc_out;
+  for (int i = 0; i < 200; ++i) {
+    proc_out += proc->take_output();
+    if (proc->poll() >= 0) {
+      proc_out += proc->take_output();
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(proc_out.find("WIN_REMOTE_PROC_OK") != std::string::npos,
+        "真实 SSH：远端 ProcessHost 执行命令并回传输出");
+
+  auto sh = sess->create_shell();
+  const bool shell_ok = sh->start(dir, 90, 28) && sh->running();
+  sh->write("echo WIN_REMOTE_PTY_OK\n");
+  std::string pty_out;
+  for (int i = 0; i < 300; ++i) {
+    pty_out += sh->read();
+    if (pty_out.find("WIN_REMOTE_PTY_OK") != std::string::npos) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+  check(shell_ok && pty_out.find("WIN_REMOTE_PTY_OK") != std::string::npos,
+        "真实 SSH：远端交互式 PTY 双向收发");
+  sh->stop();
+  sess->exec("rm -rf " + dir);
+  sess->disconnect();
+}
+
 void test_remote_ssh_and_agent_integration(const fs::path& root) {
   // 1) ~/.ssh/config 解析：支持 Host/HostName/User/Port/Include，跳过通配符。
   {
@@ -15787,6 +15894,7 @@ int main(int argc, char** argv) {
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
   test_remote_ssh_and_agent_integration(temp.path);
+  test_real_ssh_remote(temp.path);
   // Cmd/Ctrl + Hover 下划线手型光标、点击声明自动弹出 RefPopup 并双击跳转、Gutter Git Diff Peek
   {
     const fs::path proj = temp.path / "nav-diff-peek";

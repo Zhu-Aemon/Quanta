@@ -13,7 +13,7 @@ namespace ui {
 /// 底部“端口”面板：列出本机正在监听的 TCP 端口和占用它的进程。
 class Ports {
  public:
-  static constexpr double kHeight = 180;
+  static constexpr double kHeight = 220;
   static constexpr double kHeaderH = 26;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);

@@ -233,9 +233,14 @@ bool EditorView::word_span_at(size_t off, size_t& begin, size_t& end) const {
   return end > begin;
 }
 
+double EditorView::sticky_height_at(double pos) const {
+  return static_cast<double>(sticky_rows(pos).size()) * lh_;
+}
+
 int EditorView::line_at_y(double y) const {
   if (segs_.empty() || lh_ <= 0) return -1;
-  const int vis = static_cast<int>(std::floor(visual_scroll_pos() + (y - top_) / lh_));
+  const double y0 = y - sticky_height_at(visual_scroll_pos());
+  const int vis = static_cast<int>(std::floor(visual_scroll_pos() + (y0 - top_) / lh_));
   if (vis < 0 || vis >= static_cast<int>(segs_.size())) return -1;
   return segs_[static_cast<size_t>(vis)].row;
 }
@@ -804,13 +809,14 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const double pos = lh_ > 0.0 ? snapped_px / lh_ : raw_pos;
   const int top_i = static_cast<int>(std::floor(pos));
   const double sub = pos - static_cast<double>(top_i);
-  const int cover_rows =
-      lh_ > 0.0 ? std::max(rows_ + 1, static_cast<int>(std::ceil((editor_h - (top_ - sub * lh_)) / lh_)))
-                : (rows_ + 1);
-  const int shown = std::min(cover_rows, total_v - top_i);
-
   const std::vector<int> sticky = sticky_rows(pos);
   const double sticky_h = static_cast<double>(sticky.size()) * lh_;
+  const int cover_rows =
+      lh_ > 0.0
+          ? std::max(rows_ + 1,
+                     static_cast<int>(std::ceil((editor_h - (top_ + sticky_h - sub * lh_)) / lh_)))
+          : (rows_ + 1);
+  const int shown = std::min(cover_rows, total_v - top_i);
   const bool state_unchanged =
       scroll_cache_valid_ && status_h_ <= 0.0 && sticky == cached_sticky_rows_ &&
       cached_w_ == w_ && cached_h_ == h_ && cached_doc_ver_ == doc_.version() &&
@@ -842,7 +848,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     } else if (p.scroll_copy(scroll_box, dy_px)) {
       blit_mode = true;
       // 脏条带按整行边界外扩，绝不从文字字形腰部横切（避免半新半旧像素拼接割裂）。
-      const double y_base = top_ - sub * lh_;
+      const double y_base = top_ + sticky_h - sub * lh_;
       if (dy_px < 0.0) {
         const double sh = std::min(editor_h, std::abs(dy_px) + top_ + 2.0);
         const double raw_top = std::max(0.0, editor_h - sh);
@@ -988,7 +994,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     p.save();
     p.clip(blit_mode ? dirty_strip : Rect{0, 0, static_cast<double>(w_), editor_h});
     for (int i = 0; i < shown; ++i) {
-      const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
+      const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(i) * lh_;
       // 脏条带重绘时连带裁剪绘制上下相邻一行：某些 CJK 回退字体的字形/抗锯齿会
       // 轻微溢出本行盒，只画条带内整行会在条带边界切掉邻行字形造成像素差异。
       if (blit_mode && (y + lh_ + lh_ <= dirty_strip.y || y - lh_ >= dirty_strip.bottom()))
@@ -1068,15 +1074,15 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       const double min_bx = std::min(b1_x, b2_x);
       if (min_bx >= content_x + adv_ * 0.5) {
         const double gy1 =
-            top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
-        const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+            top_ + sticky_h - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
+        const double gy2 = top_ + sticky_h - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
         if (gy2 > gy1) {
           p.fill({min_bx + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.35));
         }
       }
     }
     for (int i = 0; i < shown; ++i) {
-      const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
+      const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(i) * lh_;
       // 脏条带重绘时连带裁剪绘制上下相邻一行：某些 CJK 回退字体的字形/抗锯齿会
       // 轻微溢出本行盒，只画条带内整行会在条带边界切掉邻行字形造成像素差异。
       if (blit_mode && (y + lh_ + lh_ <= dirty_strip.y || y - lh_ >= dirty_strip.bottom()))
@@ -1225,11 +1231,11 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     {
       const Color c = t.text_secondary.with_alpha(0.5);
       if (b1_seg >= top_i && b1_seg < top_i + shown) {
-        const double y = top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_;
+        const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_;
         p.frame({b1_x - 1, y, adv_ + 1, lh_}, c, 1);
       }
       if (b2_seg >= top_i && b2_seg < top_i + shown) {
-        const double y = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+        const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
         p.frame({b2_x - 1, y, adv_ + 1, lh_}, c, 1);
       }
     }
@@ -1247,7 +1253,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       for (int i = 0; i < shown; ++i) {
         const int r = segs_[static_cast<size_t>(top_i + i)].row;
         if (r != row_ && r != debug_row_) continue;
-        const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
+        const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(i) * lh_;
         if (r == row_) p.fill({scroll_x_end, y, band_w, lh_}, t.elevated);
         if (r == debug_row_)
           p.fill({scroll_x_end, y, band_w, lh_}, t.syntax_type.with_alpha(0.22));
@@ -1495,7 +1501,8 @@ void EditorView::cursor_screen(double& x, double& y) const {
   const int seg = visual_index(row_, off);
   x = text_x_ - (wrap_ ? 0 : scroll_x_) +
       width_between(segs_[static_cast<size_t>(seg)].begin, off);
-  y = top_ + (static_cast<double>(seg) - visual_scroll_pos()) * lh_;
+  y = top_ + sticky_height_at(visual_scroll_pos()) +
+      (static_cast<double>(seg) - visual_scroll_pos()) * lh_;
 }
 
 bool EditorView::try_expand_snippet(const std::string& ext) {
@@ -1663,7 +1670,7 @@ bool EditorView::caret_view_rect(double& x, double& y, double& h) const {
   const Seg& sg = segs_[static_cast<size_t>(vi)];
   x = text_x_ - (wrap_ ? 0 : scroll_x_) + width_between(sg.begin, std::min(off, sg.end));
   const double pos = visual_scroll_pos();
-  y = top_ + (static_cast<double>(vi) - pos) * lh_;
+  y = top_ + sticky_height_at(pos) + (static_cast<double>(vi) - pos) * lh_;
   h = lh_;
   return true;
 }
@@ -2536,7 +2543,8 @@ void EditorView::block_extend(double x, double y) {
   if (block_row_ < 0) return;
   rebuild_segs();
   const double base_pos = visual_scroll_pos();
-  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y - top_) / lh_)), 0,
+  const double y0 = y - sticky_height_at(base_pos);
+  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y0 - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const int target = segs_[static_cast<size_t>(idx)].row;
   const size_t target_col =
@@ -3015,7 +3023,8 @@ bool EditorView::offset_at_point(double x, double y, size_t& offset) const {
   self->refresh_folds();
   self->rebuild_segs();
   if (segs_.empty()) return false;
-  const int segi = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
+  const double y0 = y - sticky_height_at(visual_scroll_pos());
+  const int segi = std::clamp(scroll_ + static_cast<int>(std::floor((y0 - top_) / lh_)), 0,
                               static_cast<int>(segs_.size()) - 1);
   const Seg& seg = segs_[static_cast<size_t>(segi)];
   offset = offset_at(seg.begin, seg.end, x);
@@ -3026,8 +3035,9 @@ bool EditorView::text_offset_at_point(double x, double y, size_t& offset) const 
   auto* self = const_cast<EditorView*>(this);
   self->refresh_folds();
   self->rebuild_segs();
-  if (segs_.empty() || y < top_ || y >= body_height() || x < text_x_ || lh_ <= 0) return false;
-  const int segi = scroll_ + static_cast<int>(std::floor((y - top_) / lh_));
+  const double y0 = y - sticky_height_at(visual_scroll_pos());
+  if (segs_.empty() || y0 < top_ || y0 >= body_height() || x < text_x_ || lh_ <= 0) return false;
+  const int segi = scroll_ + static_cast<int>(std::floor((y0 - top_) / lh_));
   if (segi < 0 || segi >= static_cast<int>(segs_.size())) return false;
   const Seg& seg = segs_[static_cast<size_t>(segi)];
   if (seg.end <= seg.begin) return false;
@@ -3107,7 +3117,8 @@ void EditorView::click(double x, double y, bool extend, bool add) {
   refresh_folds();
   rebuild_segs();
   const double base_pos = visual_scroll_pos();
-  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y - top_) / lh_)), 0,
+  const double y0 = y - sticky_height_at(base_pos);
+  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y0 - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const Seg& sg = segs_[static_cast<size_t>(idx)];
   if (x <= 22 && sg.begin == doc_.line_begin(sg.row) && has_fold(sg.row)) {

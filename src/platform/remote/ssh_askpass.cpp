@@ -265,20 +265,13 @@ bool SshAskpassServer::start(const std::string& self_exe_path, std::function<voi
   // 用绝对路径包装脚本避免路径含空格（如 macOS .app / Windows Program Files）时 OpenSSH 解析失败
   std::error_code ec;
   const std::filesystem::path tmpdir = std::filesystem::temp_directory_path(ec);
-  if (!tmpdir.empty() && !self_exe_path.empty()) {
 #ifdef _WIN32
-    const std::string fname =
-        "quanta-askpass-" + std::to_string(::GetCurrentProcessId()) + "-" + s.token.substr(0, 8) +
-        ".cmd";
-    const std::filesystem::path wp = tmpdir / fname;
-    std::ofstream out(wp, std::ios::binary | std::ios::trunc);
-    if (out) {
-      out << "@echo off\r\n\"" << self_exe_path << "\" %*\r\n";
-      out.close();
-      s.wrapper_file = core::from_path(wp);
-      s.helper_cmd = s.wrapper_file;
-    }
+  // Windows OpenSSH 能直接执行带空格/中文的 UTF-8 可执行路径；若改成 .cmd，cmd.exe 在无控制台
+  // 子进程里按 OEM 代码页解析 UTF-8 路径会找不到 exe，导致中文安装目录下密码弹窗永远不出现。
+  (void)tmpdir;
+  if (!self_exe_path.empty()) s.helper_cmd = self_exe_path;
 #else
+  if (!tmpdir.empty() && !self_exe_path.empty()) {
     if (self_exe_path.find(' ') == std::string::npos) {
       s.helper_cmd = self_exe_path;
     } else {
@@ -294,8 +287,8 @@ bool SshAskpassServer::start(const std::string& self_exe_path, std::function<voi
         s.helper_cmd = s.wrapper_file;
       }
     }
-#endif
   }
+#endif
   if (s.helper_cmd.empty()) s.helper_cmd = self_exe_path;
 
   s.accept_thread = std::thread([this] {
