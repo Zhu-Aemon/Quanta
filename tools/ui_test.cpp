@@ -3889,6 +3889,7 @@ void test_git_log_and_scm_views() {
   std::string cmp_base;
   std::string cmp_target;
   std::string cmp_file;
+  std::string compared_commit;
   ui::GitLogView::Actions log_act;
   log_act.on_select_commit = [&](const core::GitCommit& c) { selected_sha = c.hash; };
   log_act.on_open_file_diff = [&](const core::GitCommit&, const core::GitCommitFile& f) {
@@ -3900,6 +3901,7 @@ void test_git_log_and_scm_views() {
     cmp_target = target;
     cmp_file = f.path;
   };
+  log_act.on_compare_commit = [&](const core::GitCommit& c) { compared_commit = c.hash; };
   log.set_actions(std::move(log_act));
   auto commits = core::parse_git_log(
       "h2\x1f" "h2\x1f" "h1\x1f" "HEAD -> main, origin/main\x1f" "Alice\x1f" "a@b\x1f"
@@ -3966,10 +3968,59 @@ void test_git_log_and_scm_views() {
   check(has_dir_hdr && has_leaf_name,
         "GitLogView 详情区按目录聚合展示完整文件名而非截断长路径");
 
-  // 版本对比模式：列出两个版本间所有改动文件，点击文件回调打开并排 Diff
+  const auto find_btn = [](const RecordingPainter& p, const std::string& label,
+                           double& x, double& y) {
+    for (size_t i = 0; i < p.texts.size(); ++i) {
+      if (p.texts[i] == label) {
+        x = p.text_xs[i] + 3.0;
+        y = p.text_ys[i] - 4.0;
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto has_text = [](const RecordingPainter& p, const std::string& needle) {
+    return std::any_of(p.texts.begin(), p.texts.end(), [&](const std::string& t) {
+      return t == needle;
+    });
+  };
+  // 提交详情文件列表：全部折叠 / 全部展开
+  log.set_selected_files(
+      "h9", {core::GitCommitFile{'M', "", "src/a.cpp", 1, 0},
+             core::GitCommitFile{'M', "", "src/b.cpp", 1, 0},
+             core::GitCommitFile{'M', "", "other/c.cpp", 1, 0},
+             core::GitCommitFile{'M', "", "root.txt", 1, 0}});
+  RecordingPainter detail_p;
+  log.draw(detail_p, light);
+  double dbx = 0, dby = 0;
+  check(has_text(detail_p, "a.cpp") && find_btn(detail_p, "全部折叠", dbx, dby),
+        "提交详情文件树支持全部折叠按钮");
+  log.mouse_down(dbx, dby);
+  RecordingPainter detail_folded;
+  log.draw(detail_folded, light);
+  check(!has_text(detail_folded, "a.cpp") && !has_text(detail_folded, "c.cpp") &&
+            has_text(detail_folded, "root.txt") && has_text(detail_folded, "src"),
+        "提交详情全部折叠后只保留目录与根文件，展开按钮出现");
+  double dex = 0, dey = 0;
+  check(find_btn(detail_folded, "全部展开", dex, dey), "提交详情全部折叠后显示全部展开按钮");
+  log.mouse_down(dex, dey);
+  RecordingPainter detail_expanded;
+  log.draw(detail_expanded, light);
+  check(has_text(detail_expanded, "a.cpp") && has_text(detail_expanded, "c.cpp"),
+        "提交详情全部展开恢复所有文件");
+
+  // 双击提交行不再只打开第一个文件，而是触发提交版本对比
+  compared_commit.clear();
+  diff_file.clear();
+  log.mouse_down(400, 52, true);
+  check(compared_commit == "h9", "GitLogView 双击提交行触发提交版本对比而非打开首个文件");
+  check(diff_file.empty(), "GitLogView 双击提交行不再自动打开第一个改动文件");
+
+  // 版本对比模式：列出两个版本间所有改动文件，支持全部折叠/展开，点击文件回调打开并排 Diff
   log.set_compare("h2", "h2 · feat", "h1", "h1 · init",
                   {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2},
-                   core::GitCommitFile{'A', "", "new.txt", 5, 0}});
+                   core::GitCommitFile{'A', "", "src/new.cpp", 5, 0},
+                   core::GitCommitFile{'M', "", "other/x.cpp", 1, 1}});
   RecordingPainter cmp_painter;
   log.draw(cmp_painter, light);
   std::string cmp_title;
@@ -3985,12 +4036,27 @@ void test_git_log_and_scm_views() {
   }
   bool saw_compare_count = false;
   for (const std::string& txt : cmp_painter.texts)
-    if (txt.find("2 个改动文件") != std::string::npos) saw_compare_count = true;
+    if (txt.find("3 个改动文件") != std::string::npos) saw_compare_count = true;
   check(log.compare_mode() && !cmp_title.empty() && saw_compare_count,
         "GitLogView 版本对比展示基准/目标标题与改动文件数量");
+  double cbx = 0, cby = 0;
+  check(find_btn(cmp_painter, "全部折叠", cbx, cby), "版本对比文件列表支持全部折叠按钮");
+  log.mouse_down(cbx, cby);
+  RecordingPainter cmp_folded;
+  log.draw(cmp_folded, light);
+  check(!has_text(cmp_folded, "main.cpp") && !has_text(cmp_folded, "new.cpp") &&
+            has_text(cmp_folded, "src") && has_text(cmp_folded, "other"),
+        "版本对比全部折叠后只保留目录行");
+  double cex = 0, cey = 0;
+  check(find_btn(cmp_folded, "全部展开", cex, cey), "版本对比折叠后显示全部展开按钮");
+  log.mouse_down(cex, cey);
+  RecordingPainter cmp_expanded;
+  log.draw(cmp_expanded, light);
+  check(has_text(cmp_expanded, "main.cpp") && has_text(cmp_expanded, "new.cpp"),
+        "版本对比全部展开恢复所有文件");
   log.mouse_down(cmp_file_x, cmp_file_y);
   check(cmp_base == "h2" && cmp_target == "h1" && cmp_file == "src/main.cpp",
-        "GitLogView 点击对比文件回调基准/目标版本与文件路径");
+        "版本对比展开后点击文件仍回调基准/目标版本与文件路径");
   ui::KeyEvent cmp_esc;
   cmp_esc.key = ui::Key::Escape;
   log.key(cmp_esc);

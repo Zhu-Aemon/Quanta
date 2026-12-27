@@ -842,6 +842,7 @@ class Workspace {
   void git_commit_menu(double x, double y, const core::GitCommit& c);
   void show_git_compare_picker(int slot);
   void run_git_compare();
+  void open_commit_compare(const core::GitCommit& c);
   void open_git_compare_file(const std::string& base_ref, const std::string& target_ref,
                              const core::GitCommitFile& file);
   void show_stash_manager();

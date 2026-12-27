@@ -14854,6 +14854,64 @@ void test_rebased_git_workflow(const fs::path& root) {
     ws.key(esc_cmp);
   }
 
+  // 双击 Git 图谱中的提交：不再打开首个文件，而是展示父提交↔当前提交的完整对比文件树
+  {
+    PositionPainter pp_log;
+    ws.draw(pp_log);
+    PositionPainter::Entry feat_commit{};
+    for (const auto& e : pp_log.entries) {
+      if (e.text.find("feat: add feature") != std::string::npos && e.x > 288.0 &&
+          e.baseline > 120.0 && e.baseline < 320.0) {
+        feat_commit = e;
+        break;
+      }
+    }
+    check(!feat_commit.text.empty(), "Git 图谱定位到 feat 提交行");
+    const int before_tabs = ws.tab_count();
+    if (!feat_commit.text.empty())
+      ws.mouse_down(feat_commit.x + 4, feat_commit.baseline - 4, false, false, false, true);
+    PositionPainter pp_commit_cmp;
+    ws.draw(pp_commit_cmp);
+    bool commit_header = false;
+    bool commit_listed = false;
+    PositionPainter::Entry commit_file{};
+    for (const auto& e : pp_commit_cmp.entries) {
+      if (e.text.find("父提交") != std::string::npos && e.baseline < 220.0) commit_header = true;
+      if (e.text == "feat.cpp") {
+        commit_listed = true;
+        commit_file = e;
+      }
+    }
+    check(commit_header && commit_listed,
+          "双击提交行打开父提交↔当前提交的完整文件夹对比列表");
+    if (commit_listed) ws.mouse_down(commit_file.x + 4, commit_file.baseline - 4, false);
+    PositionPainter pp_commit_diff;
+    ws.draw(pp_commit_diff);
+    bool commit_diff_content = false;
+    for (const auto& e : pp_commit_diff.entries)
+      if (e.text.find("feat =") != std::string::npos) commit_diff_content = true;
+    check(ws.tab_count() > before_tabs && commit_diff_content,
+          "提交对比中点击任意文件打开对应 Diff");
+    PositionPainter pp_commit_tabs;
+    ws.draw(pp_commit_tabs);
+    for (const auto& e : pp_commit_tabs.entries) {
+      if (e.text == "Git 日志" && e.baseline < 65.0) {
+        ws.mouse_down(e.x + 5, e.baseline - 4, false);
+        break;
+      }
+    }
+    PositionPainter pp_commit_back;
+    ws.draw(pp_commit_back);
+    for (const auto& e : pp_commit_back.entries) {
+      if (e.text == "返回提交") {
+        ws.mouse_down(e.x + 4, e.baseline - 4, false);
+        break;
+      }
+    }
+    PositionPainter pp_commit_log;
+    ws.draw(pp_commit_log);
+  }
+
   // 3) 真实渲染 GitLogView + SCM 到 PNG 并验证 Alt+B Blame 边栏
   {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);

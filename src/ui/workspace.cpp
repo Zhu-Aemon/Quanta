@@ -1380,6 +1380,10 @@ void Workspace::key(const KeyEvent& raw_ev) {
       layout_views();
       return;
     }
+    if (Tab* t = active(); t && t->git_log() && t->git_log()->compare_mode()) {
+      t->git_log()->clear_compare();
+      return;
+    }
     if (zen_) {
       toggle_zen();
       return;

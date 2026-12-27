@@ -202,6 +202,34 @@ void GitLogView::rebuild_compare_tree() {
   }
 }
 
+void GitLogView::set_compare_all_collapsed(bool collapsed) {
+  cmp_collapsed_.clear();
+  if (collapsed) {
+    for (const core::GitCommitFile& f : cmp_files_) {
+      const size_t slash = f.path.find_last_of('/');
+      if (slash != std::string::npos && slash > 0)
+        cmp_collapsed_.insert(f.path.substr(0, slash));
+    }
+  }
+  rebuild_compare_tree();
+  hot_cmp_file_ = -1;
+  ++ui_rev_;
+}
+
+void GitLogView::set_detail_all_collapsed(bool collapsed) {
+  collapsed_dirs_.clear();
+  if (collapsed) {
+    for (const core::GitCommitFile& f : detail_files_) {
+      const size_t slash = f.path.find_last_of('/');
+      if (slash != std::string::npos && slash > 0)
+        collapsed_dirs_.insert(f.path.substr(0, slash));
+    }
+  }
+  rebuild_detail_tree();
+  hot_file_ = -1;
+  ++ui_rev_;
+}
+
 void GitLogView::rebuild_detail_tree() {
   detail_tree_.clear();
   if (detail_files_.empty()) return;
@@ -337,6 +365,10 @@ void GitLogView::draw(Painter& p, const Theme& t) {
 
   // 工具栏：搜索框 + 分支筛选 + 右侧操作按钮
   toolbar_btns_.clear();
+  cmp_fold_all_btn_ = Rect{};
+  cmp_expand_all_btn_ = Rect{};
+  detail_fold_all_btn_ = Rect{};
+  detail_expand_all_btn_ = Rect{};
   const double btn_h = std::max(24.0, tb_h - 12.0);
   const double btn_y = area_.y + (tb_h - btn_h) / 2.0;
   struct BtnSpec {
@@ -413,14 +445,39 @@ void GitLogView::draw(Painter& p, const Theme& t) {
     p.frame_rounded(cmp_back_btn_, 5.0, t.border, 1.0);
     p.text(cmp_back_btn_.x + 9.0, cmp_back_btn_.y + (24.0 - lh_) / 2.0 + asc_, back,
            back_hot ? t.text_primary : t.text_secondary);
-    const double title_max = std::max(40.0, cmp_back_btn_.x - 10.0 - (body.x + pad));
+    double title_right = cmp_back_btn_.x - 10.0;
+    const bool cmp_has_dirs =
+        std::any_of(cmp_files_.begin(), cmp_files_.end(), [](const core::GitCommitFile& f) {
+          const size_t slash = f.path.find_last_of('/');
+          return slash != std::string::npos && slash > 0;
+        });
+    if (cmp_has_dirs) {
+      const double ctrl_h = 24.0;
+      const double cy = body.y + (hdr_h - ctrl_h) / 2.0;
+      double right = cmp_back_btn_.x - 8.0;
+      auto draw_ctrl = [&](const char* label, int id, Rect& out) {
+        const double w = p.text_width(label) + 16.0;
+        out = Rect{right - w, cy, w, ctrl_h};
+        right -= w + 6.0;
+        const bool hot = hot_btn_ == id;
+        p.fill_rounded(out, 5.0, hot ? ui_hover(t) : t.window);
+        p.frame_rounded(out, 5.0, t.border, 1.0);
+        p.text(out.x + 8.0, out.y + (ctrl_h - lh_) / 2.0 + asc_, label,
+               hot ? t.text_primary : t.text_secondary);
+      };
+      draw_ctrl("全部折叠", 102, cmp_fold_all_btn_);
+      draw_ctrl("全部展开", 103, cmp_expand_all_btn_);
+      title_right = cmp_expand_all_btn_.x - 10.0;
+    }
+    const double title_max = std::max(40.0, title_right - (body.x + pad));
     p.text(body.x + pad, body.y + 8.0 + asc_,
            ellipsize_end(p, cmp_base_label_ + "  ↔  " + cmp_target_label_, title_max),
            t.text_primary);
     const std::string sub =
         std::to_string(cmp_files_.size()) + " 个改动文件 · 点击文件查看差异";
     p.text(body.x + pad, body.y + 8.0 + lh_ + 4.0 + asc_,
-           ellipsize_end(p, sub, std::max(40.0, body.w - pad * 2.0)), t.text_tertiary);
+           ellipsize_end(p, sub, std::max(40.0, title_right - (body.x + pad))),
+           t.text_tertiary);
 
     cmp_files_area_ = Rect{body.x, body.y + hdr_h, body.w,
                            std::max(0.0, body.bottom() - body.y - hdr_h)};
@@ -489,6 +546,8 @@ void GitLogView::draw(Painter& p, const Theme& t) {
     return;
   }
   cmp_back_btn_ = Rect{};
+  cmp_fold_all_btn_ = Rect{};
+  cmp_expand_all_btn_ = Rect{};
   cmp_files_area_ = Rect{};
   hot_cmp_file_ = -1;
 
@@ -745,12 +804,38 @@ void GitLogView::draw(Painter& p, const Theme& t) {
     }
     p.restore();
 
+    const bool detail_has_dirs =
+        std::any_of(detail_files_.begin(), detail_files_.end(),
+                    [](const core::GitCommitFile& f) {
+                      const size_t slash = f.path.find_last_of('/');
+                      return slash != std::string::npos && slash > 0;
+                    });
+    const auto draw_detail_ctrls = [&](double right, double row_y) -> double {
+      if (!detail_has_dirs) return right;
+      const double ch = std::max(20.0, lh_ + 1.0);
+      double r = right;
+      auto draw_ctrl = [&](const char* label, int id, Rect& out) {
+        const double w = p.text_width(label) + 14.0;
+        out = Rect{r - w, row_y - 1.0, w, ch};
+        r -= w + 5.0;
+        const bool hot = hot_btn_ == id;
+        p.fill_rounded(out, 4.0, hot ? ui_hover(t) : t.window);
+        p.frame_rounded(out, 4.0, t.border, 1.0);
+        p.text(out.x + 7.0, out.y + (ch - lh_) / 2.0 + asc_, label,
+               hot ? t.text_primary : t.text_secondary);
+      };
+      draw_ctrl("全部折叠", 104, detail_fold_all_btn_);
+      draw_ctrl("全部展开", 105, detail_expand_all_btn_);
+      return detail_expand_all_btn_.x;
+    };
     if (bottom_split) {
       const double fx = files_box.x + 14.0;
       const double fy_hdr = files_box.y + 8.0;
+      const double ctrl_left = draw_detail_ctrls(files_box.right() - 10.0, fy_hdr);
       const std::string hdr =
           "改动文件 (" + std::to_string(detail_files_.size()) + ")  · 点击查看对比";
-      p.text(fx, fy_hdr + asc_, ellipsize_end(p, hdr, std::max(40.0, files_box.w - 24.0)),
+      p.text(fx, fy_hdr + asc_,
+             ellipsize_end(p, hdr, std::max(20.0, ctrl_left - fx - 8.0)),
              t.text_secondary);
       const double ftop = fy_hdr + lh_ + 6.0;
       files_area_ = Rect{files_box.x, ftop, files_box.w,
@@ -761,7 +846,9 @@ void GitLogView::draw(Painter& p, const Theme& t) {
       dy += 8.0;
       const std::string hdr =
           "改动文件 (" + std::to_string(detail_files_.size()) + ")  · 点击查看对比";
-      p.text(dx, dy + asc_, ellipsize_end(p, hdr, dw), t.text_secondary);
+      const double ctrl_left = draw_detail_ctrls(detail_area_.right() - 10.0, dy);
+      p.text(dx, dy + asc_, ellipsize_end(p, hdr, std::max(20.0, ctrl_left - dx - 8.0)),
+             t.text_secondary);
       dy += lh_ + 6.0;
       files_area_ = Rect{detail_area_.x + 1, dy, std::max(0.0, detail_area_.w - 1),
                          std::max(0.0, detail_area_.bottom() - dy)};
@@ -998,6 +1085,14 @@ bool GitLogView::mouse_down(double x, double y, bool double_click) {
       ++ui_rev_;
       return true;
     }
+    if (!cmp_fold_all_btn_.empty() && inside_rc(cmp_fold_all_btn_, x, y)) {
+      set_compare_all_collapsed(true);
+      return true;
+    }
+    if (!cmp_expand_all_btn_.empty() && inside_rc(cmp_expand_all_btn_, x, y)) {
+      set_compare_all_collapsed(false);
+      return true;
+    }
     if (inside_rc(cmp_files_area_, x, y)) {
       const int tidx = cmp_scroll_.hit_row(y - cmp_files_area_.y, detail_row_h(),
                                            static_cast<int>(cmp_tree_.size()));
@@ -1021,6 +1116,14 @@ bool GitLogView::mouse_down(double x, double y, bool double_click) {
     }
     return true;
   }
+  if (!detail_fold_all_btn_.empty() && inside_rc(detail_fold_all_btn_, x, y)) {
+    set_detail_all_collapsed(true);
+    return true;
+  }
+  if (!detail_expand_all_btn_.empty() && inside_rc(detail_expand_all_btn_, x, y)) {
+    set_detail_all_collapsed(false);
+    return true;
+  }
   for (const ToolbarBtn& btn : detail_btns_) {
     if (inside_rc(btn.box, x, y)) {
       if (const core::GitCommit* c = selected_commit()) {
@@ -1036,9 +1139,14 @@ bool GitLogView::mouse_down(double x, double y, bool double_click) {
     if (idx >= 0) {
       selected_filtered_ = idx;
       notify_selected();
-      if (double_click && !detail_files_.empty() && actions_.on_open_file_diff) {
-        if (const core::GitCommit* c = selected_commit())
-          actions_.on_open_file_diff(*c, detail_files_[0]);
+      if (double_click) {
+        if (const core::GitCommit* c = selected_commit()) {
+          if (actions_.on_compare_commit) {
+            actions_.on_compare_commit(*c);
+          } else if (!detail_files_.empty() && actions_.on_open_file_diff) {
+            actions_.on_open_file_diff(*c, detail_files_[0]);
+          }
+        }
       }
       return true;
     }
@@ -1103,6 +1211,10 @@ bool GitLogView::mouse_move_changed(double x, double y) {
   }
   if (inside_rc(branch_btn_, x, y)) hot_btn_ = 100;
   if (compare_mode_ && inside_rc(cmp_back_btn_, x, y)) hot_btn_ = 101;
+  if (!cmp_fold_all_btn_.empty() && inside_rc(cmp_fold_all_btn_, x, y)) hot_btn_ = 102;
+  if (!cmp_expand_all_btn_.empty() && inside_rc(cmp_expand_all_btn_, x, y)) hot_btn_ = 103;
+  if (!detail_fold_all_btn_.empty() && inside_rc(detail_fold_all_btn_, x, y)) hot_btn_ = 104;
+  if (!detail_expand_all_btn_.empty() && inside_rc(detail_expand_all_btn_, x, y)) hot_btn_ = 105;
   for (const ToolbarBtn& b : toolbar_btns_)
     if (inside_rc(b.box, x, y)) hot_btn_ = b.id;
   for (const ToolbarBtn& b : detail_btns_)

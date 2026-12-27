@@ -32,6 +32,7 @@ class GitLogView {
     std::function<void(const std::string& base_ref, const std::string& target_ref,
                        const core::GitCommitFile& file)>
         on_open_compare_file;
+    std::function<void(const core::GitCommit& commit)> on_compare_commit;
     std::function<void(double x, double y, const core::GitCommit& commit)> on_commit_context;
     std::function<void(const core::GitCommit& commit, int action_id)> on_detail_action;
     std::function<void(const std::string& msg)> on_copy;
@@ -122,6 +123,12 @@ class GitLogView {
   Rect cmp_files_area_;
   Rect cmp_back_btn_;
   int hot_cmp_file_ = -1;
+  Rect cmp_fold_all_btn_;
+  Rect cmp_expand_all_btn_;
+  Rect detail_fold_all_btn_;
+  Rect detail_expand_all_btn_;
+  void set_compare_all_collapsed(bool collapsed);
+  void set_detail_all_collapsed(bool collapsed);
 
   bool all_branches_ = true;
   std::string current_branch_;

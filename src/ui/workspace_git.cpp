@@ -76,6 +76,7 @@ void Workspace::open_git_log() {
   act.on_branches = [this] { show_branch_picker(); };
   act.on_stashes = [this] { show_stash_manager(); };
   act.on_compare_versions = [this] { show_git_compare_picker(0); };
+  act.on_compare_commit = [this](const core::GitCommit& c) { open_commit_compare(c); };
   act.on_open_compare_file = [this](const std::string& base_ref, const std::string& target_ref,
                                     const core::GitCommitFile& f) {
     open_git_compare_file(base_ref, target_ref, f);
@@ -975,6 +976,52 @@ void Workspace::run_git_compare() {
                   git_compare_target_label_, std::move(files));
   notify("对比 " + git_compare_base_label_ + " ↔ " + git_compare_target_label_ + "：" +
          std::to_string(count) + " 个文件");
+  for (Tab& tab : tabs_) {
+    if (tab.git_log() == gl) {
+      active_ = static_cast<int>(&tab - tabs_.data());
+      focus_right_ = false;
+      break;
+    }
+  }
+  layout_views();
+}
+
+void Workspace::open_commit_compare(const core::GitCommit& c) {
+  if (!git_run_ || c.hash.empty()) return;
+  GitLogView* gl = nullptr;
+  for (Tab& tab : tabs_) {
+    if (GitLogView* v = tab.git_log()) {
+      gl = v;
+      break;
+    }
+  }
+  if (!gl) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string qroot = shell_quote(root);
+  const std::string err_null = devnull_err(is_remote());
+  const std::string target = shell_quote(c.hash);
+  std::string base_ref;
+  std::string base_label;
+  std::string num;
+  std::string ns;
+  if (c.parents.empty()) {
+    base_label = "空树";
+    num = git_run_("git -C " + qroot + " show --numstat --format= " + target + err_null);
+    ns = git_run_("git -C " + qroot + " show --name-status --format= " + target + err_null);
+  } else {
+    base_ref = c.parents.front();
+    base_label = base_ref.substr(0, 7) + " (父提交)";
+    const std::string base = shell_quote(base_ref);
+    num = git_run_("git -C " + qroot + " diff --numstat --no-renames " + base + " " + target +
+                   err_null);
+    ns = git_run_("git -C " + qroot + " diff --name-status --no-renames " + base + " " + target +
+                  err_null);
+  }
+  auto files = core::parse_git_commit_files(num + "\n@@NAMESTATUS@@\n" + ns);
+  const size_t count = files.size();
+  const std::string target_label = c.short_hash + " · " + sanitize_single_line(c.subject);
+  gl->set_compare(base_ref, base_label, c.hash, target_label, std::move(files));
+  notify("提交对比: " + target_label + "：" + std::to_string(count) + " 个文件");
   for (Tab& tab : tabs_) {
     if (tab.git_log() == gl) {
       active_ = static_cast<int>(&tab - tabs_.data());
