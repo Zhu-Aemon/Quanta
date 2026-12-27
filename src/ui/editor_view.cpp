@@ -150,6 +150,7 @@ const char* language_label(core::Lang lang) {
     case core::Lang::Python: return "Python";
     case core::Lang::Js: return "JavaScript";
     case core::Lang::Json: return "JSON";
+    case core::Lang::Csv: return "CSV";
     case core::Lang::Html: return "HTML";
     case core::Lang::Css: return "CSS";
     case core::Lang::Markdown: return "Markdown";

@@ -13,6 +13,7 @@
 #include "core/header_switch.h"
 #include "core/diff.h"
 #include "core/build.h"
+#include "core/csv.h"
 #include "core/document.h"
 #include "core/file.h"
 #include "core/frame_pacer.h"
@@ -1093,6 +1094,99 @@ void test_plain_highlight() {
                          return true;
                        });
   check(line_count == 1 && incremental == spans, "Plain Text 增量扫描与全量扫描一致");
+}
+
+void test_csv_language_highlight_and_edits() {
+  check(core::lang_of("data.csv") == core::Lang::Csv && core::lang_of("sheet.tsv") == core::Lang::Csv &&
+            core::lang_of("sheet.TAB") == core::Lang::Csv,
+        "CSV/TSV/TAB 扩展名识别为 CSV 语言");
+  check(core::lang_of("data.txt") == core::Lang::Plain && core::lang_of("data.json") == core::Lang::Json,
+        "非 CSV 扩展名不会被误识别");
+  check(std::string(core::language_name(core::Lang::Csv)) == "CSV", "语言名显示为 CSV");
+
+  const std::string csv =
+      "name,age,city\nAlice,30,\"New York, NY\"\n\"Bob \"\"B\"\"\",25,LA\n";
+  std::vector<core::Span> spans;
+  core::highlight(csv, core::Lang::Csv, spans);
+  auto tok_at = [&](const std::string& text, size_t pos) {
+    if (pos >= text.size()) return core::Tok::Plain;
+    for (const core::Span& s : spans)
+      if (s.begin <= pos && pos < s.end) return s.tok;
+    return core::Tok::Plain;
+  };
+  const auto at = [&](const std::string& needle, size_t offset = 0) {
+    const size_t p = csv.find(needle);
+    return p == std::string::npos ? core::Tok::Plain : tok_at(csv, p + offset);
+  };
+  check(at("name") == core::Tok::Csv0 && at("age") == core::Tok::Csv1 && at("city") == core::Tok::Csv2,
+        "CSV 首行按列号轮换彩虹色");
+  check(at("Alice") == core::Tok::Csv0 && at("30") == core::Tok::Csv1 &&
+            at("\"New York") == core::Tok::Csv2 && at("York, NY", 4) == core::Tok::Csv2,
+        "CSV 引号内逗号不拆列且整列同色");
+  check(at("\"\"B\"\"") == core::Tok::Csv0 && at("25") == core::Tok::Csv1 && at("LA") == core::Tok::Csv2,
+        "CSV 转义双引号与后续列颜色正确");
+  const std::string tsv = "a\tb\tc\n1\t2\t3\n";
+  std::vector<core::Span> tsv_spans;
+  core::highlight(tsv, core::Lang::Csv, tsv_spans);
+  auto tsv_tok = [&](size_t pos) {
+    for (const core::Span& s : tsv_spans)
+      if (s.begin <= pos && pos < s.end) return s.tok;
+    return core::Tok::Plain;
+  };
+  check(tsv_tok(0) == core::Tok::Csv0 && tsv_tok(2) == core::Tok::Csv1 && tsv_tok(4) == core::Tok::Csv2,
+        "TSV 自动识别制表符并按列着色");
+  const std::string semi = "x;y\n1;2\n";
+  std::vector<core::Span> semi_spans;
+  core::highlight(semi, core::Lang::Csv, semi_spans);
+  bool semi_y_colored = false;
+  for (const core::Span& s : semi_spans)
+    if (s.begin == semi.find("y") && s.tok == core::Tok::Csv1) semi_y_colored = true;
+  check(semi_y_colored, "分号分隔的 CSV 也能自动识别");
+  const std::string quoted_multi = "a,\"line1\nline2\",c\n";
+  std::vector<core::Span> multi_spans;
+  core::highlight(quoted_multi, core::Lang::Csv, multi_spans);
+  auto multi_tok = [&](const std::string& needle) {
+    const size_t p = quoted_multi.find(needle);
+    for (const core::Span& s : multi_spans)
+      if (p != std::string::npos && s.begin <= p && p < s.end) return s.tok;
+    return core::Tok::Plain;
+  };
+  check(multi_tok("a") == core::Tok::Csv0 && multi_tok("line1") == core::Tok::Csv1 &&
+            multi_tok("line2") == core::Tok::Csv1 && multi_tok("c") == core::Tok::Csv2,
+        "CSV 跨行引号字段在后续行保持同一列颜色");
+  std::vector<core::Span> inc_spans;
+  int inc_lines = 0;
+  core::highlight_from(csv, core::Lang::Csv, 0, core::HighlightState{}, inc_spans,
+                       [&](size_t, const core::HighlightState&) {
+                         ++inc_lines;
+                         return true;
+                       });
+  check(inc_lines == 3 && inc_spans == spans, "CSV 增量扫描与全量扫描结果一致");
+
+  const std::string aligned_input = "name,age,city\nAlice,30,NY\nBob,7,San Francisco\n";
+  const core::CsvEditResult aligned = core::csv_align(aligned_input, ',');
+  check(aligned.ok && aligned.changed &&
+            aligned.text == "name  ,age ,city\nAlice , 30 ,NY\nBob   ,  7 ,San Francisco\n",
+        "CSV 对齐：非数字列左对齐、数字列右对齐并按列宽补空格");
+  const std::string numeric_input = "value,x\n0.12,a\n1234,b\n";
+  const core::CsvEditResult numeric = core::csv_align(numeric_input, ',');
+  check(numeric.ok &&
+            numeric.text == "value   ,x\n   0.12 ,a\n1234    ,b\n",
+        "CSV 对齐：数字列按整数/小数部分对齐且表头不破坏列宽");
+  const std::string padded = " name , age , \" city \" \r\nAlice , 30 , NY\r\n";
+  const core::CsvEditResult shrunk = core::csv_shrink(padded, ',');
+  check(shrunk.ok && shrunk.text == "name,age,\" city \"\r\nAlice,30,NY\r\n",
+        "CSV 缩回：去掉字段两端空格、保留引号内空格与 CRLF");
+  const core::CsvEditResult shrink_already = core::csv_shrink("a,b\n1,2\n", ',');
+  check(shrink_already.ok && !shrink_already.changed && shrink_already.text == "a,b\n1,2\n",
+        "CSV 缩回：已紧凑内容不改动");
+  const std::string broken = "a,\"b\nc,d\n";
+  const core::CsvEditResult broken_align = core::csv_align(broken, ',');
+  const core::CsvEditResult broken_shrink = core::csv_shrink(broken, ',');
+  check(!broken_align.ok && broken_align.text == broken &&
+            broken_align.error.find("第 1 行") != std::string::npos,
+        "CSV 对齐：双引号不成对时拒绝修改并指出行号");
+  check(!broken_shrink.ok && broken_shrink.text == broken, "CSV 缩回：双引号不成对时拒绝修改");
 }
 
 void test_project_build_plan(const fs::path& dir) {
@@ -2938,6 +3032,7 @@ int main() {
   test_search_excludes(temp.path);
   test_cmake_language();
   test_plain_highlight();
+  test_csv_language_highlight_and_edits();
   test_project_build_plan(temp.path);
   test_configured_cmake_build_real(temp.path);
   test_header_switch(temp.path);

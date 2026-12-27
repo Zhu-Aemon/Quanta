@@ -22,6 +22,15 @@ inline Color syntax_tok_color(const Theme& t, core::Tok tok) {
     case core::Tok::Number: return t.syntax_number;
     case core::Tok::Preproc: return t.syntax_preproc;
     case core::Tok::Function: return t.syntax_function;
+    // CSV 彩虹列：复用主题现有语法色板，保证浅色/深色主题下都有足够对比度。
+    case core::Tok::Csv0: return t.syntax_keyword;
+    case core::Tok::Csv1: return t.syntax_string;
+    case core::Tok::Csv2: return t.syntax_number;
+    case core::Tok::Csv3: return t.syntax_type;
+    case core::Tok::Csv4: return t.syntax_function;
+    case core::Tok::Csv5: return t.syntax_preproc;
+    case core::Tok::Csv6: return t.syntax_bracket2;
+    case core::Tok::Csv7: return t.syntax_error;
     case core::Tok::Plain: break;
   }
   return t.syntax_plain;

@@ -7282,6 +7282,58 @@ void test_status_bar_python_and_bold_cmake(const fs::path& root) {
   (void)f7_like;
 }
 
+void test_csv_editor_buttons_and_actions(const fs::path& root) {
+  const fs::path dir = root / "csv-editor";
+  write_file(dir / "data.csv", "name,age,city\nAlice,30,NY\nBob,7,San Francisco\n");
+  write_file(dir / "notes.txt", "plain text\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1440, 860);
+  ws.open_folder(dir.string());
+  ws.open_path((dir / "data.csv").string());
+  PositionPainter before;
+  ws.draw(before);
+  PositionPainter::Entry align_entry;
+  PositionPainter::Entry shrink_entry;
+  for (const auto& e : before.entries) {
+    if (e.baseline > 820 && e.text == "对齐 CSV") align_entry = e;
+    if (e.baseline > 820 && e.text == "缩回 CSV") shrink_entry = e;
+  }
+  check(!align_entry.text.empty() && !shrink_entry.text.empty(),
+        "打开 CSV 时底栏自动显示「对齐 CSV」「缩回 CSV」按钮");
+  if (!align_entry.text.empty()) ws.mouse_down(align_entry.x + 1, align_entry.baseline - 7, false);
+  check(ws.active_document_text() ==
+            "name  ,age ,city\nAlice , 30 ,NY\nBob   ,  7 ,San Francisco\n",
+        "点击底栏「对齐 CSV」按列宽与数字对齐展开");
+  PositionPainter after_align;
+  ws.draw(after_align);
+  shrink_entry = {};
+  for (const auto& e : after_align.entries)
+    if (e.baseline > 820 && e.text == "缩回 CSV") shrink_entry = e;
+  check(!shrink_entry.text.empty(), "对齐后底栏仍保留缩回按钮");
+  if (!shrink_entry.text.empty())
+    ws.mouse_down(shrink_entry.x + 1, shrink_entry.baseline - 7, false);
+  check(ws.active_document_text() == "name,age,city\nAlice,30,NY\nBob,7,San Francisco\n",
+        "点击底栏「缩回 CSV」移除字段两端空格恢复紧凑格式");
+  ws.open_path((dir / "notes.txt").string());
+  PositionPainter plain_view;
+  ws.draw(plain_view);
+  bool csv_button_on_plain = false;
+  for (const auto& e : plain_view.entries)
+    if (e.baseline > 820 && (e.text == "对齐 CSV" || e.text == "缩回 CSV"))
+      csv_button_on_plain = true;
+  check(!csv_button_on_plain, "非 CSV 文件不显示「对齐 CSV」「缩回 CSV」按钮");
+  if (!align_entry.text.empty()) {
+    ws.open_path((dir / "data.csv").string());
+    PositionPainter again;
+    ws.draw(again);
+    bool restored = false;
+    for (const auto& e : again.entries)
+      if (e.baseline > 820 && e.text == "对齐 CSV") restored = true;
+    check(restored, "切回 CSV 后底栏按钮重新出现");
+  }
+}
+
 void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
   const auto click_menu = [](ui::Workspace& ws, const std::string& title,
                              const std::string& item) {
@@ -16797,6 +16849,7 @@ int main(int argc, char** argv) {
   test_output_debug_tabs_and_console(temp.path);
   test_status_bar_menus(temp.path);
   test_status_bar_python_and_bold_cmake(temp.path);
+  test_csv_editor_buttons_and_actions(temp.path);
   test_top_menu_commands(temp.path);
   test_debug_inline_hover_and_variables_tree(temp.path);
   test_run_project_picker(temp.path);

@@ -1,1 +1,4 @@
+#include "quanta_rc.h"
+
+IDI_APP_ICON ICON "../../../assets/quanta.ico"
 1 24 "quanta.manifest"

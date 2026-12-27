@@ -466,6 +466,8 @@ void Workspace::init_commands() {
       {"edit.replace", [this] { show_find(true); }},
       {"edit.preserveCase", [this] { toggle_preserve_case(); }},
       {"edit.format", [this] { format_document(); }},
+      {"edit.csvAlign", [this] { csv_align_active(); }},
+      {"edit.csvShrink", [this] { csv_shrink_active(); }},
       {"edit.toggleComment", [this] { toggle_comment(); }},
       {"go.definition", [this] { goto_definition(); }},
       {"go.declaration", [this] { goto_declaration(); }},
@@ -610,6 +612,8 @@ void Workspace::build_menus() {
   edit.entries.push_back({"重命名符号", "F2", [this] { rename_symbol(); }});
   edit.entries.push_back({"代码操作…", "Ctrl+.", [this] { show_code_actions(); }});
   edit.entries.push_back({"格式化选区", "Ctrl+K Ctrl+F", [this] { format_selection(); }});
+  edit.entries.push_back({"CSV 对齐列", "", [this] { csv_align_active(); }});
+  edit.entries.push_back({"CSV 缩回列", "", [this] { csv_shrink_active(); }});
   edit.entries.push_back({"转换为大写", "", [this] {
                             if (Tab* t = active(); t && !t->is_virtual()) {
                               t->view->transform_selection(true);
@@ -1018,6 +1022,7 @@ void Workspace::set_theme(const Theme& theme) {
   owned_theme_ = theme;
   if (theme.name && *theme.name) settings_.set_theme(theme.name);
   for (Tab& t : tabs_) t.view->set_theme(owned_theme_);
+  if (on_theme_changed) on_theme_changed(owned_theme_);
 }
 
 

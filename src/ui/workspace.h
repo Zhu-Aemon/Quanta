@@ -344,6 +344,9 @@ class Workspace {
   int font_px() const { return font_px_; }
   double ui_scale_setting() const { return settings_.ui_scale(); }
   std::string_view theme_name() const { return owned_theme_.name; }
+  const Theme& theme() const { return owned_theme_; }
+  /// 主题被切换（菜单、命令面板、恢复设置）时回调，平台层据此同步原生窗口边框/标题栏。
+  std::function<void(const Theme&)> on_theme_changed;
   const Settings& settings() const { return settings_; }
   void zoom(int delta);
   void set_ui_scale(double scale);
@@ -432,6 +435,11 @@ class Workspace {
   void build_project();
   /// Ctrl+Shift+F7：清理后重新构建项目。
   void rebuild_project();
+  /// 当前活动标签是否为 CSV/TSV（底栏据此显示对齐/缩回按钮）。
+  bool csv_active() const;
+  /// CSV 列对齐 / 缩回（Rainbow CSV 语义），写入当前编辑缓冲，可撤销。
+  void csv_align_active();
+  void csv_shrink_active();
   /// 生成/更新 .quanta/launch.json（一次补齐 C++ 与 Python 配置）。
   void add_build_launch_config();
   /// 明确新增/更新 C++ 配置；cmake_lists 为空时按活动文件/工作区自动选择。
@@ -1681,6 +1689,8 @@ class Workspace {
   Rect status_cmake_type_rect_;
   Rect status_cmake_action_build_rect_;
   Rect status_cmake_action_debug_rect_;
+  Rect status_csv_align_rect_;
+  Rect status_csv_shrink_rect_;
   Rect status_python_rect_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;

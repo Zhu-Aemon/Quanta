@@ -7,7 +7,7 @@
 
 namespace core {
 
-enum class Lang { Cpp, Python, Js, Json, Html, Css, Markdown, Shell, Plain, CMake };
+enum class Lang { Cpp, Python, Js, Json, Html, Css, Markdown, Shell, Plain, CMake, Csv };
 
 enum class Tok : unsigned char {
   Plain,
@@ -18,6 +18,15 @@ enum class Tok : unsigned char {
   Number,
   Preproc,
   Function,
+  // CSV 彩虹列：按字段列号轮换的 8 种颜色（映射到主题现有语法色板）。
+  Csv0,
+  Csv1,
+  Csv2,
+  Csv3,
+  Csv4,
+  Csv5,
+  Csv6,
+  Csv7,
 };
 
 /// 绝对偏移的着色片段，按 begin 升序。
@@ -46,13 +55,18 @@ struct HighlightState {
   bool markup_comment = false;   // HTML/XML 注释
   char triple = 0;               // Python 三引号字符
   bool line_head = true;
+  // CSV 多行引号字段需要跨行携带列号与分隔符；普通文件保持默认值。
+  bool csv_quoted = false;
+  int csv_col = 0;
+  char csv_delim = 0;
 };
 
 inline bool operator==(const HighlightState& a, const HighlightState& b) {
   return a.block_comment == b.block_comment && a.template_string == b.template_string &&
          a.fence == b.fence && a.preproc == b.preproc && a.css_block == b.css_block &&
          a.markup_comment == b.markup_comment && a.triple == b.triple &&
-         a.line_head == b.line_head;
+         a.line_head == b.line_head && a.csv_quoted == b.csv_quoted && a.csv_col == b.csv_col &&
+         a.csv_delim == b.csv_delim;
 }
 
 /// 从 from（必须是行首）开始扫描；每到一个行首回调 on_line(offset, state)。

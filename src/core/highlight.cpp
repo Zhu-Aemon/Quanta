@@ -1,5 +1,6 @@
 #include "core/highlight.h"
 
+#include "core/csv.h"
 #include "core/languages/language.h"
 #include "core/text.h"
 
@@ -53,6 +54,9 @@ class LexerContext {
     markup_comment_ = state->markup_comment;
     triple_ = state->triple;
     line_head_ = state->line_head;
+    csv_quoted_ = state->csv_quoted;
+    csv_col_ = state->csv_col;
+    csv_delim_ = state->csv_delim;
   }
 
   char peek(size_t ahead) const { return i_ + ahead < t_.size() ? t_[i_ + ahead] : '\0'; }
@@ -67,6 +71,9 @@ class LexerContext {
     s.markup_comment = markup_comment_;
     s.triple = triple_;
     s.line_head = line_head_;
+    s.csv_quoted = csv_quoted_;
+    s.csv_col = csv_col_;
+    s.csv_delim = csv_delim_;
     return s;
   }
 
@@ -140,6 +147,9 @@ class LexerContext {
   std::function<bool(size_t, const HighlightState&)> on_line_;
   bool line_head_ = true;
   char triple_ = 0;
+  bool csv_quoted_ = false;
+  int csv_col_ = 0;
+  char csv_delim_ = 0;
 };
 
 struct CodeSyntax {
@@ -747,7 +757,135 @@ void run_code(LexerContext& ctx) {
 void run_markup(LexerContext& ctx) { MarkupLexer(ctx).run(); }
 void run_style(LexerContext& ctx) { StyleLexer(ctx).run(); }
 void run_markdown(LexerContext& ctx) { MarkdownLexer(ctx).run(); }
+/// CSV/TSV 彩虹列扫描器：每列一种颜色，分隔符跟随前一列；支持双引号转义与跨行引号字段。
+class CsvLexer {
+ public:
+  explicit CsvLexer(LexerContext& ctx) : c_(ctx) {}
+
+  void run() {
+    if (c_.csv_delim_ == 0) c_.csv_delim_ = detect_csv_delimiter(c_.t_);
+    const char delim = c_.csv_delim_;
+    const size_t n = c_.t_.size();
+    while (c_.i_ < n && !c_.stopped_) {
+      if (c_.csv_quoted_) {
+        scan_continuation(delim);
+        continue;
+      }
+      const size_t field_start = c_.i_;
+      size_t u = c_.i_;
+      while (u < n && c_.t_[u] == ' ') ++u;
+      if (u < n && c_.t_[u] == '"') {
+        c_.i_ = u + 1;
+        bool closed = false;
+        while (c_.i_ < n) {
+          const char ch = c_.t_[c_.i_];
+          if (ch == '"') {
+            if (c_.i_ + 1 < n && c_.t_[c_.i_ + 1] == '"') {
+              c_.i_ += 2;
+              continue;
+            }
+            ++c_.i_;
+            closed = true;
+            break;
+          }
+          if (ch == '\n') break;
+          ++c_.i_;
+        }
+        if (!closed) {
+          c_.emit(field_start, c_.i_, csv_tok(c_.csv_col_));
+          if (c_.i_ < n && c_.t_[c_.i_] == '\n') {
+            ++c_.i_;
+            c_.csv_quoted_ = true;
+            c_.line_head_ = true;
+            if (!c_.report_line()) return;
+          } else {
+            c_.csv_quoted_ = false;
+            c_.csv_col_ = 0;
+          }
+          continue;
+        }
+      } else {
+        c_.i_ = field_start;
+      }
+      // 未加引号的字段，或引号闭合后的剩余部分：扫到分隔符/换行；分隔符归入前一列颜色。
+      while (c_.i_ < n && c_.t_[c_.i_] != delim && c_.t_[c_.i_] != '\n') ++c_.i_;
+      const bool at_delim = c_.i_ < n && c_.t_[c_.i_] == delim;
+      if (at_delim) ++c_.i_;
+      c_.emit(field_start, c_.i_, csv_tok(c_.csv_col_));
+      if (at_delim) {
+        c_.csv_col_ = (c_.csv_col_ + 1) % 8;
+        c_.csv_quoted_ = false;
+        continue;
+      }
+      c_.csv_col_ = 0;
+      c_.csv_quoted_ = false;
+      if (c_.i_ < n && c_.t_[c_.i_] == '\n') {
+        ++c_.i_;
+        c_.line_head_ = true;
+        if (!c_.report_line()) return;
+      }
+    }
+  }
+
+ private:
+  static Tok csv_tok(int col) {
+    const int c = ((col % 8) + 8) % 8;
+    return static_cast<Tok>(static_cast<unsigned char>(Tok::Csv0) + static_cast<unsigned char>(c));
+  }
+
+  void scan_continuation(char delim) {
+    const size_t n = c_.t_.size();
+    const size_t field_start = c_.i_;
+    bool closed = false;
+    while (c_.i_ < n) {
+      const char ch = c_.t_[c_.i_];
+      if (ch == '"') {
+        if (c_.i_ + 1 < n && c_.t_[c_.i_ + 1] == '"') {
+          c_.i_ += 2;
+          continue;
+        }
+        ++c_.i_;
+        closed = true;
+        break;
+      }
+      if (ch == '\n') break;
+      ++c_.i_;
+    }
+    if (!closed) {
+      c_.emit(field_start, c_.i_, csv_tok(c_.csv_col_));
+      if (c_.i_ < n && c_.t_[c_.i_] == '\n') {
+        ++c_.i_;
+        c_.csv_quoted_ = true;
+        c_.line_head_ = true;
+        if (!c_.report_line()) return;
+      } else {
+        c_.csv_quoted_ = false;
+      }
+      return;
+    }
+    while (c_.i_ < n && c_.t_[c_.i_] != delim && c_.t_[c_.i_] != '\n') ++c_.i_;
+    const bool at_delim = c_.i_ < n && c_.t_[c_.i_] == delim;
+    if (at_delim) ++c_.i_;
+    c_.emit(field_start, c_.i_, csv_tok(c_.csv_col_));
+    if (at_delim) {
+      c_.csv_col_ = (c_.csv_col_ + 1) % 8;
+      c_.csv_quoted_ = false;
+      return;
+    }
+    c_.csv_col_ = 0;
+    c_.csv_quoted_ = false;
+    if (c_.i_ < n && c_.t_[c_.i_] == '\n') {
+      ++c_.i_;
+      c_.line_head_ = true;
+      (void)c_.report_line();
+    }
+  }
+
+  LexerContext& c_;
+};
+
 void run_plain(LexerContext& ctx) { PlainLexer(ctx).run(); }
+void run_csv(LexerContext& ctx) { CsvLexer(ctx).run(); }
 
 /// 语言 → 词法策略注册表：新增语言族只需补一条 LexerRunner 与表项。
 LexerRunner lexer_for(Lang lang) {
@@ -761,7 +899,7 @@ LexerRunner lexer_for(Lang lang) {
   static constexpr CodeSyntax kJsonSyn{false, false, false, false, false, false};
   static constexpr CodeSyntax kShellSyn{false, true, false, false, false, true};
   static constexpr CodeSyntax kCMakeSyn{false, true, false, false, false, false};
-  static constexpr std::array<Entry, 10> kRegistry{{
+  static constexpr std::array<Entry, 11> kRegistry{{
       {Lang::Cpp, &run_code<kCppSyn>},
       {Lang::Python, &run_code<kPySyn>},
       {Lang::Js, &run_code<kJsSyn>},
@@ -772,6 +910,7 @@ LexerRunner lexer_for(Lang lang) {
       {Lang::Shell, &run_code<kShellSyn>},
       {Lang::Plain, &run_plain},
       {Lang::CMake, &run_code<kCMakeSyn>},
+      {Lang::Csv, &run_csv},
   }};
   for (const Entry& e : kRegistry) {
     if (e.lang == lang) return e.run;

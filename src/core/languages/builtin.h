@@ -9,6 +9,7 @@ const LanguageDef& cpp_language();
 const LanguageDef& python_language();
 const LanguageDef& javascript_language();
 const LanguageDef& json_language();
+const LanguageDef& csv_language();
 const LanguageDef& shell_language();
 const LanguageDef& cmake_language();
 /// CMake 内置补全词表（命令 + 常用变量）。

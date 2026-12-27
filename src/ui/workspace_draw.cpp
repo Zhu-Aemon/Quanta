@@ -1141,6 +1141,15 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     h = rev_mix(h, !status_python_rect_.empty() && inside(status_python_rect_, last_x_, last_y_)
                        ? 1u
                        : 0u);
+    h = rev_mix(h, !status_csv_align_rect_.empty() &&
+                           inside(status_csv_align_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, !status_csv_shrink_rect_.empty() &&
+                           inside(status_csv_shrink_rect_, last_x_, last_y_)
+                       ? 1u
+                       : 0u);
+    h = rev_mix(h, csv_active() ? 1u : 0u);
     h = rev_mix(h, static_cast<uint64_t>(hot_status_cmake_));
     h = rev_mix_str(h, remote_label_);
     h = rev_mix(h, remote_connected_ ? 1u : 0u);
@@ -2413,6 +2422,8 @@ void Workspace::draw_status_bar(Painter& p) {
   status_cmake_type_rect_ = Rect{};
   status_cmake_action_build_rect_ = Rect{};
   status_cmake_action_debug_rect_ = Rect{};
+  status_csv_align_rect_ = Rect{};
+  status_csv_shrink_rect_ = Rect{};
   status_python_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
@@ -2570,26 +2581,40 @@ void Workspace::draw_status_bar(Painter& p) {
 double Workspace::draw_cmake_status_bar(Painter& p, double ed_left, double status_y, double st_h,
                                         double extra_right_reserve) {
   refresh_cmake_bar();
-  if (!cmake_bar_.visible || st_h <= 0) return ed_left;
+  const bool csv = csv_active();
+  if ((!cmake_bar_.visible && !csv) || st_h <= 0) return ed_left;
   UiFontScope ui_font(p);
-  // 底栏各段之间留约半个字符的呼吸感，避免 CMake/构建/调试/生成/▶ 贴得太紧。
+  // 底栏各段之间留约半个字符的呼吸感，避免 CMake/构建/调试/生成/▶/CSV 贴得太紧。
   const double gap = 8.0;
   const double pad = 4.0;
   const std::string build = cmake_bar_.build_target.empty() ? "ALL" : cmake_bar_.build_target;
   const std::string debug = cmake_bar_.target.empty() ? "未指定" : cmake_bar_.target;
   // 正在构建/运行时同一个位置变成「停止」，不用先去菜单里找停止命令。
   const bool busy = process_running();
-  const std::string texts[6] = {
-      "CMake: " + cmake_bar_.project_label,
-      "构建: " + build,
-      "调试: " + debug,
-      "类型: " + cmake_bar_.build_type,
-      busy ? "停止" : "生成",
-      "▶",
-  };
-  Rect* rects[6] = {&status_cmake_project_rect_, &status_cmake_build_rect_,
-                    &status_cmake_debug_rect_, &status_cmake_type_rect_,
-                    &status_cmake_action_build_rect_, &status_cmake_action_debug_rect_};
+  std::vector<std::string> texts;
+  std::vector<Rect*> rects;
+  // CSV 按钮排在 CMake 之前：窄窗口下即使 CMake 段被挤掉，CSV 对齐/缩回仍然可见。
+  if (csv) {
+    texts.push_back("对齐 CSV");
+    rects.push_back(&status_csv_align_rect_);
+    texts.push_back("缩回 CSV");
+    rects.push_back(&status_csv_shrink_rect_);
+  }
+  if (cmake_bar_.visible) {
+    for (const std::string& s : {std::string("CMake: ") + cmake_bar_.project_label,
+                                 std::string("构建: ") + build,
+                                 std::string("调试: ") + debug,
+                                 std::string("类型: ") + cmake_bar_.build_type,
+                                 busy ? std::string("停止") : std::string("生成"),
+                                 std::string("▶")})
+      texts.push_back(s);
+    rects.push_back(&status_cmake_project_rect_);
+    rects.push_back(&status_cmake_build_rect_);
+    rects.push_back(&status_cmake_debug_rect_);
+    rects.push_back(&status_cmake_type_rect_);
+    rects.push_back(&status_cmake_action_build_rect_);
+    rects.push_back(&status_cmake_action_debug_rect_);
+  }
   // 给右侧 Ln/Col、Spaces 与编码/行尾/语言留出位置；窄窗口下只画能放下的段。
   double reserve = 0.0;
   if (Tab* t = active(); t && t->view && !t->is_virtual()) {
@@ -2606,8 +2631,9 @@ double Workspace::draw_cmake_status_bar(Painter& p, double ed_left, double statu
   const double max_right =
       std::max(ed_left, content_right - reserve - extra_right_reserve - 4.0);
   double x = ed_left;
+  double right = ed_left;
   const double baseline = status_y + (st_h - lh_) / 2.0 + asc_;
-  for (size_t i = 0; i < 6; ++i) {
+  for (size_t i = 0; i < texts.size(); ++i) {
     const double tw = p.text_width(texts[i]);
     const double want = tw + pad * 2.0;
     Rect rect;
@@ -2625,15 +2651,10 @@ double Workspace::draw_cmake_status_bar(Painter& p, double ed_left, double statu
     if (inside(rect, last_x_, last_y_)) p.fill_rounded(rect, 4.0, ui_hover(*theme_));
     p.text(rect.x + pad, baseline, texts[i], theme_->text_secondary);
     p.restore();
+    right = rect.right();
     x = rect.right() + gap;
   }
-  if (status_cmake_action_debug_rect_.w > 0) return status_cmake_action_debug_rect_.right() + gap;
-  if (status_cmake_action_build_rect_.w > 0) return status_cmake_action_build_rect_.right() + gap;
-  if (status_cmake_type_rect_.w > 0) return status_cmake_type_rect_.right() + gap;
-  if (status_cmake_debug_rect_.w > 0) return status_cmake_debug_rect_.right() + gap;
-  if (status_cmake_build_rect_.w > 0) return status_cmake_build_rect_.right() + gap;
-  if (status_cmake_project_rect_.w > 0) return status_cmake_project_rect_.right() + gap;
-  return ed_left;
+  return right > ed_left ? right + gap : ed_left;
 }
 
 

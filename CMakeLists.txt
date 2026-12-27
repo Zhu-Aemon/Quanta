@@ -46,6 +46,7 @@ set(QUANTA_CORE_SOURCES
   src/core/languages/python.cpp
   src/core/languages/javascript.cpp
   src/core/languages/json.cpp
+  src/core/languages/csv.cpp
   src/core/languages/shell.cpp
   src/core/languages/cmake.cpp
   src/core/languages/html.cpp
@@ -53,6 +54,7 @@ set(QUANTA_CORE_SOURCES
   src/core/languages/markdown.cpp
   src/core/languages/plain.cpp
   src/core/json.cpp
+  src/core/csv.cpp
   src/core/lsp_client.cpp
   src/core/dap_client.cpp
   src/core/search.cpp
@@ -119,6 +121,7 @@ set(QUANTA_WORKSPACE_SOURCES
   src/ui/workspace_debug.cpp
   src/ui/workspace_search.cpp
   src/ui/workspace_git.cpp
+  src/ui/workspace_csv.cpp
 )
 
 find_package(PkgConfig REQUIRED)
@@ -226,7 +229,7 @@ if(WIN32)
   enable_language(RC)
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
   list(APPEND QUANTA_GRAPHICS_LIBS jpeg webp PkgConfig::FREETYPE)
-  set(QUANTA_OS_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32)
+  set(QUANTA_OS_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 dwmapi)
   set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/win32/process_win32.cpp
     src/platform/win32/subprocess.cpp

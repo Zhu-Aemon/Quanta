@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <windowsx.h>
+#include <dwmapi.h>
 #include <imm.h>
 #include <shobjidl.h>
 
@@ -36,6 +37,7 @@
 #include "platform/win32/clipboard_win32.h"
 #include "platform/win32/dialogs.h"
 #include "platform/win32/drop_files.h"
+#include "platform/win32/quanta_rc.h"
 #include "platform/win32/win32_surface.h"
 #include "ui/keys.h"
 #include "ui/theme.h"
@@ -175,6 +177,30 @@ void set_title(App& app, const std::string& text) {
   if (text == app.last_title) return;
   app.last_title = text;
   ::SetWindowTextW(app.hwnd, to_wide(text).c_str());
+}
+
+/// 让 Win32 原生标题栏跟随 Quanta 主题：Win11 用 DWMWA_CAPTION_COLOR/TEXT_COLOR 精确取主题色，
+/// Win10 至少通过沉浸式深色模式切换亮暗；不修改系统全局设置，只作用于本窗口。
+void apply_titlebar_theme(HWND hwnd, const ui::Theme& t) {
+  if (!hwnd) return;
+  auto rgb = [](const ui::Color& c) {
+    return RGB(static_cast<BYTE>(std::lround(std::clamp(c.r, 0.0, 1.0) * 255.0)),
+               static_cast<BYTE>(std::lround(std::clamp(c.g, 0.0, 1.0) * 255.0)),
+               static_cast<BYTE>(std::lround(std::clamp(c.b, 0.0, 1.0) * 255.0)));
+  };
+  const BOOL dark = ui::is_light_theme(t) ? FALSE : TRUE;
+  // 20 = Win10 20H1+ / Win11；19 = 更早的 Win10 1809/1909；失败时系统会忽略。
+  (void)::DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+  (void)::DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+  const COLORREF caption = rgb(t.window);
+  const COLORREF text = rgb(t.text_primary);
+  const COLORREF border = rgb(t.border);
+  (void)::DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));  // DWMWA_CAPTION_COLOR
+  (void)::DwmSetWindowAttribute(hwnd, 36, &text, sizeof(text));        // DWMWA_TEXT_COLOR
+  (void)::DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));    // DWMWA_BORDER_COLOR
+  // 部分 Win10/11 版本改属性后不会主动重绘非客户区，SWP_FRAMECHANGED 让标题栏立即刷新。
+  ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 LPCWSTR cursor_name(int kind) {
@@ -450,6 +476,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     if (app.hwnd) ::PostMessageW(app.hwnd, WM_APP + 1, 0, 0);
   };
   app.ws = std::make_unique<ui::Workspace>(theme);
+  app.ws->on_theme_changed = [&app](const ui::Theme& t) { apply_titlebar_theme(app.hwnd, t); };
   if (cli.theme_explicit) app.ws->set_theme_override(cli.theme_name);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Win32 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
@@ -493,14 +520,19 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   wc.lpfnWndProc = wnd_proc;
   wc.hInstance = inst;
   wc.hCursor = reinterpret_cast<HCURSOR>(::LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
-  wc.hIcon = ::LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+  wc.hIcon = static_cast<HICON>(::LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 0, 0,
+                                             LR_DEFAULTSIZE | LR_SHARED));
+  if (!wc.hIcon) wc.hIcon = ::LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+  wc.hIconSm = static_cast<HICON>(::LoadImageW(
+      inst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, ::GetSystemMetrics(SM_CXSMICON),
+      ::GetSystemMetrics(SM_CYSMICON), LR_SHARED));
   wc.lpszClassName = L"QuantaWindow";
   if (!::RegisterClassExW(&wc)) {
     std::fprintf(stderr, "注册窗口类失败: %lu\n", ::GetLastError());
     return 1;
   }
 
-  app.hwnd = ::CreateWindowExW(0, wc.lpszClassName, L"Quanta", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT,
+  app.hwnd = ::CreateWindowExW(0, wc.lpszClassName, L"Quanta", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
                                CW_USEDEFAULT, kDefaultW, kDefaultH, nullptr, nullptr, inst, nullptr);
   if (!app.hwnd) {
     std::fprintf(stderr, "建窗口失败: %lu\n", ::GetLastError());
@@ -509,6 +541,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   profile("原生窗口创建");
   ::SetWindowLongPtrW(app.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&app));
   ::DragAcceptFiles(app.hwnd, TRUE);
+  // 先设置 DWM 标题栏颜色再显示，避免启动时闪一下系统默认标题栏。
+  apply_titlebar_theme(app.hwnd, app.ws->theme());
+  ::ShowWindow(app.hwnd, SW_SHOW);
 
   app.clipboard = platform::ClipboardWin32();
   app.ws->set_clipboard(&app.clipboard);

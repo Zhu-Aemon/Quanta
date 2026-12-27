@@ -42,7 +42,7 @@
 ### 编辑
 
 - 多标签页、上下 / 左右分屏、标签拖拽、会话恢复（重开即回到上次的光标位置）
-- 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / HTML / XML / CSS / Markdown / Shell / CMake
+- 语法高亮：C / C++ / Python / JavaScript / TypeScript / JSON / CSV / TSV / HTML / XML / CSS / Markdown / Shell / CMake
 - 括号匹配与彩虹括号、代码折叠（默认关闭，避免默认显示折叠箭头误触；可在视图菜单开启）、缩进参考线、空白字符显示、自动换行
 - 多光标（`Ctrl+D` 选择所有出现、上下加光标）、列选区、矩形粘贴
 - 查找替换（正则 / 全词 / 大小写 / 保留大小写）、项目内搜索替换（侧栏带包含 / 排除文件过滤，叠加 `search.exclude` 规则）、快速打开（`Ctrl+P`）
@@ -50,6 +50,9 @@
 - 撤销重做、光标历史前进后退、自动保存、文件历史、与磁盘比较（内置 diff 视图）
 - 内置 JSON 格式化（`Ctrl+Shift+I`；解析后 2 空格缩进输出，不依赖外部工具）；只有
   `.quanta/launch.json` 会在打开 / 保存 / 生成时自动格式化，其它 JSON 文件只手动格式化、不会自动改写
+- **CSV / TSV 彩虹列与对齐**（参考 Rainbow CSV）：按首行自动识别 `,` / Tab / `;` / `|` 分隔符，各列轮换主题语法色，
+  支持双引号转义与跨行引号字段；打开 CSV/TSV 时底栏自动出现「对齐 CSV」「缩回 CSV」按钮（非 CSV 文件不显示）：
+  对齐按列宽补空格并让数字列按整数/小数部分对齐，缩回去掉字段两端空格；也可在「编辑」菜单或命令面板执行
 - Emmet 展开、代码片段、Markdown 预览
 
 ### 语言智能（LSP）
