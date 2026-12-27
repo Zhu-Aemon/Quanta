@@ -1774,11 +1774,13 @@ class Workspace {
   double content_right_ = 0;    // 编辑区右边界（侧边栏在右时要让出宽度）
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
-  bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
+  bool ed_scroll_drag_ = false;  // 正在拖编辑区的纵向滚动条或缩略图
+  bool ed_hscroll_drag_ = false;  // 正在拖编辑区底部横向滚动条
   bool md_scroll_drag_ = false;  // 正在拖 Markdown 预览滚动条
   double md_scroll_grab_ = 0.0;
   bool ed_scroll_minimap_ = false;  // 拖动目标是缩略图（否则是滚动条）
   double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
+  double ed_hscroll_grab_ = -1.0;   // 横向滑块抓取偏移；-1 表示点击轨道跳转居中
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认
   double side_w_ = Sidebar::kWidth;
   enum class SideTab { Explorer, Search, Scm, Debug, Outline, Remote };

@@ -2212,6 +2212,16 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   if (Tab* t = active()) {
     // 缩略图和滚动条：按下就滚过去，按住拖动跟着走
     const double scroll_y = local_y(y);
+    const double scroll_x_local = local_x(x);
+    if (t->view->on_hscrollbar(scroll_x_local, scroll_y)) {
+      ed_hscroll_drag_ = true;
+      ed_scroll_drag_ = false;
+      if (!t->view->hscrollbar_grab(scroll_x_local, scroll_y, ed_hscroll_grab_))
+        ed_hscroll_grab_ = -1.0;
+      t->view->hscrollbar_drag_to(scroll_x_local, ed_hscroll_grab_);
+      full_repaint_ = true;
+      return;
+    }
     if (t->view->on_minimap(local_x(x), scroll_y)) {
       ed_scroll_drag_ = true;
       ed_scroll_minimap_ = true;
@@ -2446,11 +2456,11 @@ int Workspace::resolve_cursor(double x, double y) const {
         if (t->view->git_mark_at(lx, ly, git_row)) return 4;
         if (t->view->has_nav_link() && lx >= t->view->gutter_width() && ly >= 0 &&
             ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
-            !t->view->on_minimap(lx, ly)) {
+            !t->view->on_minimap(lx, ly) && !t->view->on_hscrollbar(lx, ly)) {
           return 4;
         }
         if (ly >= 0 && ly < t->view->body_height() && !t->view->on_scrollbar(lx, ly) &&
-            !t->view->on_minimap(lx, ly)) {
+            !t->view->on_minimap(lx, ly) && !t->view->on_hscrollbar(lx, ly)) {
           return t->content->hover_cursor(lx, ly);
         }
         return 0;
@@ -2694,6 +2704,13 @@ void Workspace::mouse_move(double x, double y) {
     t->image()->place(tab_pane_rect(*t));
     t->image()->mouse_move(x, y);
     full_repaint_ = true;
+    return;
+  }
+  if (ed_hscroll_drag_) {
+    if (Tab* t = active()) {
+      t->view->hscrollbar_drag_to(local_x(x), ed_hscroll_grab_);
+      full_repaint_ = true;
+    }
     return;
   }
   if (ed_scroll_drag_) {
@@ -2959,6 +2976,7 @@ void Workspace::cancel_drags() {
   panel_.mouse_up();
   debug_out_.mouse_up();
   ed_scroll_drag_ = false;
+  ed_hscroll_drag_ = false;
   for (Tab& tb : tabs_) {
     if (tb.content) tb.content->mouse_up();
   }
@@ -3068,6 +3086,12 @@ void Workspace::mouse_up(double x, double y) {
     layout_views();
     return;
   }
+  if (ed_hscroll_drag_) {
+    ed_hscroll_drag_ = false;
+    dragging_ = false;
+    block_drag_ = false;
+    return;
+  }
   if (ed_scroll_drag_) {
     ed_scroll_drag_ = false;
     dragging_ = false;
@@ -3158,7 +3182,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       }
       if (horizontal) {
         if (!t->is_virtual()) {
-          if (split_on() || term_split_on()) full_repaint_ = true;
+          full_repaint_ = true;
           t->view->scroll_horizontal(rows * lh_ * 2);
         }
         return;

@@ -176,6 +176,15 @@ class EditorView {
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
+  /// 横向滚动条：不折行且当前可视行超出视口时显示在编辑区底部。
+  bool horizontal_scrollbar_visible() const;
+  Rect horizontal_scrollbar_rect() const;
+  Rect horizontal_scrollbar_thumb_rect() const;
+  bool on_hscrollbar(double x, double y) const;
+  /// 按在横向滑块上时返回相对滑块左端的偏移；按在轨道空白处返回 false。
+  bool hscrollbar_grab(double x, double y, double& grab) const;
+  /// grab < 0 表示把滑块中心对齐到 x（点击轨道空白处跳转）。
+  void hscrollbar_drag_to(double x, double grab);
   /// 滚动条那一条竖带（含右侧留白）；点这里应该滚，不是把光标放过去。
   bool on_scrollbar(double x, double y) const;
   /// 按在滚动条滑块上时返回抓取点相对滑块顶部的偏移；按在轨道空白处返回 false。
@@ -458,6 +467,9 @@ class EditorView {
   void document_splice(size_t begin, size_t end, std::string_view with);
 
   double width_between(size_t begin, size_t end) const;
+  double hscroll_visible_width() const;
+  double hscroll_widest_visible() const;
+  double hscroll_max_scroll() const;
   size_t column_at(int row, double x) const;
   /// 字节列 ↔ 视觉列（CJK 两格、Tab 按缩进展开）：矩形选择按视觉列对齐才不会被中文弄歪。
   size_t visual_column_at_byte(int row, size_t byte_col) const;

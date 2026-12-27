@@ -942,6 +942,7 @@ void Workspace::toggle_breakpoint_at(int line) {
   if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   refresh_breakpoints();
   lsp_dirty_ = true;
+  if (!root_dir_.empty()) save_settings();
 }
 
 
@@ -963,6 +964,7 @@ void Workspace::delete_breakpoint(const std::string& path, int line) {
   if (debug_active_ && dap_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
   refresh_breakpoints();
   lsp_dirty_ = true;
+  if (!root_dir_.empty()) save_settings();
 }
 
 void Workspace::delete_all_breakpoints() {
@@ -978,6 +980,7 @@ void Workspace::delete_all_breakpoints() {
       dap_->set_breakpoints(to_shadow_path(path), {});
   refresh_breakpoints();
   lsp_dirty_ = true;
+  if (!root_dir_.empty()) save_settings();
 }
 
 
@@ -997,6 +1000,7 @@ void Workspace::set_condition_breakpoint() {
     if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
+    if (!root_dir_.empty()) save_settings();
   });
 }
 
@@ -1066,6 +1070,7 @@ void Workspace::set_logpoint() {
     if (debug_active_) dap_->set_breakpoints(to_shadow_path(path), dap_points(path));
     refresh_breakpoints();
     lsp_dirty_ = true;
+    if (!root_dir_.empty()) save_settings();
   });
 }
 

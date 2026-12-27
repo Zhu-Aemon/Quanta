@@ -2362,6 +2362,28 @@ void test_editor_horizontal_scroll() {
         "手动水平滚动不移动文本光标");
   view.scroll_horizontal(-100);
   check(view.horizontal_scroll() == 300, "手动水平滚动支持向左回退");
+  {
+    RecordingPainter painter;
+    view.draw(painter);
+    const ui::Rect track = view.horizontal_scrollbar_rect();
+    const ui::Rect thumb = view.horizontal_scrollbar_thumb_rect();
+    check(view.horizontal_scrollbar_visible() && track.w > 50.0 && thumb.w >= 28.0 &&
+              thumb.x >= track.x - 0.1 && thumb.x + thumb.w <= track.x + track.w + 0.1,
+          "长行不折行时显示横向滚动条与滑块");
+    check(view.on_hscrollbar(track.x + track.w / 2.0, track.y + track.h / 2.0),
+          "横向滚动条轨道可命中");
+    double grab = -1.0;
+    check(view.hscrollbar_grab(thumb.x + 5.0, thumb.y + thumb.h / 2.0, grab) &&
+              std::abs(grab - 5.0) < 0.01,
+          "按住横向滑块能记录抓取偏移");
+    view.hscrollbar_drag_to(track.x + track.w + 100.0, 0.0);
+    check(view.horizontal_scroll() > 4000.0, "拖动横向滚动条可看到长行最右侧");
+    view.hscrollbar_drag_to(track.x - 100.0, 0.0);
+    check(view.horizontal_scroll() == 0, "拖动横向滚动条回到最左侧");
+    view.hscrollbar_drag_to(track.x + track.w * 0.5, -1.0);
+    check(view.horizontal_scroll() > 0 && view.horizontal_scroll() < 8000,
+          "点击横向轨道空白处按滑块居中跳转");
+  }
   view.scroll_horizontal(1000000);
   check(view.horizontal_scroll() <= 8000, "手动水平滚动不会进入无限空白");
   view.scroll_horizontal(-1000000);
@@ -2369,7 +2391,8 @@ void test_editor_horizontal_scroll() {
   view.goto_position(0, 999);
   check(view.horizontal_scroll() == 0, "任意跳转默认横向左对齐，水平滚动条回到最左端");
   view.set_word_wrap(true);
-  check(view.horizontal_scroll() == 0, "开启折行后清除水平滚动");
+  check(view.horizontal_scroll() == 0 && !view.horizontal_scrollbar_visible(),
+        "开启折行后清除水平滚动并隐藏横向滚动条");
   view.set_word_wrap(false);
   view.scroll_horizontal(400);
   view.goto_position_centered(0, 5);

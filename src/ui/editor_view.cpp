@@ -776,10 +776,16 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
 
   const int total = doc_.line_count();
   const double mm = minimap_width();
-  const double content_x = text_x_ - (wrap_ ? 0 : scroll_x_);
   refresh_folds();
   rebuild_segs();
   const int total_v = visual_total();
+  if (wrap_) {
+    scroll_x_ = 0.0;
+  } else {
+    const double max_scroll = hscroll_max_scroll();
+    if (scroll_x_ > max_scroll) scroll_x_ = max_scroll;
+  }
+  const double content_x = text_x_ - (wrap_ ? 0 : scroll_x_);
   if (scroll_animating_) {
     // 精确解析解临界阻尼弹簧（C1 速度连续，无脉冲尖峰与回弹）：
     // 连续滚轮时保留当前速度 scroll_vel_，把多格脉冲融合成匀速滑行。
@@ -855,13 +861,16 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
 
   const double scroll_x_end =
       std::max(0.0, static_cast<double>(w_) - mm - (total_v > rows_ ? 10.0 : 0.0));
+  const bool hbar_visible = !wrap_ && hscroll_max_scroll() > 0.0;
+  const double hbar_reserve = hbar_visible ? 14.0 : 0.0;
   const double dy_px = cached_scroll_px_ - snapped_px;
   bool blit_mode = false;
   Rect dirty_strip{};
   Rect stale_sticky_band{};
   // 冻结层数变化时仅把新旧冻结区并集 [0, copy_top) 标脏重绘，正文区继续走 scroll_copy，
-  // 避免每次跨过 def / for 作用域边界就退化成全编辑区重绘。
-  const Rect scroll_box{0, copy_top, scroll_x_end, std::max(0.0, editor_h - copy_top)};
+  // 避免每次跨过 def / for 作用域边界就退化成全编辑区重绘；横向滚动条区域不参与纵向位块拷贝。
+  const Rect scroll_box{0, copy_top, scroll_x_end,
+                        std::max(0.0, editor_h - copy_top - hbar_reserve)};
   if (allow_scroll_blit && state_unchanged && scroll_box.h > 4.0 &&
       std::abs(dy_px) < scroll_box.h - 4.0) {
     if (dy_px == 0.0 && !sticky_changed) {
@@ -1466,6 +1475,16 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     const double max_scroll = static_cast<double>(total_v - rows_);
     const double thumb_y = track_y + (track_h - thumb_h) * (pos / max_scroll);
     p.fill({track_x, thumb_y, 6, thumb_h}, t.text_tertiary.with_alpha(0.55));
+  }
+
+  // 横向滚动条：宽 CSV/长行关闭折行后能拖动或点击跳到最右侧
+  if (hbar_visible) {
+    const Rect track = horizontal_scrollbar_rect();
+    const Rect thumb = horizontal_scrollbar_thumb_rect();
+    // 纵向位块拷贝会跳过底部条带，这里先清底，避免滑块变长/变短留下旧像素。
+    p.fill({track.x - 2.0, track.y - 2.0, track.w + 4.0, track.h + 4.0}, t.window);
+    p.fill_rounded(track, 3.0, t.text_tertiary.with_alpha(0.10));
+    if (!thumb.empty()) p.fill_rounded(thumb, 3.0, t.text_tertiary.with_alpha(0.55));
   }
 
   // 状态栏（仅在未由工作区统一接管底栏时自行绘制）
@@ -2990,7 +3009,11 @@ void EditorView::scroll_horizontal(double pixels) {
   }
   const double visible = std::max(1.0, w_ - text_x_ - minimap_width() - 24);
   const double max_scroll = std::max(0.0, widest - visible);
-  scroll_x_ = std::clamp(scroll_x_ + pixels, 0.0, max_scroll);
+  const double next = std::clamp(scroll_x_ + pixels, 0.0, max_scroll);
+  if (next != scroll_x_) {
+    scroll_x_ = next;
+    bump_ui();
+  }
 }
 
 void EditorView::scroll_rows(int rows) {
@@ -3028,6 +3051,98 @@ void EditorView::set_scroll_row(int row) {
   rebuild_segs();
   scroll_ = std::clamp(row, 0, std::max(0, visual_total() - rows_));
   cancel_scroll_animation();
+}
+
+double EditorView::hscroll_visible_width() const {
+  return std::max(1.0, static_cast<double>(w_) - text_x_ - minimap_width() - 24.0);
+}
+
+double EditorView::hscroll_widest_visible() const {
+  auto* self = const_cast<EditorView*>(this);
+  self->refresh_folds();
+  self->rebuild_segs();
+  if (segs_.empty() || rows_ <= 0) return 0.0;
+  const int first = std::clamp(scroll_, 0, std::max(0, visual_total() - 1));
+  const int last = std::min(visual_total(), first + rows_ + 1);
+  double widest = 0.0;
+  for (int i = first; i < last; ++i) {
+    const Seg& sg = segs_[static_cast<size_t>(i)];
+    widest = std::max(widest, width_between(sg.begin, sg.end));
+  }
+  return widest;
+}
+
+double EditorView::hscroll_max_scroll() const {
+  if (wrap_) return 0.0;
+  return std::max(0.0, hscroll_widest_visible() - hscroll_visible_width());
+}
+
+Rect EditorView::horizontal_scrollbar_rect() const {
+  if (w_ <= 0 || h_ <= 0) return {};
+  const double mm = minimap_width();
+  const double h = 8.0;
+  const double track_x = text_x_;
+  const double track_w = std::max(0.0, static_cast<double>(w_) - text_x_ - mm - 14.0);
+  const double y = static_cast<double>(h_ - status_h_) - h - 3.0;
+  if (y < top_ || track_w <= 0.0) return {};
+  return Rect{track_x, y, track_w, h};
+}
+
+Rect EditorView::horizontal_scrollbar_thumb_rect() const {
+  if (wrap_) return {};
+  const Rect track = horizontal_scrollbar_rect();
+  if (track.w <= 0.0) return {};
+  const double widest = hscroll_widest_visible();
+  const double visible = hscroll_visible_width();
+  if (widest <= visible + 0.5) return {};
+  const double max_scroll = widest - visible;
+  const double thumb_w =
+      std::min(track.w, std::max(28.0, track.w * visible / widest));
+  const double span = std::max(1.0, track.w - thumb_w);
+  const double frac = std::clamp(scroll_x_ / max_scroll, 0.0, 1.0);
+  return Rect{track.x + span * frac, track.y, thumb_w, track.h};
+}
+
+bool EditorView::horizontal_scrollbar_visible() const {
+  return horizontal_scrollbar_thumb_rect().w > 0.0;
+}
+
+bool EditorView::on_hscrollbar(double x, double y) const {
+  if (!horizontal_scrollbar_visible()) return false;
+  const Rect track = horizontal_scrollbar_rect();
+  return x >= track.x - 2.0 && x <= track.x + track.w + 2.0 &&
+         y >= track.y - 2.0 && y <= track.y + track.h + 2.0;
+}
+
+bool EditorView::hscrollbar_grab(double x, double y, double& grab) const {
+  if (!horizontal_scrollbar_visible()) return false;
+  const Rect thumb = horizontal_scrollbar_thumb_rect();
+  if (x < thumb.x || x > thumb.x + thumb.w || y < thumb.y - 2.0 || y > thumb.y + thumb.h + 2.0)
+    return false;
+  grab = x - thumb.x;
+  return true;
+}
+
+void EditorView::hscrollbar_drag_to(double x, double grab) {
+  if (wrap_) {
+    scroll_x_ = 0.0;
+    return;
+  }
+  const Rect track = horizontal_scrollbar_rect();
+  const double widest = hscroll_widest_visible();
+  const double visible = hscroll_visible_width();
+  const double max_scroll = std::max(0.0, widest - visible);
+  if (track.w <= 0.0 || max_scroll <= 0.0) {
+    scroll_x_ = 0.0;
+    bump_ui();
+    return;
+  }
+  const double thumb_w = std::min(track.w, std::max(28.0, track.w * visible / widest));
+  const double span = std::max(1.0, track.w - thumb_w);
+  double thumb_x = grab < 0.0 ? x - thumb_w * 0.5 : x - grab;
+  thumb_x = std::clamp(thumb_x, track.x, track.x + span);
+  scroll_x_ = (thumb_x - track.x) / span * max_scroll;
+  bump_ui();
 }
 
 bool EditorView::on_scrollbar(double x, double y) const {

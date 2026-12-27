@@ -446,6 +446,48 @@ void test_named_recovery(const fs::path& root) {
   check(!leftover_ec && leftover == 0, "过期恢复快照文件也被清理");
 }
 
+void test_breakpoint_persistence(const fs::path& root) {
+  const fs::path dir = root / "bp-persist";
+  const fs::path source = dir / "main.cpp";
+  write_file(source, "int main() {\n  int a = 1;\n  int b = 2;\n  return a + b;\n}\n");
+  const std::string abs = core::from_path(source);
+  {
+    ui::Workspace ws(ui::Theme{});
+    ws.open_folder(dir.string());
+    ws.open_path(source.string());
+    ws.toggle_breakpoint_at(2);
+    ws.toggle_breakpoint_at(4);
+    check(ws.dap_points(abs).size() == 2, "断点切换后当前会话能看到断点");
+  }
+  {
+    ui::Workspace ws(ui::Theme{});
+    ws.open_folder(dir.string());
+    const auto points = ws.dap_points(abs);
+    bool line2 = false, line4 = false;
+    for (const core::DapBreakpoint& p : points) {
+      if (p.line == 2) line2 = true;
+      if (p.line == 4) line4 = true;
+    }
+    check(points.size() == 2 && line2 && line4,
+          "重新打开同一文件夹后自动恢复上次打过的断点");
+    ws.delete_breakpoint(abs, 2);
+  }
+  {
+    ui::Workspace ws(ui::Theme{});
+    ws.open_folder(dir.string());
+    const auto points = ws.dap_points(abs);
+    check(points.size() == 1 && points.front().line == 4,
+          "删除断点后持久化状态同步更新");
+  }
+  {
+    const fs::path other = root / "bp-other";
+    write_file(other / "main.cpp", "int main() { return 0; }\n");
+    ui::Workspace ws(ui::Theme{});
+    ws.open_folder(other.string());
+    check(ws.dap_points(abs).empty(), "切换到另一个文件夹不会带入旧文件夹的断点");
+  }
+}
+
 void test_deleted_source_recovery(const fs::path& root) {
   const fs::path source = root / "deleted.py";
   write_file(source, "print('before')\n");
@@ -7354,16 +7396,34 @@ void test_csv_editor_buttons_and_actions(const fs::path& root) {
   ws.draw(wide_after);
   header_y = 0.0;
   value_y = 0.0;
+  double header_x_after = 0.0;
   for (const auto& e : wide_after.entries) {
     if (e.x > 288.0 && e.baseline > 80.0 && e.baseline < 700.0) {
       if (e.text.find(long_header.substr(0, 40)) != std::string::npos &&
-          (header_y == 0.0 || e.baseline < header_y))
+          (header_y == 0.0 || e.baseline < header_y)) {
         header_y = e.baseline;
+        header_x_after = e.x;
+      }
       if (e.text.find("VALUE_ROW") != std::string::npos) value_y = e.baseline;
     }
   }
   check(header_y > 0 && value_y > header_y && std::abs((value_y - header_y) - 20.0) < 0.6,
         "对齐 CSV 关闭自动换行改为横向展开，列行恢复单行对齐");
+  // 顶栏 26px、编辑区高 748px：底部横向滚动条落在 y≈823；点轨道中间应横向滚到能看到最右侧。
+  ws.mouse_down(1100.0, 823.0, false);
+  ws.mouse_up(1100.0, 823.0);
+  PositionPainter wide_scrolled;
+  ws.draw(wide_scrolled);
+  double scrolled_x = 0.0;
+  for (const auto& e : wide_scrolled.entries) {
+    if (e.baseline > 80.0 && e.baseline < 700.0 &&
+        e.text.find(long_header.substr(0, 40)) != std::string::npos) {
+      scrolled_x = e.x;
+      break;
+    }
+  }
+  check(header_x_after > 0.0 && scrolled_x < header_x_after - 50.0,
+        "CSV 横向展开后底部横向滚动条可点击查看最右侧内容");
 
   ws.open_path((dir / "notes.txt").string());
   PositionPainter plain_view;
@@ -16778,6 +16838,7 @@ int main(int argc, char** argv) {
   };
   if (run_group(0)) {
   test_named_recovery(temp.path);
+  test_breakpoint_persistence(temp.path);
   test_deleted_source_recovery(temp.path);
   test_untitled_recovery(temp.path);
   test_view_recovery(temp.path);

@@ -241,6 +241,11 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   focus_right_ = false;
   set_focus(FocusArea::Editor);
   ed_scroll_drag_ = false;
+  ed_hscroll_drag_ = false;
+  breakpoints_.clear();
+  bp_conditions_.clear();
+  bp_logs_.clear();
+  refresh_breakpoints();
   md_.hide();
   panel_.clear();
   problems_.clear();
@@ -1426,6 +1431,32 @@ void Workspace::load_settings() {
   if (const core::Json* split = j.find("split")) session_split_ = static_cast<int>(split->number());
   if (const core::Json* horizontal = j.find("split_h")) session_split_h_ = horizontal->boolean();
   if (const core::Json* focus = j.find("focus_right")) session_focus_right_ = focus->boolean();
+  bool loaded_breakpoints = false;
+  if (const core::Json* bps = j.find("breakpoints"); bps && bps->is_array()) {
+    if (const core::Json::Array* items = bps->array_items()) {
+      for (const core::Json& item : *items) {
+        const core::Json* path = item.find("path");
+        const core::Json* line = item.find("line");
+        if (!path || !path->is_string() || !line || !line->is_number()) continue;
+        const int ln = static_cast<int>(line->number());
+        if (ln <= 0) continue;
+        const std::string file_path = path->str();
+        if (file_path.empty()) continue;
+        breakpoints_[file_path].insert(ln);
+        if (const core::Json* cond = item.find("condition");
+            cond && cond->is_string() && !cond->str().empty())
+          bp_conditions_[file_path][ln] = cond->str();
+        if (const core::Json* log = item.find("log");
+            log && log->is_string() && !log->str().empty())
+          bp_logs_[file_path][ln] = log->str();
+        loaded_breakpoints = true;
+      }
+    }
+  }
+  if (loaded_breakpoints) {
+    refresh_breakpoints();
+    lsp_dirty_ = true;
+  }
   if (const core::Json* roots = j.find("roots"); roots && roots->is_array()) {
     if (const core::Json::Array* items = roots->array_items()) {
       for (const core::Json& item : *items)
@@ -1557,6 +1588,25 @@ void Workspace::save_settings() {
   saved.set("split", core::Json(split_tab_));
   saved.set("split_h", core::Json(split_h_));
   saved.set("focus_right", core::Json(focus_right_));
+  core::Json bps = core::Json::array();
+  for (const auto& [path, lines] : breakpoints_) {
+    for (const int line : lines) {
+      core::Json item = core::Json::object();
+      item.set("path", core::Json(path));
+      item.set("line", core::Json(line));
+      if (const auto cit = bp_conditions_.find(path);
+          cit != bp_conditions_.end()) {
+        if (const auto lit = cit->second.find(line); lit != cit->second.end())
+          item.set("condition", core::Json(lit->second));
+      }
+      if (const auto lit_all = bp_logs_.find(path); lit_all != bp_logs_.end()) {
+        if (const auto lit = lit_all->second.find(line); lit != lit_all->second.end())
+          item.set("log", core::Json(lit->second));
+      }
+      bps.push(std::move(item));
+    }
+  }
+  saved.set("breakpoints", std::move(bps));
   out << saved.dump() << '\n';
 }
 
@@ -2609,6 +2659,11 @@ void Workspace::apply_open_folder(const std::string& path) {
   focus_right_ = false;
   set_focus(FocusArea::Editor);
   ed_scroll_drag_ = false;
+  ed_hscroll_drag_ = false;
+  breakpoints_.clear();
+  bp_conditions_.clear();
+  bp_logs_.clear();
+  refresh_breakpoints();
   md_.hide();
   panel_.clear();
   problems_.clear();
