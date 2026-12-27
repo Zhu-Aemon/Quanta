@@ -1099,10 +1099,10 @@ bool upsert_launch_config(const std::string& workspace_root, const LaunchAddRequ
   const std::string legacy =
       from_path(fs::path(to_path(root)) / ".vscode" / "launch.json");
   std::error_code ec;
-  bool exists = fs::is_regular_file(io_path(path), ec) && !ec &&
-                !trim_copy(read_all(path)).empty();
+  const bool quanta_file_exists = fs::is_regular_file(io_path(path), ec) && !ec;
+  bool exists = quanta_file_exists && !trim_copy(read_all(path)).empty();
   std::string read_path = path;
-  if (!exists) {
+  if (!exists && !quanta_file_exists) {
     ec.clear();
     if (fs::is_regular_file(io_path(legacy), ec) && !ec && !trim_copy(read_all(legacy)).empty()) {
       // 旧项目首次写配置时把内容迁移到 .quanta，不改动 VS Code 的文件。
@@ -1126,6 +1126,20 @@ bool upsert_launch_config(const std::string& workspace_root, const LaunchAddRequ
   if (!doc.find("version")) doc.set("version", Json("0.2.0"));
   Json configs = doc.at("configurations");
   const bool top_just = config_bool(doc, "justMyCode", true);
+  if (read_path == legacy) {
+    // 旧版 VS Code 的 "(gdb) 启动" 模板没有 cmakeLists/target，在 Quanta 里无法解析；
+    // 迁移时丢掉这类模板占位，避免用户清空配置后它又自动冒出来。
+    Json kept = Json::array();
+    for (const Json& item : *configs.array_items()) {
+      const LaunchConfig cfg = parse_config(item, top_just);
+      const bool unresolved_template =
+          cfg.is_cpp() &&
+          cfg.program.find("${command:cmake.launchTargetPath}") != std::string::npos &&
+          cfg.target.empty() && cfg.cmake_lists.empty();
+      if (!unresolved_template) kept.push(item);
+    }
+    configs = std::move(kept);
+  }
 
   std::set<std::string> names;
   bool has_python = false;
@@ -1417,6 +1431,11 @@ bool update_launch_config(const std::string& workspace_root, const std::string& 
     const std::string bt = trim_copy(patch.build_type);
     if (bt.empty()) return fail("buildType 不能为空");
     updated.set("buildType", Json(bt));
+  }
+  if (patch.update_program) {
+    const std::string program = trim_copy(patch.program);
+    if (program.empty()) return fail("program 不能为空");
+    updated.set("program", Json(workspace_expr(root, resolve_against(root, program))));
   }
   if (patch.update_target) {
     const std::string target = trim_copy(patch.target);

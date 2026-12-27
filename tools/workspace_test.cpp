@@ -1137,11 +1137,7 @@ void test_cpp_compile_uses_workspace_temp(const fs::path& root) {
   ui::Workspace workspace(ui::Theme{});
   workspace.set_process_host(&process);
   workspace.open_path(source.string());
-  ui::KeyEvent compile;
-  compile.ctrl = true;
-  compile.alt = true;
-  compile.code = 'b';
-  workspace.key(compile);
+  workspace.run_current(true);
   int code = -1;
   std::string output;
   for (int i = 0; i < 1500; ++i) {
@@ -1179,11 +1175,7 @@ void test_compile_problems_ansi(const fs::path& root) {
     ui::Workspace workspace(ui::Theme{});
     workspace.set_process_host(&process);
     workspace.open_path(source.string());
-    ui::KeyEvent compile;
-    compile.ctrl = true;
-    compile.alt = true;
-    compile.code = 'b';
-    workspace.key(compile);
+    workspace.run_current(true);
     process.exit_code = 1;
     workspace.poll_process();
     const std::vector<ui::Problems::Row> rows = workspace.problem_rows();
@@ -1220,11 +1212,7 @@ void test_compile_problems_ansi(const fs::path& root) {
   ui::Workspace workspace(ui::Theme{});
   workspace.set_process_host(&process);
   workspace.open_path(bad.string());
-  ui::KeyEvent compile;
-  compile.ctrl = true;
-  compile.alt = true;
-  compile.code = 'b';
-  workspace.key(compile);
+  workspace.run_current(true);
   for (int i = 0; i < 3000; ++i) {
     workspace.poll_process();
     if (!workspace.process_running()) break;
@@ -7336,7 +7324,7 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
   ws.set_process_host(&process);
   ws.open_folder(project.string());
   ws.open_path((project / "main.cpp").string());
-  check(click_menu(ws, "运行", "运行 C++ 程序"), "运行菜单 C++ 分组提供直接运行 C++ 程序");
+  check(click_menu(ws, "运行", "非调试运行 C++ 程序"), "运行菜单 C++ 分组提供直接运行 C++ 程序");
   check(process.commands.size() == 1 &&
             process.commands.back().find("app") != std::string::npos &&
             process.commands.back().find("--flag") != std::string::npos &&
@@ -7346,7 +7334,7 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
   process.exit_code = 0;
   ws.poll_process();
 
-  // 无配置的单个 C++ 文件回退到编译并运行当前文件。
+  // 无配置的单个 C++ 文件不再回退 g++ 直编单文件。
   const fs::path single_file = root / "run-cpp-fallback.cpp";
   write_file(single_file, "int main() { return 0; }\n");
   RecordingProcessHost fallback_process;
@@ -7355,14 +7343,13 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
   single.resize(1280, 860);
   single.set_process_host(&fallback_process);
   single.open_path(single_file.string());
-  check(click_menu(single, "运行", "运行 C++ 程序") &&
-            fallback_process.commands.size() == 1 &&
-            fallback_process.commands.back().find(std::string(core::shell::kCxx)) !=
-                std::string::npos,
-        "无 C++ 配置时运行 C++ 程序回退为编译并运行当前源文件");
-  fallback_process.alive = false;
-  fallback_process.exit_code = 0;
-  single.poll_process();
+  check(click_menu(single, "运行", "非调试运行 C++ 程序") == false ||
+            fallback_process.commands.empty(),
+        "无 C++ 配置时非调试运行不回退单文件 g++ 编译");
+  if (single.process_running()) {
+    single.stop_process();
+    single.poll_process();
+  }
 
   // 2) 调试菜单补齐单步/进入/跳出 + 浮动调试工具栏可点击。
   const fs::path dbg = root / "debug-toolbar-menu";
@@ -7398,7 +7385,7 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
     dws.draw(menu_check);
     auto click_title = [&] {
       for (const auto& e : menu_check.entries) {
-        if (e.text == "调试" && e.baseline < 30) {
+        if (e.text == "运行" && e.baseline < 30) {
           dws.mouse_down(e.x + 1, e.baseline - 7, false);
           return true;
         }
@@ -7408,13 +7395,13 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
     check(click_title(), "打开调试菜单");
     PositionPainter dbg_menu;
     dws.draw(dbg_menu);
-    check(painter_has_exact(dbg_menu, "单步跳过 / 下一步") &&
-              painter_has_exact(dbg_menu, "单步进入 / 进入函数") &&
-              painter_has_exact(dbg_menu, "单步跳出 / 跳出函数"),
-          "调试菜单列出下一步、进入函数、跳出函数");
+    check(painter_has_exact(dbg_menu, "下一步（单步跳过）") &&
+              painter_has_exact(dbg_menu, "进入函数（单步进入）") &&
+              painter_has_exact(dbg_menu, "跳出函数（单步跳出）"),
+          "运行菜单列出下一步、进入函数、跳出函数");
     bool handled = false;
     for (const auto& e : dbg_menu.entries) {
-      if (e.text != "单步跳过 / 下一步") continue;
+      if (e.text != "下一步（单步跳过）") continue;
       dws.mouse_down(e.x + 1, e.baseline - 5, false);
       handled = true;
       break;
@@ -7569,60 +7556,210 @@ void test_top_menu_commands(const fs::path& root) {
   check(click("视图") && shown("输出面板") && shown("清空输出") &&
             shown("重新启动语言服务器") && click("输出面板") && shown("输出"),
         "顶部视图菜单包含输出面板/清空输出/重启语言服务器并打开输出面板");
-  check(click("运行") && shown("添加构建/运行配置…") && shown("新增 C++ 配置…") &&
-            shown("选择 C++ 构建目标…") && shown("构建项目") && shown("清理并重新构建") &&
-            shown("新增 Python 配置…") && shown("运行当前文件") &&
-            shown("在 IPython 中运行当前文件") && shown("发送到 IPython") &&
-            shown("重启 IPython（清空变量）") && shown("IPython 面板") &&
+  check(click("生成") && shown("新增 C++ 配置…") && shown("构建项目") &&
+            shown("清理并重新构建") && shown("新增 Python 配置…") &&
+            shown("开关 IPython 面板") && !shown("运行 C++ 程序") &&
             !shown("编译当前文件") && !shown("运行任务…"),
-        "顶部运行菜单按 C++/Python 分组并隐藏 palette_only 项");
+        "生成菜单按 C++/Python 分组：新增配置、构建、清理重建与 IPython 开关");
   workspace.key(escape);
-  bool run_has_cpp_header = false;
-  bool run_has_python_header = false;
-  bool run_has_palette_hidden = false;
+  check(click("运行") && shown("开始调试 / 继续") && shown("暂停调试") &&
+            shown("下一步（单步跳过）") && shown("进入函数（单步进入）") &&
+            shown("跳出函数（单步跳出）") && shown("选择运行项目…") &&
+            shown("重新启动调试") && shown("停止调试") &&
+            shown("非调试运行 C++ 程序") && shown("非调试运行 Python 文件") &&
+            shown("在 IPython 中运行当前文件") && shown("发送到 IPython") &&
+            shown("重启 IPython（清空变量）") && shown("清空 IPython 控制台") &&
+            shown("附加到 Python 调试端口…") && shown("切换断点") &&
+            shown("设置条件断点…") && shown("删除所有断点") &&
+            shown("求值表达式…") && shown("添加监视…") && shown("清除所有监视") &&
+            shown("打开调试控制台") && shown("切换未捕获异常断点") &&
+            shown("切换已捕获异常断点") && !shown("编译当前文件") &&
+            !shown("运行任务…") && !shown("选择 C++ 构建目标…"),
+        "运行菜单包含调试控制、C++/Python 运行与 IPython、调试工具分组项");
+  bool build_has_headers = false;
+  bool run_has_headers = false;
   for (const auto& m : workspace.menus()) {
-    if (m.title != "运行") continue;
-    for (const auto& e : m.entries) {
-      if (e.header && e.label == "C++") run_has_cpp_header = true;
-      if (e.header && e.label == "Python") run_has_python_header = true;
-      if (e.label == "编译当前文件" && e.palette_only) run_has_palette_hidden = true;
+    if (m.title == "生成") {
+      bool cpp = false, py = false;
+      for (const auto& e : m.entries) {
+        if (e.header && e.label == "C++") cpp = true;
+        if (e.header && e.label == "Python") py = true;
+      }
+      build_has_headers = cpp && py;
+    }
+    if (m.title == "运行") {
+      bool cpp = false, py = false, tools = false;
+      for (const auto& e : m.entries) {
+        if (e.header && e.label == "C++") cpp = true;
+        if (e.header && e.label == "Python") py = true;
+        if (e.header && e.label == "调试工具") tools = true;
+      }
+      run_has_headers = cpp && py && tools;
     }
   }
-  check(run_has_cpp_header && run_has_python_header && run_has_palette_hidden,
-        "运行菜单含 C++/Python 分组标题与 palette_only 隐藏项");
+  check(build_has_headers && run_has_headers,
+        "生成/运行菜单分别包含 C++、Python（及调试工具）分组标题");
+  workspace.key(escape);
   ui::KeyEvent palette;
   palette.ctrl = true;
   palette.shift = true;
   palette.code = 'p';
   workspace.key(palette);
-  workspace.text("编译当前文件");
-  check(shown("运行：编译当前文件"), "命令面板保留 palette_only 的运行项");
-  workspace.key(escape);
-  workspace.key(palette);
   workspace.text("C++");
   PositionPainter header_query_view;
   workspace.draw(header_query_view);
-  check(!painter_has_exact(header_query_view, "运行：C++"),
+  check(!painter_has_exact(header_query_view, "生成：C++") &&
+            !painter_has_exact(header_query_view, "运行：C++"),
         "命令面板不包含分组 header");
   workspace.key(escape);
-  check(click("调试", true) && shown("开始调试 / 继续") && shown("选择调试配置…") &&
-            shown("重新启动调试") && shown("停止调试") && shown("附加到 Python 调试端口…") &&
-            shown("求值表达式…") && shown("添加监视…") && shown("清除所有监视") &&
-            shown("切换未捕获异常断点") && shown("切换已捕获异常断点") &&
-            click("添加监视…") && shown("监视表达式"),
-        "顶部调试菜单列出调试/监视/异常断点项并可点击添加监视");
+  check(click("运行") && click("添加监视…") && shown("监视表达式"),
+        "运行菜单可点击添加监视");
+  workspace.key(escape);
+  ui::KeyEvent alt_r;
+  alt_r.alt = true;
+  alt_r.code = 'r';
+  workspace.key(alt_r);
+  check(shown("开始调试 / 继续") && !shown("打开最近的文件…"), "Alt+R 打开运行菜单");
   workspace.key(escape);
   ui::KeyEvent alt_d;
   alt_d.alt = true;
   alt_d.code = 'd';
   workspace.key(alt_d);
-  check(shown("开始调试 / 继续") && !shown("打开最近的文件…"), "Alt+D 打开调试菜单");
+  check(shown("选择运行项目…") && !shown("打开最近的文件…"), "Alt+D 作为运行菜单兼容入口");
   workspace.key(escape);
   const int terminals = workspace.term_tab_count();
   check(click("终端", true) && click("新建终端") && workspace.term_tab_count() == terminals + 1,
         "顶部终端菜单新建终端标签");
   check(click("帮助") && click("关于") && shown("Quanta 原生 IDE"), "顶部帮助菜单打开关于");
   workspace.key(escape);
+}
+
+
+void test_run_project_picker(const fs::path& root) {
+  const fs::path project = root / "run-project-picker";
+  write_file(project / "a" / "CMakeLists.txt", "add_executable(one one.cpp)\n");
+  write_file(project / "a" / "one.cpp", "int main() { return 0; }\n");
+  write_file(project / "b" / "CMakeLists.txt", "add_executable(two two.cpp)\n");
+  write_file(project / "b" / "two.cpp", "int main() { return 0; }\n");
+  write_file(project / "a.py", "print('a')\n");
+  write_file(project / "c.py", "print('c')\n");
+  write_file(project / ".quanta" / "launch.json", R"JSON({
+    "configurations": [
+      {"name":"CppA","type":"cppdbg","program":"${command:cmake.launchTargetPath}",
+       "cmakeLists":"${workspaceFolder}/a/CMakeLists.txt",
+       "buildDirectory":"${workspaceFolder}/out-a","target":"one"},
+      {"name":"PyA","type":"debugpy","program":"${workspaceFolder}/a.py"}
+    ]
+  })JSON");
+  RecordingProcessHost process;
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.set_process_host(&process);
+  ws.open_folder(project.string());
+  ws.choose_run_project();
+  PositionPainter picker;
+  ws.draw(picker);
+  const auto has = [&](const std::string& needle) {
+    return std::any_of(picker.entries.begin(), picker.entries.end(), [&](const auto& e) {
+      return e.text.find(needle) != std::string::npos;
+    });
+  };
+  check(has("C++ 配置 · CppA") && has("C++ 目标 · one") && has("C++ 目标 · two") &&
+            has("Python 配置 · PyA") && has("Python 文件 · c.py"),
+        "选择运行项目列出已有 C++/Python 配置、CMake 目标与 Python 文件");
+  ws.text("two");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ws.key(enter);
+  core::LaunchLoadResult doc = core::load_launch_config(project.string());
+  bool cpp_updated = false;
+  for (const auto& cfg : doc.configs) {
+    if (!cfg.is_cpp() || cfg.name != "CppA") continue;
+    cpp_updated = cfg.target == "two" &&
+                  cfg.cmake_lists.find("b/CMakeLists.txt") != std::string::npos &&
+                  cfg.build_directory.find("b/build") != std::string::npos;
+  }
+  check(doc.ok && doc.configs.size() == 2 && cpp_updated &&
+            ws.active_cpp_config() == "CppA" &&
+            ws.active_cmake_lists().find("b/CMakeLists.txt") != std::string::npos &&
+            ws.active_build_dir().find("b/build") != std::string::npos,
+        "选择 C++ 目标只改已有配置字段并同步当前构建上下文，不新增 JSON 配置");
+  ws.choose_run_project();
+  ws.text("c.py");
+  ws.key(enter);
+  doc = core::load_launch_config(project.string());
+  bool py_updated = false;
+  for (const auto& cfg : doc.configs) {
+    if (cfg.is_python() && cfg.name == "PyA")
+      py_updated = cfg.program.find("c.py") != std::string::npos;
+  }
+  check(doc.ok && doc.configs.size() == 2 && py_updated,
+        "选择 Python 文件只改已有 Python 配置的 program 字段");
+  ws.run_python_program();
+  check(process.commands.size() == 1 &&
+            process.commands.back().find("c.py") != std::string::npos,
+        "非调试运行 Python 使用选中 Python 配置的 program");
+  process.alive = false;
+  process.exit_code = 0;
+  ws.poll_process();
+
+  // 生成 → 新增 C++ 配置：清空的 .quanta/launch.json 只新增一条 C++ 配置，不复活旧模板/不夹带 Python。
+  const fs::path cpp_single = root / "run-menu-single-cpp";
+  write_file(cpp_single / "CMakeLists.txt", "add_executable(demo demo.cpp)\n");
+  write_file(cpp_single / "demo.cpp", "int main() { return 0; }\n");
+  write_file(cpp_single / "main.py", "print('py')\n");
+  write_file(cpp_single / ".quanta" / "launch.json", "");
+  write_file(cpp_single / ".vscode" / "launch.json", R"({
+    "configurations": [{"name":"(gdb) 启动","type":"cppdbg","program":"${command:cmake.launchTargetPath}"}]
+  })");
+  ui::Workspace cpp_ws(ui::Theme{});
+  cpp_ws.set_metrics(8, 16, 20, 15);
+  cpp_ws.resize(1280, 860);
+  cpp_ws.open_folder(cpp_single.string());
+  cpp_ws.open_path((cpp_single / "demo.cpp").string());
+  const auto click_menu = [&](ui::Workspace& target, const std::string& title,
+                              const std::string& item) {
+    PositionPainter top;
+    target.draw(top);
+    for (const auto& e : top.entries) {
+      if (e.text == title && e.baseline < 30.0) {
+        target.mouse_down(e.x + 1.0, e.baseline - 7.0, false);
+        break;
+      }
+    }
+    PositionPainter menu;
+    target.draw(menu);
+    for (const auto& e : menu.entries) {
+      if (e.text == item) {
+        target.mouse_down(e.x + 1.0, e.baseline - 5.0, false);
+        return true;
+      }
+    }
+    return false;
+  };
+  check(click_menu(cpp_ws, "生成", "新增 C++ 配置…"), "点击生成→新增 C++ 配置");
+  const core::LaunchLoadResult cpp_single_doc = core::load_launch_config(cpp_single.string());
+  check(cpp_single_doc.ok && cpp_single_doc.configs.size() == 1 &&
+            cpp_single_doc.configs[0].is_cpp() && cpp_single_doc.configs[0].target == "demo" &&
+            cpp_single_doc.configs[0].name != "(gdb) 启动",
+        "新增 C++ 配置只写入一条 C++ 配置，不复活旧模板也不夹带 Python 配置");
+
+  // 生成 → 新增 Python 配置：同理只新增一条 Python 配置，不夹带 C++。
+  const fs::path py_single = root / "run-menu-single-py";
+  write_file(py_single / "main.py", "print('py')\n");
+  write_file(py_single / ".quanta" / "launch.json", "");
+  ui::Workspace py_ws(ui::Theme{});
+  py_ws.set_metrics(8, 16, 20, 15);
+  py_ws.resize(1280, 860);
+  py_ws.open_folder(py_single.string());
+  py_ws.open_path((py_single / "main.py").string());
+  check(click_menu(py_ws, "生成", "新增 Python 配置…"), "点击生成→新增 Python 配置");
+  const core::LaunchLoadResult py_single_doc = core::load_launch_config(py_single.string());
+  check(py_single_doc.ok && py_single_doc.configs.size() == 1 &&
+            py_single_doc.configs[0].is_python() &&
+            py_single_doc.configs[0].program.find("main.py") != std::string::npos,
+        "新增 Python 配置只写入一条 Python 配置，不夹带 C++ 配置");
 }
 
 void test_top_menu_hover_switch(const fs::path& root) {
@@ -7652,14 +7789,14 @@ void test_top_menu_hover_switch(const fs::path& root) {
 
   // 欢迎页（没有打开标签）也必须支持：点开一个菜单后，鼠标横移到别的标题自动切换。
   const auto file_title = title_pos("文件");
-  const auto run_title = title_pos("运行");
-  check(file_title.first >= 0 && run_title.first > file_title.first,
-        "欢迎页菜单栏能定位文件与运行菜单标题");
+  const auto build_title = title_pos("生成");
+  check(file_title.first >= 0 && build_title.first > file_title.first,
+        "欢迎页菜单栏能定位文件与生成菜单标题");
   workspace.mouse_down(file_title.first, file_title.second, false);
   check(shown("打开最近的文件…") && !shown("构建项目"), "欢迎页点击文件菜单展开文件菜单");
-  workspace.mouse_move(run_title.first, run_title.second);
+  workspace.mouse_move(build_title.first, build_title.second);
   check(shown("构建项目") && shown("新增 C++ 配置…") && !shown("打开最近的文件…"),
-        "欢迎页菜单展开时横移悬停自动切到运行菜单");
+        "欢迎页菜单展开时横移悬停自动切到生成菜单");
   workspace.mouse_move(file_title.first, file_title.second);
   check(shown("打开最近的文件…") && !shown("构建项目"),
         "菜单展开时横移悬停可切回上一个菜单");
@@ -7670,9 +7807,9 @@ void test_top_menu_hover_switch(const fs::path& root) {
   write_file(file, "int main() { return 0; }\n");
   workspace.open_path(file.string());
   const auto file_title2 = title_pos("文件");
-  const auto run_title2 = title_pos("运行");
+  const auto build_title2 = title_pos("生成");
   workspace.mouse_down(file_title2.first, file_title2.second, false);
-  workspace.mouse_move(run_title2.first, run_title2.second);
+  workspace.mouse_move(build_title2.first, build_title2.second);
   check(shown("构建项目") && !shown("打开最近的文件…"),
         "打开文件后菜单展开横移悬停同样自动切换");
   workspace.key(escape);
@@ -7710,9 +7847,9 @@ void test_debug_stop_menu(const fs::path& root) {
     }
     return false;
   };
-  check(workspace.debugging() && dap.running() && click("调试", true) && click("停止调试") &&
+  check(workspace.debugging() && dap.running() && click("运行", true) && click("停止调试") &&
             !workspace.debugging() && !dap.running(),
-        "顶部调试菜单的停止会终止当前 DAP 调试会话");
+        "顶部运行菜单的停止调试会终止当前 DAP 调试会话");
   dap.stop();
 }
 
@@ -10490,9 +10627,9 @@ void test_launch_config_target_selection(const fs::path& root) {
   bool beta_target = false;
   for (const auto& cfg : doc.configs)
     if (cfg.is_cpp() && cfg.target == "beta") beta_target = true;
-  check(doc.ok && doc.configs.size() == 2 && beta_target &&
+  check(doc.ok && doc.configs.size() == 1 && beta_target &&
             workspace.active_cpp_config() == "C++: beta (Debug)",
-        "Picker 选择 target 后写入对应 C++ 配置并同步上下文");
+        "Picker 选择 target 后只写入对应 C++ 配置并同步上下文，不夹带 Python 配置");
 
   // 多 CMakeLists workspace：select_cpp_build_target 列出配置 + 未配置工程，选择后 F7 构建正确目录。
   const fs::path targets = root / "build-targets";
@@ -16356,6 +16493,7 @@ int main(int argc, char** argv) {
   test_status_bar_menus(temp.path);
   test_status_bar_python_and_bold_cmake(temp.path);
   test_top_menu_commands(temp.path);
+  test_run_project_picker(temp.path);
   test_top_menu_hover_switch(temp.path);
   test_debug_stop_menu(temp.path);
   test_run_cpp_debug_toolbar_and_folds(temp.path);

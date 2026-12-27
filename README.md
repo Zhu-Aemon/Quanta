@@ -81,19 +81,22 @@
 - 异常断点：调试菜单可切换未捕获 / 已捕获异常断点，按适配器 `initialize` 声明的过滤器能力映射
   （`debugpy` 用 `uncaught` / `raised`，`gdb` 用 `throw` / `catch` 近似）；适配器未声明过滤器时明确提示，不发送非法 filter
 - 调用栈支持切换帧：切帧后清空上一帧的变量 / 监视 / 求值上下文并重新请求，编辑器跳到对应源码行
-- 顶部菜单分为「运行」（C++ / Python 两组）与「调试」：运行菜单只放构建、配置、运行、IPython 入口，
-  调试控制（继续 / 下一步 / 进入函数 / 跳出函数 / 监视 / 求值 / 异常断点 / attach）集中在「调试」菜单；`Alt+D` 打开调试菜单。
+- 顶部菜单分为「生成」（C++ / Python 两组）与「运行」：生成菜单放新增配置、构建项目/清理重建与 IPython 面板开关；
+  运行菜单集中调试控制（继续 / 暂停 / 下一步 / 进入 / 跳出 / 选择运行项目 / 重启 / 停止）、C++/Python 非调试运行、IPython 操作与调试工具；
+  `Alt+R` / `Alt+D` 打开运行菜单。
   调试中编辑器右上角显示浮动调试工具栏（继续 / 下一步 / 进入函数 / 跳出函数 / 重启 / 停止）。
-  编译当前文件（`Ctrl+Alt+B`）、运行任务（`Ctrl+Shift+B`）等仍保留在命令面板与快捷键中
-- 运行菜单提供 **添加构建/运行配置…**、**新增 C++ 配置…**、**新增 Python 配置…**、**选择 C++ 构建目标…**：
+  运行任务（`Ctrl+Shift+B`）等仍保留在命令面板与快捷键中；C++ 项目统一走 CMake 配置/构建，不再提供单文件 `g++` 直编入口
+- 生成菜单提供 **新增 C++ 配置…**、**新增 Python 配置…**，只向 `.quanta/launch.json` 追加配置：
   自动生成 / 更新 `.quanta/launch.json`（Quanta 自己的配置，不写 VS Code 的 `.vscode/launch.json`），
   同一个文件里同时包含 C++（`cppdbg`）与 Python（`debugpy`）配置；旧工程若只有 `.vscode/launch.json`
   仍可兼容读取，首次生成/更新时会把内容迁移到 `.quanta/launch.json` 且不改动旧文件；
   重复添加按 CMakeLists / buildDirectory / target 或 Python program 去重并保留已有配置与自定义字段。
   生成的 C++ 配置含 `program: "${command:cmake.launchTargetPath}"`、`cwd: "${workspaceFolder}"`、
   `cmakeLists`、`buildDirectory`、`target`、`buildTarget`、`buildType`、`MIMode: "gdb"`、`setupCommands`；Python 配置含 `program`、`cwd`、`args`、`env`、`stopOnEntry`、`justMyCode`
-  运行菜单 C++ 分组提供 **运行 C++ 程序**：优先运行当前 `launch.json` C++ 配置的 `program` / `args` / `env` / `cwd`
-  （已构建的可执行文件；缺失时提示先 F7 构建），没有 C++ 配置时回退为编译并运行当前 C++ 源文件
+  运行菜单提供 **选择运行项目…**（C++/Python 统一入口：切换已有配置，或修改当前 C++ 配置的 CMake 目标 / 当前 Python 配置的 `.py` 文件，并写回已有 JSON 配置）、
+  **非调试运行 C++ 程序**（运行选中 C++ 配置的已构建产物，缺失时提示先 F7 构建，不再回退单文件 `g++`）、
+  **非调试运行 Python 文件**、**在 IPython 中运行当前文件**、**发送到 IPython**、**重启 IPython（清空变量）**、
+  **清空 IPython 控制台** 与 **附加到 Python 调试端口…**
 - `launch.json`：`program` / `envFile` / `env` / `environment` 数组 / `cwd` / `preLaunchTask` / `stopOnEntry`（兼容 `stopAtEntry`）/
   `justMyCode`（配置项优先于顶层）均可配置；相对 `program` 按 `cwd`（否则工作区根）解析为绝对路径，
   `cwd` 缺省为打开的工作区根。`${command:cmake.launchTargetPath}` 由 `buildDirectory` + `target` 推导目标可执行文件；
@@ -105,7 +108,7 @@
   支持「选择调试配置…」与 Python attach（`debugpy.listen` host:port / `request: attach`）
 - 内置 JSON 格式化只自动作用于 `.quanta/launch.json`，打开与保存时都会整理为可读格式；含注释的 JSONC
   不会自动改写（避免丢注释），其它 `.json` 文件即使开启 `format_on_save` 也不会自动格式化
-- 编译当前文件（`Ctrl+Alt+B`，一键调 `g++`）、运行当前文件（`Ctrl+F5`）、端口面板；
+- 非调试运行 Python 文件（`Ctrl+F5`）、端口面板；
   `-fdiagnostics-color=always` 的 ANSI 彩色诊断在解析时剥离转义后也能进入问题面板（输出面板保留原始文本）；
   程序输出实时流式显示（POSIX 下用 `stdbuf -o0 -e0` 把子进程及后代 stdout/stderr 改为无缓冲，`printf`/`std::cout`
   不用等进程退出就能在「输出」看到；Windows 管道仍可能受 CRT 块缓冲影响）；「输出」文字支持鼠标拖选，
@@ -293,9 +296,9 @@ open build/Quanta.app
 | 单步跳过 / 进入 | `F10` / `F11` | 下一个问题 | `F8` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` | 禅模式 | `Ctrl+K Z` |
 | IPython 面板（变量 / 控制台） | `Ctrl+Shift+X` | 发送到 IPython | `Shift+Enter`（兼容 `Ctrl+Alt+Enter`） |
-| 在 IPython 中运行当前文件 | 运行菜单 | 编译当前文件 | `Ctrl+Alt+B` |
-| 构建项目 / 清理并重新构建 | `F7` / `Ctrl+F7` | 添加构建/运行配置 | 运行菜单 |
-| 打开调试菜单 / 选择调试配置 | `Alt+D` / 调试菜单 | 运行当前文件 | `Ctrl+F5` |
+| 在 IPython 中运行当前文件 | 运行菜单 | 选择运行项目 | 运行菜单 |
+| 构建项目 / 清理并重新构建 | `F7` / `Ctrl+F7` | 新增配置 | 生成菜单 |
+| 打开运行菜单 | `Alt+R` / `Alt+D` | 非调试运行 Python 文件 | `Ctrl+F5` |
 
 ## 配置
 

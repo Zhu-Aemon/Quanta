@@ -779,7 +779,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
     toggle_git_blame();
     return;
   }
-  // Alt+F/E/S/G/V/R/D/T/C/H 展开对应菜单，和 Windows 原生菜单/VS Code 的助记键一致。
+  // Alt+F/E/S/G/V/R/T/C/H 展开对应菜单；Alt+B 保留给 Git Blame，生成菜单点击打开。
   if (!zen_ && !native_menu_ && ev.alt && !ev.ctrl && !ev.shift && ev.code != 0 &&
       !find_.active() && !settings_tab_active() && !dialog_.active() && !picker_.active()) {
     int menu_index = -1;
@@ -789,7 +789,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
       case 's': menu_index = 2; break;
       case 'g': menu_index = 3; break;
       case 'v': menu_index = 4; break;
-      case 'r': menu_index = 5; break;
+      case 'r': menu_index = 6; break;
       case 'd': menu_index = 6; break;
       case 't': menu_index = 7; break;
       case 'c': menu_index = 8; break;
@@ -1187,8 +1187,6 @@ void Workspace::key(const KeyEvent& raw_ev) {
       case 'b':
         if (ev.shift)
           run_task();
-        else if (ev.alt)
-          run_current(true);
         else
           toggle_sidebar();
         return;

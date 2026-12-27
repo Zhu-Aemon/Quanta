@@ -135,6 +135,8 @@ struct LaunchConfigPatch {
   std::string build_target;
   bool update_build_type = false;
   std::string build_type;
+  bool update_program = false;
+  std::string program;
 };
 
 bool update_launch_config(const std::string& workspace_root, const std::string& name,

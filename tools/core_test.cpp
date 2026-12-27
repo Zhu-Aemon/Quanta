@@ -2627,6 +2627,20 @@ void test_launch_cmake_bin_and_empty_json(const fs::path& dir) {
         "空 launch.json 上新增 C++ 配置成功写入");
   check(core::read_all(written).find("\"target\": \"demo\"") != std::string::npos,
         "空 launch.json 被重建为包含 C++ 配置的合法 JSON");
+  // 已清空的 .quanta/launch.json 不应从旧 .vscode/launch.json 复活模板配置；
+  // 且新增单个配置时不再自动夹带另一语言的配套配置。
+  write_bytes(ws / ".quanta" / "launch.json", "");
+  write_bytes(ws / ".vscode" / "launch.json",
+              "{\"configurations\":[{\"name\":\"(gdb) 启动\",\"type\":\"cppdbg\","
+              "\"program\":\"${command:cmake.launchTargetPath}\"}]}");
+  names.clear();
+  check(core::upsert_launch_config(core::from_path(ws), req, &written, &names, &error, &warning) &&
+            error.empty() && names.size() == 1,
+        "清空 .quanta/launch.json 后新增单个配置不会迁移旧模板或夹带配套配置");
+  const core::LaunchLoadResult clean_doc = core::load_launch_config(core::from_path(ws));
+  check(clean_doc.ok && clean_doc.configs.size() == 1 && clean_doc.configs[0].is_cpp() &&
+            clean_doc.configs[0].name != "(gdb) 启动",
+        "清理后的 launch.json 只包含本次新增的 C++ 配置");
   // ${command:cmake.launchTargetPath}：二进制在 build/bin/ 而不是 build/ 根时也能找到。
   write_bytes(ws / "demo.cpp", "int main() { return 0; }\n");
   write_bytes(ws / ".quanta" / "launch.json",

@@ -443,6 +443,9 @@ void Workspace::init_commands() {
       {"run.addCppConfig", [this] { add_cpp_launch_config(); }},
       {"run.addPythonConfig", [this] { add_python_launch_config(); }},
       {"run.selectCppTarget", [this] { select_cpp_build_target(); }},
+      {"run.selectProject", [this] { choose_run_project(); }},
+      {"run.cppProgram", [this] { run_cpp_program(); }},
+      {"run.pythonProgram", [this] { run_python_program(); }},
       {"run.fileInIpython", [this] { run_file_in_ipython(); }},
       {"run.restartIpython", [this] { restart_ipython(); }},
       {"run.clearIpython", [this] { clear_ipython(); }},
@@ -795,28 +798,66 @@ void Workspace::build_menus() {
                                           }});
   }
 
+  Menu build{"生成", {}};
+  build.entries.push_back({"C++", "", {}, false, true, true});
+  build.entries.push_back({"新增 C++ 配置…", "", [this] { add_cpp_launch_config(); }});
+  build.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
+  build.entries.push_back({"清理并重新构建", "Ctrl+F7", [this] { rebuild_project(); }});
+  build.entries.push_back({"", "", {}, true});
+  build.entries.push_back({"Python", "", {}, false, true, true});
+  build.entries.push_back({"新增 Python 配置…", "", [this] { add_python_launch_config(); }});
+  build.entries.push_back(
+      {"开关 IPython 面板", "Ctrl+Shift+X", [this] { toggle_ipython_panel(); }});
+
   Menu run{"运行", {}};
   run.entries.push_back(
-      {"添加构建/运行配置…", "", [this] { add_build_launch_config(); }});
+      {"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
+  run.entries.push_back({"暂停调试", "", [this] { debug_pause(); }});
+  run.entries.push_back(
+      {"下一步（单步跳过）", "F10", [this] { debug_step_over(); }});
+  run.entries.push_back(
+      {"进入函数（单步进入）", "F11", [this] { debug_step_in(); }});
+  run.entries.push_back(
+      {"跳出函数（单步跳出）", "Shift+F11", [this] { debug_step_out(); }});
+  run.entries.push_back({"选择运行项目…", "", [this] { choose_run_project(); }});
+  run.entries.push_back(
+      {"重新启动调试", "Ctrl+Shift+F5", [this] { debug_restart(); }});
+  run.entries.push_back({"停止调试", "Shift+F5", [this] {
+                           if (debug_active_) debug_stop();
+                         }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"C++", "", {}, false, true, true});
-  run.entries.push_back({"新增 C++ 配置…", "", [this] { add_cpp_launch_config(); }});
-  run.entries.push_back({"选择 C++ 构建目标…", "", [this] { select_cpp_build_target(); }});
-  run.entries.push_back({"运行 C++ 程序", "", [this] { run_cpp_program(); }});
-  run.entries.push_back({"构建项目", "F7", [this] { build_project(); }});
-  run.entries.push_back({"清理并重新构建", "Ctrl+F7", [this] { rebuild_project(); }});
+  run.entries.push_back({"非调试运行 C++ 程序", "", [this] { run_cpp_program(); }});
   run.entries.push_back({"", "", {}, true});
   run.entries.push_back({"Python", "", {}, false, true, true});
-  run.entries.push_back({"新增 Python 配置…", "", [this] { add_python_launch_config(); }});
-  run.entries.push_back({"运行当前文件", "Ctrl+F5", [this] { run_current(false); }});
+  run.entries.push_back(
+      {"非调试运行 Python 文件", "Ctrl+F5", [this] { run_python_program(); }});
   run.entries.push_back(
       {"在 IPython 中运行当前文件", "", [this] { run_file_in_ipython(); }});
   run.entries.push_back({"发送到 IPython", "Shift+Enter", [this] { send_to_repl(); }});
   run.entries.push_back({"重启 IPython（清空变量）", "", [this] { restart_ipython(); }});
-  run.entries.push_back({"IPython 面板", "Ctrl+Shift+X", [this] { toggle_ipython_panel(); }});
+  run.entries.push_back({"清空 IPython 控制台", "", [this] { clear_ipython(); }});
+  run.entries.push_back({"附加到 Python 调试端口…", "", [this] {
+                           prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
+                                        [this](const std::string& text) {
+                                          if (!text.empty()) debug_attach_python(text);
+                                        });
+                         }});
+  run.entries.push_back({"", "", {}, true});
+  run.entries.push_back({"调试工具", "", {}, false, true, true});
+  run.entries.push_back({"切换断点", "F9", [this] { toggle_breakpoint(); }});
+  run.entries.push_back({"设置条件断点…", "", [this] { set_condition_breakpoint(); }});
+  run.entries.push_back({"删除所有断点", "", [this] { delete_all_breakpoints(); }});
+  run.entries.push_back({"求值表达式…", "", [this] { evaluate_expression(); }});
+  run.entries.push_back({"添加监视…", "", [this] { add_watch(); }});
+  run.entries.push_back({"清除所有监视", "", [this] { clear_watches(); }});
+  run.entries.push_back(
+      {"打开调试控制台", "Ctrl+Shift+Y", [this] { open_debug_console(); }});
+  run.entries.push_back(
+      {"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
+  run.entries.push_back(
+      {"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
   // 仅命令面板可见：保留快捷键入口，不把「运行」下拉撑长。
-  run.entries.push_back({"编译当前文件", "Ctrl+Alt+B", [this] { run_current(true); }, false,
-                         true, false, true});
   run.entries.push_back(
       {"运行任务…", "Ctrl+Shift+B", [this] { run_task(); }, false, true, false, true});
   run.entries.push_back({"停止运行/构建", "", [this] {
@@ -827,43 +868,7 @@ void Workspace::build_menus() {
                          },
                          false, true, false, true});
   run.entries.push_back(
-      {"清空 IPython 控制台", "", [this] { clear_ipython(); }, false, true, false, true});
-  run.entries.push_back(
       {"Python 交互（REPL）", "", [this] { toggle_repl(); }, false, true, false, true});
-
-  Menu menu_debug{"调试", {}};
-  menu_debug.entries.push_back(
-      {"开始调试 / 继续", "F5", [this] { debug_start_or_continue(); }});
-  menu_debug.entries.push_back(
-      {"单步跳过 / 下一步", "F10", [this] { debug_step_over(); }});
-  menu_debug.entries.push_back(
-      {"单步进入 / 进入函数", "F11", [this] { debug_step_in(); }});
-  menu_debug.entries.push_back(
-      {"单步跳出 / 跳出函数", "Shift+F11", [this] { debug_step_out(); }});
-  menu_debug.entries.push_back(
-      {"选择调试配置…", "", [this] { choose_debug_configuration(); }});
-  menu_debug.entries.push_back(
-      {"重新启动调试", "Ctrl+Shift+F5", [this] { debug_restart(); }});
-  menu_debug.entries.push_back({"停止调试", "", [this] {
-                                  if (debug_active_) debug_stop();
-                                }});
-  menu_debug.entries.push_back({"附加到 Python 调试端口…", "", [this] {
-                                  prompt_.open("附加到 Python（host:port）", "127.0.0.1:5678",
-                                               [this](const std::string& text) {
-                                                 if (!text.empty()) debug_attach_python(text);
-                                               });
-                                }});
-  menu_debug.entries.push_back({"", "", {}, true});
-  menu_debug.entries.push_back({"求值表达式…", "", [this] { evaluate_expression(); }});
-  menu_debug.entries.push_back(
-      {"打开调试控制台", "Ctrl+Shift+Y", [this] { open_debug_console(); }});
-  menu_debug.entries.push_back({"添加监视…", "", [this] { add_watch(); }});
-  menu_debug.entries.push_back({"清除所有监视", "", [this] { clear_watches(); }});
-  menu_debug.entries.push_back({"", "", {}, true});
-  menu_debug.entries.push_back(
-      {"切换未捕获异常断点", "", [this] { toggle_exception_breakpoints(0); }});
-  menu_debug.entries.push_back(
-      {"切换已捕获异常断点", "", [this] { toggle_exception_breakpoints(1); }});
 
   Menu menu_term{"终端", {}};
   menu_term.entries.push_back({"新建终端", "Ctrl+Shift+`", [this] { term_new_tab(); }});
@@ -900,8 +905,8 @@ void Workspace::build_menus() {
   menu_.add(std::move(select));
   menu_.add(std::move(go));
   menu_.add(std::move(view));
+  menu_.add(std::move(build));
   menu_.add(std::move(run));
-  menu_.add(std::move(menu_debug));
   menu_.add(std::move(menu_term));
   menu_.add(std::move(menu_scm));
   menu_.add(std::move(help));

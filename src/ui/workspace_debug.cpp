@@ -1195,6 +1195,216 @@ void Workspace::choose_debug_configuration() {
   picker_.open("选择调试配置", std::move(items));
 }
 
+void Workspace::choose_run_project() {
+  const std::string root = workspace_launch_root();
+  if (root.empty()) {
+    notify("没有工作区，无法读取 .quanta/launch.json");
+    return;
+  }
+  const core::LaunchLoadResult doc = load_launch_config_ws(root);
+  if (!doc.exists) {
+    notify("没有找到 .quanta/launch.json，请先在 生成 菜单新增 C++ 或 Python 配置");
+    return;
+  }
+  if (!doc.ok) {
+    notify(doc.error.empty() ? "launch.json 解析失败" : doc.error);
+    return;
+  }
+  if (doc.configs.empty()) {
+    notify("launch.json 里还没有配置，请先在 生成 菜单新增 C++ 或 Python 配置");
+    return;
+  }
+  const auto apply_patch = [this, root](const std::string& name,
+                                        const core::LaunchConfigPatch& patch,
+                                        std::string* resulting) {
+    std::string error;
+    std::string result;
+    const bool ok = is_remote() ? update_remote_launch_config(name, patch, &error, &result)
+                                : core::update_launch_config(root, name, patch, &error, &result);
+    if (!ok) {
+      notify("更新 launch.json 失败：" + (error.empty() ? std::string("未知错误") : error));
+      return false;
+    }
+    if (resulting) *resulting = result.empty() ? name : result;
+    return true;
+  };
+  const core::LaunchConfig* current_cpp = nullptr;
+  if (!debug_config_name_.empty()) {
+    for (const auto& cfg : doc.configs)
+      if (cfg.name == debug_config_name_ && cfg.is_cpp()) {
+        current_cpp = &cfg;
+        break;
+      }
+  }
+  if (!current_cpp && !active_cpp_config_.empty()) {
+    for (const auto& cfg : doc.configs)
+      if (cfg.name == active_cpp_config_ && cfg.is_cpp()) {
+        current_cpp = &cfg;
+        break;
+      }
+  }
+  if (!current_cpp) {
+    for (const auto& cfg : doc.configs)
+      if (cfg.is_cpp() && !cfg.cmake_lists.empty()) {
+        current_cpp = &cfg;
+        break;
+      }
+  }
+  const core::LaunchConfig* current_py = nullptr;
+  if (!debug_config_name_.empty()) {
+    for (const auto& cfg : doc.configs)
+      if (cfg.name == debug_config_name_ && cfg.is_python() && !cfg.program.empty()) {
+        current_py = &cfg;
+        break;
+      }
+  }
+  if (!current_py) {
+    for (const auto& cfg : doc.configs)
+      if (cfg.is_python() && !cfg.program.empty()) {
+        current_py = &cfg;
+        break;
+      }
+  }
+  std::vector<Picker::Item> items;
+  // 已有配置：切换当前运行项目
+  for (const auto& cfg : doc.configs) {
+    if (cfg.name.empty()) continue;
+    if (cfg.is_cpp()) {
+      std::string detail = "切换运行配置";
+      if (!cfg.target.empty()) detail += " · target " + cfg.target;
+      else if (!cfg.cmake_lists.empty()) detail += " · " + cfg.cmake_lists;
+      else if (!cfg.program.empty()) detail += " · " + cfg.program;
+      const std::string name = cfg.name;
+      const std::string lists_raw = cfg.cmake_lists;
+      const std::string build_raw = cfg.build_directory;
+      items.push_back({"C++ 配置 · " + name, detail,
+                       [this, root, name, lists_raw, build_raw] {
+                         debug_config_name_ = name;
+                         active_cpp_config_ = name;
+                         const std::string lists =
+                             config_cmake_lists_path(root, lists_raw, &vfs_ref());
+                         if (!lists.empty()) {
+                           std::string build =
+                               resolve_config_path(root, build_raw, &vfs_ref());
+                           if (build.empty()) build = ws_join(ws_parent(lists), "build");
+                           active_cmake_lists_ = lists;
+                           active_build_dir_ = ws_abs(build);
+                         }
+                         invalidate_cmake_bar();
+                         refresh_cmake_bar(true);
+                         notify("当前运行项目：" + name);
+                       }});
+    } else if (cfg.is_python()) {
+      const std::string name = cfg.name;
+      const std::string program = cfg.program;
+      items.push_back({"Python 配置 · " + name, "切换运行配置 · " + program,
+                       [this, name, program] {
+                         debug_config_name_ = name;
+                         notify("当前运行项目：" + name + " · " + program);
+                       }});
+    }
+  }
+  // 当前 C++ 配置可切换/修改 CMake 目标
+  if (current_cpp) {
+    const std::string config_name = current_cpp->name;
+    const std::string current_lists =
+        config_cmake_lists_path(root, current_cpp->cmake_lists, &vfs_ref());
+    const std::string current_build =
+        resolve_config_path(root, current_cpp->build_directory, &vfs_ref());
+    std::vector<std::string> projects;
+    if (is_remote()) {
+      const std::string root_lists = ws_join(root, "CMakeLists.txt");
+      if (vfs_ref().stat(root_lists).is_regular) projects.push_back(root_lists);
+      for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
+        if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+            e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+            e.name.rfind("cmake-build", 0) == 0)
+          continue;
+        const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
+        if (vfs_ref().stat(sub).is_regular) projects.push_back(sub);
+      }
+    } else {
+      projects = core::find_cmake_projects(root);
+    }
+    for (const std::string& project : projects) {
+      const std::string lists = canonical_cmake_lists(project);
+      std::string build = ws_join(ws_parent(lists), "build");
+      if (!current_lists.empty() && same_path(lists, current_lists) && !current_build.empty())
+        build = current_build;
+      const std::vector<std::string> targets = discover_cmake_targets_ws(lists, build);
+      std::string rel_label;
+      if (!is_remote()) {
+        std::error_code ec;
+        const std::filesystem::path rel =
+            std::filesystem::relative(to_path(lists), to_path(root), ec);
+        rel_label = ec || rel.empty() ? lists : generic_path_label(rel);
+      } else {
+        rel_label = ws_rel(lists, root);
+        if (rel_label.empty()) rel_label = lists;
+      }
+      for (const std::string& target : targets) {
+        if (target.empty()) continue;
+        const std::string detail =
+            "更新 " + config_name + " · " + rel_label;
+        items.push_back({"C++ 目标 · " + target, detail,
+                         [this, config_name, lists, build, target, apply_patch] {
+                           core::LaunchConfigPatch patch;
+                           patch.update_cmake_lists = true;
+                           patch.cmake_lists = lists;
+                           patch.update_build_directory = true;
+                           patch.build_directory = build;
+                           patch.update_target = true;
+                           patch.target = target;
+                           std::string resulting;
+                           if (!apply_patch(config_name, patch, &resulting)) return;
+                           debug_config_name_ = resulting;
+                           active_cpp_config_ = resulting;
+                           active_cmake_lists_ = lists;
+                           active_build_dir_ = ws_abs(build);
+                           invalidate_cmake_bar();
+                           refresh_cmake_bar(true);
+                           notify("当前 C++ 配置已更新：" + resulting + " · target " + target);
+                         }});
+      }
+    }
+  }
+  // 当前 Python 配置可切换/修改运行的 .py 文件
+  if (current_py) {
+    const std::string config_name = current_py->name;
+    std::vector<std::string> files;
+    collect_python_files(root, 0, files);
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    for (const std::string& file : files) {
+      std::string rel_label;
+      if (!is_remote()) {
+        std::error_code ec;
+        const std::filesystem::path rel =
+            std::filesystem::relative(to_path(file), to_path(root), ec);
+        rel_label = ec || rel.empty() ? file : generic_path_label(rel);
+      } else {
+        rel_label = ws_rel(file, root);
+        if (rel_label.empty()) rel_label = file;
+      }
+      items.push_back({"Python 文件 · " + rel_label, "更新 " + config_name,
+                       [this, config_name, file, apply_patch] {
+                         core::LaunchConfigPatch patch;
+                         patch.update_program = true;
+                         patch.program = file;
+                         std::string resulting;
+                         if (!apply_patch(config_name, patch, &resulting)) return;
+                         debug_config_name_ = resulting;
+                         notify("当前 Python 配置已更新：" + resulting + " · " + file);
+                       }});
+    }
+  }
+  if (items.empty()) {
+    notify("launch.json 没有可选择的 C++/Python 配置，请先在 生成 菜单新增配置");
+    return;
+  }
+  picker_.open("选择运行项目", std::move(items));
+}
+
 void Workspace::show_debug_output() {
   debug_out_.set_visible(true);
   panel_.set_visible(false);
@@ -1207,6 +1417,10 @@ void Workspace::show_debug_output() {
   }
   if (hid_term && term_focused()) set_focus(FocusArea::Editor);
   lsp_dirty_ = true;
+}
+
+void Workspace::debug_pause() {
+  if (dap_ && debug_active_ && !debug_paused_) dap_->pause();
 }
 
 void Workspace::debug_start_or_continue() {
@@ -1606,7 +1820,7 @@ void Workspace::on_debug_toolbar_click(int id) {
       debug_stop();
       break;
     case 6:
-      if (dap_ && debug_active_ && !debug_paused_) dap_->pause();
+      debug_pause();
       break;
     default:
       break;
@@ -2429,8 +2643,6 @@ void Workspace::run_cpp_program() {
       !save_document(*t))
     return;
   const std::string path = active_file_for_tools();
-  const std::string ext = path.empty() ? std::string() : lower_ext(path);
-  const bool cpp_source = ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c";
   const std::string fdir = path.empty() ? std::string() : ws_parent(path);
   const std::string lroot =
       !root_dir_.empty() ? ws_abs(root_dir_) : (fdir.empty() ? ws_abs(".") : fdir);
@@ -2537,14 +2749,134 @@ void Workspace::run_cpp_program() {
     layout_views();
     return;
   }
-  if (cpp_source) {
+  panel_.set_visible(true);
+  panel_.set_title("运行");
+  panel_.clear();
+  panel_.append("没有可运行的 C++ 程序：请先在 生成 → 新增 C++ 配置 中添加配置，"
+                "再用 运行 → 选择运行项目 选中它\n");
+  layout_views();
+}
+
+void Workspace::run_python_program() {
+  if (debug_active_) {
+    panel_.set_visible(true);
+    panel_.set_title("运行");
+    panel_.append("正在调试中，请先停止调试再直接运行\n");
+    layout_views();
+    return;
+  }
+  if (process_running()) {
+    panel_.set_visible(true);
+    panel_.append("已有命令仍在运行，请先停止后再启动新命令\n");
+    layout_views();
+    return;
+  }
+  Tab* t = active();
+  if (t && !t->is_virtual() && !t->doc->path().empty() && t->doc->dirty() &&
+      !save_document(*t))
+    return;
+  const std::string path = active_file_for_tools();
+  const std::string fdir = path.empty() ? std::string() : ws_parent(path);
+  const std::string lroot =
+      !root_dir_.empty() ? ws_abs(root_dir_) : (fdir.empty() ? ws_abs(".") : fdir);
+  const core::LaunchLoadResult doc = load_launch_config_ws(lroot);
+  if (doc.exists && !doc.ok) {
+    panel_.set_visible(true);
+    panel_.set_title("运行");
+    panel_.clear();
+    panel_.append((doc.error.empty() ? "launch.json 解析失败" : doc.error) + "\n");
+    notify("launch.json 解析失败，请修正后再运行");
+    layout_views();
+    return;
+  }
+  const core::LaunchConfig* chosen = nullptr;
+  if (doc.ok) {
+    const auto usable_python = [](const core::LaunchConfig& cfg) {
+      return cfg.is_python() && !cfg.program.empty();
+    };
+    if (!debug_config_name_.empty()) {
+      for (const auto& cfg : doc.configs)
+        if (cfg.name == debug_config_name_ && usable_python(cfg)) {
+          chosen = &cfg;
+          break;
+        }
+    }
+    if (!chosen) {
+      for (const auto& cfg : doc.configs)
+        if (usable_python(cfg)) {
+          chosen = &cfg;
+          break;
+        }
+    }
+  }
+  if (chosen) {
+    core::ResolvedLaunch resolved;
+    core::LaunchResolveOptions opts;
+    opts.workspace_root = lroot;
+    opts.active_file = path;
+    opts.selected_name = chosen->name;
+    opts.vfs = is_remote() ? &vfs_ref() : nullptr;
+    std::string error;
+    if (!core::resolve_launch_config(doc, opts, resolved, &error)) {
+      panel_.set_visible(true);
+      panel_.set_title("运行");
+      panel_.clear();
+      panel_.append((error.empty() ? "无法解析 Python 运行配置" : error) + "\n");
+      notify(error.empty() ? "无法解析 Python 运行配置" : error);
+      layout_views();
+      return;
+    }
+    if (!proc_) {
+      panel_.set_visible(true);
+      panel_.set_title("运行");
+      panel_.append("当前平台没有接进程宿主，无法直接运行\n");
+      layout_views();
+      return;
+    }
+    const core::LaunchConfig& cfg = resolved.config;
+    const std::string program = resolved.program;
+    if (program.empty() || !ws_stat(program).exists) {
+      panel_.set_visible(true);
+      panel_.set_title("运行");
+      panel_.clear();
+      panel_.append("找不到 Python 程序 " + program + "\n");
+      layout_views();
+      return;
+    }
+    if (!cfg.name.empty()) debug_config_name_ = cfg.name;
+    std::vector<std::pair<std::string, std::string>> env = parse_env_file(cfg.env_file);
+    for (const auto& [name, value] : cfg.env) set_env_entry(env, name, value);
+    const bool remote = is_remote();
+    std::string cmd = core::shell::target_quote(remote, program);
+    for (const std::string& arg : cfg.args)
+      cmd += " " + core::shell::target_quote(remote, arg);
+    std::string env_prefix;
+    for (const auto& [name, value] : env)
+      env_prefix += core::shell::target_env_prefix(remote, name, value);
+    const std::string cwd = resolved.cwd.empty() ? lroot : resolved.cwd;
+    panel_.set_visible(true);
+    panel_.set_title("运行");
+    panel_.clear();
+    panel_.append("$ " + cmd + "\n\n");
+    layout_views();
+    try {
+      proc_->start(core::shell::target_in_dir(remote, cwd, env_prefix + cmd));
+    } catch (const std::exception& e) {
+      panel_.append(std::string("启动失败: ") + e.what() + "\n");
+    }
+    layout_views();
+    return;
+  }
+  const std::string ext = path.empty() ? std::string() : lower_ext(path);
+  if (ext == ".py" || ext == ".ipy") {
     run_current(false);
     return;
   }
   panel_.set_visible(true);
   panel_.set_title("运行");
   panel_.clear();
-  panel_.append("没有可运行的 C++ 程序：请先打开 C++ 源文件，或通过运行菜单添加 C++ 配置\n");
+  panel_.append("没有可运行的 Python 程序：请先在 生成 → 新增 Python 配置 中添加配置，"
+                "再用 运行 → 选择运行项目 选中它\n");
   layout_views();
 }
 
@@ -3468,6 +3800,23 @@ bool Workspace::update_remote_launch_config(const std::string& name,
   if (idx < 0) return fail("找不到配置：" + name);
   core::Json updated = configs[static_cast<size_t>(idx)];
   std::string new_name = name;
+  const auto workspace_expr = [&](const std::string& abs) {
+    if (abs.empty()) return std::string();
+    const std::string rel = ws_rel(abs, root);
+    if (!rel.empty() && rel.rfind("..", 0) != 0 && rel != ".") return "${workspaceFolder}/" + rel;
+    return abs;
+  };
+  if (patch.update_cmake_lists) {
+    const std::string lists = canonical_cmake_lists(patch.cmake_lists);
+    if (lists.empty()) return fail("cmakeLists 不能为空");
+    updated.set("cmakeLists", core::Json(workspace_expr(lists)));
+  }
+  if (patch.update_build_directory) {
+    if (patch.build_directory.empty()) return fail("buildDirectory 不能为空");
+    const std::string bd = ws_abs(patch.build_directory);
+    if (bd.empty()) return fail("buildDirectory 不能为空");
+    updated.set("buildDirectory", core::Json(workspace_expr(bd)));
+  }
   if (patch.update_build_target) {
     const std::string bt = trim_simple(patch.build_target);
     if (bt.empty()) return fail("buildTarget 不能为空");
@@ -3496,6 +3845,11 @@ bool Workspace::update_remote_launch_config(const std::string& name,
     }
     updated.set("name", core::Json(new_name));
   }
+  if (patch.update_program) {
+    const std::string program = trim_simple(patch.program);
+    if (program.empty()) return fail("program 不能为空");
+    updated.set("program", core::Json(workspace_expr(program)));
+  }
   core::Json rebuilt = core::Json::array();
   for (size_t i = 0; i < configs.size(); ++i)
     rebuilt.push(static_cast<int>(i) == idx ? updated : configs[i]);
@@ -3510,11 +3864,11 @@ bool Workspace::update_remote_launch_config(const std::string& name,
 
 void Workspace::write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
                                         const std::string& target,
-                                        const std::string& active_file) {
+                                        const std::string& active_file, bool ensure_other) {
   core::LaunchAddRequest req;
   req.add_cpp = true;
   req.add_python = false;
-  req.ensure_other = true;
+  req.ensure_other = ensure_other;
   req.cmake_lists = cmake_lists;
   req.target = target;
   req.active_file = active_file;
@@ -3532,10 +3886,11 @@ void Workspace::write_cpp_launch_config(const std::string& root, const std::stri
 void Workspace::write_python_launch_config(const std::string& root,
                                            const std::string& python_program,
                                            const std::string& active_file,
-                                           const std::string& cmake_lists) {
+                                           const std::string& cmake_lists,
+                                           bool ensure_other) {
   core::LaunchAddRequest req;
   req.add_python = true;
-  req.ensure_other = true;
+  req.ensure_other = ensure_other;
   req.python_program = python_program;
   req.active_file = active_file;
   req.cmake_lists = cmake_lists;
@@ -3631,14 +3986,14 @@ void Workspace::add_build_launch_config() {
         std::vector<Picker::Item> items;
         for (const std::string& target : targets) {
           items.push_back({target, lists, [this, root, lists, active, target] {
-                             write_cpp_launch_config(root, lists, target, active);
+                             write_cpp_launch_config(root, lists, target, active, true);
                            }});
         }
         picker_.open("选择要调试的 C++ 目标", std::move(items));
         return;
       }
-      write_cpp_launch_config(root, lists,
-                              targets.empty() ? std::string() : targets.front(), active);
+      write_cpp_launch_config(root, lists, targets.empty() ? std::string() : targets.front(),
+                              active, true);
       return;
     }
     // 没有 CMakeLists.txt：只生成 Python 配置（活动 .py 优先，其次扫描工作区）。
@@ -3654,7 +4009,7 @@ void Workspace::add_build_launch_config() {
                           "工作区里没有找到 CMakeLists.txt 或可调试的 Python 文件", {});
       return;
     }
-    write_python_launch_config(root, python, active, {});
+    write_python_launch_config(root, python, active, {}, true);
   };
   choose_cmake_lists_then("生成调试配置", continue_with);
 }

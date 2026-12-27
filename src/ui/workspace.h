@@ -265,6 +265,7 @@ class Workspace {
   void load_settings();
   void save_settings();
   void debug_start_or_continue();
+  void debug_pause();
   void debug_step_over();
   void debug_step_in();
   void debug_step_out();
@@ -276,6 +277,8 @@ class Workspace {
   void debug_attach_python(const std::string& endpoint);
   /// 从 launch.json 选择配置，下一次 F5 使用它。
   void choose_debug_configuration();
+  /// 运行菜单「选择运行项目…」：切换已有 C++/Python 配置，或修改当前配置的目标/脚本。
+  void choose_run_project();
   void debug_on_ready();
   void debug_on_stopped(const std::string& reason);
   void debug_on_stack(const std::vector<core::DapFrame>& frames);
@@ -414,8 +417,10 @@ class Workspace {
 
   /// 编译当前文件；run=true 时编译成功接着跑。
   void run_current(bool compile_only);
-  /// 运行 C++ 程序（优先用 launch.json 中活动 C++ 配置的 program；没有配置时回退单文件编译运行）。
+  /// 非调试运行选中的 launch.json C++ 配置（不再回退单文件 g++ 直编）。
   void run_cpp_program();
+  /// 非调试运行 Python 程序（优先 launch.json 中活动 Python 配置，其次当前 .py）。
+  void run_python_program();
   /// F7：按工作区的 CMakeLists.txt / Makefile 构建整个项目。
   void build_project();
   /// Ctrl+Shift+F7：清理后重新构建项目。
@@ -767,10 +772,12 @@ class Workspace {
   std::vector<std::string> discover_cmake_targets_ws(const std::string& cmake_lists,
                                                      const std::string& build_dir = {});
   void write_cpp_launch_config(const std::string& root, const std::string& cmake_lists,
-                               const std::string& target, const std::string& active_file);
+                               const std::string& target, const std::string& active_file,
+                               bool ensure_other = false);
   void write_python_launch_config(const std::string& root, const std::string& python_program,
                                   const std::string& active_file,
-                                  const std::string& cmake_lists);
+                                  const std::string& cmake_lists,
+                                  bool ensure_other = false);
   void report_launch_write(bool ok, const std::string& written_path,
                            const std::vector<std::string>& names, const std::string& error,
                            const std::string& warning);
