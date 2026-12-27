@@ -78,6 +78,7 @@ class GitLogView {
   bool right_click(double x, double y);
   void mouse_move(double x, double y);
   bool mouse_move_changed(double x, double y);
+  void mouse_up();
   void scroll(double rows);
   double scroll_pos() const { return list_scroll_.pos; }
   uint64_t content_revision() const { return ui_rev_; }
@@ -127,8 +128,23 @@ class GitLogView {
   Rect cmp_expand_all_btn_;
   Rect detail_fold_all_btn_;
   Rect detail_expand_all_btn_;
+  bool cmp_scroll_drag_ = false;
+  bool detail_scroll_drag_ = false;
+  double cmp_scroll_grab_ = 0.0;
+  double detail_scroll_grab_ = 0.0;
   void set_compare_all_collapsed(bool collapsed);
   void set_detail_all_collapsed(bool collapsed);
+  bool scrollbar_geom(const Rect& area, const ScrollModel& scroll, int total, double row_h,
+                      double& tx, double& ty, double& th, double& thumb_h,
+                      double& thumb_y) const;
+  bool scrollbar_hit(const Rect& area, const ScrollModel& scroll, int total, double row_h,
+                     double x, double y) const;
+  bool scrollbar_grab_at(const Rect& area, const ScrollModel& scroll, int total, double row_h,
+                         double y, double& grab) const;
+  void scrollbar_drag_to(const Rect& area, ScrollModel& scroll, int total, double row_h,
+                         double y, double grab) const;
+  void draw_list_scrollbar(Painter& p, const Theme& t, const Rect& area,
+                           const ScrollModel& scroll, int total, double row_h) const;
 
   bool all_branches_ = true;
   std::string current_branch_;

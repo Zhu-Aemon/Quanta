@@ -3985,11 +3985,12 @@ void test_git_log_and_scm_views() {
     });
   };
   // 提交详情文件列表：全部折叠 / 全部展开
-  log.set_selected_files(
-      "h9", {core::GitCommitFile{'M', "", "src/a.cpp", 1, 0},
-             core::GitCommitFile{'M', "", "src/b.cpp", 1, 0},
-             core::GitCommitFile{'M', "", "other/c.cpp", 1, 0},
-             core::GitCommitFile{'M', "", "root.txt", 1, 0}});
+  std::vector<core::GitCommitFile> many_detail = {
+      {'M', "", "src/a.cpp", 1, 0},   {'M', "", "src/b.cpp", 1, 0},
+      {'M', "", "other/c.cpp", 1, 0}, {'M', "", "root.txt", 1, 0}};
+  for (int i = 0; i < 30; ++i)
+    many_detail.push_back({'M', "", "dir" + std::to_string(i) + "/f.txt", 1, 0});
+  log.set_selected_files("h9", many_detail);
   RecordingPainter detail_p;
   log.draw(detail_p, light);
   double dbx = 0, dby = 0;
@@ -4001,8 +4002,25 @@ void test_git_log_and_scm_views() {
   check(!has_text(detail_folded, "a.cpp") && !has_text(detail_folded, "c.cpp") &&
             has_text(detail_folded, "root.txt") && has_text(detail_folded, "src"),
         "提交详情全部折叠后只保留目录与根文件，展开按钮出现");
+  ui::Rect detail_scroll_track{};
+  for (const auto& f : detail_folded.fills)
+    if (std::abs(f.w - 6.0) < 0.2 && f.h > detail_scroll_track.h) detail_scroll_track = f;
+  check(detail_scroll_track.h > 20.0, "提交详情折叠后目录仍可滚动并显示 6px 滚动条");
+  if (detail_scroll_track.h > 20.0) {
+    log.mouse_down(detail_scroll_track.x + 3.0, detail_scroll_track.y + 8.0);
+    log.mouse_move(detail_scroll_track.x + 3.0,
+                   detail_scroll_track.y + detail_scroll_track.h - 8.0);
+    log.mouse_up();
+    RecordingPainter detail_scrolled;
+    log.draw(detail_scrolled, light);
+    check(!has_text(detail_scrolled, "src") && has_text(detail_scrolled, "dir29"),
+          "拖动提交详情滚动条可滚动折叠后的目录列表");
+  }
   double dex = 0, dey = 0;
-  check(find_btn(detail_folded, "全部展开", dex, dey), "提交详情全部折叠后显示全部展开按钮");
+  RecordingPainter detail_for_expand;
+  log.draw(detail_for_expand, light);
+  check(find_btn(detail_for_expand, "全部展开", dex, dey),
+        "提交详情全部折叠后显示全部展开按钮");
   log.mouse_down(dex, dey);
   RecordingPainter detail_expanded;
   log.draw(detail_expanded, light);
@@ -4017,10 +4035,13 @@ void test_git_log_and_scm_views() {
   check(diff_file.empty(), "GitLogView 双击提交行不再自动打开第一个改动文件");
 
   // 版本对比模式：列出两个版本间所有改动文件，支持全部折叠/展开，点击文件回调打开并排 Diff
-  log.set_compare("h2", "h2 · feat", "h1", "h1 · init",
-                  {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2},
-                   core::GitCommitFile{'A', "", "src/new.cpp", 5, 0},
-                   core::GitCommitFile{'M', "", "other/x.cpp", 1, 1}});
+  std::vector<core::GitCommitFile> many_cmp = {
+      {'M', "", "src/main.cpp", 10, 2},
+      {'A', "", "src/new.cpp", 5, 0},
+      {'M', "", "other/x.cpp", 1, 1}};
+  for (int i = 0; i < 30; ++i)
+    many_cmp.push_back({'M', "", "dir" + std::to_string(i) + "/f.txt", 1, 0});
+  log.set_compare("h2", "h2 · feat", "h1", "h1 · init", many_cmp);
   RecordingPainter cmp_painter;
   log.draw(cmp_painter, light);
   std::string cmp_title;
@@ -4047,6 +4068,19 @@ void test_git_log_and_scm_views() {
   check(!has_text(cmp_folded, "main.cpp") && !has_text(cmp_folded, "new.cpp") &&
             has_text(cmp_folded, "src") && has_text(cmp_folded, "other"),
         "版本对比全部折叠后只保留目录行");
+  ui::Rect cmp_scroll_track{};
+  for (const auto& f : cmp_folded.fills)
+    if (std::abs(f.w - 6.0) < 0.2 && f.h > cmp_scroll_track.h) cmp_scroll_track = f;
+  check(cmp_scroll_track.h > 20.0, "版本对比折叠后目录列表右侧仍显示滚动条");
+  if (cmp_scroll_track.h > 20.0) {
+    log.mouse_down(cmp_scroll_track.x + 3.0,
+                   cmp_scroll_track.y + cmp_scroll_track.h - 4.0);
+    log.mouse_up();
+    RecordingPainter cmp_scrolled;
+    log.draw(cmp_scrolled, light);
+    check(!has_text(cmp_scrolled, "src") && has_text(cmp_scrolled, "dir29"),
+          "点击版本对比滚动条可滚动折叠后的目录列表");
+  }
   double cex = 0, cey = 0;
   check(find_btn(cmp_folded, "全部展开", cex, cey), "版本对比折叠后显示全部展开按钮");
   log.mouse_down(cex, cey);

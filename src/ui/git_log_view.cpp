@@ -212,6 +212,8 @@ void GitLogView::set_compare_all_collapsed(bool collapsed) {
     }
   }
   rebuild_compare_tree();
+  cmp_scroll_.pos = 0;
+  ++cmp_scroll_.rev;
   hot_cmp_file_ = -1;
   ++ui_rev_;
 }
@@ -226,8 +228,62 @@ void GitLogView::set_detail_all_collapsed(bool collapsed) {
     }
   }
   rebuild_detail_tree();
+  files_scroll_.pos = 0;
+  ++files_scroll_.rev;
   hot_file_ = -1;
   ++ui_rev_;
+}
+
+bool GitLogView::scrollbar_geom(const Rect& area, const ScrollModel& scroll, int total,
+                                double row_h, double& tx, double& ty, double& th,
+                                double& thumb_h, double& thumb_y) const {
+  if (area.empty() || total <= 0 || row_h <= 0.0) return false;
+  const double fvis = std::max(1.0, area.h / row_h);
+  if (ScrollModel::max_scroll(total, fvis) <= 0.0) return false;
+  tx = area.right() - 8.0;
+  ty = area.y + 4.0;
+  th = std::max(0.0, area.h - 8.0);
+  if (th <= 8.0) return false;
+  const double shown = std::min(static_cast<double>(total), std::max(1.0, std::floor(fvis)));
+  thumb_h = std::clamp(th * shown / static_cast<double>(total), 24.0, th);
+  thumb_y = ty + (th - thumb_h) * scroll.ratio(total, fvis);
+  return true;
+}
+
+bool GitLogView::scrollbar_hit(const Rect& area, const ScrollModel& scroll, int total,
+                               double row_h, double x, double y) const {
+  double tx, ty, th, thumb_h, thumb_y;
+  if (!scrollbar_geom(area, scroll, total, row_h, tx, ty, th, thumb_h, thumb_y)) return false;
+  return x >= tx - 3.0 && x <= tx + 9.0 && y >= area.y && y < area.bottom();
+}
+
+bool GitLogView::scrollbar_grab_at(const Rect& area, const ScrollModel& scroll, int total,
+                                   double row_h, double y, double& grab) const {
+  double tx, ty, th, thumb_h, thumb_y;
+  if (!scrollbar_geom(area, scroll, total, row_h, tx, ty, th, thumb_h, thumb_y)) return false;
+  if (y < thumb_y || y > thumb_y + thumb_h) return false;
+  grab = y - thumb_y;
+  return true;
+}
+
+void GitLogView::scrollbar_drag_to(const Rect& area, ScrollModel& scroll, int total,
+                                   double row_h, double y, double grab) const {
+  double tx, ty, th, thumb_h, thumb_y;
+  if (!scrollbar_geom(area, scroll, total, row_h, tx, ty, th, thumb_h, thumb_y)) return;
+  const double fvis = std::max(1.0, area.h / row_h);
+  const double max_scroll = ScrollModel::max_scroll(total, fvis);
+  const double span = std::max(1.0, th - thumb_h);
+  const double top = std::clamp(y - grab, ty, ty + span);
+  scroll.scroll_to((top - ty) / span * max_scroll, total, fvis);
+}
+
+void GitLogView::draw_list_scrollbar(Painter& p, const Theme& t, const Rect& area,
+                                     const ScrollModel& scroll, int total,
+                                     double row_h) const {
+  double tx, ty, th, thumb_h, thumb_y;
+  if (!scrollbar_geom(area, scroll, total, row_h, tx, ty, th, thumb_h, thumb_y)) return;
+  p.fill(Rect{tx, ty, 6.0, th}, t.text_tertiary.with_alpha(0.10));
+  p.fill(Rect{tx, thumb_y, 6.0, thumb_h}, t.text_tertiary.with_alpha(0.55));
 }
 
 void GitLogView::rebuild_detail_tree() {
@@ -541,6 +597,7 @@ void GitLogView::draw(Painter& p, const Theme& t) {
       const double name_max = std::max(20.0, rx_stat - 10.0 - name_x);
       p.text(name_x, fbase, ellipsize_end(p, tr.label, name_max), t.text_primary);
     }
+    draw_list_scrollbar(p, t, cmp_files_area_, cmp_scroll_, n_tree, frh);
     p.restore();
     p.restore();
     return;
@@ -909,6 +966,7 @@ void GitLogView::draw(Painter& p, const Theme& t) {
       const double name_max = std::max(20.0, rx_stat - 10.0 - name_x);
       p.text(name_x, fbase, ellipsize_end(p, tr.label, name_max), t.text_primary);
     }
+    draw_list_scrollbar(p, t, files_area_, files_scroll_, n_tree, frh);
     p.restore();
     p.restore();
   } else {
@@ -1093,6 +1151,17 @@ bool GitLogView::mouse_down(double x, double y, bool double_click) {
       set_compare_all_collapsed(false);
       return true;
     }
+    if (scrollbar_hit(cmp_files_area_, cmp_scroll_, static_cast<int>(cmp_tree_.size()),
+                      detail_row_h(), x, y)) {
+      cmp_scroll_drag_ = true;
+      if (!scrollbar_grab_at(cmp_files_area_, cmp_scroll_, static_cast<int>(cmp_tree_.size()),
+                             detail_row_h(), y, cmp_scroll_grab_))
+        cmp_scroll_grab_ = 14.0;
+      scrollbar_drag_to(cmp_files_area_, cmp_scroll_, static_cast<int>(cmp_tree_.size()),
+                        detail_row_h(), y, cmp_scroll_grab_);
+      ++ui_rev_;
+      return true;
+    }
     if (inside_rc(cmp_files_area_, x, y)) {
       const int tidx = cmp_scroll_.hit_row(y - cmp_files_area_.y, detail_row_h(),
                                            static_cast<int>(cmp_tree_.size()));
@@ -1122,6 +1191,17 @@ bool GitLogView::mouse_down(double x, double y, bool double_click) {
   }
   if (!detail_expand_all_btn_.empty() && inside_rc(detail_expand_all_btn_, x, y)) {
     set_detail_all_collapsed(false);
+    return true;
+  }
+  if (scrollbar_hit(files_area_, files_scroll_, static_cast<int>(detail_tree_.size()),
+                    detail_row_h(), x, y)) {
+    detail_scroll_drag_ = true;
+    if (!scrollbar_grab_at(files_area_, files_scroll_, static_cast<int>(detail_tree_.size()),
+                           detail_row_h(), y, detail_scroll_grab_))
+      detail_scroll_grab_ = 14.0;
+    scrollbar_drag_to(files_area_, files_scroll_, static_cast<int>(detail_tree_.size()),
+                      detail_row_h(), y, detail_scroll_grab_);
+    ++ui_rev_;
     return true;
   }
   for (const ToolbarBtn& btn : detail_btns_) {
@@ -1201,6 +1281,18 @@ bool GitLogView::mouse_move_changed(double x, double y) {
   const int prev_cmp = hot_cmp_file_;
   last_x_ = x;
   last_y_ = y;
+  if (cmp_scroll_drag_) {
+    scrollbar_drag_to(cmp_files_area_, cmp_scroll_, static_cast<int>(cmp_tree_.size()),
+                      detail_row_h(), y, cmp_scroll_grab_);
+    ++ui_rev_;
+    return true;
+  }
+  if (detail_scroll_drag_) {
+    scrollbar_drag_to(files_area_, files_scroll_, static_cast<int>(detail_tree_.size()),
+                      detail_row_h(), y, detail_scroll_grab_);
+    ++ui_rev_;
+    return true;
+  }
   hot_btn_ = -1;
   hot_row_ = -1;
   hot_file_ = -1;
@@ -1240,6 +1332,13 @@ bool GitLogView::mouse_move_changed(double x, double y) {
                        hot_cmp_file_ != prev_cmp;
   if (changed) ++ui_rev_;
   return changed;
+}
+
+void GitLogView::mouse_up() {
+  if (!cmp_scroll_drag_ && !detail_scroll_drag_) return;
+  cmp_scroll_drag_ = false;
+  detail_scroll_drag_ = false;
+  ++ui_rev_;
 }
 
 void GitLogView::scroll(double rows) {

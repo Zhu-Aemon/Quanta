@@ -173,6 +173,7 @@ class GitLogTabContent final : public TabContent {
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
   bool mouse_move_changed(int x, int y) override { return view_.mouse_move_changed(x, y); }
+  void mouse_up() override { view_.mouse_up(); }
   bool right_click(int x, int y) override {
     view_.right_click(x, y);
     return true;
