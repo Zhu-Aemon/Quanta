@@ -287,6 +287,13 @@ class Workspace {
   std::string to_shadow_path(const std::string& path) const;
   std::string from_shadow_path(const std::string& path) const;
   void debug_on_variables(const std::vector<core::DapVar>& vars);
+  void rebuild_variable_rows();
+  void toggle_debug_variable(const std::string& key);
+  void rebuild_debug_scope_bindings(const std::string& source);
+  int debug_binding_index_for(const std::string& base, size_t offset) const;
+  void refresh_debug_inline_values();
+  void debug_hover_tick(bool& repaint);
+  void clear_debug_hover();
   void debug_show_value(const std::string& value);
   /// 当前帧的变量与监视结果（与调试面板同源）；回归测试直接断言。
   const std::vector<core::DapVar>& debug_variables() const { return vars_; }
@@ -1264,6 +1271,29 @@ class Workspace {
   bool exc_caught_ = false;    // 已捕获异常处停下
   int debug_row_ = -1;
   std::string debug_path_;         // 当前堆栈帧路径，仅用于停住位置与内联值
+  std::map<std::string, std::vector<core::DapVar>> var_children_;
+  std::map<std::string, core::DapVar> var_nodes_;
+  std::set<std::string> expanded_vars_;
+  std::set<std::string> pending_vars_;
+  uint64_t var_tree_gen_ = 0;
+  struct DebugScopeDecl {
+    std::string name;
+    size_t start_off = 0;
+    size_t scope_start = 0;
+    size_t scope_end = 0;
+    int line = 0;
+  };
+  struct DebugVarBinding {
+    std::string base;
+    std::string display;
+    core::DapVar var;
+    int decl_id = -1;
+  };
+  std::vector<DebugScopeDecl> debug_decls_;
+  std::vector<DebugVarBinding> debug_bindings_;
+  uint64_t debug_hover_gen_ = 0;
+  std::string debug_hover_expr_;
+  bool debug_hover_shown_ = false;
   std::string alias_real_root_;    // 启用非 ASCII 影子时的真实根
   std::string alias_shadow_root_;  // 影子根；空表示没启用
   /// 最近一次编译的真实目录：影子目录里编译出的相对诊断路径要按它还原。

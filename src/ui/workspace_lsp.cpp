@@ -2515,6 +2515,7 @@ bool Workspace::lsp_tick() {
   ipython_completion_tick();
   bool repaint = lsp_dirty_;
   lsp_dirty_ = false;
+  debug_hover_tick(repaint);
   expire_lsp_pending();
   // 大文件查找防抖到期：统一在这里做一次全量扫描，避免每次按键都卡一下。
   if (find_refresh_due_ > 0 && now_ms() >= find_refresh_due_) {
@@ -2694,7 +2695,8 @@ bool Workspace::lsp_tick() {
   }
 
   // 悬停提示：鼠标在顶层编辑区真实代码字符上方静置 600ms 时才请求服务器
-  if (!diff_active && hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
+  if (!diff_active && !(debug_active_ && debug_paused_) && hover_text_.empty() &&
+      hover_pending_ < 0 && hover_move_ms_ > 0 &&
       now_ms() - hover_move_ms_ > 600 && now_ms() - lsp_change_ms_ > 1500 &&
       hit_layer_at(last_x_, last_y_) == UiLayer::EditorPane &&
       last_x_ >= editor_x_ && last_y_ >= editor_top_ &&

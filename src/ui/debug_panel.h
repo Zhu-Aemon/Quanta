@@ -47,7 +47,18 @@ class DebugPanel {
   /// 点了哪一行异常断点：0 未捕获、1 已捕获；不是异常行返回 -1。
   int mouse_exception(double x, double y);
   void set_frames(std::vector<core::DapFrame> frames);
+  struct VariableRow {
+    core::DapVar var;
+    int depth = 0;
+    bool expanded = false;
+    bool expandable = false;
+    std::string key;
+  };
   void set_variables(std::vector<core::DapVar> vars);
+  void set_variable_rows(std::vector<VariableRow> rows);
+  const std::vector<VariableRow>& variable_rows() const { return var_rows_; }
+  /// 鼠标落在变量行时返回该行 key（用于展开/折叠），否则返回空串。
+  std::string variable_key_at(double x, double y) const;
   void set_watches(std::vector<WatchRow> rows);
   void clear();
 
@@ -69,7 +80,7 @@ class DebugPanel {
   int exc_caught_row() const { return head_rows() + 1; }
   int vars_title_row() const { return head_rows() + 2; }
   int vars_first_row() const { return vars_title_row() + 1; }
-  int watch_title_row() const { return vars_first_row() + static_cast<int>(vars_.size()); }
+  int watch_title_row() const { return vars_first_row() + static_cast<int>(var_rows_.size()); }
   int watch_first_row() const { return watch_title_row() + 1; }
   int frames_title_row() const { return watch_first_row() + static_cast<int>(watches_.size()); }
   int frames_first_row() const { return frames_title_row() + 1; }
@@ -83,7 +94,7 @@ class DebugPanel {
 
   std::vector<BreakpointRow> breaks_;
   std::vector<core::DapFrame> frames_;
-  std::vector<core::DapVar> vars_;
+  std::vector<VariableRow> var_rows_;
   std::vector<WatchRow> watches_;
   bool exc_uncaught_ = false;
   bool exc_caught_ = false;

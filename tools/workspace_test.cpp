@@ -7505,6 +7505,307 @@ void test_run_cpp_debug_toolbar_and_folds(const fs::path& root) {
         "视图菜单「代码折叠」可再次关闭");
 }
 
+
+void test_debug_inline_hover_and_variables_tree(const fs::path& root) {
+  const fs::path src = root / "debug-inline-hover.cpp";
+  write_file(src, "int i = 10;\nvoid f() {\n  i = i + 1;\n  return;\n}\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_path(src.string());
+  ws.debug_on_stopped("breakpoint");
+  ws.debug_on_stack({core::DapFrame{1, "f", core::from_path(src), 3}});
+  ws.debug_on_variables({core::DapVar{"i", "10", "int", 0},
+                         core::DapVar{"flag", "true", "bool", 0},
+                         core::DapVar{"vec", "{1, 2}", "std::vector<int>", 0}});
+  PositionPainter p1;
+  ws.draw(p1);
+  int i10_lines = 0;
+  bool flag_inline = false;
+  bool vec_inline = false;
+  double hover_x = 0, hover_y = 0;
+  for (const auto& e : p1.entries) {
+    if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+        e.text.rfind("i = 10", 0) == 0)
+      ++i10_lines;
+    if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+        e.text.find("i = 10, flag = true") != std::string::npos)
+      flag_inline = true;
+    if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+        e.text.find("vec") != std::string::npos)
+      vec_inline = true;
+    if (e.x > 288.0 && e.baseline > 100.0 && e.baseline < 130.0 && hover_x == 0 &&
+        e.text.find("int") == std::string::npos) {
+      const size_t pos = e.text.find('i');
+      if (pos != std::string::npos) {
+        hover_x = e.x + static_cast<double>(pos) * 8.0 + 2.0;
+        hover_y = e.baseline - 5.0;
+      }
+    }
+  }
+  check(i10_lines >= 2 && flag_inline && !vec_inline,
+        "调试行内值按行显示简单变量并随暂停行补充全部简单变量，复杂容器不显示");
+
+  ws.debug_on_variables({core::DapVar{"i", "11", "int", 0},
+                         core::DapVar{"flag", "false", "bool", 0},
+                         core::DapVar{"vec", "{3}", "std::vector<int>", 0}});
+  PositionPainter p2;
+  ws.draw(p2);
+  int i11_lines = 0;
+  bool old_inline = false, new_flag_inline = false;
+  for (const auto& e : p2.entries) {
+    if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+        e.text.rfind("i = 11", 0) == 0)
+      ++i11_lines;
+    if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+        e.text.find("i = 10") != std::string::npos)
+      old_inline = true;
+    if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+        e.text.find("i = 11, flag = false") != std::string::npos)
+      new_flag_inline = true;
+  }
+  check(i11_lines >= 2 && !old_inline && new_flag_inline,
+        "单步修改变量后，声明行与使用行的行内值同步更新且不保留旧值");
+
+  check(hover_x > 0, "定位调试悬停变量 i");
+  if (hover_x > 0) {
+    ws.mouse_move(hover_x, hover_y);
+    std::this_thread::sleep_for(std::chrono::milliseconds(320));
+    ws.lsp_tick();
+    PositionPainter p3;
+    ws.draw(p3);
+    bool hover_ok = false;
+    for (const auto& e : p3.entries)
+      if (e.text.find("i = 11") != std::string::npos &&
+          e.text.find("(int)") != std::string::npos)
+        hover_ok = true;
+    check(hover_ok, "调试暂停时鼠标悬停变量显示当前值与类型");
+  }
+
+  // DapClient 异步求值带独立回调，响应不会和其他求值串台。
+  {
+    auto tr = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* st = tr.get();
+    core::DapClient dap;
+    dap.attach(std::move(tr));
+    check(dap.start("gdb", "."), "启动脚本化 DAP 客户端");
+    std::string eval_value;
+    bool eval_ok = false;
+    const int seq = dap.evaluate_async("outer.inner", "hover",
+                                       [&](const std::string& value, bool ok) {
+                                         eval_value = value;
+                                         eval_ok = ok;
+                                       });
+    bool sent_hover = false;
+    for (const auto& req : dap_requests(st->outgoing)) {
+      if (req.seq != seq || req.command != "evaluate") continue;
+      const core::Json* ctx = req.arguments.find("context");
+      sent_hover = ctx && ctx->is_string() && ctx->str() == "hover";
+    }
+    st->incoming += dap_frame(dap_response(seq, "evaluate", R"({"result":"42"})"));
+    dap.pump();
+    check(sent_hover && eval_ok && eval_value == "42",
+          "调试悬停表达式通过带独立回调的 DAP evaluate 返回结果");
+    dap.stop();
+  }
+
+  // C++ 同名变量遮蔽：外层 i 与循环内 i 按词法作用域分别绑定，外层不跟内层乱变。
+  {
+    const fs::path shadow_src = root / "debug-shadow.cpp";
+    write_file(shadow_src,
+               "int main() {\n"
+               "  int i = 7;\n"
+               "  for (int j = 0; j < 3; ++j) {\n"
+               "    int i = 999;\n"
+               "    i = i + 1;\n"
+               "    std::printf(\"test i %d\\n\", i);\n"
+               "  }\n"
+               "  // return i;\n"
+               "  /* i = i + 1; */\n"
+               "  return i;\n"
+               "}\n");
+    ui::Workspace sw(ui::Theme{});
+    sw.set_metrics(8, 16, 20, 15);
+    sw.resize(1280, 860);
+    sw.open_path(shadow_src.string());
+    sw.debug_on_stopped("breakpoint");
+    sw.debug_on_stack({core::DapFrame{1, "main", core::from_path(shadow_src), 5}});
+    sw.debug_on_variables({core::DapVar{"i", "1000", "int", 0},
+                           core::DapVar{"j", "1", "int", 0},
+                           core::DapVar{"i #2", "7", "int", 0}});
+    PositionPainter sp;
+    sw.draw(sp);
+    int outer7 = 0;
+    int inner1000 = 0;
+    double outer_hover_x = 0, outer_hover_y = 0;
+    double inner_hover_x = 0, inner_hover_y = 0;
+    for (const auto& e : sp.entries) {
+      if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 500.0) {
+        if (e.text == "i = 7") ++outer7;
+        if (e.text.rfind("i = 1000", 0) == 0) ++inner1000;
+      }
+      if (e.x > 288.0 && e.baseline > 100.0 && e.baseline < 135.0) {
+        const size_t p = e.text.find("i = ");
+        if (p != std::string::npos && outer_hover_x == 0) {
+          outer_hover_x = e.x + static_cast<double>(p) * 8.0 + 2.0;
+          outer_hover_y = e.baseline - 5.0;
+        }
+      }
+      if (e.x > 288.0 && e.baseline > 180.0 && e.baseline < 205.0) {
+        const size_t p = e.text.find("i =");
+        if (p != std::string::npos && inner_hover_x == 0) {
+          inner_hover_x = e.x + static_cast<double>(p) * 8.0 + 2.0;
+          inner_hover_y = e.baseline - 5.0;
+        }
+      }
+    }
+    check(outer7 == 2 && inner1000 == 3,
+          "同名遮蔽变量按作用域显示：外层 i 保持 7，内层 i 显示 1000，注释行不显示行内值");
+    check(outer_hover_x > 0 && inner_hover_x > 0, "定位内外层 i 的悬停位置");
+    if (outer_hover_x > 0) {
+      sw.mouse_move(outer_hover_x, outer_hover_y);
+      std::this_thread::sleep_for(std::chrono::milliseconds(320));
+      sw.lsp_tick();
+      PositionPainter hp;
+      sw.draw(hp);
+      bool outer_ok = false;
+      for (const auto& e : hp.entries)
+        if (e.text.find("i = 7") != std::string::npos &&
+            e.text.find("(int)") != std::string::npos &&
+            e.text.find("外层") != std::string::npos)
+          outer_ok = true;
+      check(outer_ok, "悬停外层 i 显示外层实际值 7 而非内层值");
+    }
+    if (inner_hover_x > 0) {
+      sw.mouse_move(inner_hover_x, inner_hover_y);
+      std::this_thread::sleep_for(std::chrono::milliseconds(320));
+      sw.lsp_tick();
+      PositionPainter hp;
+      sw.draw(hp);
+      bool inner_ok = false;
+      for (const auto& e : hp.entries)
+        if (e.text.find("i = 1000") != std::string::npos &&
+            e.text.find("(int)") != std::string::npos)
+          inner_ok = true;
+      check(inner_ok, "悬停内层 i 显示内层实际值 1000");
+    }
+    // 停在内部重声明那一行时 gdb 已返回内层 i=0 与外层 i #2=7，外层仍须显示 7。
+    sw.debug_on_stopped("breakpoint");
+    sw.debug_on_stack({core::DapFrame{1, "main", core::from_path(shadow_src), 4}});
+    sw.debug_on_variables({core::DapVar{"i", "0", "int", 0},
+                           core::DapVar{"j", "0", "int", 0},
+                           core::DapVar{"i #2", "7", "int", 0}});
+    PositionPainter dp;
+    sw.draw(dp);
+    int decl_outer7 = 0;
+    bool decl_inner0 = false;
+    for (const auto& e : dp.entries) {
+      if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 500.0) {
+        if (e.text == "i = 7") ++decl_outer7;
+        if (e.text.rfind("i = 0", 0) == 0) decl_inner0 = true;
+      }
+    }
+    check(decl_outer7 == 2 && decl_inner0,
+          "停在内层声明行时外层 i 仍显示 7，内层 i 显示 0");
+  }
+
+  // DapClient 合并 gdb 的 Arguments + Locals 两个作用域，避免只看到入参。
+  {
+    auto tr = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* st = tr.get();
+    core::DapClient dap;
+    dap.attach(std::move(tr));
+    dap.start("gdb", ".");
+    std::vector<core::DapVar> merged;
+    dap.on_variables = [&](const std::vector<core::DapVar>& vars) { merged = vars; };
+    dap.select_frame(7);
+    int scopes_seq = 0;
+    for (const auto& req : dap_requests(st->outgoing))
+      if (req.command == "scopes") scopes_seq = req.seq;
+    st->incoming += dap_frame(dap_response(
+        scopes_seq, "scopes",
+        R"({"scopes":[{"name":"Arguments","variablesReference":11},{"name":"Locals","variablesReference":12}]})"));
+    dap.pump();
+    std::vector<ScriptedDapRequest> var_reqs;
+    for (const auto& req : dap_requests(st->outgoing))
+      if (req.command == "variables") var_reqs.push_back(req);
+    check(var_reqs.size() == 2, "gdb Arguments/Locals 两个作用域都会请求变量");
+    for (const auto& req : var_reqs) {
+      const core::Json* ref = req.arguments.find("variablesReference");
+      const int r = ref && ref->is_number() ? static_cast<int>(ref->number()) : 0;
+      if (r == 11)
+        st->incoming += dap_frame(dap_response(
+            req.seq, "variables", R"({"variables":[{"name":"arg","value":"7","type":"int"}]})"));
+      else if (r == 12)
+        st->incoming += dap_frame(dap_response(
+            req.seq, "variables", R"({"variables":[{"name":"local","value":"8","type":"int"}]})"));
+    }
+    dap.pump();
+    bool has_arg = false, has_local = false;
+    for (const auto& v : merged) {
+      if (v.name == "arg") has_arg = true;
+      if (v.name == "local") has_local = true;
+    }
+    check(has_arg && has_local, "DapClient 合并 Arguments 与 Locals 变量，局部变量不再丢失");
+    dap.stop();
+  }
+
+  // 左侧变量树：点击展开复杂变量向 DAP 请求子成员并显示，再点击折叠。
+  {
+    auto tr = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* st = tr.get();
+    core::DapClient dap;
+    dap.attach(std::move(tr));
+    dap.start("gdb", ".");
+    ui::Workspace ws2(ui::Theme{});
+    ws2.set_metrics(8, 16, 20, 15);
+    ws2.resize(1280, 860);
+    ws2.set_dap_client(&dap);
+    ws2.open_path(src.string());
+    ws2.toggle_debug_panel();
+    ws2.debug_on_stopped("breakpoint");
+    ws2.debug_on_stack({core::DapFrame{1, "f", core::from_path(src), 3}});
+    ws2.debug_on_variables({core::DapVar{"obj", "{...}", "Point", 42},
+                            core::DapVar{"x", "1", "int", 0}});
+    PositionPainter tp;
+    ws2.draw(tp);
+    double obj_x = 0, obj_y = 0;
+    for (const auto& e : tp.entries) {
+      if (e.text == "obj" && e.x >= 48.0 && e.x < 288.0) {
+        obj_x = e.x + 2.0;
+        obj_y = e.baseline - 5.0;
+        break;
+      }
+    }
+    check(obj_x > 0, "变量面板显示复杂变量 obj");
+    if (obj_x > 0) ws2.mouse_down(obj_x, obj_y, false);
+    int var_seq = 0;
+    for (const auto& req : dap_requests(st->outgoing)) {
+      if (req.command != "variables") continue;
+      const core::Json* ref = req.arguments.find("variablesReference");
+      if (ref && ref->is_number() && static_cast<int>(ref->number()) == 42) var_seq = req.seq;
+    }
+    check(var_seq > 0, "点击变量 obj 向 DAP 请求子成员");
+    if (var_seq > 0) {
+      st->incoming += dap_frame(dap_response(
+          var_seq, "variables",
+          R"({"variables":[{"name":"inner","value":"2","type":"int","variablesReference":0}]})"));
+      dap.pump();
+    }
+    PositionPainter tp2;
+    ws2.draw(tp2);
+    bool child_name = false, child_value = false;
+    for (const auto& e : tp2.entries) {
+      if (e.x >= 48.0 && e.x < 288.0) {
+        if (e.text == "inner") child_name = true;
+        if (e.text == "= 2") child_value = true;
+      }
+    }
+    check(child_name && child_value, "变量树展开显示子成员 inner = 2");
+    dap.stop();
+  }
+}
+
 void test_top_menu_commands(const fs::path& root) {
   const fs::path source = root / "menu-command.cpp";
   const std::string content = "int selected;\n";
@@ -16497,6 +16798,7 @@ int main(int argc, char** argv) {
   test_status_bar_menus(temp.path);
   test_status_bar_python_and_bold_cmake(temp.path);
   test_top_menu_commands(temp.path);
+  test_debug_inline_hover_and_variables_tree(temp.path);
   test_run_project_picker(temp.path);
   test_top_menu_hover_switch(temp.path);
   test_debug_stop_menu(temp.path);

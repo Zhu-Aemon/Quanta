@@ -405,17 +405,22 @@ class EditorView {
   void unfold_all();
   /// Ctrl+D：选中当前词，或再选中下一个相同片段。
   void select_next_occurrence();
-  /// 调试暂停时在该行末尾显示的内联值摘要。
-  void set_inline_value(int row, std::string text) {
-    if (inline_row_ == row && inline_text_ == text) return;
-    inline_row_ = row;
-    inline_text_ = std::move(text);
+  /// 调试暂停时在指定行末尾显示的内联值（按行存，值随每次单步更新）。
+  void set_inline_values(std::map<int, std::string> values) {
+    if (inline_values_ == values) return;
+    inline_values_ = std::move(values);
+    ++inline_rev_;
     bump_ui();
   }
+  void set_inline_value(int row, std::string text) {
+    std::map<int, std::string> values;
+    if (!text.empty()) values[row] = std::move(text);
+    set_inline_values(std::move(values));
+  }
   void clear_inline_value() {
-    if (inline_text_.empty() && inline_row_ == -1) return;
-    inline_text_.clear();
-    inline_row_ = -1;
+    if (inline_values_.empty()) return;
+    inline_values_.clear();
+    ++inline_rev_;
     bump_ui();
   }
   void clear_multi() {
@@ -536,8 +541,8 @@ class EditorView {
   int row_ = 0;
   size_t col_ = 0;
   size_t anchor_ = 0;
-  int inline_row_ = -1;
-  std::string inline_text_;
+  std::map<int, std::string> inline_values_;
+  uint64_t inline_rev_ = 0;
   std::string preedit_text_;
   int preedit_cursor_ = 0;
   bool selecting_ = false;
@@ -614,7 +619,7 @@ class EditorView {
   mutable double cached_scroll_x_ = 0;
   mutable double cached_scroll_px_ = 0;
   mutable int cached_debug_row_ = -1;
-  mutable int cached_inline_row_ = -1;
+  mutable uint64_t cached_inline_rev_ = 0;
   mutable bool cached_preedit_ = false;
   mutable size_t cached_marks_count_ = 0;
   mutable size_t cached_git_count_ = 0;

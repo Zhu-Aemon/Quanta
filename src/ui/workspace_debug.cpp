@@ -1,6 +1,7 @@
 #include "ui/workspace_internal.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -1866,10 +1867,17 @@ void Workspace::debug_on_ready() {
 
 void Workspace::debug_on_stopped(const std::string& reason) {
   debug_paused_ = true;
+  clear_debug_hover();
   // 新 stop 的变量/监视/调用栈都还没回来，先清掉上一帧，避免新帧 scopes 为空或
   // 求值失败时旧父帧的值挂在新栈顶下面。
   vars_.clear();
-  debug_panel_.set_variables({});
+  ++var_tree_gen_;
+  var_children_.clear();
+  var_nodes_.clear();
+  pending_vars_.clear();
+  debug_decls_.clear();
+  debug_bindings_.clear();
+  debug_panel_.set_variable_rows({});
   frames_.clear();
   debug_panel_.set_frames({});
   watch_vals_.clear();
@@ -1922,9 +1930,16 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
 void Workspace::debug_goto_frame(int index) {
   if (!debug_paused_ || index < 0 || index >= static_cast<int>(frames_.size())) return;
   const core::DapFrame& f = frames_[static_cast<size_t>(index)];
+  clear_debug_hover();
   // 切帧先换掉整份变量/监视上下文，旧帧的结果一个都不能留在界面上。
   vars_.clear();
-  debug_panel_.set_variables({});
+  ++var_tree_gen_;
+  var_children_.clear();
+  var_nodes_.clear();
+  pending_vars_.clear();
+  debug_decls_.clear();
+  debug_bindings_.clear();
+  debug_panel_.set_variable_rows({});
   watch_vals_.clear();
   eval_queue_.clear();
   manual_evals_ = 0;
@@ -2012,17 +2027,17 @@ void Workspace::refresh_watches() {
 
 void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
   vars_ = vars;
-  debug_panel_.set_variables(vars);
-  if (debug_row_ >= 0 && active()) {
-    Tab* t = active();
-    std::string inline_text;
-    for (size_t i = 0; i < vars.size() && i < 4; ++i) {
-      if (!inline_text.empty()) inline_text += ", ";
-      inline_text += vars[i].name + " = " + vars[i].value;
+  rebuild_variable_rows();
+  std::string source;
+  for (Tab& tab : tabs_) {
+    if (tab.is_virtual() || tab.doc->path().empty() || debug_path_.empty()) continue;
+    if (same_path(ws_abs(tab.doc->path()), debug_path_)) {
+      source = tab.doc->text();
+      break;
     }
-    if (vars.size() > 4) inline_text += ", …";
-    if (!inline_text.empty()) t->view->set_inline_value(debug_row_, inline_text);
   }
+  rebuild_debug_scope_bindings(source);
+  refresh_debug_inline_values();
   if (vars.empty()) return;
   for (const core::DapVar& v : vars) {
     std::string line = "  " + v.name;
@@ -2033,13 +2048,704 @@ void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
   lsp_dirty_ = true;
 }
 
+void Workspace::rebuild_variable_rows() {
+  var_nodes_.clear();
+  std::vector<DebugPanel::VariableRow> rows;
+  std::function<void(const std::vector<core::DapVar>&, const std::string&, int)> add;
+  add = [&](const std::vector<core::DapVar>& list, const std::string& prefix, int depth) {
+    for (size_t i = 0; i < list.size(); ++i) {
+      const core::DapVar& v = list[i];
+      std::string key = prefix.empty() ? v.name : prefix + "." + v.name;
+      if (key.empty()) key = "var" + std::to_string(i);
+      while (var_nodes_.count(key)) key += "'";
+      var_nodes_[key] = v;
+      const bool expandable = v.variables_reference > 0;
+      const bool expanded = expandable && expanded_vars_.count(key) != 0;
+      rows.push_back(DebugPanel::VariableRow{v, depth, expanded, expandable, key});
+      if (!expanded) continue;
+      if (auto it = var_children_.find(key); it != var_children_.end()) {
+        add(it->second, key, depth + 1);
+        continue;
+      }
+      if (dap_ && debug_paused_ && dap_->running() && !pending_vars_.count(key)) {
+        pending_vars_.insert(key);
+        const uint64_t gen = var_tree_gen_;
+        dap_->fetch_variables(v.variables_reference,
+                              [this, key, gen](const std::vector<core::DapVar>& children) {
+                                if (gen != var_tree_gen_) return;
+                                pending_vars_.erase(key);
+                                var_children_[key] = children;
+                                rebuild_variable_rows();
+                                lsp_dirty_ = true;
+                                full_repaint_ = true;
+                              });
+      }
+    }
+  };
+  add(vars_, "", 0);
+  debug_panel_.set_variable_rows(std::move(rows));
+  lsp_dirty_ = true;
+}
+
+void Workspace::toggle_debug_variable(const std::string& key) {
+  auto it = var_nodes_.find(key);
+  if (it == var_nodes_.end()) return;
+  if (expanded_vars_.count(key)) {
+    expanded_vars_.erase(key);
+  } else {
+    if (it->second.variables_reference <= 0) return;
+    expanded_vars_.insert(key);
+  }
+  rebuild_variable_rows();
+  full_repaint_ = true;
+}
+
+
+static bool debug_in_comment_or_string(std::string_view text, size_t offset) {
+  bool block = false;
+  for (size_t i = 0; i < offset && i < text.size();) {
+    const char c = text[i];
+    if (block) {
+      if (c == '*' && i + 1 < text.size() && text[i + 1] == '/') {
+        block = false;
+        i += 2;
+      } else {
+        ++i;
+      }
+      continue;
+    }
+    if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+      const size_t nl = text.find('\n', i + 2);
+      if (nl == std::string_view::npos || nl >= offset) return true;
+      i = nl + 1;
+      continue;
+    }
+    if (c == '/' && i + 1 < text.size() && text[i + 1] == '*') {
+      block = true;
+      i += 2;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      const char quote = c;
+      ++i;
+      while (i < text.size()) {
+        if (text[i] == '\\') {
+          i += 2;
+          continue;
+        }
+        if (text[i] == quote) {
+          ++i;
+          break;
+        }
+        ++i;
+      }
+      if (i > offset) return true;
+      continue;
+    }
+    ++i;
+  }
+  return block;
+}
+
+void Workspace::rebuild_debug_scope_bindings(const std::string& source) {
+  debug_decls_.clear();
+  debug_bindings_.clear();
+  if (vars_.empty()) return;
+  struct Tok {
+    std::string text;
+    size_t start = 0;
+    size_t end = 0;
+    int line = 0;
+    bool ident = false;
+  };
+  std::vector<Tok> toks;
+  int line = 0;
+  const size_t n = source.size();
+  for (size_t i = 0; i < n;) {
+    const unsigned char c = static_cast<unsigned char>(source[i]);
+    if (c == '\n') {
+      ++line;
+      ++i;
+      continue;
+    }
+    if (c == ' ' || c == '\t' || c == '\r') {
+      ++i;
+      continue;
+    }
+    if (c == '/' && i + 1 < n && source[i + 1] == '/') {
+      while (i < n && source[i] != '\n') ++i;
+      continue;
+    }
+    if (c == '/' && i + 1 < n && source[i + 1] == '*') {
+      i += 2;
+      while (i + 1 < n && !(source[i] == '*' && source[i + 1] == '/')) {
+        if (source[i] == '\n') ++line;
+        ++i;
+      }
+      i = std::min(n, i + 2);
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      const char quote = source[i++];
+      while (i < n) {
+        if (source[i] == '\\') {
+          i = std::min(n, i + 2);
+          continue;
+        }
+        if (source[i] == quote) {
+          ++i;
+          break;
+        }
+        if (source[i] == '\n') ++line;
+        ++i;
+      }
+      continue;
+    }
+    const bool ident = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+    if (ident || (c >= '0' && c <= '9')) {
+      const size_t s0 = i;
+      while (i < n) {
+        const unsigned char d = static_cast<unsigned char>(source[i]);
+        if (ident) {
+          if (!((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') ||
+                d == '_' || d >= 0x80))
+            break;
+        } else {
+          if (!((d >= '0' && d <= '9') || (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') ||
+                d == '.' || d == '_'))
+            break;
+        }
+        ++i;
+      }
+      toks.push_back(Tok{source.substr(s0, i - s0), s0, i, line, ident});
+      continue;
+    }
+    toks.push_back(Tok{std::string(1, source[i]), i, i + 1, line, false});
+    ++i;
+  }
+  const size_t nt = toks.size();
+  std::vector<int> brace_match(nt, -1);
+  std::vector<int> brace_stack;
+  for (size_t i = 0; i < nt; ++i) {
+    if (toks[i].text == "{") {
+      brace_stack.push_back(static_cast<int>(i));
+    } else if (toks[i].text == "}" && !brace_stack.empty()) {
+      const int open = brace_stack.back();
+      brace_stack.pop_back();
+      brace_match[static_cast<size_t>(open)] = static_cast<int>(i);
+    }
+  }
+  const std::string ext = debug_path_.empty() ? std::string() : lower_ext(debug_path_);
+  const bool cpp = ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" ||
+                   ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx";
+  std::map<std::string, std::vector<core::DapVar>> groups;
+  for (const core::DapVar& v : vars_) {
+    std::string base = v.name;
+    const size_t hash = base.rfind(" #");
+    if (hash != std::string::npos && hash + 2 < base.size()) {
+      bool digits = true;
+      for (size_t k = hash + 2; k < base.size(); ++k)
+        if (base[k] < '0' || base[k] > '9') digits = false;
+      if (digits) base.resize(hash);
+    }
+    if (base.empty()) continue;
+    groups[base].push_back(v);
+  }
+  if (cpp) {
+    static const std::set<std::string> kNotType = {
+        "return", "if", "else", "for", "while", "do", "switch", "case", "default",
+        "break", "continue", "goto", "sizeof", "alignof", "typeid", "new", "delete",
+        "throw", "try", "catch", "using", "namespace", "typedef", "operator", "template",
+        "class", "struct", "enum", "union", "public", "private", "protected", "friend",
+        "static_cast", "dynamic_cast", "reinterpret_cast", "const_cast", "decltype",
+    };
+    size_t pause_line_start = source.size();
+    if (debug_row_ >= 0) {
+      size_t off = 0;
+      for (int r = 0; r < debug_row_ && off < source.size(); ++r) {
+        const size_t nl = source.find('\n', off);
+        if (nl == std::string::npos) {
+          off = source.size();
+          break;
+        }
+        off = nl + 1;
+      }
+      pause_line_start = off;
+    }
+    std::vector<int> enclosing(nt, -1);
+    brace_stack.clear();
+    for (size_t i = 0; i < nt; ++i) {
+      if (toks[i].text == "}") {
+        if (!brace_stack.empty()) brace_stack.pop_back();
+      }
+      enclosing[i] = brace_stack.empty() ? -1 : brace_stack.back();
+      if (toks[i].text == "{") brace_stack.push_back(static_cast<int>(i));
+    }
+    std::vector<int> paren_match(nt, -1);
+    std::vector<int> paren_stack;
+    for (size_t i = 0; i < nt; ++i) {
+      if (toks[i].text == "(") {
+        paren_stack.push_back(static_cast<int>(i));
+      } else if (toks[i].text == ")" && !paren_stack.empty()) {
+        const int open = paren_stack.back();
+        paren_stack.pop_back();
+        paren_match[static_cast<size_t>(open)] = static_cast<int>(i);
+      }
+    }
+    std::vector<int> enclosing_paren(nt, -1);
+    paren_stack.clear();
+    std::vector<int> paren_depth_at(nt, 0);
+    int pd = 0;
+    for (size_t i = 0; i < nt; ++i) {
+      if (toks[i].text == ")") {
+        if (!paren_stack.empty()) paren_stack.pop_back();
+        pd = std::max(0, pd - 1);
+      }
+      enclosing_paren[i] = paren_stack.empty() ? -1 : paren_stack.back();
+      paren_depth_at[i] = pd;
+      if (toks[i].text == "(") {
+        paren_stack.push_back(static_cast<int>(i));
+        ++pd;
+      }
+    }
+    for (size_t i = 0; i < nt; ++i) {
+      if (!toks[i].ident) continue;
+      if (!groups.count(toks[i].text)) continue;
+      if (i + 1 >= nt) continue;
+      const std::string& next = toks[i + 1].text;
+      if (next != "=" && next != ";" && next != "[" && next != "{") continue;
+      if (i == 0) continue;
+      int for_paren = -1;
+      if (paren_depth_at[i] != 0) {
+        for_paren = enclosing_paren[i];
+        if (for_paren <= 0 || toks[static_cast<size_t>(for_paren - 1)].text != "for") continue;
+      }
+      const Tok& prev = toks[i - 1];
+      bool type_like = false;
+      if (prev.text == "*" || prev.text == "&" || prev.text == "&&" || prev.text == ">") {
+        if (i >= 2 && (toks[i - 2].ident || toks[i - 2].text == ">" || toks[i - 2].text == "*" ||
+                       toks[i - 2].text == "&"))
+          type_like = true;
+      } else if (prev.ident && !kNotType.count(prev.text)) {
+        type_like = true;
+      }
+      if (!type_like) continue;
+      DebugScopeDecl d;
+      d.name = toks[i].text;
+      d.start_off = toks[i].start;
+      d.line = toks[i].line;
+      if (for_paren > 0) {
+        const int close = paren_match[static_cast<size_t>(for_paren)];
+        const int after = close >= 0 ? close + 1 : -1;
+        d.scope_start = toks[static_cast<size_t>(for_paren - 1)].start;
+        d.scope_end = source.size();
+        if (after >= 0 && after < static_cast<int>(nt) &&
+            toks[static_cast<size_t>(after)].text == "{" &&
+            brace_match[static_cast<size_t>(after)] >= 0) {
+          d.scope_start = toks[static_cast<size_t>(after)].start;
+          d.scope_end = toks[static_cast<size_t>(brace_match[static_cast<size_t>(after)])].start;
+        } else if (after >= 0 && after < static_cast<int>(nt)) {
+          for (int j = after; j < static_cast<int>(nt); ++j) {
+            if (toks[static_cast<size_t>(j)].text == ";") {
+              d.scope_end = toks[static_cast<size_t>(j)].end;
+              break;
+            }
+          }
+        }
+      } else {
+        const int open = enclosing[i];
+        if (open >= 0 && brace_match[static_cast<size_t>(open)] >= 0) {
+          d.scope_start = toks[static_cast<size_t>(open)].start;
+          d.scope_end = toks[static_cast<size_t>(brace_match[static_cast<size_t>(open)])].start;
+        } else {
+          d.scope_start = 0;
+          d.scope_end = source.size();
+        }
+      }
+      debug_decls_.push_back(std::move(d));
+    }
+    for (auto& [base, entries] : groups) {
+      if (cpp && entries.size() > 1) {
+        // gdb 的 Locals 列表通常内层在前、外层在后（i、i #2）；按 # 序号更稳妥。
+        bool has_suffix = false;
+        for (const auto& v : entries)
+          if (v.name.find(" #") != std::string::npos) has_suffix = true;
+        if (has_suffix) {
+          auto suffix_no = [](const core::DapVar& v) {
+            const size_t p = v.name.rfind(" #");
+            if (p == std::string::npos) return 1;
+            return std::atoi(v.name.c_str() + p + 2);
+          };
+          std::stable_sort(entries.begin(), entries.end(), [&](const core::DapVar& a,
+                                                              const core::DapVar& b) {
+            return suffix_no(a) < suffix_no(b);
+          });
+        }
+      }
+      std::vector<int> visible;
+      for (int di = 0; di < static_cast<int>(debug_decls_.size()); ++di) {
+        const DebugScopeDecl& d = debug_decls_[static_cast<size_t>(di)];
+        if (d.name != base) continue;
+        if (debug_row_ < 0 || d.line > debug_row_) continue;
+        if (d.scope_start > pause_line_start || pause_line_start >= d.scope_end) continue;
+        visible.push_back(di);
+      }
+      std::sort(visible.begin(), visible.end(), [&](int a, int b) {
+        const DebugScopeDecl& da = debug_decls_[static_cast<size_t>(a)];
+        const DebugScopeDecl& db = debug_decls_[static_cast<size_t>(b)];
+        const size_t sa = da.scope_end - da.scope_start;
+        const size_t sb = db.scope_end - db.scope_start;
+        if (sa != sb) return sa < sb;
+        return da.start_off > db.start_off;
+      });
+      if (visible.empty()) {
+        DebugVarBinding b;
+        b.base = base;
+        b.display = entries.front().name;
+        b.var = entries.front();
+        b.decl_id = -1;
+        debug_bindings_.push_back(std::move(b));
+      } else {
+        for (size_t k = 0; k < entries.size() && k < visible.size(); ++k) {
+          DebugVarBinding b;
+          b.base = base;
+          b.display = entries[k].name;
+          b.var = entries[k];
+          b.decl_id = visible[k];
+          debug_bindings_.push_back(std::move(b));
+        }
+      }
+    }
+  } else {
+    for (const auto& [base, entries] : groups) {
+      if (entries.empty()) continue;
+      DebugVarBinding b;
+      b.base = base;
+      b.display = entries.front().name;
+      b.var = entries.front();
+      b.decl_id = -1;
+      debug_bindings_.push_back(std::move(b));
+    }
+  }
+}
+
+int Workspace::debug_binding_index_for(const std::string& base, size_t offset) const {
+  int best = -1;
+  size_t best_span = static_cast<size_t>(-1);
+  for (int i = 0; i < static_cast<int>(debug_decls_.size()); ++i) {
+    const DebugScopeDecl& d = debug_decls_[static_cast<size_t>(i)];
+    if (d.name != base) continue;
+    if (d.start_off > offset) continue;
+    if (offset < d.scope_start || offset >= d.scope_end) continue;
+    const size_t span = d.scope_end - d.scope_start;
+    if (best < 0 || span < best_span || (span == best_span && d.start_off > debug_decls_[best].start_off)) {
+      best = i;
+      best_span = span;
+    }
+  }
+  if (best >= 0) {
+    for (int i = 0; i < static_cast<int>(debug_bindings_.size()); ++i)
+      if (debug_bindings_[static_cast<size_t>(i)].decl_id == best) return i;
+    return -1;
+  }
+  for (int i = 0; i < static_cast<int>(debug_bindings_.size()); ++i) {
+    const DebugVarBinding& b = debug_bindings_[static_cast<size_t>(i)];
+    if (b.decl_id == -1 && b.base == base) return i;
+  }
+  return -1;
+}
+
+void Workspace::refresh_debug_inline_values() {
+  const auto is_ident_name = [](const std::string& name) {
+    if (name.empty()) return false;
+    auto ident_start = [](unsigned char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+    };
+    auto ident_char = [&](unsigned char c) { return ident_start(c) || (c >= '0' && c <= '9'); };
+    if (!ident_start(static_cast<unsigned char>(name[0]))) return false;
+    for (unsigned char c : name)
+      if (!ident_char(c)) return false;
+    if (name.size() >= 4 && name.rfind("__", 0) == 0 &&
+        name.compare(name.size() - 2, 2, "__") == 0)
+      return false;
+    return true;
+  };
+  const auto simple_type = [](const core::DapVar& v) {
+    const std::string& val = v.value;
+    if (val.empty() || val == "<无结果>" || val == "<不可用>") return false;
+    if (val.size() > 96) return false;
+    if (val.front() == '{' || val.front() == '[' || val.front() == '<' || val.front() == '(')
+      return false;
+    if (val.find('{') != std::string::npos || val.find('[') != std::string::npos ||
+        val.find('\n') != std::string::npos)
+      return false;
+    if (v.type.empty()) return true;
+    std::string t = v.type;
+    for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const char* scalar_tokens[] = {
+        "int", "long", "short", "char", "signed", "unsigned", "float", "double",
+        "bool", "size_t", "int8", "int16", "int32", "int64", "uint", "byte", "string",
+        "str", "none", "number", "boolean", "enum",
+    };
+    const char* complex_tokens[] = {
+        "struct", "class", "vector", "map", "set", "list", "deque", "array", "tuple",
+        "dict", "object", "matrix", "tensor",
+    };
+    for (const char* bad : complex_tokens)
+      if (t.find(bad) != std::string::npos) return false;
+    for (const char* good : scalar_tokens)
+      if (t.find(good) != std::string::npos) return true;
+    return t.find('*') != std::string::npos;
+  };
+  const auto truncate_utf8 = [](std::string s, size_t max_bytes) {
+    if (s.size() <= max_bytes) return s;
+    size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    s.resize(cut);
+    return s + "…";
+  };
+  for (Tab& t : tabs_) {
+    if (t.is_virtual() || t.doc->path().empty()) continue;
+    if (debug_path_.empty() || !same_path(ws_abs(t.doc->path()), debug_path_) || debug_row_ < 0 ||
+        debug_bindings_.empty()) {
+      t.view->clear_inline_value();
+      continue;
+    }
+    std::map<int, std::string> per_line;
+    const std::string& text = t.doc->text();
+    const auto ident_start = [](unsigned char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+    };
+    const auto ident_char = [&](unsigned char c) {
+      return ident_start(c) || (c >= '0' && c <= '9');
+    };
+    const int rows = t.doc->line_count();
+    bool in_block_comment = false;
+    for (int row = 0; row < rows; ++row) {
+      const size_t lb = t.doc->line_begin(row);
+      const size_t le = t.doc->line_end(row);
+      std::vector<size_t> chosen;
+      std::set<size_t> chosen_set;
+      // 跳过注释/字符串中的伪变量，注释掉的代码不能冒出实时值
+      size_t first_nonspace = lb;
+      while (first_nonspace < le &&
+             (text[first_nonspace] == ' ' || text[first_nonspace] == '\t'))
+        ++first_nonspace;
+      const bool directive = first_nonspace < le && text[first_nonspace] == '#';
+      for (size_t i = lb; i < le && !directive;) {
+        if (in_block_comment) {
+          const size_t close = text.find("*/", i);
+          if (close == std::string::npos || close >= le) {
+            i = le;
+            break;
+          }
+          in_block_comment = false;
+          i = close + 2;
+          continue;
+        }
+        if (text[i] == '/' && i + 1 < le && text[i + 1] == '/') break;
+        if (text[i] == '/' && i + 1 < le && text[i + 1] == '*') {
+          in_block_comment = true;
+          i += 2;
+          continue;
+        }
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '"' || c == '\'') {
+          const char quote = static_cast<char>(c);
+          ++i;
+          while (i < le) {
+            if (text[i] == '\\') {
+              i = std::min(le, i + 2);
+              continue;
+            }
+            if (text[i] == quote) {
+              ++i;
+              break;
+            }
+            ++i;
+          }
+          continue;
+        }
+        if (!ident_start(c)) {
+          ++i;
+          continue;
+        }
+        const size_t s0 = i;
+        while (i < le && ident_char(static_cast<unsigned char>(text[i]))) ++i;
+        const std::string name = text.substr(s0, i - s0);
+        const int bidx = debug_binding_index_for(name, s0);
+        if (bidx < 0) continue;
+        const DebugVarBinding& binding = debug_bindings_[static_cast<size_t>(bidx)];
+        if (!is_ident_name(binding.base) || !simple_type(binding.var)) continue;
+        const size_t idx = static_cast<size_t>(bidx);
+        if (chosen_set.insert(idx).second) chosen.push_back(idx);
+      }
+      if (row == debug_row_) {
+        std::set<std::string> used_bases;
+        for (const size_t idx : chosen) used_bases.insert(debug_bindings_[idx].base);
+        for (size_t idx = 0; idx < debug_bindings_.size(); ++idx) {
+          if (chosen_set.count(idx)) continue;
+          const DebugVarBinding& b = debug_bindings_[idx];
+          if (!is_ident_name(b.base) || !simple_type(b.var)) continue;
+          if (used_bases.count(b.base)) continue;
+          used_bases.insert(b.base);
+          chosen.push_back(idx);
+        }
+      }
+      if (chosen.empty()) continue;
+      std::string label;
+      std::set<std::string> label_bases;
+      for (const size_t idx : chosen) {
+        const DebugVarBinding& b = debug_bindings_[idx];
+        if (!label.empty()) label += ", ";
+        const std::string shown_name =
+            label_bases.insert(b.base).second ? b.base : b.display;
+        label += shown_name + " = " + truncate_utf8(b.var.value, 48);
+      }
+      per_line[row] = truncate_utf8(label, 160);
+    }
+    t.view->set_inline_values(std::move(per_line));
+  }
+}
+
+
+void Workspace::clear_debug_hover() {
+  ++debug_hover_gen_;
+  debug_hover_expr_.clear();
+  if (debug_hover_shown_) {
+    hover_text_.clear();
+    hover_box_ = Rect{};
+    debug_hover_shown_ = false;
+  }
+}
+
+
+void Workspace::debug_hover_tick(bool& repaint) {
+  if (!debug_paused_) return;
+  if (!hover_text_.empty() && !debug_hover_shown_) return;  // LSP 已有提示时不覆盖
+  Tab* t = active();
+  if (!t || t->is_virtual() || t->doc->path().empty()) return;
+  if (hit_layer_at(last_x_, last_y_) != UiLayer::EditorPane ||
+      last_x_ < editor_x_ || last_x_ >= content_right_ || last_y_ < editor_top_ ||
+      last_y_ >= work_bottom() - bottom_h_)
+    return;
+  if (hover_move_ms_ <= 0.0 || now_ms() - hover_move_ms_ < 280.0) return;
+  size_t off = 0;
+  if (!t->view->text_offset_at_point(local_x(last_x_), last_y_ - editor_top_, off)) return;
+  size_t begin = 0, end = 0;
+  if (!t->view->word_span_at(off, begin, end)) return;
+  const std::string& text = t->doc->text();
+  if (debug_in_comment_or_string(text, begin)) return;
+  const auto ident_start = [](unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+  };
+  const auto ident_char = [&](unsigned char c) {
+    return ident_start(c) || (c >= '0' && c <= '9');
+  };
+  size_t chain_end = end;
+  while (chain_end < text.size()) {
+    if (text[chain_end] == '.' && chain_end + 1 < text.size() &&
+        ident_start(static_cast<unsigned char>(text[chain_end + 1]))) {
+      chain_end += 2;
+      while (chain_end < text.size() &&
+             ident_char(static_cast<unsigned char>(text[chain_end])))
+        ++chain_end;
+      continue;
+    }
+    if (text[chain_end] == '-' && chain_end + 2 < text.size() && text[chain_end + 1] == '>' &&
+        ident_start(static_cast<unsigned char>(text[chain_end + 2]))) {
+      chain_end += 3;
+      while (chain_end < text.size() &&
+             ident_char(static_cast<unsigned char>(text[chain_end])))
+        ++chain_end;
+      continue;
+    }
+    if (text[chain_end] == '[') {
+      int depth = 0;
+      size_t j = chain_end;
+      for (; j < text.size() && j - chain_end < 80; ++j) {
+        if (text[j] == '[') ++depth;
+        else if (text[j] == ']' && --depth == 0) break;
+      }
+      if (j < text.size() && text[j] == ']') {
+        chain_end = j + 1;
+        continue;
+      }
+    }
+    break;
+  }
+  const std::string expr = text.substr(begin, chain_end - begin);
+  if (expr.empty() || expr == debug_hover_expr_) return;
+  debug_hover_expr_ = expr;
+  hover_move_ms_ = 0.0;
+  const auto truncate_utf8 = [](std::string s, size_t max_bytes) {
+    if (s.size() <= max_bytes) return s;
+    size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    s.resize(cut);
+    return s + "…";
+  };
+  const std::string base = text.substr(begin, end - begin);
+  const int bidx = debug_binding_index_for(base, begin);
+  const DebugVarBinding* binding =
+      bidx >= 0 ? &debug_bindings_[static_cast<size_t>(bidx)] : nullptr;
+  if (binding && (expr == base || binding->var.name != binding->base)) {
+    std::string tip = expr == base ? base : expr;
+    tip += " = " + truncate_utf8(binding->var.value, 96);
+    if (!binding->var.type.empty()) tip += "  (" + binding->var.type + ")";
+    if (binding->var.name != binding->base) tip += "  [外层同名变量]";
+    hover_text_ = std::move(tip);
+    hover_box_ = Rect{};
+    debug_hover_shown_ = true;
+    repaint = true;
+    return;
+  }
+  if (!binding) {
+    const core::DapVar* local = nullptr;
+    for (const core::DapVar& v : vars_)
+      if (v.name == base) {
+        local = &v;
+        break;
+      }
+    if (local && expr == base) {
+      std::string tip = base + " = " + truncate_utf8(local->value, 96);
+      if (!local->type.empty()) tip += "  (" + local->type + ")";
+      hover_text_ = std::move(tip);
+      hover_box_ = Rect{};
+      debug_hover_shown_ = true;
+      repaint = true;
+      return;
+    }
+  }
+  if (!dap_ || !dap_->running()) return;
+  const uint64_t gen = ++debug_hover_gen_;
+  dap_->evaluate_async(expr, "hover",
+                       [this, gen, expr](const std::string& value, bool ok) {
+                         if (!ok || gen != debug_hover_gen_ || !debug_paused_)
+                           return;
+                         hover_text_ = expr + " = " +
+                                       (value.size() > 96 ? value.substr(0, 96) + "…" : value);
+                         hover_box_ = Rect{};
+                         debug_hover_shown_ = true;
+                         lsp_dirty_ = true;
+                         full_repaint_ = true;
+                       });
+}
+
 
 void Workspace::debug_on_continued() {
   debug_paused_ = false;
+  clear_debug_hover();
   frames_.clear();
   debug_panel_.set_frames({});
   vars_.clear();
-  debug_panel_.set_variables({});
+  ++var_tree_gen_;
+  var_children_.clear();
+  var_nodes_.clear();
+  pending_vars_.clear();
+  debug_decls_.clear();
+  debug_bindings_.clear();
+  debug_panel_.set_variable_rows({});
   watch_vals_.clear();
   refresh_watches();
   eval_queue_.clear();
@@ -2056,10 +2762,16 @@ void Workspace::debug_on_continued() {
 
 void Workspace::end_debug_session(const std::string& note) {
   debug_active_ = false;
+  clear_debug_hover();
   debug_paused_ = false;
   debug_row_ = -1;
   frames_.clear();
   vars_.clear();
+  ++var_tree_gen_;
+  var_children_.clear();
+  var_nodes_.clear();
+  expanded_vars_.clear();
+  pending_vars_.clear();
   eval_queue_.clear();
   manual_evals_ = 0;
   debug_panel_.clear();

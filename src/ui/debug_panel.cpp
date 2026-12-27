@@ -56,19 +56,42 @@ void DebugPanel::set_watches(std::vector<WatchRow> rows) {
 }
 
 void DebugPanel::set_variables(std::vector<core::DapVar> vars) {
-  vars_ = std::move(vars);
+  std::vector<VariableRow> rows;
+  rows.reserve(vars.size());
+  for (const core::DapVar& v : vars) {
+    VariableRow row;
+    row.var = v;
+    row.expandable = v.variables_reference > 0;
+    row.key = v.name;
+    rows.push_back(std::move(row));
+  }
+  set_variable_rows(std::move(rows));
   scroll_.pos = 0;
   ++scroll_.rev;
+}
+
+void DebugPanel::set_variable_rows(std::vector<VariableRow> rows) {
+  var_rows_ = std::move(rows);
   ++ui_rev_;
 }
 
 void DebugPanel::clear() {
   frames_.clear();
-  vars_.clear();
+  var_rows_.clear();
   scroll_.pos = 0;
   ++scroll_.rev;
   hot_ = -1;
   ++ui_rev_;
+}
+
+std::string DebugPanel::variable_key_at(double x, double y) const {
+  if (!visible_) return {};
+  const int idx = row_at(y);
+  if (idx < vars_first_row() || idx >= watch_title_row()) return {};
+  const int vi = idx - vars_first_row();
+  if (vi < 0 || vi >= static_cast<int>(var_rows_.size())) return {};
+  if (x < area_.x || x >= area_.right()) return {};
+  return var_rows_[static_cast<size_t>(vi)].key;
 }
 
 int DebugPanel::row_at(double y) const {
@@ -185,11 +208,16 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
       continue;
     }
     if (i >= vars_first_row() && i < watch_title_row()) {
-      const core::DapVar& v = vars_[static_cast<size_t>(i - vars_first_row())];
-      const double x = area_.x + 18;
+      const VariableRow& row = var_rows_[static_cast<size_t>(i - vars_first_row())];
+      const core::DapVar& v = row.var;
+      const double indent = static_cast<double>(row.depth) * 12.0;
+      const double arrow_x = area_.x + 16 + indent;
+      if (row.expandable)
+        p.text(arrow_x, baseline, row.expanded ? "\uf282" : "\uf285", t.text_tertiary);
+      const double x = arrow_x + 14.0;
       const double right = area_.right() - 8;
       const double name_w = std::min(adv_ * static_cast<double>(v.name.size() + 1),
-                                     (right - x) * 0.45);
+                                     std::max(20.0, (right - x) * 0.45));
       text_fit(p, x, x + name_w, baseline, v.name, t.text_primary.with_alpha(0.9));
       text_fit(p, x + name_w, right, baseline, "= " + v.value, t.syntax_string);
       continue;

@@ -2073,6 +2073,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
         return;
       }
       const int hit = debug_panel_.mouse_down(x, y);
+      const std::string var_key = debug_panel_.variable_key_at(x, y);
+      if (!var_key.empty()) {
+        toggle_debug_variable(var_key);
+        return;
+      }
       if (hit >= 0) {
         debug_goto_frame(hit);
       } else if (hit <= -1) {
@@ -2826,6 +2831,9 @@ void Workspace::mouse_move(double x, double y) {
 
 
 void Workspace::clear_hover() {
+  ++debug_hover_gen_;
+  debug_hover_expr_.clear();
+  debug_hover_shown_ = false;
   // 收掉的提示占着版面，得让主循环重画一帧，否则框会留在屏幕上
   if (!hover_text_.empty() || sig_box_ || peek_show_) lsp_dirty_ = true;
   hover_text_.clear();

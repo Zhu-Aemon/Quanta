@@ -41,6 +41,11 @@ bool DapClient::start(const std::string& command, const std::string& cwd) {
   stop();
   requests_.clear();
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   pending_evaluates_ = 0;
   ++evaluation_epoch_;
   buffer_.clear();
@@ -72,6 +77,11 @@ bool DapClient::start_attach(const std::string& host, int port) {
   stop();
   requests_.clear();
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   pending_evaluates_ = 0;
   ++evaluation_epoch_;
   buffer_.clear();
@@ -130,6 +140,11 @@ void DapClient::stop() {
   if (transport_) transport_->stop();
   requests_.clear();
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   pending_evaluates_ = 0;
   ++evaluation_epoch_;
   buffer_.clear();
@@ -224,11 +239,39 @@ void DapClient::evaluate(const std::string& expression, const std::string& conte
   send_frame_request("evaluate", std::move(args));
 }
 
+int DapClient::evaluate_async(const std::string& expression, const std::string& context,
+                              std::function<void(const std::string&, bool)> callback) {
+  if (!running() || expression.empty()) return -1;
+  Json args = Json::object();
+  args.set("expression", Json(expression));
+  args.set("context", Json(context.empty() ? std::string("hover") : context));
+  if (has_selected_frame_) args.set("frameId", Json(selected_frame_));
+  ++pending_evaluates_;
+  const int seq = send_frame_request("evaluate", std::move(args));
+  if (callback) async_eval_cbs_[seq] = std::move(callback);
+  return seq;
+}
+
+int DapClient::fetch_variables(int variables_reference,
+                               std::function<void(const std::vector<DapVar>&)> callback) {
+  if (!running() || variables_reference <= 0) return -1;
+  Json args = Json::object();
+  args.set("variablesReference", Json(variables_reference));
+  const int seq = send_frame_request("variables", std::move(args));
+  if (callback) async_var_cbs_[seq] = std::move(callback);
+  return seq;
+}
+
 void DapClient::select_frame(int frame_id) {
   if (!running()) return;
   // 换帧后旧帧的 scopes/variables/evaluate 都作废；代次一变，在途响应自动丢弃。
   ++evaluation_epoch_;
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   selected_frame_ = frame_id;
   has_selected_frame_ = true;
   Json args = Json::object();
@@ -253,6 +296,11 @@ void DapClient::configuration_done() {
 void DapClient::continue_() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   // 继续执行后旧栈帧就失效了，求值不能再带旧 frameId。
   has_selected_frame_ = false;
   selected_frame_ = 0;
@@ -265,6 +313,11 @@ void DapClient::continue_() {
 void DapClient::next() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   has_selected_frame_ = false;
   selected_frame_ = 0;
   Json args = Json::object();
@@ -275,6 +328,11 @@ void DapClient::next() {
 void DapClient::step_in() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   has_selected_frame_ = false;
   selected_frame_ = 0;
   Json args = Json::object();
@@ -285,6 +343,11 @@ void DapClient::step_in() {
 void DapClient::step_out() {
   ++evaluation_epoch_;
   request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
   has_selected_frame_ = false;
   selected_frame_ = 0;
   Json args = Json::object();
@@ -375,6 +438,16 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   if (it == requests_.end()) return;
   const std::string command = it->second;
   requests_.erase(it);
+  std::function<void(const std::string&, bool)> async_eval_cb;
+  if (auto cb = async_eval_cbs_.find(request_seq); cb != async_eval_cbs_.end()) {
+    async_eval_cb = std::move(cb->second);
+    async_eval_cbs_.erase(cb);
+  }
+  std::function<void(const std::vector<DapVar>&)> async_var_cb;
+  if (auto cb = async_var_cbs_.find(request_seq); cb != async_var_cbs_.end()) {
+    async_var_cb = std::move(cb->second);
+    async_var_cbs_.erase(cb);
+  }
   if (command == "evaluate" && pending_evaluates_ > 0) --pending_evaluates_;
   // 停止过程中只处理 terminate/disconnect 的响应；栈/变量/求值回调会把界面又拉回调试态。
   if (stopping_ && (command == "stackTrace" || command == "scopes" || command == "variables" ||
@@ -417,6 +490,10 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
     }
   }
   if (!success) {
+    if (async_eval_cb) {
+      async_eval_cb(message.empty() ? "<不可用>" : message, false);
+      return;
+    }
     error(command + " 失败: " + message);
     return;
   }
@@ -492,26 +569,45 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   }
 
   if (command == "scopes") {
-    int variables_reference = -1;
+    int args_ref = -1;
+    int locals_ref = -1;
+    int fallback_ref = -1;
     const Json* list = body.find("scopes");
     if (list && list->is_array()) {
       for (size_t i = 0; i < list->size(); ++i) {
         const Json& s = (*list)[i];
         const Json* vr = s.find("variablesReference");
+        if (!vr || !vr->is_number()) continue;
         const Json* name = s.find("name");
-        if (!vr) continue;
-        if (name && name->is_string() && name->str() == "Local") {
-          variables_reference = static_cast<int>(vr->number());
-          break;
-        }
-        if (variables_reference < 0) variables_reference = static_cast<int>(vr->number());
+        const std::string scope_name = name && name->is_string() ? name->str() : std::string();
+        const int ref = static_cast<int>(vr->number());
+        if (ref <= 0) continue;
+        if (scope_name == "Local" || scope_name == "Locals")
+          locals_ref = ref;
+        else if (scope_name == "Arguments")
+          args_ref = ref;
+        else if (fallback_ref < 0)
+          fallback_ref = ref;
       }
     }
-    if (variables_reference > 0) {
-      Json args = Json::object();
-      args.set("variablesReference", Json(variables_reference));
-      send_frame_request("variables", std::move(args));
+    std::vector<int> refs;
+    if (args_ref > 0 || locals_ref > 0) {
+      if (args_ref > 0) refs.push_back(args_ref);
+      if (locals_ref > 0 && locals_ref != args_ref) refs.push_back(locals_ref);
+    } else if (fallback_ref > 0) {
+      refs.push_back(fallback_ref);
     }
+    scope_var_seqs_.clear();
+    scope_vars_accum_.clear();
+    scope_vars_pending_ = 0;
+    for (const int ref : refs) {
+      Json args = Json::object();
+      args.set("variablesReference", Json(ref));
+      const int seq = send_frame_request("variables", std::move(args));
+      scope_var_seqs_.insert(seq);
+      ++scope_vars_pending_;
+    }
+    if (refs.empty() && on_variables) on_variables({});
     return;
   }
 
@@ -525,8 +621,32 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
         if (const Json* n = v.find("name")) item.name = n->str();
         if (const Json* val = v.find("value")) item.value = val->str();
         if (const Json* t = v.find("type")) item.type = t->str();
+        if (const Json* ref = v.find("variablesReference"); ref && ref->is_number())
+          item.variables_reference = static_cast<int>(ref->number());
         out.push_back(std::move(item));
       }
+    }
+    if (async_var_cb) {
+      async_var_cb(out);
+      return;
+    }
+    if (scope_var_seqs_.erase(request_seq) > 0) {
+      for (DapVar& item : out) {
+        bool duplicate = false;
+        for (const DapVar& existing : scope_vars_accum_)
+          if (existing.name == item.name) {
+            duplicate = true;
+            break;
+          }
+        if (!duplicate) scope_vars_accum_.push_back(std::move(item));
+      }
+      if (--scope_vars_pending_ <= 0) {
+        scope_vars_pending_ = 0;
+        std::vector<DapVar> merged = std::move(scope_vars_accum_);
+        scope_vars_accum_.clear();
+        if (on_variables) on_variables(merged);
+      }
+      return;
     }
     if (on_variables) on_variables(out);
     return;
@@ -535,6 +655,10 @@ void DapClient::handle_response(int request_seq, const Json& body, bool success,
   if (command == "evaluate") {
     std::string value;
     if (const Json* r = body.find("result")) value = r->str();
+    if (async_eval_cb) {
+      async_eval_cb(value.empty() ? "<无结果>" : value, true);
+      return;
+    }
     if (on_evaluate) on_evaluate(value.empty() ? "<无结果>" : value);
     return;
   }
@@ -565,6 +689,11 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     // 新 stop 默认回到栈顶；上一轮在途响应不能污染新停止点。
     ++evaluation_epoch_;
     request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
     has_selected_frame_ = false;
     selected_frame_ = 0;
     Json args = Json::object();
@@ -582,6 +711,11 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     if (pending_evaluates_ > 0) return;
     ++evaluation_epoch_;
     request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
     has_selected_frame_ = false;
     selected_frame_ = 0;
     if (on_continued) on_continued();
@@ -605,6 +739,11 @@ void DapClient::handle_event(const std::string& event, const Json& body) {
     terminated_ = true;
     ++evaluation_epoch_;
     request_epochs_.clear();
+  async_eval_cbs_.clear();
+  async_var_cbs_.clear();
+  scope_var_seqs_.clear();
+  scope_vars_pending_ = 0;
+  scope_vars_accum_.clear();
     has_selected_frame_ = false;
     selected_frame_ = 0;
     if (on_terminated) on_terminated();

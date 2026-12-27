@@ -843,7 +843,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       cached_fold_rev_ == fold_rev_ && cached_cursor_ == cur && cached_anchor_ == anchor_ &&
       cached_selecting_ == sel && cached_extra_sel_ == extra_sel_.size() &&
       cached_wrap_ == wrap_ && cached_scroll_x_ == scroll_x_ &&
-      cached_debug_row_ == debug_row_ && cached_inline_row_ == inline_row_ &&
+      cached_debug_row_ == debug_row_ && cached_inline_rev_ == inline_rev_ &&
       cached_preedit_ == !preedit_text_.empty() && cached_marks_count_ == marks_.size() &&
       cached_git_count_ == git_marks_.size() && cached_hot_git_row_ == hot_git_row_ &&
       cached_nav_begin_ == nav_link_begin_ && cached_nav_end_ == nav_link_end_ &&
@@ -1229,11 +1229,29 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       p.text(fx, baseline, "...", t.syntax_comment);
     }
 
-    // 调试内联值：暂停行末尾显示局部变量摘要
-    if (!inline_text_.empty() && r == inline_row_) {
-      const double ix = content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
-      if (ix + adv_ * static_cast<double>(inline_text_.size()) < w_ - mm - 30)
-        p.text(ix, y + asc_, inline_text_, t.text_secondary);
+    // 调试内联值：行末显示该行涉及的当前变量值，随每次单步更新
+    if (auto it = inline_values_.find(r); it != inline_values_.end() && !it->second.empty()) {
+      const double ix =
+          content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
+      const double max_w = static_cast<double>(w_) - mm - 30.0 - ix;
+      if (max_w > adv_ * 3) {
+        std::string shown = it->second;
+        if (p.text_width(shown) > max_w) {
+          const double ell = p.text_width("...");
+          while (!shown.empty()) {
+            const size_t prev = core::utf8_prev(shown, shown.size());
+            shown.resize(prev);
+            if (p.text_width(shown) + ell <= max_w) break;
+          }
+          shown += "...";
+        }
+        const double tw = p.text_width(shown);
+        const Rect chip{ix - 5.0, y + 2.0, tw + 10.0, std::max(8.0, lh_ - 4.0)};
+        const bool light = is_light_theme(t);
+        p.fill_rounded(chip, 3.5, t.accent.with_alpha(light ? 0.10 : 0.16));
+        p.frame_rounded(chip, 3.5, t.accent.with_alpha(light ? 0.38 : 0.45), 1.0);
+        p.text(ix, y + asc_, shown, t.accent);
+      }
     }
 
     // Cmd/Ctrl 悬停跳转下划线
@@ -1502,7 +1520,7 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   cached_scroll_x_ = scroll_x_;
   cached_scroll_px_ = snapped_px;
   cached_debug_row_ = debug_row_;
-  cached_inline_row_ = inline_row_;
+  cached_inline_rev_ = inline_rev_;
   cached_preedit_ = !preedit_text_.empty();
   cached_marks_count_ = marks_.size();
   cached_git_count_ = git_marks_.size();

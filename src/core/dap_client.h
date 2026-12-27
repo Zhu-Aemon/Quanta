@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,7 @@ struct DapVar {
   std::string name;
   std::string value;
   std::string type;
+  int variables_reference = 0;
 };
 
 /// initialize 响应里异常断点过滤器的声明。
@@ -84,6 +86,12 @@ class DapClient {
   /// 在当前选中帧里求值，结果通过 on_evaluate 回来。
   /// context 默认 "watch"；调试控制台传 "repl"（gdb 也接受 bt / info locals 等 CLI 命令）。
   void evaluate(const std::string& expression, const std::string& context = "watch");
+  /// 带独立回调的求值（用于调试悬停/行内等并发请求，避免与 watch/控制台响应串台）。
+  int evaluate_async(const std::string& expression, const std::string& context,
+                     std::function<void(const std::string& value, bool ok)> callback);
+  /// 请求某个 variablesReference 的子变量（左侧变量树展开用）。
+  int fetch_variables(int variables_reference,
+                      std::function<void(const std::vector<DapVar>&)> callback);
   /// 切换当前选中帧并请求它的作用域；旧帧在途响应按代次丢弃。
   void select_frame(int frame_id);
   void configuration_done();
@@ -121,6 +129,11 @@ class DapClient {
   std::unique_ptr<core::LspTransport> owned_;
   std::map<int, std::string> requests_;  // seq -> command
   std::map<int, unsigned> request_epochs_;  // 求值/栈/作用域/变量请求 -> 栈帧代次
+  std::map<int, std::function<void(const std::string&, bool)>> async_eval_cbs_;
+  std::map<int, std::function<void(const std::vector<DapVar>&)>> async_var_cbs_;
+  std::set<int> scope_var_seqs_;
+  int scope_vars_pending_ = 0;
+  std::vector<DapVar> scope_vars_accum_;
   unsigned evaluation_epoch_ = 0;
   int pending_evaluates_ = 0;  // 在途 evaluate 数：gdb 函数调用求值会夹临时 continued，不能被当用户继续执行。
   std::vector<DapExceptionFilter> exception_filters_;
