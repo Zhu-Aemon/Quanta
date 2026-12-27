@@ -1141,12 +1141,8 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     h = rev_mix(h, !status_python_rect_.empty() && inside(status_python_rect_, last_x_, last_y_)
                        ? 1u
                        : 0u);
-    h = rev_mix(h, !status_csv_align_rect_.empty() &&
-                           inside(status_csv_align_rect_, last_x_, last_y_)
-                       ? 1u
-                       : 0u);
-    h = rev_mix(h, !status_csv_shrink_rect_.empty() &&
-                           inside(status_csv_shrink_rect_, last_x_, last_y_)
+    h = rev_mix(h, !status_csv_toggle_rect_.empty() &&
+                           inside(status_csv_toggle_rect_, last_x_, last_y_)
                        ? 1u
                        : 0u);
     h = rev_mix(h, csv_active() ? 1u : 0u);
@@ -2422,8 +2418,7 @@ void Workspace::draw_status_bar(Painter& p) {
   status_cmake_type_rect_ = Rect{};
   status_cmake_action_build_rect_ = Rect{};
   status_cmake_action_debug_rect_ = Rect{};
-  status_csv_align_rect_ = Rect{};
-  status_csv_shrink_rect_ = Rect{};
+  status_csv_toggle_rect_ = Rect{};
   status_python_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
@@ -2595,10 +2590,8 @@ double Workspace::draw_cmake_status_bar(Painter& p, double ed_left, double statu
   std::vector<Rect*> rects;
   // CSV 按钮排在 CMake 之前：窄窗口下即使 CMake 段被挤掉，CSV 对齐/缩回仍然可见。
   if (csv) {
-    texts.push_back("对齐 CSV");
-    rects.push_back(&status_csv_align_rect_);
-    texts.push_back("缩回 CSV");
-    rects.push_back(&status_csv_shrink_rect_);
+    texts.push_back("对齐/缩回 CSV");
+    rects.push_back(&status_csv_toggle_rect_);
   }
   if (cmake_bar_.visible) {
     for (const std::string& s : {std::string("CMake: ") + cmake_bar_.project_label,

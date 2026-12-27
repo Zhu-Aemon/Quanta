@@ -7286,6 +7286,9 @@ void test_csv_editor_buttons_and_actions(const fs::path& root) {
   const fs::path dir = root / "csv-editor";
   write_file(dir / "data.csv", "name,age,city\nAlice,30,NY\nBob,7,San Francisco\n");
   write_file(dir / "notes.txt", "plain text\n");
+  const std::string long_header(170, 'A');
+  write_file(dir / "wide.csv",
+             long_header + ",b,c\nVALUE_ROW,b,c\n");
   ui::Workspace ws(ui::Theme{});
   ws.set_metrics(8, 16, 20, 15);
   ws.resize(1440, 860);
@@ -7293,43 +7296,89 @@ void test_csv_editor_buttons_and_actions(const fs::path& root) {
   ws.open_path((dir / "data.csv").string());
   PositionPainter before;
   ws.draw(before);
-  PositionPainter::Entry align_entry;
-  PositionPainter::Entry shrink_entry;
+  PositionPainter::Entry csv_button;
+  int csv_buttons = 0;
+  bool old_split_buttons = false;
   for (const auto& e : before.entries) {
-    if (e.baseline > 820 && e.text == "对齐 CSV") align_entry = e;
-    if (e.baseline > 820 && e.text == "缩回 CSV") shrink_entry = e;
+    if (e.baseline > 820 && e.text == "对齐/缩回 CSV") {
+      csv_button = e;
+      ++csv_buttons;
+    }
+    if (e.baseline > 820 && (e.text == "对齐 CSV" || e.text == "缩回 CSV"))
+      old_split_buttons = true;
   }
-  check(!align_entry.text.empty() && !shrink_entry.text.empty(),
-        "打开 CSV 时底栏自动显示「对齐 CSV」「缩回 CSV」按钮");
-  if (!align_entry.text.empty()) ws.mouse_down(align_entry.x + 1, align_entry.baseline - 7, false);
+  check(csv_buttons == 1 && !old_split_buttons,
+        "打开 CSV 时底栏只显示一个「对齐/缩回 CSV」按钮");
+  if (!csv_button.text.empty()) ws.mouse_down(csv_button.x + 1, csv_button.baseline - 7, false);
   check(ws.active_document_text() ==
             "name  ,age ,city\nAlice , 30 ,NY\nBob   ,  7 ,San Francisco\n",
-        "点击底栏「对齐 CSV」按列宽与数字对齐展开");
+        "点击单按钮第一次按列宽与数字对齐展开");
   PositionPainter after_align;
   ws.draw(after_align);
-  shrink_entry = {};
+  csv_button = {};
   for (const auto& e : after_align.entries)
-    if (e.baseline > 820 && e.text == "缩回 CSV") shrink_entry = e;
-  check(!shrink_entry.text.empty(), "对齐后底栏仍保留缩回按钮");
-  if (!shrink_entry.text.empty())
-    ws.mouse_down(shrink_entry.x + 1, shrink_entry.baseline - 7, false);
+    if (e.baseline > 820 && e.text == "对齐/缩回 CSV") csv_button = e;
+  check(!csv_button.text.empty(), "对齐后底栏仍保留同一个「对齐/缩回 CSV」按钮");
+  if (!csv_button.text.empty())
+    ws.mouse_down(csv_button.x + 1, csv_button.baseline - 7, false);
   check(ws.active_document_text() == "name,age,city\nAlice,30,NY\nBob,7,San Francisco\n",
-        "点击底栏「缩回 CSV」移除字段两端空格恢复紧凑格式");
+        "再次点击同一按钮缩回移除字段两端空格恢复紧凑格式");
+
+  // 长 CSV 行开启自动换行后，对齐应关闭换行：两行基线差保持单行高度，不再折行错位。
+  ws.open_path((dir / "wide.csv").string());
+  // 先打开自动换行，验证 CSV 对齐会关闭换行改为横向展开。
+  ui::KeyEvent alt_z;
+  alt_z.alt = true;
+  alt_z.code = 'z';
+  ws.key(alt_z);
+  PositionPainter wide_before;
+  ws.draw(wide_before);
+  PositionPainter::Entry wide_button;
+  double wrapped_gap = 0.0;
+  double header_y = 0.0, value_y = 0.0;
+  for (const auto& e : wide_before.entries) {
+    if (e.baseline > 820 && e.text == "对齐/缩回 CSV") wide_button = e;
+    if (e.x > 288.0 && e.baseline > 80.0 && e.baseline < 700.0) {
+      if (e.text.find(long_header.substr(0, 40)) != std::string::npos &&
+          (header_y == 0.0 || e.baseline < header_y))
+        header_y = e.baseline;
+      if (e.text.find("VALUE_ROW") != std::string::npos) value_y = e.baseline;
+    }
+  }
+  if (header_y > 0 && value_y > header_y) wrapped_gap = value_y - header_y;
+  check(!wide_button.text.empty() && wrapped_gap > 20.5,
+        "宽 CSV 开启自动换行时确实会折行（测试前提）");
+  if (!wide_button.text.empty())
+    ws.mouse_down(wide_button.x + 1, wide_button.baseline - 7, false);
+  PositionPainter wide_after;
+  ws.draw(wide_after);
+  header_y = 0.0;
+  value_y = 0.0;
+  for (const auto& e : wide_after.entries) {
+    if (e.x > 288.0 && e.baseline > 80.0 && e.baseline < 700.0) {
+      if (e.text.find(long_header.substr(0, 40)) != std::string::npos &&
+          (header_y == 0.0 || e.baseline < header_y))
+        header_y = e.baseline;
+      if (e.text.find("VALUE_ROW") != std::string::npos) value_y = e.baseline;
+    }
+  }
+  check(header_y > 0 && value_y > header_y && std::abs((value_y - header_y) - 20.0) < 0.6,
+        "对齐 CSV 关闭自动换行改为横向展开，列行恢复单行对齐");
+
   ws.open_path((dir / "notes.txt").string());
   PositionPainter plain_view;
   ws.draw(plain_view);
   bool csv_button_on_plain = false;
   for (const auto& e : plain_view.entries)
-    if (e.baseline > 820 && (e.text == "对齐 CSV" || e.text == "缩回 CSV"))
-      csv_button_on_plain = true;
-  check(!csv_button_on_plain, "非 CSV 文件不显示「对齐 CSV」「缩回 CSV」按钮");
-  if (!align_entry.text.empty()) {
+    if (e.baseline > 820 && e.text == "对齐/缩回 CSV") csv_button_on_plain = true;
+  check(!csv_button_on_plain, "非 CSV 文件不显示「对齐/缩回 CSV」按钮");
+  if (!csv_button.text.empty()) {
     ws.open_path((dir / "data.csv").string());
     PositionPainter again;
     ws.draw(again);
     bool restored = false;
     for (const auto& e : again.entries)
-      if (e.baseline > 820 && e.text == "对齐 CSV") restored = true;
+      if (e.baseline > 820 && e.text == "对齐/缩回 CSV") restored = true;
     check(restored, "切回 CSV 后底栏按钮重新出现");
   }
 }

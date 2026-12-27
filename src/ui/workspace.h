@@ -440,6 +440,8 @@ class Workspace {
   /// CSV 列对齐 / 缩回（Rainbow CSV 语义），写入当前编辑缓冲，可撤销。
   void csv_align_active();
   void csv_shrink_active();
+  /// 底栏单按钮：未对齐时对齐（并关闭换行横向展开），已对齐时缩回。
+  void csv_toggle_active();
   /// 生成/更新 .quanta/launch.json（一次补齐 C++ 与 Python 配置）。
   void add_build_launch_config();
   /// 明确新增/更新 C++ 配置；cmake_lists 为空时按活动文件/工作区自动选择。
@@ -1689,8 +1691,7 @@ class Workspace {
   Rect status_cmake_type_rect_;
   Rect status_cmake_action_build_rect_;
   Rect status_cmake_action_debug_rect_;
-  Rect status_csv_align_rect_;
-  Rect status_csv_shrink_rect_;
+  Rect status_csv_toggle_rect_;
   Rect status_python_rect_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;

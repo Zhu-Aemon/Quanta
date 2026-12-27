@@ -1901,12 +1901,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       debug_start_or_continue();
       return;
     }
-    if (cmake_hit(status_csv_align_rect_)) {
-      csv_align_active();
-      return;
-    }
-    if (cmake_hit(status_csv_shrink_rect_)) {
-      csv_shrink_active();
+    if (cmake_hit(status_csv_toggle_rect_)) {
+      csv_toggle_active();
       return;
     }
     if (cmake_hit(status_python_rect_)) {
