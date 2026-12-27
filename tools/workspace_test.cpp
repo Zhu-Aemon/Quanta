@@ -7680,10 +7680,14 @@ void test_run_project_picker(const fs::path& root) {
                   cfg.cmake_lists.find("b/CMakeLists.txt") != std::string::npos &&
                   cfg.build_directory.find("b/build") != std::string::npos;
   }
+  const std::string expected_b_lists =
+      core::from_path(fs::absolute(project / "b" / "CMakeLists.txt").lexically_normal());
+  const std::string expected_b_build =
+      core::from_path(fs::absolute(project / "b" / "build").lexically_normal());
   check(doc.ok && doc.configs.size() == 2 && cpp_updated &&
             ws.active_cpp_config() == "CppA" &&
-            ws.active_cmake_lists().find("b/CMakeLists.txt") != std::string::npos &&
-            ws.active_build_dir().find("b/build") != std::string::npos,
+            ws.active_cmake_lists() == expected_b_lists &&
+            ws.active_build_dir() == expected_b_build,
         "选择 C++ 目标只改已有配置字段并同步当前构建上下文，不新增 JSON 配置");
   ws.choose_run_project();
   ws.text("c.py");
