@@ -1239,28 +1239,39 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       p.text(fx, baseline, "...", t.syntax_comment);
     }
 
-    // 调试内联值：行末显示该行涉及的当前变量值，随每次单步更新
-    if (auto it = inline_values_.find(r); it != inline_values_.end() && !it->second.empty()) {
-      const double ix =
-          content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
-      const double max_w = static_cast<double>(w_) - mm - 30.0 - ix;
-      if (max_w > adv_ * 3) {
-        std::string shown = it->second;
-        if (p.text_width(shown) > max_w) {
-          const double ell = p.text_width("...");
-          while (!shown.empty()) {
-            const size_t prev = core::utf8_prev(shown, shown.size());
-            shown.resize(prev);
-            if (p.text_width(shown) + ell <= max_w) break;
-          }
-          shown += "...";
+    // 调试内联值：行末显示该行涉及的当前变量值，随每次单步更新。
+    // 长行或自动换行时行尾在视口外，改为右侧叠加显示，保证变量值不会被挤没。
+    if (head) {
+      if (auto it = inline_values_.find(r); it != inline_values_.end() && !it->second.empty()) {
+        const double right_limit = static_cast<double>(w_) - mm - 20.0;
+        const double natural_ix =
+            content_x + width_between(lb, le) + adv_ * 2 + (draw_preedit_here ? preedit_w : 0);
+        double text_max = right_limit - natural_ix - 10.0;
+        const bool overlay = text_max < adv_ * 6.0;
+        if (overlay) {
+          const double code_w = std::max(1.0, right_limit - text_x_);
+          text_max = std::min(right_limit - text_x_ - 10.0,
+                              std::max(adv_ * 10.0, code_w * 0.5));
         }
-        const double tw = p.text_width(shown);
-        const Rect chip{ix - 5.0, y + 2.0, tw + 10.0, std::max(8.0, lh_ - 4.0)};
-        const bool light = is_light_theme(t);
-        p.fill_rounded(chip, 3.5, t.accent.with_alpha(light ? 0.10 : 0.16));
-        p.frame_rounded(chip, 3.5, t.accent.with_alpha(light ? 0.38 : 0.45), 1.0);
-        p.text(ix, y + asc_, shown, t.accent);
+        if (text_max > adv_ * 2.0) {
+          std::string shown = it->second;
+          if (p.text_width(shown) > text_max) {
+            const double ell = p.text_width("...");
+            while (!shown.empty()) {
+              const size_t prev = core::utf8_prev(shown, shown.size());
+              shown.resize(prev);
+              if (p.text_width(shown) + ell <= text_max) break;
+            }
+            shown += "...";
+          }
+          const double tw = p.text_width(shown);
+          const double ix = overlay ? (right_limit - 5.0 - tw) : natural_ix;
+          const Rect chip{ix - 5.0, y + 2.0, tw + 10.0, std::max(8.0, lh_ - 4.0)};
+          const bool light = is_light_theme(t);
+          p.fill_rounded(chip, 3.5, t.accent.with_alpha(light ? 0.10 : 0.16));
+          p.frame_rounded(chip, 3.5, t.accent.with_alpha(light ? 0.38 : 0.45), 1.0);
+          p.text(ix, y + asc_, shown, t.accent);
+        }
       }
     }
 

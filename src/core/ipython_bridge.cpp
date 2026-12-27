@@ -142,8 +142,13 @@ bool install_ipython_bridge(const std::string& workspace_root, const std::string
       v.is_remote() ? v.join_path(v.home_dir(), ".cache/quanta/matplotlib")
                     : cache_dir() + "/matplotlib";
   if (!v.mkdir_p(mpl_dir)) return fail("无法创建 matplotlib 配置目录 " + mpl_dir);
-  const std::string script_path = v.join_path(startup_dir, "00_quanta_bridge.py");
   std::string write_err;
+  // 配置目录私有于 Quanta：用 matplotlibrc 兜底固定 Agg，避免 Windows 默认 TkAgg 抢事件循环。
+  const std::string mpl_rc = v.join_path(mpl_dir, "matplotlibrc");
+  if (!v.write_file_atomic(mpl_rc, "backend: Agg\ninteractive: False\n", &write_err))
+    return fail("无法写入 matplotlib 配置 " + mpl_rc +
+                (write_err.empty() ? std::string() : ": " + write_err));
+  const std::string script_path = v.join_path(startup_dir, "00_quanta_bridge.py");
   if (!v.write_file_atomic(script_path, ipython_bridge_startup_script(), &write_err)) {
     return fail("无法写入 IPython 启动脚本 " + script_path +
                 (write_err.empty() ? std::string() : ": " + write_err));
@@ -246,6 +251,11 @@ def install(ip):
     bridge = _q_os.environ.get("QUANTA_BRIDGE_DIR", "").strip()
     if not bridge or ip is None:
         return
+    try:
+        if getattr(ip, "_quanta_bridge_installed", False):
+            return
+    except BaseException:
+        pass
     skip_names = {"In", "Out", "get_ipython", "exit", "quit", "open", "list", "type", "len"}
     max_vars = 200
     max_json = 128 * 1024
@@ -396,12 +406,51 @@ def install(ip):
             })
         return variables
 
-    # 强制非交互 Agg 后端并吞掉 plt.show() 的非交互告警：图由 Quanta 终端内嵌显示。
+    # 强制非交互 Agg 后端并锁死后端切换/plt.show()/Figure.show()：图由 Quanta 终端内嵌显示，
+    # 避免 Windows 上 df.plot()/plt.show() 弹 GUI 窗口进入事件循环把 IPython 卡住。
     try:
         import matplotlib as _q_mpl
-        _q_mpl.use("Agg", force=True)
+        _q_mpl_use = _q_mpl.use
+
+        def _q_mpl_noop(*args, **kwargs):
+            return None
+
+        def _q_force_agg(*args, **kwargs):
+            try:
+                return _q_mpl_use("Agg", force=True)
+            except BaseException:
+                return None
+
+        _q_force_agg()
         import matplotlib.pyplot as _q_plt
-        _q_plt.show = lambda *args, **kwargs: None
+        _q_plt_switch = _q_plt.switch_backend
+
+        def _q_plt_switch_agg(*args, **kwargs):
+            try:
+                return _q_plt_switch("Agg")
+            except BaseException:
+                return None
+
+        _q_mpl.use = _q_force_agg
+        _q_plt.switch_backend = _q_plt_switch_agg
+        _q_plt.show = _q_mpl_noop
+        _q_plt.pause = _q_mpl_noop
+        _q_plt.ion = _q_mpl_noop
+        try:
+            _q_plt.ioff()
+        except BaseException:
+            pass
+        try:
+            import matplotlib.figure as _q_mpl_fig
+            _q_mpl_fig.Figure.show = _q_mpl_noop
+        except BaseException:
+            pass
+        try:
+            import matplotlib.backend_bases as _q_mpl_bb
+            _q_mpl_bb.FigureManagerBase.show = _q_mpl_noop
+            _q_mpl_bb.FigureManagerBase.start_main_loop = _q_mpl_noop
+        except BaseException:
+            pass
     except BaseException:
         pass
 
@@ -689,6 +738,10 @@ def install(ip):
             write_payload(error_payload("注册 post_run_cell 失败: " + text(exc, 200)))
         except BaseException as fallback_exc:
             warn_once("注册 post_run_cell 失败且无法写快照: " + text(repr(fallback_exc), 300))
+    try:
+        setattr(ip, "_quanta_bridge_installed", True)
+    except BaseException:
+        pass
 )QUANTA_IMPL";
   // 引导函数在 user_ns 里只临时存在，执行后删除；实现代码与回调都在独立 globals 中。
   std::string script;

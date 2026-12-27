@@ -465,6 +465,15 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
     env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
   }
   if (ipython) {
+    // 显式指定配置目录并用 exec_files 加载桥接脚本：不依赖 Windows/IPython 版本对
+    // IPYTHONDIR/profile_default/startup 的自动发现，保证 Agg/图捕获/变量快照一定生效。
+    bin += " --ipython-dir=" +
+           core::shell::target_quote(is_remote(), ipydir);
+    if (!ipython_bridge_dir_.empty()) {
+      bin += " --InteractiveShellApp.exec_files=" +
+             core::shell::target_quote(
+                 is_remote(), ipydir + "/profile_default/startup/00_quanta_bridge.py");
+    }
     bin += simple_prompt ? " --simple-prompt --no-banner --no-confirm-exit"
                          : " --no-banner --no-confirm-exit";
   }
@@ -1921,6 +1930,19 @@ void Workspace::debug_on_stack(const std::vector<core::DapFrame>& frames) {
       debug_path_ = ws_abs(top.path);
     }
   }
+  // 若变量响应比栈帧先到（或旧帧变量已就绪），拿到停住行后立即补算行内值。
+  if (!vars_.empty() && debug_row_ >= 0 && !debug_path_.empty()) {
+    std::string source;
+    for (Tab& tab : tabs_) {
+      if (tab.is_virtual() || tab.doc->path().empty()) continue;
+      if (same_path(ws_abs(tab.doc->path()), debug_path_)) {
+        source = tab.doc->text();
+        break;
+      }
+    }
+    rebuild_debug_scope_bindings(source);
+    refresh_debug_inline_values();
+  }
   // 停住后按监视列表逐个求值，结果经 debug_show_value 回填监视区
   if (dap_) {
     for (const std::string& expr : watch_exprs_) {
@@ -2043,6 +2065,8 @@ void Workspace::debug_on_variables(const std::vector<core::DapVar>& vars) {
   }
   rebuild_debug_scope_bindings(source);
   refresh_debug_inline_values();
+  full_repaint_ = true;
+  lsp_dirty_ = true;
   if (vars.empty()) return;
   for (const core::DapVar& v : vars) {
     std::string line = "  " + v.name;

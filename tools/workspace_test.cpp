@@ -1280,6 +1280,99 @@ void test_compile_problems_ansi(const fs::path& root) {
   }
 }
 
+void test_workspace_f5_continue_inline(const fs::path& root) {
+#ifdef __APPLE__
+  if (!std::getenv("QUANTA_TEST_CXX_DAP")) return;
+#else
+  if (!gdb_available()) return;
+#endif
+  const fs::path source = root / "f5-continue-inline.cpp";
+  write_file(source,
+             "int main() {\n"
+             "  int a = 1;\n"
+             "  int b = 2;\n"
+             "  a = a + b;\n"
+             "  int c = a + b;\n"
+             "  return a + c;\n"
+             "}\n");
+  platform::ProcessHost process;
+  core::DapClient dap;
+  dap.attach(std::make_unique<platform::Subprocess>());
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_process_host(&process);
+  workspace.set_dap_client(&dap);
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  int stack_line = 0;
+  int vars_count = 0;
+  bool vars_repaint = false;
+  bool terminated = false;
+  dap.on_ready = [&] { workspace.debug_on_ready(); };
+  dap.on_stopped = [&](const std::string&, int, const std::string& reason) {
+    workspace.debug_on_stopped(reason);
+  };
+  dap.on_stack = [&](const std::vector<core::DapFrame>& frames) {
+    if (!frames.empty()) stack_line = frames.front().line;
+    workspace.debug_on_stack(frames);
+  };
+  dap.on_variables = [&](const std::vector<core::DapVar>& vars) {
+    ++vars_count;
+    workspace.debug_on_variables(vars);
+  };
+  dap.on_continued = [&] { workspace.debug_on_continued(); };
+  dap.on_terminated = [&] {
+    terminated = true;
+    workspace.debug_on_terminated();
+  };
+  dap.on_output = [&](const std::string& text) { workspace.debug_output(text); };
+  dap.on_log = [&](const std::string& text) { workspace.debug_log(text); };
+  workspace.open_path(source.string());
+  workspace.toggle_breakpoint_at(3);
+  workspace.toggle_breakpoint_at(5);
+  ui::KeyEvent start;
+  start.key = ui::Key::F5;
+  workspace.key(start);
+  const auto has_inline = [&](const std::string& needle) {
+    PositionPainter p;
+    workspace.draw(p);
+    for (const auto& e : p.entries)
+      if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 500.0 &&
+          e.text.find(needle) != std::string::npos)
+        return true;
+    return false;
+  };
+  bool first_ok = false, second_ok = false, continued = false;
+  bool first_inline = false, second_inline = false;
+  int vars_before_continue = 0;
+  int prev_vars = 0;
+  for (int i = 0; i < 2000 && !terminated; ++i) {
+    workspace.poll_process();
+    dap.pump();
+    const bool rep = workspace.lsp_tick();
+    if (vars_count != prev_vars) {
+      if (rep) vars_repaint = true;
+      prev_vars = vars_count;
+    }
+    if (stack_line == 3 && vars_count > 0 && !first_ok) {
+      first_ok = true;
+      first_inline = has_inline("a = 1");
+      vars_before_continue = vars_count;
+      workspace.debug_start_or_continue();
+      continued = true;
+    } else if (continued && stack_line == 5 && vars_count > vars_before_continue && !second_ok) {
+      second_ok = true;
+      second_inline = has_inline("a = 3") && has_inline("b = 2");
+      workspace.debug_start_or_continue();
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(first_ok && first_inline, "真实 gdb：首次 F5 停住即显示行内变量值");
+  check(second_ok && vars_repaint && second_inline,
+        "真实 gdb：F5 继续到下一个断点后立即显示更新后的行内变量值");
+  dap.stop();
+}
+
 void test_workspace_f5_gdb(const fs::path& root) {
 #ifdef __APPLE__
   if (!std::getenv("QUANTA_TEST_CXX_DAP")) {
@@ -7868,6 +7961,48 @@ void test_debug_inline_hover_and_variables_tree(const fs::path& root) {
     }
     check(decl_outer7 == 2 && decl_inner0,
           "停在内层声明行时外层 i 仍显示 7，内层 i 显示 0");
+  }
+
+  // 变量回调早于栈帧回调到达时，栈帧到位后也要补算行内值。
+  {
+    ui::Workspace wo(ui::Theme{});
+    wo.set_metrics(8, 16, 20, 15);
+    wo.resize(1280, 860);
+    wo.open_path(src.string());
+    wo.debug_on_stopped("breakpoint");
+    wo.debug_on_variables({core::DapVar{"i", "12", "int", 0}});
+    wo.debug_on_stack({core::DapFrame{1, "f", core::from_path(src), 3}});
+    PositionPainter po;
+    wo.draw(po);
+    bool found = false;
+    for (const auto& e : po.entries)
+      if (e.x > 400.0 && e.baseline > 80.0 && e.baseline < 400.0 &&
+          e.text.find("i = 12") != std::string::npos)
+        found = true;
+    check(found, "变量先于栈帧回调到达时，栈帧到位后立即补算行内值");
+  }
+
+  // 长行/自动换行时行内变量标签改为右侧叠加显示，不被行尾挤出视口。
+  {
+    ui::Workspace wl(ui::Theme{});
+    wl.set_metrics(8, 16, 20, 15);
+    wl.resize(900, 600);
+    const fs::path long_src = root / "debug-long-inline.cpp";
+    write_file(long_src, "int x = 1; // " + std::string(180, 'z') + "\n");
+    wl.open_path(long_src.string());
+    wl.debug_on_stopped("breakpoint");
+    wl.debug_on_stack({core::DapFrame{1, "f", core::from_path(long_src), 1}});
+    wl.debug_on_variables({core::DapVar{"x", "42", "int", 0}});
+    ui::KeyEvent alt_z;
+    alt_z.alt = true;
+    alt_z.code = 'z';
+    wl.key(alt_z);
+    PositionPainter pl;
+    wl.draw(pl);
+    bool long_found = false;
+    for (const auto& e : pl.entries)
+      if (e.text.find("x = 42") != std::string::npos) long_found = true;
+    check(long_found, "长行开启自动换行后行内变量值仍显示在可视区域");
   }
 
   // DapClient 合并 gdb 的 Arguments + Locals 两个作用域，避免只看到入参。
@@ -14756,8 +14891,11 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
                 std::string::npos &&
             launch.find(core::shell::env_prefix("MPLBACKEND", "Agg")) != std::string::npos &&
             launch.find("PYTHONIOENCODING=") != std::string::npos &&
-            launch.find("IPYTHONDIR=") != std::string::npos,
-        "桥接启动注入：启动命令包含桥目录/MPL 环境变量并正确引用");
+            launch.find("IPYTHONDIR=") != std::string::npos &&
+            launch.find("--ipython-dir=") != std::string::npos &&
+            launch.find("--InteractiveShellApp.exec_files=") != std::string::npos &&
+            launch.find("00_quanta_bridge.py") != std::string::npos,
+        "桥接启动注入：启动命令包含桥目录/MPL 环境变量并显式 exec_files 加载桥接脚本");
   check(!ws.ipython_bridge_dir().empty() && ws.ipython_bridge_dir() == expected_bridge &&
             fs::exists(startup_script),
         "桥接启动注入：保存 bridge 目录并写出启动脚本");
@@ -14926,7 +15064,12 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
     platform::ProcessHost& host;
     ~KillGuard() { host.kill(); }
   } kill_guard{host};
+  const std::string bridge_script =
+      core::from_path(core::to_path(ipydir) / "profile_default" / "startup" /
+                      "00_quanta_bridge.py");
   host.start(launch_env + ipy_prefix +
+             " --ipython-dir=" + core::shell::quote(ipydir) +
+             " --InteractiveShellApp.exec_files=" + core::shell::quote(bridge_script) +
              " --simple-prompt --no-banner --no-confirm-exit");
 
   std::string output;
@@ -15110,7 +15253,8 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
             output.find("BRIDGE_SESSION_ALIVE") != std::string::npos,
         "真实 IPython 桥接：覆盖内建名后 print/execute 正常且快照持续刷新");
 
-  if (python_probe("import pandas").code == 0) {
+  const bool have_pandas = python_probe("import pandas").code == 0;
+  if (have_pandas) {
     host.write("import pandas as pd\ndf = pd.DataFrame({'a':[1,2,3],'b':[4,5,6]})\n");
     if (!wait_snapshot([&](const auto& snap) { return find_var(snap, "df") != nullptr; })) {
       dump_failure("真实 IPython 桥接：pandas DataFrame 预览");
@@ -15181,6 +15325,30 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
               !fs::exists(core::to_path(bridge_dir + "/figures/fig_0002.png")) &&
               fs::exists(core::to_path(bridge_dir + "/figures/fig_0012.png")),
           "真实 IPython 桥接：保留最近 10 张图并删除更早文件");
+
+    // 模拟 Windows 上切 GUI 后端后 df.plot() 的场景：桥接必须锁回 Agg 并立即返回提示符。
+    if (have_pandas) {
+      host.write("import matplotlib, matplotlib.pyplot as plt\n"
+                 "matplotlib.use('TkAgg')\n"
+                 "print('MPL_BACKEND', matplotlib.get_backend())\n"
+                 "df.plot()\n"
+                 "print('AFTER_DFPLOT')\n");
+      const auto agg_backend = [&] {
+        return output.find("MPL_BACKEND Agg") != std::string::npos ||
+               output.find("MPL_BACKEND agg") != std::string::npos;
+      };
+      if (!wait_snapshot([&](const auto& snap) {
+            return agg_backend() && output.find("AFTER_DFPLOT") != std::string::npos &&
+                   snap.figures.size() == 10 && fig_seq(snap.figures.back().file) == 13;
+          })) {
+        dump_failure("真实 IPython 桥接：df.plot() 非阻塞并返回提示符");
+        return;
+      }
+      check(agg_backend() && output.find("AFTER_DFPLOT") != std::string::npos,
+            "真实 IPython 桥接：df.plot() 锁回 Agg，画图后立即回到提示符可继续输入");
+    } else {
+      std::printf("SKIP 所选解释器无法 import pandas，跳过 df.plot() 非阻塞回归\n");
+    }
   } else {
     std::printf(
         "SKIP 所选解释器无法 import matplotlib，跳过真实 matplotlib 图快照验证\n");
@@ -16854,6 +17022,7 @@ int main(int argc, char** argv) {
   test_local_regex_replace(temp.path);
   test_cpp_compile_uses_workspace_temp(temp.path);
   test_compile_problems_ansi(temp.path);
+  test_workspace_f5_continue_inline(temp.path);
   test_workspace_f5_gdb(temp.path);
   test_workspace_chinese_path_debug(temp.path);
   test_workspace_long_path_debug(temp.path);

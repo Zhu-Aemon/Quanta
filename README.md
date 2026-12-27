@@ -170,9 +170,12 @@
 - **IPython 控制台补全**：在右侧 IPython 控制台输入时停顿约 180ms 自动弹出候选列表（查询运行中的 IPython 命名空间，
   变量/属性/内置名可用；`Tab` 请求或接受当前候选、`↑/↓` 选择、`Esc` 关闭候选、鼠标可点选），接受时用退格替换当前前缀；
   桥接启动脚本通过工作区缓存目录的请求/响应文件提供后台补全（不影响普通 IPython 会话）。
-- **数据桥接**：IPython 启动脚本在每次 cell 结束时（`post_run_cell`）写一次变量与图快照；matplotlib 强制
-  `Agg` 后端并内联保存 PNG（`MPLCONFIGDIR` 指向 Quanta 缓存目录，最多保留最近 10 张，每次 cell 结束保存后关闭
-  figure）。桥接变量是 cell 级只读快照，不是 Jupyter kernel：不支持变量改值、执行中实时刷新或多会话内核；
+- **数据桥接**：启动 IPython 时显式用 `--InteractiveShellApp.exec_files` 加载桥接脚本（不依赖 Windows/IPython
+  对 `IPYTHONDIR/profile_default/startup` 的自动发现）；每次 cell 结束时（`post_run_cell`）写一次变量与图快照；
+  matplotlib 通过环境变量 + `matplotlibrc` + 启动脚本三层锁死 `Agg` 后端，屏蔽 `plt.show()` / `plt.pause()` /
+  `Figure.show()` / 后端切换并关闭交互模式，`df.plot()` 等绘图在内嵌保存 PNG 后立即返回 IPython 提示符，
+  Windows 上不会弹出 GUI 窗口阻塞输入（`MPLCONFIGDIR` 指向 Quanta 缓存目录，最多保留最近 10 张，每次 cell
+  结束保存后关闭 figure）。桥接变量是 cell 级只读快照，不是 Jupyter kernel：不支持变量改值、执行中实时刷新或多会话内核；
   多窗口共用同一工作区桥目录，后写者覆盖；跨 cell 复用同一 figure（如 `plt.gcf()`）会受关闭 figure 影响
 
 ### 工作区

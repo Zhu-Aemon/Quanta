@@ -2399,6 +2399,29 @@ void test_editor_horizontal_scroll() {
   check(view.horizontal_scroll() == 0, "跳转居中定位时横向回到左对齐");
 }
 
+void test_editor_inline_values_on_long_lines() {
+  core::Document doc = core::Document::blank();
+  doc.insert(0, std::string(200, 'a') + "\n");
+  ui::Theme theme{};
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 14);
+  view.resize(800, 600);
+  view.set_inline_values({{0, "x = 42"}});
+  const auto shown = [&]() {
+    RecordingPainter painter;
+    view.draw(painter);
+    for (const std::string& text : painter.texts)
+      if (text.find("x = 42") != std::string::npos) return true;
+    return false;
+  };
+  check(shown(), "超长非折行行的行内变量标签仍可见");
+  view.set_word_wrap(true);
+  check(shown(), "开启自动换行后超长行的行内变量标签仍可见");
+  view.set_word_wrap(false);
+  view.set_inline_values({});
+  check(!shown(), "清空行内值后超长行不再显示变量标签");
+}
+
 void test_editor_long_line_draw_limit() {
   core::Document doc = core::Document::blank();
   doc.insert(0, std::string(1024 * 1024, 'a'));
@@ -4797,6 +4820,7 @@ int main() {
   test_editor_external_history_isolation();
   test_editor_view_history_scroll_and_limit();
   test_editor_horizontal_scroll();
+  test_editor_inline_values_on_long_lines();
   test_editor_long_line_draw_limit();
   test_match_result_limit();
   test_editor_highlight_version_cache();

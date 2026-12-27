@@ -2393,13 +2393,18 @@ void test_ipython_bridge_install(const fs::path& dir) {
             script_text.find("post_run_cell") != std::string::npos &&
             script_text.find("snapshot.json") != std::string::npos &&
             script_text.find("exec(compile(") != std::string::npos &&
-            script_text.find("_quanta_bridge") != std::string::npos,
+            script_text.find("_quanta_bridge") != std::string::npos &&
+            script_text.find("_quanta_bridge_installed") != std::string::npos &&
+            script_text.find("FigureManagerBase") != std::string::npos &&
+            script_text.find("start_main_loop") != std::string::npos,
         "install_ipython_bridge 写出启动脚本并创建 figures 目录");
   check(!fs::exists(old_snapshot) && fs::is_directory(old_figures) &&
             fs::is_empty(old_figures),
         "install_ipython_bridge 清掉旧 snapshot 与旧 figures");
-  check(fs::is_directory(core::to_path(core::cache_dir() + "/matplotlib")),
-        "install_ipython_bridge 创建 matplotlib 配置目录");
+  check(fs::is_directory(core::to_path(core::cache_dir() + "/matplotlib")) &&
+            read_bytes(core::to_path(core::cache_dir() + "/matplotlib/matplotlibrc"))
+                    .find("backend: Agg") != std::string::npos,
+        "install_ipython_bridge 创建 matplotlib 配置目录并固定 Agg 后端");
   check(read_bytes(workspace / "keep.txt") == "keep",
         "install_ipython_bridge 不碰用户项目目录");
 
