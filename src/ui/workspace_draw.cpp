@@ -2148,8 +2148,17 @@ void Workspace::draw_tabs(Painter& p) {
   const double mid = std::round(ix + iw * 0.5);
   p.frame_rounded({ix, iy, iw, ih}, 2.5, split_color, 1.2);
   p.fill({mid - 0.5, iy + 1.0, 1.2, ih - 2.0}, split_color);
+  const Rect close_split_rect =
+      split_on() ? Rect{split_btn_.x - 6 - btn_h, btn_y, btn_h, btn_h} : Rect{};
+  const double md_anchor = split_on() ? close_split_rect.x - 6.0 : split_btn_.x - 6.0;
+  bool md_file = false;
+  if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+    const Tab& at = tabs_[static_cast<size_t>(active_)];
+    md_file = !at.is_virtual() && at.doc && core::lang_of(at.doc->path()) == core::Lang::Markdown;
+  }
+  md_toggle_btn_ = md_file ? Rect{md_anchor - btn_h, btn_y, btn_h, btn_h} : Rect{};
   if (split_on()) {
-    close_split_btn_ = Rect{split_btn_.x - 6 - btn_h, btn_y, btn_h, btn_h};
+    close_split_btn_ = close_split_rect;
     const bool close_hot = inside(close_split_btn_, last_x_, last_y_);
     if (close_hot) p.fill_rounded(close_split_btn_, 5, ui_hover(*theme_));
     p.text(close_split_btn_.x + (close_split_btn_.w - p.text_width("×")) / 2.0,
@@ -2158,10 +2167,49 @@ void Workspace::draw_tabs(Painter& p) {
   } else {
     close_split_btn_ = Rect{};
   }
+  if (!md_toggle_btn_.empty()) {
+    const bool preview_on = md_.visible();
+    const bool md_hot = hot_tab_ == -3 || inside(md_toggle_btn_, last_x_, last_y_);
+    if (preview_on)
+      p.fill_rounded(md_toggle_btn_, 5, ui_active_row(*theme_));
+    else if (md_hot)
+      p.fill_rounded(md_toggle_btn_, 5, ui_hover(*theme_));
+    const Color ic = preview_on || md_hot ? theme_->text_primary : theme_->text_secondary;
+    const double cx = md_toggle_btn_.x + md_toggle_btn_.w * 0.5;
+    const double cy = md_toggle_btn_.y + md_toggle_btn_.h * 0.5;
+    if (preview_on) {
+      // 预览态：铅笔图标（点击返回编辑）。
+      p.line(cx - 6.0, cy + 6.0, cx + 5.0, cy - 5.0, 2.2, ic);
+      p.line(cx - 6.0, cy + 6.0, cx - 2.2, cy + 5.2, 1.6, ic);
+      p.line(cx + 5.0, cy - 5.0, cx + 4.2, cy - 1.2, 1.6, ic);
+      p.line(cx - 6.0, cy + 6.0, cx - 7.5, cy + 7.5, 1.6, ic);
+    } else {
+      // 编辑态：眼睛图标（点击进入预览）。
+      const double w = std::max(14.0, std::round(std::min(btn_h - 10.0, lh_ * 0.78)));
+      const double h = w * 0.56;
+      const double left = cx - w * 0.5;
+      const double right = cx + w * 0.5;
+      const double top = cy - h * 0.5;
+      const double bottom = cy + h * 0.5;
+      p.curve(left, cy, cx - w * 0.26, top - h * 0.35, cx + w * 0.26, top - h * 0.35, right, cy,
+              1.5, ic);
+      p.curve(right, cy, cx + w * 0.26, bottom + h * 0.35, cx - w * 0.26, bottom + h * 0.35,
+              left, cy, 1.5, ic);
+      p.fill_rounded(Rect{cx - w * 0.15, cy - w * 0.15, w * 0.30, w * 0.30}, w * 0.15, ic);
+    }
+  }
 }
 
 
 void Workspace::tab_mouse_down(double x, double y) {
+  if (!md_toggle_btn_.empty() && inside(md_toggle_btn_, x, y)) {
+    if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+      const Tab& at = tabs_[static_cast<size_t>(active_)];
+      if (!at.is_virtual() && at.doc && core::lang_of(at.doc->path()) == core::Lang::Markdown)
+        toggle_markdown_preview();
+    }
+    return;
+  }
   if (inside(split_btn_, x, y)) {
     if (!split_on()) toggle_split();
     return;

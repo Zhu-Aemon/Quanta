@@ -1696,6 +1696,7 @@ class Workspace {
   Rect plus_;
   Rect split_btn_;        // 标签栏右侧：拆分编辑器
   Rect close_split_btn_;  // 分屏时出现：关闭分屏
+  Rect md_toggle_btn_;    // Markdown 文件：右上角编辑/预览切换
   bool dragging_ = false;
   bool output_focused_ = false;
   bool ports_focused_ = false;
@@ -1725,6 +1726,8 @@ class Workspace {
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
+  bool md_scroll_drag_ = false;  // 正在拖 Markdown 预览滚动条
+  double md_scroll_grab_ = 0.0;
   bool ed_scroll_minimap_ = false;  // 拖动目标是缩略图（否则是滚动条）
   double ed_scroll_grab_ = 0;       // 按下滑块时的相对偏移，拖动时保持不跳
   double panel_h_want_ = -1;   // 拖出来的面板高度，-1 用默认

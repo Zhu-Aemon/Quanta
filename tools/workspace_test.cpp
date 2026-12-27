@@ -8590,6 +8590,65 @@ void test_sidebar_scrollbar_vs_resize(const fs::path& root) {
         "按住文件树右侧滚动条可以上下拖动滚动文件树");
 }
 
+
+void test_markdown_preview_toggle_icon(const fs::path& root) {
+  const fs::path project = root / "md-preview-toggle";
+  fs::create_directories(project);
+  const fs::path md = project / "README.md";
+  std::string body = "# Preview Heading\n\n**bold text**\n\n| A | B |\n|---|---|\n| C | D |\n\n";
+  for (int i = 0; i < 40; ++i) body += "row_" + std::to_string(i) + " text\n\n";
+  write_file(md, body);
+  const fs::path cpp = project / "plain.cpp";
+  write_file(cpp, "int plain = 1;\n");
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_path(md.string());
+  const auto has_text = [&](std::string_view needle) {
+    PositionPainter p;
+    ws.draw(p);
+    return std::any_of(p.entries.begin(), p.entries.end(), [&](const auto& e) {
+      return e.text.find(needle) != std::string::npos;
+    });
+  };
+  check(!has_text("Ctrl+Shift+V 返回编辑"), "Markdown 文件初始为编辑态");
+  // 右上角小图标：标签栏最右侧拆分按钮左侧（1280 - 8 - 24 - 6 - 24..）
+  ws.mouse_down(1230, 47, false);
+  ws.mouse_up(1230, 47);
+  check(has_text("Ctrl+Shift+V 返回编辑") && has_text("Preview Heading"),
+        "点击右上角图标进入 Markdown 预览");
+  // 预览滚动条：与编辑器一致的 6px 宽热区，点击轨道滚到底部，再拖动滑块。
+  ws.mouse_down(1274, 650, false);
+  ws.mouse_up(1274, 650);
+  PositionPainter p_scrolled;
+  ws.draw(p_scrolled);
+  const bool bold_after_scroll = std::any_of(p_scrolled.entries.begin(), p_scrolled.entries.end(),
+                                             [](const auto& e) { return e.text == "bold"; });
+  check(!bold_after_scroll, "点击 Markdown 预览滚动条轨道可滚动内容");
+  ws.mouse_down(1274, 128, false);
+  ws.mouse_up(1274, 128);
+  PositionPainter p_top;
+  ws.draw(p_top);
+  const bool heading_back = std::any_of(p_top.entries.begin(), p_top.entries.end(),
+                                        [](const auto& e) { return e.text == "Preview Heading"; });
+  check(heading_back, "点击预览滚动条顶部可滚回开头");
+  ws.mouse_down(1274, 135, false);
+  ws.mouse_move(1274, 520);
+  ws.mouse_up(1274, 520);
+  PositionPainter p_dragged;
+  ws.draw(p_dragged);
+  const bool bold_after_drag = std::any_of(p_dragged.entries.begin(), p_dragged.entries.end(),
+                                           [](const auto& e) { return e.text == "bold"; });
+  check(!bold_after_drag, "拖动 Markdown 预览滚动条滑块可滚动内容");
+  ws.mouse_down(1230, 47, false);
+  ws.mouse_up(1230, 47);
+  check(!has_text("Ctrl+Shift+V 返回编辑"), "再次点击右上角图标返回编辑");
+  ws.open_path(cpp.string());
+  ws.mouse_down(1230, 47, false);
+  ws.mouse_up(1230, 47);
+  check(!has_text("Ctrl+Shift+V 返回编辑"), "非 Markdown 文件不显示预览切换按钮");
+}
+
 void test_cmake_completion(const fs::path& root) {
   const fs::path project = root / "cmake-completion";
   fs::create_directories(project);
@@ -16248,6 +16307,7 @@ int main(int argc, char** argv) {
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
   test_sidebar_scrollbar_vs_resize(temp.path);
+  test_markdown_preview_toggle_icon(temp.path);
   test_cmake_completion(temp.path);
   test_tab_context_reveal(temp.path);
   test_modal_right_click_isolation(temp.path);

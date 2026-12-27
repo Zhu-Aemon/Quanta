@@ -19,6 +19,7 @@
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/git_log_view.h"
+#include "ui/md_preview.h"
 #include "ui/menu_bar.h"
 #include "ui/outline.h"
 #include "ui/output_panel.h"
@@ -4530,6 +4531,99 @@ void test_empty_sidebar_retina_image_and_dropdown() {
 
 }  // namespace
 
+void test_md_preview_rich_render() {
+  struct StyledRec : public RecordingPainter {
+    struct StyledText {
+      std::string text;
+      bool bold = false;
+      bool italic = false;
+    };
+    std::vector<StyledText> styled;
+    void text_styled(double x, double y, std::string_view value, ui::Color c, bool bold,
+                     bool italic) override {
+      styled.push_back({std::string(value), bold, italic});
+      text(x, y, value, c);
+    }
+  };
+  ui::MdPreview md;
+  md.set_metrics(8, 16, 20, 15);
+  md.resize({0, 0, 800, 600});
+  md.set_title("README.md");
+  md.set_text("# Heading One\n\n"
+              "Normal **bold** *italic* ~~gone~~ `code` [link](https://example.com) ![diagram](img.png)\n\n"
+              "- item one\n"
+              "- [x] done task\n"
+              "- [ ] todo task\n\n"
+              "1. first\n"
+              "2. second\n\n"
+              "> quoted text\n\n"
+              "```cpp\n"
+              "int x = 1;\n"
+              "```\n\n"
+              "| Name | Value |\n"
+              "| :--- | ---: |\n"
+              "| alpha | 1 |\n"
+              "| beta | 2 |\n\n"
+              "\n"
+              "row 1\n\nrow 2\n\nrow 3\n\nrow 4\n\nrow 5\n\n"
+              "row 6\n\nrow 7\n\nrow 8\n\nrow 9\n\nrow 10\n\n"
+              "row 11\n\nrow 12\n\nrow 13\n\nrow 14\n\nrow 15\n\n"
+              "row 16\n\nrow 17\n\nrow 18\n\nrow 19\n\nrow 20\n\n"
+              "END_MARKER\n");
+  md.show();
+  const ui::Theme light = ui::resolve_theme("Quanta Light");
+  StyledRec painter;
+  md.draw(painter, light);
+  const auto has = [&](const std::string& needle) {
+    return std::any_of(painter.texts.begin(), painter.texts.end(), [&](const std::string& t) {
+      return t.find(needle) != std::string::npos;
+    });
+  };
+  check(has("Heading One") && has("Normal ") && has("bold") && has("italic") && has("gone") &&
+            has("code") && has("link") && has("diagram"),
+        "Markdown 预览渲染标题与粗体/斜体/删除线/行内代码/链接/图片 alt");
+  check(has("item one") && has("done task") && has("todo task") && has("first") && has("second"),
+        "Markdown 预览渲染有序/无序/任务列表文本");
+  check(has("quoted text") && has("int x = 1;") && has("Name") && has("Value") &&
+            has("alpha") && has("beta"),
+        "Markdown 预览渲染引用、代码块与表格");
+  bool thick_scrollbar = false;
+  for (size_t i = 0; i < painter.fills.size(); ++i) {
+    const auto& f = painter.fills[i];
+    if (std::abs(f.w - 6.0) < 0.2 && f.h >= 10.0) thick_scrollbar = true;
+  }
+  check(thick_scrollbar, "Markdown 预览滚动条使用与编辑器一致的 6px 宽度");
+  bool bold_heading = false, bold_inline = false, italic_inline = false;
+  for (const auto& st : painter.styled) {
+    if (st.text == "Heading One" && st.bold) bold_heading = true;
+    if (st.text == "bold" && st.bold) bold_inline = true;
+    if (st.text == "italic" && st.italic) italic_inline = true;
+  }
+  check(bold_heading && bold_inline && italic_inline,
+        "Markdown 预览标题/粗体/斜体使用对应文本样式");
+  int task_boxes = 0;
+  for (const auto& f : painter.frames)
+    if (std::abs(f.w - 12.0) < 0.5 && std::abs(f.h - 12.0) < 0.5) ++task_boxes;
+  check(task_boxes >= 2, "Markdown 预览绘制任务列表复选框");
+  double quote_bar = 0;
+  for (const auto& f : painter.fills)
+    if (std::abs(f.w - 3.0) < 0.2 && f.h > 10.0) quote_bar = f.h;
+  check(quote_bar > 10.0, "Markdown 预览绘制引用左侧竖线");
+  const double quoted_y_before = [&] {
+    for (size_t i = 0; i < painter.texts.size(); ++i)
+      if (painter.texts[i] == "quoted text") return painter.text_ys[i];
+    return -1.0;
+  }();
+  md.scroll(40);
+  StyledRec painter2;
+  md.draw(painter2, light);
+  double quoted_y_after = -1.0;
+  for (size_t i = 0; i < painter2.texts.size(); ++i)
+    if (painter2.texts[i] == "quoted text") quoted_y_after = painter2.text_ys[i];
+  check(quoted_y_before > 0 && quoted_y_after > 0 && quoted_y_after < quoted_y_before,
+        "Markdown 预览支持滚动后重绘");
+}
+
 int main() {
   test_initial_selection_skips_separator();
   test_keyboard_navigation_wraps_and_skips();
@@ -4611,6 +4705,7 @@ int main() {
   test_picker_and_find_high_dpi();
   test_picker_scroll_not_hijacked_by_mouse_move();
   test_git_log_and_scm_views();
+  test_md_preview_rich_render();
   test_editor_sticky_scroll_and_gutter();
   test_prompt_auth_mode();
   test_file_dialog_mock_vfs();

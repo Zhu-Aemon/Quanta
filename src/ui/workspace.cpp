@@ -1396,6 +1396,31 @@ void Workspace::key(const KeyEvent& raw_ev) {
     if (Tab* t = active(); t && !t->is_virtual()) t->view->clear_multi();
     return;
   }
+  if (md_.visible()) {
+    bool scrolled = false;
+    if (ev.key == Key::Down || ev.key == Key::PageDown) {
+      if (ev.key == Key::Down) md_.scroll(static_cast<int>(lh_));
+      else md_.page(1);
+      scrolled = true;
+    } else if (ev.key == Key::Up || ev.key == Key::PageUp) {
+      if (ev.key == Key::Up) md_.scroll(-static_cast<int>(lh_));
+      else md_.page(-1);
+      scrolled = true;
+    } else if (ev.key == Key::Home) {
+      md_.scroll(-1000000);
+      scrolled = true;
+    } else if (ev.key == Key::End) {
+      md_.scroll(1000000);
+      scrolled = true;
+    } else if (ev.key == Key::Unknown && ev.text == " " && !ev.ctrl && !ev.alt) {
+      md_.page(ev.shift ? -1 : 1);
+      scrolled = true;
+    }
+    if (scrolled) {
+      full_repaint_ = true;
+      return;
+    }
+  }
   if (menu_.open()) {
     menu_.key(ev);
     return;
@@ -2118,6 +2143,18 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
     return;
   }
+  if (md_.visible()) {
+    if (md_.in_scratch(x, y)) {
+      if (md_.on_scrollbar(x, y)) {
+        md_scroll_drag_ = true;
+        if (!md_.scrollbar_grab(y, md_scroll_grab_)) md_scroll_grab_ = 14.0;
+        md_.scrollbar_drag_to(y, md_scroll_grab_);
+        full_repaint_ = true;
+        return;
+      }
+      return;
+    }
+  }
   // 分屏分割线：按住拖动改两侧比例
   if (split_on()) {
     const double limit_y = work_bottom() - bottom_h_;
@@ -2529,6 +2566,11 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  if (md_scroll_drag_) {
+    md_.scrollbar_drag_to(y, md_scroll_grab_);
+    full_repaint_ = true;
+    return;
+  }
   // ContextMenu 优先消费悬停，不能被其他浮层或面板的提前返回分支吃掉。
   if (ctx_.active()) {
     ctx_.mouse_move(x, y);
@@ -2752,6 +2794,7 @@ void Workspace::mouse_move(double x, double y) {
     if (inside(plus_, x, y)) hot_tab_ = -2;
     for (size_t i = 0; i < tabs_.size(); ++i)
       if (inside(tab_viewport_, x, y) && inside(tabs_[i].box, x, y)) hot_tab_ = static_cast<int>(i);
+    if (!md_toggle_btn_.empty() && inside(md_toggle_btn_, x, y)) hot_tab_ = -3;
   }
   if (!zen_ && y >= menu_h() + tab_h() && y < editor_top_) {
     for (size_t i = 0; i < breadcrumb_hits_.size(); ++i) {
@@ -2813,6 +2856,7 @@ void Workspace::focus_tab(int index) {
   else
     focus_right_ = false;
   active_ = index;
+  if (index != prev && md_.visible()) md_.hide();
   if (index != prev && tabs_[static_cast<size_t>(index)].content &&
       !tabs_[static_cast<size_t>(index)].is_virtual()) {
     refresh_git_marks();
@@ -2896,6 +2940,7 @@ void Workspace::cancel_drags() {
   ipython_drag_ = false;
   ipython_selecting_ = false;
   debug_toolbar_drag_ = false;
+  md_scroll_drag_ = false;
   if (ipython_term_) ipython_term_->mouse_up();
   panel_.mouse_up();
   debug_out_.mouse_up();
@@ -2911,6 +2956,11 @@ void Workspace::cancel_drags() {
 
 void Workspace::mouse_up(double x, double y) {
   if (!tree_drag_) tree_drag_path_.clear();
+  if (md_scroll_drag_) {
+    md_scroll_drag_ = false;
+    full_repaint_ = true;
+    return;
+  }
   const bool plain_editor_up =
       (dragging_ || ed_scroll_drag_) && !prompt_.active() && !picker_.active() &&
       !find_.active() && !dialog_.active() && !search_view_.focus() &&

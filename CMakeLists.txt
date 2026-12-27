@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(quanta LANGUAGES CXX)
+project(quanta LANGUAGES C CXX)
 
 if(NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
   find_program(QUANTA_CCACHE_BIN ccache)
@@ -69,6 +69,7 @@ set(QUANTA_CORE_SOURCES
 )
 
 set(QUANTA_UI_WIDGET_SOURCES
+  third_party/md4c/md4c.c
   src/ui/themes/themes.cpp
   src/ui/themes/spyder.cpp
   src/ui/themes/quanta_light.cpp
@@ -103,6 +104,7 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/emmet.cpp
   src/ui/md_preview.cpp
 )
+set_source_files_properties(third_party/md4c/md4c.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 set(QUANTA_WORKSPACE_SOURCES
   src/ui/font_provider.cpp
@@ -205,7 +207,7 @@ target_precompile_headers(quanta_core PRIVATE
   <map> <memory> <optional> <regex> <set> <string> <string_view> <unordered_map> <vector>)
 
 add_library(quanta_ui_widgets STATIC ${QUANTA_UI_WIDGET_SOURCES})
-target_include_directories(quanta_ui_widgets PUBLIC src)
+target_include_directories(quanta_ui_widgets PUBLIC src PRIVATE third_party/md4c)
 target_link_libraries(quanta_ui_widgets PUBLIC quanta_core)
 target_compile_options(quanta_ui_widgets PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_precompile_headers(quanta_ui_widgets PRIVATE

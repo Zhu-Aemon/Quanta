@@ -524,6 +524,7 @@ Quanta 是两个人一起做的，不是单人项目：
 - [cairo](https://www.cairographics.org/) — 整个自绘界面的 2D 绘图引擎（LGPL/MPL）
 - [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) + [FreeType](https://freetype.org/) — 字体查找与栅格化
 - [GLib / GIO](https://gitlab.gnome.org/GNOME/glib) — Linux 上的 D-Bus / 事件循环（文件选择器 portal）
+- [md4c](https://github.com/mity/md4c) — Markdown 解析（CommonMark 0.31.2 + GFM 扩展，v0.6.0；MIT，许可见 [third_party/md4c/LICENSE.md](third_party/md4c/LICENSE.md)）
 
 **终端**
 
