@@ -49,6 +49,9 @@ namespace {
 constexpr int kFontPx = 15;
 constexpr int kDefaultW = 1280;
 constexpr int kDefaultH = 860;
+// Windows 10 的 DWM 不支持逐窗口标题栏取色，只能在普通窗口内自绘标题栏，才能让标题栏颜色跟随主题。
+constexpr int kTitleBarH = 32;
+constexpr int kTitleButtonW = 46;
 
 std::string to_utf8(const std::wstring& w) {
   if (w.empty()) return {};
@@ -143,6 +146,11 @@ struct App {
   bool dirty = true;
   bool interactive_dirty = false;
   bool motion_dirty = false;
+  bool window_active = true;
+  HICON app_icon = nullptr;
+  HFONT title_font = nullptr;
+  int titlebar_hot = -1;      // 0 最小化 / 1 最大化 / 2 关闭 / -1 无
+  int titlebar_pressed = -1;
   double refresh_hz = 60.0;
   HMONITOR last_monitor = nullptr;
   std::string last_title;
@@ -168,9 +176,13 @@ void make_device(App& app, int width, int height) {
   app.pacer.reset();
 }
 
+void paint_titlebar(App& app);
+
 void render(App& app) {
   if (!app.ws) return;
   if (app.surf.render(*app.ws)) app.pacer.mark_presented(std::chrono::steady_clock::now());
+  // 工作区只负责内容区；标题栏用 GDI 直接画在窗口 DC 上（位于 Workspace 上方，不进入 DIB）。
+  paint_titlebar(app);
 }
 
 void set_title(App& app, const std::string& text) {
@@ -201,6 +213,102 @@ void apply_titlebar_theme(HWND hwnd, const ui::Theme& t) {
   // 部分 Win10/11 版本改属性后不会主动重绘非客户区，SWP_FRAMECHANGED 让标题栏立即刷新。
   ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+COLORREF title_colorref(const ui::Color& c) {
+  return RGB(static_cast<BYTE>(std::lround(std::clamp(c.r, 0.0, 1.0) * 255.0)),
+             static_cast<BYTE>(std::lround(std::clamp(c.g, 0.0, 1.0) * 255.0)),
+             static_cast<BYTE>(std::lround(std::clamp(c.b, 0.0, 1.0) * 255.0)));
+}
+
+/// 命中自绘标题栏上的按钮；返回 0=最小化 1=最大化/还原 2=关闭，-1=非按钮。
+int titlebar_button_at(const App& app, int x, int y) {
+  if (!app.hwnd || y < 0 || y >= kTitleBarH) return -1;
+  RECT rc{};
+  ::GetClientRect(app.hwnd, &rc);
+  for (int i = 0; i < 3; ++i) {
+    const int left = rc.right - (3 - i) * kTitleButtonW;
+    if (x >= left && x < left + kTitleButtonW) return i;
+  }
+  return -1;
+}
+
+void paint_titlebar(App& app) {
+  if (!app.hwnd || app.fullscreen) return;
+  RECT rc{};
+  ::GetClientRect(app.hwnd, &rc);
+  const int w = rc.right;
+  if (w <= 0) return;
+  HDC dc = ::GetDC(app.hwnd);
+  if (!dc) return;
+  const ui::Theme& t = app.ws->theme();
+  const bool active = app.window_active;
+  auto fill = [&](const RECT& r, const ui::Color& c) {
+    HBRUSH brush = ::CreateSolidBrush(title_colorref(c));
+    if (brush) {
+      ::FillRect(dc, &r, brush);
+      ::DeleteObject(brush);
+    }
+  };
+  fill(RECT{0, 0, w, kTitleBarH}, t.window);
+  fill(RECT{0, kTitleBarH - 1, w, kTitleBarH}, t.hairline);
+  if (app.app_icon)
+    ::DrawIconEx(dc, 10, (kTitleBarH - 16) / 2, app.app_icon, 16, 16, 0, nullptr, DI_NORMAL);
+
+  RECT buttons[3]{};
+  for (int i = 0; i < 3; ++i) {
+    const int left = w - (3 - i) * kTitleButtonW;
+    buttons[i] = RECT{left, 0, left + kTitleButtonW, kTitleBarH};
+    if (app.titlebar_hot == i) {
+      const ui::Color hover =
+          i == 2 ? ui::Color::hex(0xE81123) : (app.titlebar_pressed == i ? t.panel : t.elevated);
+      fill(buttons[i], hover);
+    }
+  }
+
+  HFONT old_font = app.title_font ? static_cast<HFONT>(::SelectObject(dc, app.title_font)) : nullptr;
+  ::SetBkMode(dc, TRANSPARENT);
+  ::SetTextColor(dc, title_colorref(active ? t.text_primary : t.text_tertiary));
+  RECT tr{10 + 16 + 8, 0, w - 3 * kTitleButtonW - 8, kTitleBarH};
+  if (tr.right > tr.left) {
+    const std::wstring title = to_wide(app.last_title);
+    ::DrawTextW(dc, title.c_str(), -1, &tr,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+  }
+
+  for (int i = 0; i < 3; ++i) {
+    const bool hot = app.titlebar_hot == i;
+    ui::Color fg = hot && i == 2 ? ui::Color{1, 1, 1, 1}
+                                 : (active ? t.text_primary : t.text_tertiary);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, title_colorref(fg));
+    HGDIOBJ old_pen = pen ? ::SelectObject(dc, pen) : nullptr;
+    HGDIOBJ old_brush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+    const int cx = (buttons[i].left + buttons[i].right) / 2;
+    const int cy = kTitleBarH / 2;
+    if (i == 0) {
+      ::MoveToEx(dc, cx - 5, cy, nullptr);
+      ::LineTo(dc, cx + 6, cy);
+    } else if (i == 1) {
+      if (::IsZoomed(app.hwnd)) {
+        ::Rectangle(dc, cx - 4, cy - 3, cx + 5, cy + 6);
+        ::MoveToEx(dc, cx - 2, cy - 5, nullptr);
+        ::LineTo(dc, cx + 6, cy - 5);
+        ::LineTo(dc, cx + 6, cy + 3);
+      } else {
+        ::Rectangle(dc, cx - 5, cy - 5, cx + 6, cy + 6);
+      }
+    } else {
+      ::MoveToEx(dc, cx - 5, cy - 5, nullptr);
+      ::LineTo(dc, cx + 6, cy + 6);
+      ::MoveToEx(dc, cx + 5, cy - 5, nullptr);
+      ::LineTo(dc, cx - 6, cy + 6);
+    }
+    if (old_brush) ::SelectObject(dc, old_brush);
+    if (old_pen) ::SelectObject(dc, old_pen);
+    if (pen) ::DeleteObject(pen);
+  }
+  if (old_font) ::SelectObject(dc, old_font);
+  ::ReleaseDC(app.hwnd, dc);
 }
 
 LPCWSTR cursor_name(int kind) {
@@ -271,24 +379,65 @@ void update_ime_position(App& app) {
   (void)h;
   HIMC context = ::ImmGetContext(app.hwnd);
   if (!context) return;
+  // Workspace 坐标原点在自绘标题栏下方；IME 候选框需要窗口客户区坐标。
+  const int title_h = app.fullscreen ? 0 : kTitleBarH;
   COMPOSITIONFORM comp{};
   comp.dwStyle = CFS_POINT;
-  comp.ptCurrentPos = POINT{x, y};
+  comp.ptCurrentPos = POINT{x, y + title_h};
   ::ImmSetCompositionWindow(context, &comp);
   CANDIDATEFORM cand{};
   cand.dwIndex = 0;
   cand.dwStyle = CFS_CANDIDATEPOS;
-  cand.ptCurrentPos = POINT{x, y};
+  cand.ptCurrentPos = POINT{x, y + title_h};
   ::ImmSetCandidateWindow(context, &cand);
   ::ImmReleaseContext(app.hwnd, context);
 }
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_ERASEBKGND) return 1;
+  // 这两个消息在 CreateWindow 期间（GWLP_USERDATA 尚未写入）就会到达，不能依赖 App*。
+  if (msg == WM_NCCALCSIZE && wparam) {
+    // 去掉系统标题栏/边框的非客户区，客户区覆盖整窗，由 Quanta 自绘主题标题栏。
+    // 最大化时窗口矩形比工作区大一圈边框，收回到显示器工作区，避免标题栏与内容被裁掉。
+    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+    if (::IsZoomed(hwnd)) {
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+        params->rgrc[0] = mi.rcWork;
+    }
+    return 0;
+  }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    ::ScreenToClient(hwnd, &pt);
+    RECT rc{};
+    ::GetClientRect(hwnd, &rc);
+    if (!::IsZoomed(hwnd)) {
+      constexpr int kResizeBorder = 6;
+      const bool left = pt.x < kResizeBorder;
+      const bool right = pt.x >= rc.right - kResizeBorder;
+      const bool top = pt.y < kResizeBorder;
+      const bool bottom = pt.y >= rc.bottom - kResizeBorder;
+      if (top && left) return HTTOPLEFT;
+      if (top && right) return HTTOPRIGHT;
+      if (bottom && left) return HTBOTTOMLEFT;
+      if (bottom && right) return HTBOTTOMRIGHT;
+      if (left) return HTLEFT;
+      if (right) return HTRIGHT;
+      if (top) return HTTOP;
+      if (bottom) return HTBOTTOM;
+    }
+    return HTCLIENT;
+  }
   App* app = reinterpret_cast<App*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   if (msg == WM_CREATE) return 0;
   if (app == nullptr) return ::DefWindowProcW(hwnd, msg, wparam, lparam);
 
   switch (msg) {
+    case WM_NCACTIVATE:
+      app->dirty = true;
+      return TRUE;
     case WM_DROPFILES: {
       HDROP drop = reinterpret_cast<HDROP>(wparam);
       const std::vector<std::wstring> dropped = platform::query_dropped_files(drop);
@@ -308,9 +457,20 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       app->ws->request_quit();  // 无论是否有未保存改动，都由 Workspace 弹确认菜单
       app->dirty = true;        // 非输入消息也必须立即显示确认菜单
       return 0;
+    case WM_ACTIVATE:
+      app->window_active = LOWORD(wparam) != WA_INACTIVE;
+      app->dirty = true;
+      break;
     case WM_SIZE:
       if (LOWORD(lparam) > 0 && HIWORD(lparam) > 0) {
+        // make_device 收到的是含自绘标题栏的窗口客户区尺寸，SurfaceHost 负责把 Workspace 高度减去标题栏。
         make_device(*app, LOWORD(lparam), HIWORD(lparam));
+        app->dirty = true;
+      }
+      return 0;
+    case WM_MOUSELEAVE:
+      if (app->titlebar_hot != -1) {
+        app->titlebar_hot = -1;
         app->dirty = true;
       }
       return 0;
@@ -321,20 +481,78 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       app->dirty = true;
       return 0;
     }
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
       // 只记录，不立即重绘：主循环每帧取最新位置处理一次
       app->ws->set_nav_mod((wparam & MK_CONTROL) != 0);
-      app->mouse_x = static_cast<double>(GET_X_LPARAM(lparam));
-      app->mouse_y = static_cast<double>(GET_Y_LPARAM(lparam));
+      const int raw_x = GET_X_LPARAM(lparam);
+      const int raw_y = GET_Y_LPARAM(lparam);
+      const int title_top = app->fullscreen ? 0 : kTitleBarH;
+      int hot = -1;
+      if (raw_y < title_top) {
+        const int hit = titlebar_button_at(*app, raw_x, raw_y);
+        if (app->titlebar_pressed >= 0) hot = hit == app->titlebar_pressed ? hit : -1;
+        else hot = hit;
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        ::TrackMouseEvent(&tme);
+        ::SetCursor(::LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+      }
+      if (hot != app->titlebar_hot) {
+        app->titlebar_hot = hot;
+        app->dirty = true;
+      }
+      app->mouse_x = static_cast<double>(raw_x);
+      app->mouse_y = static_cast<double>(raw_y - title_top);
       app->mouse_moved = true;
       return 0;
+    }
     case WM_LBUTTONDBLCLK:
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN: {
       ::SetFocus(hwnd);
-      const double x = static_cast<double>(GET_X_LPARAM(lparam));
-      const double y = static_cast<double>(GET_Y_LPARAM(lparam));
+      const int raw_x = GET_X_LPARAM(lparam);
+      const int raw_y = GET_Y_LPARAM(lparam);
+      const int title_top = app->fullscreen ? 0 : kTitleBarH;
+      if (raw_y >= 0 && raw_y < title_top) {
+        if (msg == WM_RBUTTONDOWN) {
+          ::SetForegroundWindow(hwnd);
+          if (HMENU menu = ::GetSystemMenu(hwnd, FALSE)) {
+            POINT pt{raw_x, raw_y};
+            ::ClientToScreen(hwnd, &pt);
+            const int cmd = ::TrackPopupMenu(
+                menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+            if (cmd) ::PostMessageW(hwnd, WM_SYSCOMMAND, static_cast<WPARAM>(cmd), 0);
+          }
+          return 0;
+        }
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+          const int hit = titlebar_button_at(*app, raw_x, raw_y);
+          if (hit >= 0) {
+            app->titlebar_pressed = hit;
+            app->titlebar_hot = hit;
+            ::SetCapture(hwnd);
+            app->dirty = true;
+            return 0;
+          }
+          if (msg == WM_LBUTTONDBLCLK) {
+            ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            app->dirty = true;
+            return 0;
+          }
+          app->titlebar_pressed = -1;
+          app->titlebar_hot = -1;
+          app->dirty = true;
+          ::ReleaseCapture();
+          ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
+          return 0;
+        }
+        return 0;
+      }
+      const double x = static_cast<double>(raw_x);
+      const double y = static_cast<double>(raw_y - title_top);
       const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
       const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
       const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
@@ -351,25 +569,52 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
-    case WM_MBUTTONUP:
-      if (msg == WM_LBUTTONUP)
-        app->ws->mouse_up(static_cast<double>(GET_X_LPARAM(lparam)), static_cast<double>(GET_Y_LPARAM(lparam)));
+    case WM_MBUTTONUP: {
+      if (msg == WM_LBUTTONUP && app->titlebar_pressed >= 0) {
+        const int pressed = app->titlebar_pressed;
+        const int hit = titlebar_button_at(*app, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+        app->titlebar_pressed = -1;
+        app->titlebar_hot = hit >= 0 ? hit : -1;
+        ::ReleaseCapture();
+        if (hit == pressed) {
+          if (pressed == 0) {
+            ::ShowWindow(hwnd, SW_MINIMIZE);
+          } else if (pressed == 1) {
+            ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          } else if (pressed == 2) {
+            ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+          }
+        }
+        app->dirty = true;
+        return 0;
+      }
+      const int title_top = app->fullscreen ? 0 : kTitleBarH;
+      if (msg == WM_LBUTTONUP) {
+        const int raw_y = GET_Y_LPARAM(lparam);
+        if (raw_y >= 0 && raw_y < title_top) return 0;
+        app->ws->mouse_up(static_cast<double>(GET_X_LPARAM(lparam)),
+                          static_cast<double>(raw_y - title_top));
+      }
       ::ReleaseCapture();
       app->mouse_dragging = false;
       app->dirty = true;
       return 0;
+    }
     case WM_MOUSEWHEEL: {
       const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
       // WM_MOUSEWHEEL 的坐标是屏幕坐标；滚动要按“鼠标下面那个面板”分派，
       // 不能依赖上一次 WM_MOUSEMOVE 留下的位置。
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       ::ScreenToClient(hwnd, &pt);
+      const int title_top = app->fullscreen ? 0 : kTitleBarH;
+      if (pt.y >= 0 && pt.y < title_top) return 0;
+      const double wy = static_cast<double>(pt.y - title_top);
       if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0)
         app->ws->zoom(delta > 0 ? 1 : -1);
       else if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0)
-        app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3, true, true);
+        app->ws->scroll_at(pt.x, wy, delta > 0 ? -3 : 3, true, true);
       else
-        app->ws->scroll_at(pt.x, pt.y, delta > 0 ? -3 : 3);
+        app->ws->scroll_at(pt.x, wy, delta > 0 ? -3 : 3);
       app->dirty = true;
       return 0;
     }
@@ -407,7 +652,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     case WM_SETCURSOR:
       if (LOWORD(lparam) == HTCLIENT) {
-        ::SetCursor(::LoadCursorW(nullptr, cursor_name(app->cursor_kind)));
+        POINT pt{};
+        ::GetCursorPos(&pt);
+        ::ScreenToClient(hwnd, &pt);
+        const bool on_titlebar = !app->fullscreen && pt.y >= 0 && pt.y < kTitleBarH;
+        ::SetCursor(::LoadCursorW(nullptr,
+                                  on_titlebar ? reinterpret_cast<LPCWSTR>(IDC_ARROW)
+                                              : cursor_name(app->cursor_kind)));
         return TRUE;
       }
       break;
@@ -471,12 +722,17 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   std::setlocale(LC_ALL, "");
 
   App app;
+  app.surf.set_content_top(kTitleBarH);
   app.svc.self_exe_path = platform::current_executable_path();
   app.svc.on_remote_wake = [&app] {
     if (app.hwnd) ::PostMessageW(app.hwnd, WM_APP + 1, 0, 0);
   };
   app.ws = std::make_unique<ui::Workspace>(theme);
-  app.ws->on_theme_changed = [&app](const ui::Theme& t) { apply_titlebar_theme(app.hwnd, t); };
+  app.ws->on_theme_changed = [&app](const ui::Theme& t) {
+    apply_titlebar_theme(app.hwnd, t);
+    app.dirty = true;
+    if (app.hwnd) ::InvalidateRect(app.hwnd, nullptr, FALSE);
+  };
   if (cli.theme_explicit) app.ws->set_theme_override(cli.theme_name);
   platform::bind_workspace_host(*app.ws, app.svc, "Cairo 矢量绘制 + Win32 原生窗口",
                                 std::string(core::shell::kGdb) + " -q --interpreter=dap", true);
@@ -485,9 +741,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.ws->on_fullscreen = [&app] {
     if (!app.hwnd) return;
     app.fullscreen = !app.fullscreen;
+    app.surf.set_content_top(app.fullscreen ? 0 : kTitleBarH);
     ::SetWindowLongPtrW(app.hwnd, GWL_STYLE,
                         app.fullscreen ? WS_POPUP | WS_VISIBLE : WS_OVERLAPPEDWINDOW | WS_VISIBLE);
     ::ShowWindow(app.hwnd, SW_MAXIMIZE);
+    ::SetWindowPos(app.hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    app.dirty = true;
   };
   app.ws->on_cursor = [&app](int kind) {
     if (!app.hwnd) return;
@@ -514,6 +774,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
 
   // 注册窗口类并建窗口
   const HINSTANCE inst = ::GetModuleHandleW(nullptr);
+  app.app_icon = static_cast<HICON>(::LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 16, 16,
+                                                 LR_SHARED));
+  app.title_font = ::CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                 DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
@@ -648,5 +913,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.ws.reset();
   app.svc.shutdown();
   teardown_device(app);
+  if (app.title_font) ::DeleteObject(app.title_font);
   return 0;
 }

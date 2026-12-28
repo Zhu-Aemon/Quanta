@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <string_view>
@@ -1330,6 +1331,8 @@ class Workspace {
   bool repl_ipython_ = false;  // 当前 REPL 是否跑在真实 IPython 上（决定 --simple-prompt / %run）
   std::string ipython_launch_command_;
   std::string ipython_bridge_dir_;
+  // 已插入 IPython 终端的内嵌图（figures/fig_xxxx.png）：OSC 标记与快照轮询两条路径共用，避免重复插图。
+  std::set<std::string> ipython_inline_files_;
   std::string data_tick_dir_;  // 上次轮询的桥接目录，目录变化时丢弃旧快照
   std::string data_tick_content_;  // 上次读到的 snapshot 原文，用于内容级比对
   bool data_tick_content_valid_ = false;

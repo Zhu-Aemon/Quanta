@@ -402,9 +402,14 @@ void Terminal::add_inline_image(std::string file, std::vector<unsigned char> arg
   const int max_rows = std::max(2, visible_rows - 1);
   int rows = std::max(2, static_cast<int>(std::ceil(img_h / std::max(1.0, lh_))));
   if (rows > max_rows) rows = max_rows;
+  int cx = 0, cy = 0;
+  if (!vt_.cursor_position(cx, cy)) cy = std::max(0, vt_.rows() - 1);
+  if (cx > 0) {
+    // 当前行已有提示符/输出：先换一行再锚定图，否则内嵌图会盖住 In [2]: 让用户以为卡死。
+    feed("\r\n");
+  }
   size_t total = 0, off = 0, len = 0;
   vt_.scrollbar(total, off, len);
-  int cx = 0, cy = 0;
   if (!vt_.cursor_position(cx, cy)) cy = std::max(0, vt_.rows() - 1);
   const int anchor = static_cast<int>(off) + std::max(0, cy);
   std::string blank;

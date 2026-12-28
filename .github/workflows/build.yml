@@ -368,6 +368,32 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: 提取本版简要说明
+        run: |
+          python3 - "$GITHUB_REF_NAME" > release-notes.txt <<'PY'
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          try:
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+          except FileNotFoundError:
+              text = ""
+          m = re.search(r"^##\s+\[?" + re.escape(tag) + r"\]?(?:\s|$).*$", text, re.M)
+          if not m:
+              sys.exit(0)
+          body = text[m.end():]
+          nxt = re.search(r"^##\s+", body, re.M)
+          if nxt:
+              body = body[:nxt.start()]
+          print(body.strip())
+          PY
+          if [ ! -s release-notes.txt ]; then
+            echo "::error::CHANGELOG.md 缺少 $GITHUB_REF_NAME 的简要说明；每次发版必须在顶部新增同名小节"
+            exit 1
+          fi
+          cat release-notes.txt
+
       - name: 创建/更新 release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -381,6 +407,7 @@ jobs:
           # 万一只上传了一边的产物，glob 未命中时不要把字面量当文件名传进去
           shopt -s nullglob
           files=(dist/*.tar.gz dist/*.zip)
+          # 必须把 CHANGELOG.md 中本版的简要说明直接发布到 Release 页面（见 AGENTS.md §8）。
           gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "Quanta $GITHUB_REF_NAME" \
-            --generate-notes
+            --notes-file release-notes.txt

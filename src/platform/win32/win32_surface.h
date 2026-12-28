@@ -19,6 +19,8 @@ class Win32SurfacePresenter {
   void make_device(HWND hwnd, ui::Workspace& ws, int width, int height);
   void teardown_device();
   bool render(ui::Workspace& ws);
+  void set_content_top(int top) { host_.set_content_top(top); }
+  int content_top() const { return host_.content_top(); }
 
   int width() const { return host_.width(); }
   int height() const { return host_.height(); }

@@ -156,6 +156,9 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - 一个提交一个逻辑变更；格式化、重排、重命名分开提交。
 - 提交前 `git status` / `git diff --stat` 逐个看，`build/`、`*.log`、临时截图不进仓库。
 - 改完跑一次 `cmake --build build -j"$(nproc)"`，确认 `[100%] Built target quanta`。
+- **每次发版（打 `vX.Y.Z` tag）前必须在 `CHANGELOG.md` 顶部新增同名小节，写清本次版本更名的简要说明**；
+  `.github/workflows/build.yml` 的 `release` job 必须从 `CHANGELOG.md` 提取该小节并用 `gh release create --notes-file`
+  发布到 GitHub Release 页面，不得只用 `--generate-notes` 或空说明；缺少当前 tag 的说明时发布步骤必须失败。
 
 ## 9. 当前已知限制
 

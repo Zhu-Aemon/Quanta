@@ -129,10 +129,19 @@ void SurfaceHost::teardown_surfaces() {
   has_presented_ = false;
 }
 
+void SurfaceHost::set_content_top(int top) {
+  top = std::max(0, top);
+  if (content_top_ == top) return;
+  content_top_ = top;
+  // 下一次 render 按新高度重建 DIB / Workspace 尺寸；宽度/高度保留供 render_current 取用。
+  teardown_surfaces();
+}
+
 void SurfaceHost::teardown() {
   teardown_surfaces();
   width_ = 0;
   height_ = 0;
+  content_top_ = 0;
   scale_ = 1.0;
   font_px_ = 0;
 }
@@ -157,6 +166,7 @@ bool SurfaceHost::ensure_device(ui::Workspace* ws, int width, int height, double
   if (!backend_) return false;
   width = std::max(1, width);
   height = std::max(1, height);
+  const int content_h = std::max(1, height - content_top_);
   scale = std::max(1.0, scale);
   const int want_px = ws ? ws->font_px() : kDefaultFontPx;
   const ui::GlyphRasterMode want_gm = ws ? ws->glyph_mode() : ui::GlyphRasterMode::Default;
@@ -178,7 +188,7 @@ bool SurfaceHost::ensure_device(ui::Workspace* ws, int width, int height, double
   if (ws && painters_[0]) {
     ws->set_metrics(painters_[0]->advance(), painters_[0]->advance_wide(),
                     painters_[0]->line_height(), painters_[0]->ascent());
-    ws->resize(width, height);
+    ws->resize(width, content_h);
   }
   recreated = true;
   return true;
@@ -221,11 +231,24 @@ bool SurfaceHost::render_and_present(ui::Workspace& ws, int width, int height, d
   painter->set_scroll_source(front_surf);
 
   ui::FrameUpdate upd;
+  cairo_save(cr_[back_idx]);
+  if (content_top_ > 0) {
+    cairo_rectangle(cr_[back_idx], 0, content_top_, width_, height_ - content_top_);
+    cairo_clip(cr_[back_idx]);
+    cairo_translate(cr_[back_idx], 0, content_top_);
+  }
   const bool drew = ws.draw_retained(*painter, upd);
+  cairo_restore(cr_[back_idx]);
   painter->set_scroll_source(nullptr);
   if (!drew || upd.empty()) {
     backend_->end_write(back_idx);
     return true;
+  }
+  if (content_top_ > 0) {
+    // Workspace 的脏区以内容区左上角为原点；提交给 DIB 前换算回窗口坐标。
+    upd.bounds.y += content_top_;
+    if (upd.has_scroll) upd.scroll_rect.y += content_top_;
+    for (ui::Rect& r : upd.dirty_rects) r.y += content_top_;
   }
 
   if (max_slots > 1 && has_presented_ && back_idx != front_idx_ &&

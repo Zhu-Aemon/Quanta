@@ -53,6 +53,9 @@ class SurfaceHost {
 
   void teardown();
   void teardown_surfaces();
+  /// 顶部留给原生窗口自绘标题栏的像素高度（默认 0）；Win32 自定义标题栏用它把 Workspace 整体下移。
+  void set_content_top(int top);
+  int content_top() const { return content_top_; }
 
   bool ensure_device(ui::Workspace* ws, int width, int height, double scale, bool& recreated);
   bool render_and_present(ui::Workspace& ws, int width, int height, double scale, bool& presented);
@@ -83,6 +86,7 @@ class SurfaceHost {
   bool has_presented_ = false;
   int width_ = 0;
   int height_ = 0;
+  int content_top_ = 0;
   double scale_ = 1.0;
   int font_px_ = 0;
   ui::GlyphRasterMode glyph_mode_ = ui::GlyphRasterMode::Default;

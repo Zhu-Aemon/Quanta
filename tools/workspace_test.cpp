@@ -13487,6 +13487,23 @@ void test_ipython_data_panel_ui(const fs::path& root) {
   ImagePainter cleared;
   ws.draw(cleared);
   check(cleared.images == 1, "IPython 执行 clear 清屏时内嵌图一并清掉");
+  // Windows 本地 ConPTY 不保证透传 OSC 7777：快照轮询必须能独立把新图内嵌进 IPython 终端。
+  {
+    const std::string snap2 = R"JSON({"version":1,"vars":[
+      {"name":"df","type":"DataFrame","shape":"(3, 2)","summary":"df summary rows=3","preview":"   a   b\n0  1   4\n1  中文 5\n2  3   6"}
+    ],"figures":[{"file":"figures/fig_0002.png"}],"error":""})JSON";
+    write_file(bridge / "snapshot.json", snap2);
+    check(make_png(bridge / "figures" / "fig_0002.png"), "数据面板：生成第二张测试 PNG 图");
+    check(ws.data_tick(), "数据面板：快照新增图触发 data_tick");
+#ifndef _WIN32
+    ImagePainter inline_fig;
+    ws.draw(inline_fig);
+    check(inline_fig.images >= 2, "快照新增图自动内嵌到 IPython 终端（不依赖 OSC 标记）");
+#endif
+    // 恢复原快照，后续“图文件缺失”测试仍以 fig_0001.png 为当前图。
+    write_file(bridge / "snapshot.json", snap1);
+    ws.data_tick();
+  }
 
   fs::remove(bridge / "figures" / "fig_0001.png", ec);
   const int tabs_before_missing = ws.tab_count();

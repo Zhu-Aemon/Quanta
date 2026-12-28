@@ -463,6 +463,10 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
                     : core::cache_dir() + "/matplotlib";
     env += core::shell::target_env_prefix(is_remote(), "MPLCONFIGDIR", mpldir);
     env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
+#ifndef _WIN32
+    // 有 UI 的本地/远端会话：桥接会等 Quanta 插图确认再返回，让新提示符从图片下方开始。
+    env += core::shell::target_env_prefix(is_remote(), "QUANTA_INLINE_ACK", "1");
+#endif
   }
   if (ipython) {
     // 显式指定配置目录并用 exec_files 加载桥接脚本：不依赖 Windows/IPython 版本对
@@ -502,6 +506,7 @@ void Workspace::start_ipython_console(bool clear_terminal) {
     std::string discarded;
     ipython_term_->take_input(discarded);
     ipython_term_->clear();
+    ipython_inline_files_.clear();
   }
   const ReplLaunch launch = repl_launch_command(false);
   repl_ipython_ = launch.ipython;
@@ -612,48 +617,86 @@ void Workspace::ipython_feed(std::string_view bytes) {
   std::string data = ipython_marker_buf_;
   ipython_marker_buf_.clear();
   data.append(bytes.data(), bytes.size());
-  const std::string prefix = "\x1b]7777;quanta-image;";
-  auto feed_raw = [&](const std::string& raw) {
-    if (!raw.empty()) ipython_term_->feed(raw);
+  const std::string osc_prefix = "\x1b]7777;quanta-image;";
+  const std::string plain_prefix = "@@QUANTA_IMAGE@@";
+  auto feed_raw = [&](size_t from, size_t count) {
+    if (count > 0) ipython_term_->feed(std::string_view(data).substr(from, count));
+  };
+  auto add_image = [&](const std::string& file, int want_w, int want_h) {
+    if (ipython_bridge_dir_.empty() || want_w <= 0 || want_h <= 0) return;
+    if (ipython_inline_files_.count(file)) return;
+    std::vector<unsigned char> pixels;
+    int iw = 0, ih = 0;
+    const std::string full = vfs_ref().join_path(ipython_bridge_dir_, file);
+    if (read_png_argb(full, pixels, iw, ih)) {
+      ipython_term_->add_inline_image(file, std::move(pixels), iw, ih);
+      ipython_inline_files_.insert(file);
+      // 桥接的 post_run_cell 等这个确认后才返回，让 IPython 在图片下方起新提示符。
+      ws_write_file(vfs_ref().join_path(ipython_bridge_dir_, "inline_ack.txt"), file);
+      full_repaint_ = true;
+    }
   };
   size_t pos = 0;
   while (pos < data.size()) {
-    const size_t start = data.find(prefix, pos);
+    const size_t osc = data.find(osc_prefix, pos);
+    const size_t plain = data.find(plain_prefix, pos);
+    const size_t start = std::min(osc, plain);
     if (start == std::string::npos) {
       size_t keep = 0;
-      const size_t max_keep = std::min(prefix.size() - 1, data.size() - pos);
-      for (size_t k = max_keep; k > 0; --k) {
-        if (data.compare(data.size() - k, k, prefix, 0, k) == 0) {
-          keep = k;
-          break;
+      for (const std::string& p : {osc_prefix, plain_prefix}) {
+        const size_t max_keep = std::min(p.size() - 1, data.size() - pos);
+        for (size_t k = max_keep; k > 0; --k) {
+          if (data.compare(data.size() - k, k, p, 0, k) == 0) {
+            keep = std::max(keep, k);
+            break;
+          }
         }
       }
-      feed_raw(data.substr(pos, data.size() - pos - keep));
+      feed_raw(pos, data.size() - pos - keep);
       if (keep > 0) ipython_marker_buf_ = data.substr(data.size() - keep);
       break;
     }
-    feed_raw(data.substr(pos, start - pos));
-    const size_t bel = data.find('\x07', start + prefix.size());
-    if (bel == std::string::npos) {
+    feed_raw(pos, start - pos);
+    if (start == osc) {
+      const size_t bel = data.find('\x07', start + osc_prefix.size());
+      if (bel == std::string::npos) {
+        ipython_marker_buf_ = data.substr(start);
+        break;
+      }
+      const std::string payload = data.substr(start + osc_prefix.size(), bel - start - osc_prefix.size());
+      const size_t sep1 = payload.find('\x1f');
+      const size_t sep2 = sep1 == std::string::npos ? std::string::npos : payload.find('\x1f', sep1 + 1);
+      if (sep1 != std::string::npos && sep2 != std::string::npos) {
+        add_image(payload.substr(0, sep1), std::atoi(payload.substr(sep1 + 1, sep2 - sep1 - 1).c_str()),
+                  std::atoi(payload.substr(sep2 + 1).c_str()));
+      }
+      pos = bel + 1;
+      continue;
+    }
+    const size_t eol = data.find('\n', start + plain_prefix.size());
+    if (eol == std::string::npos) {
+      // 不完整的纯文本标记等下一个 chunk；缓冲异常增长时原样放行，绝不能让提示符永久卡住。
+      if (data.size() - start > 512) {
+        feed_raw(start, data.size() - start);
+        pos = data.size();
+        break;
+      }
       ipython_marker_buf_ = data.substr(start);
       break;
     }
-    const std::string payload = data.substr(start + prefix.size(), bel - start - prefix.size());
-    const size_t sep1 = payload.find('\x1f');
-    const size_t sep2 = sep1 == std::string::npos ? std::string::npos : payload.find('\x1f', sep1 + 1);
-    if (sep1 != std::string::npos && sep2 != std::string::npos && !ipython_bridge_dir_.empty()) {
-      const std::string file = payload.substr(0, sep1);
-      int want_w = std::atoi(payload.substr(sep1 + 1, sep2 - sep1 - 1).c_str());
-      int want_h = std::atoi(payload.substr(sep2 + 1).c_str());
-      std::vector<unsigned char> pixels;
-      int iw = 0, ih = 0;
-      const std::string full = vfs_ref().join_path(ipython_bridge_dir_, file);
-      if (want_w > 0 && want_h > 0 && read_png_argb(full, pixels, iw, ih)) {
-        ipython_term_->add_inline_image(file, std::move(pixels), iw, ih);
-        full_repaint_ = true;
-      }
+    std::string payload =
+        data.substr(start + plain_prefix.size(), eol - start - plain_prefix.size());
+    if (!payload.empty() && payload.back() == '\r') payload.pop_back();
+    std::vector<std::string> fields;
+    for (size_t f = 0; f <= payload.size();) {
+      size_t e = payload.find("@@", f);
+      if (e == std::string::npos) e = payload.size();
+      fields.push_back(payload.substr(f, e - f));
+      if (e == payload.size()) break;
+      f = e + 2;
     }
-    pos = bel + 1;
+    if (fields.size() >= 3) add_image(fields[0], std::atoi(fields[1].c_str()), std::atoi(fields[2].c_str()));
+    pos = eol + 1;
   }
   data_poll_needed_ = true;
   if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())

@@ -129,6 +129,8 @@ bool install_ipython_bridge(const std::string& workspace_root, const std::string
   const std::string snap_file = v.join_path(bridge_dir, "snapshot.json");
   if (v.stat(snap_file).exists && !v.remove_file(snap_file))
     return fail("无法清理旧 snapshot.json");
+  const std::string ack_file = v.join_path(bridge_dir, "inline_ack.txt");
+  if (v.stat(ack_file).exists) v.remove_file(ack_file);
   for (const DirEntry& entry : v.list_dir(figures_dir)) {
     if (entry.dir) continue;
     const std::string fpath = v.join_path(figures_dir, entry.name);
@@ -455,6 +457,11 @@ def install(ip):
         pass
 
     def emit_inline_marker(rel, path):
+        # Windows 本地 ConPTY 会改写 OSC 7777 的 BEL，也会把普通标记行按屏幕宽度拆开，提示符
+        # 会卡在标记缓冲里像“阻塞”。本地 Windows 不发出任何 stdout 标记，图由 Quanta 侧从
+        # snapshot.json 的「图」列表展示；Linux/macOS/远端的原始 PTY 仍走 OSC 标记行内内嵌。
+        if _q_os.name == "nt":
+            return
         try:
             with _q_open(path, "rb") as handle:
                 head = handle.read(24)
@@ -612,6 +619,24 @@ def install(ip):
             fit_payload(payload)
             try:
                 write_payload(payload)
+                # 等待 Quanta 把新图插入 IPython 终端后再返回 post_run_cell（随后 IPython 才打印
+                # 下一个提示符）：这样 prompt_toolkit 的光标起点在图下方，继续输入不会错位。
+                # 无 UI 的桥接测试/面板关闭时最多等 0.3 秒，然后照常返回提示符。
+                figures_now = payload.get("figures") or []
+                if figures_now and _q_os.environ.get("QUANTA_INLINE_ACK") == "1":
+                    target = figures_now[-1].get("file", "")
+                    ack_path = _q_os.path.join(bridge, "inline_ack.txt")
+                    deadline = _q_time.time() + 0.3
+                    while target:
+                        try:
+                            with _q_open(ack_path, "r", encoding="utf-8") as handle:
+                                if handle.read().strip() == target:
+                                    break
+                        except BaseException:
+                            pass
+                        if _q_time.time() >= deadline:
+                            break
+                        _q_time.sleep(0.005)
             except BaseException as exc:
                 try:
                     write_payload(error_payload("写入 snapshot 失败: " + text(repr(exc), 500)))
