@@ -118,8 +118,12 @@ void Win32SurfacePresenter::teardown_device() {
 void Win32SurfacePresenter::make_device(HWND hwnd, ui::Workspace& ws, int width, int height) {
   if (width <= 0 || height <= 0) return;
   if (hwnd_ != hwnd || !host_.backend()) {
+    // set_backend -> teardown 会清空 SurfaceHost 的全部状态；自绘标题栏的顶部留白必须在重建后恢复，
+    // 否则 Workspace 会从窗口最顶端开始画，被 GDI 标题栏盖住菜单栏（菜单时隐时现）。
+    const int content_top = host_.content_top();
     hwnd_ = hwnd;
     host_.set_backend(std::make_unique<Win32DibBackend>(hwnd));
+    host_.set_content_top(content_top);
   }
   bool recreated = false;
   host_.ensure_device(&ws, width, height, 1.0, recreated);

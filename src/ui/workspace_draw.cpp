@@ -346,9 +346,25 @@ void Workspace::layout_views() {
     const double header_h = std::min(bottom_tab_h(), ipython_console_rect_.h);
     ipython_console_header_rect_ = Rect{ipython_console_rect_.x, ipython_console_rect_.y,
                                         ipython_console_rect_.w, header_h};
-    ipython_console_body_rect_ =
-        Rect{ipython_console_rect_.x, ipython_console_rect_.y + header_h,
-             ipython_console_rect_.w, std::max(0.0, ipython_console_rect_.h - header_h)};
+    const Rect full_body{ipython_console_rect_.x, ipython_console_rect_.y + header_h,
+                         ipython_console_rect_.w, std::max(0.0, ipython_console_rect_.h - header_h)};
+    // Windows 本地 ConPTY 下不能安全往终端文本行里插图；改为在控制台顶部自动留一块图预览区，
+    // 终端区域下移并缩高，提示符和后续输入仍由 Terminal 自己排版，互不干扰。
+    double fig_h = 0.0;
+#ifdef _WIN32
+    // 预留区从会话开始就固定存在（未出图时留空），这样新图出现只重绘不改变终端行列数，
+    // 不会触发 ConPTY/prompt_toolkit 重排导致输入回显丢失。
+    if (!is_remote() && ipython_data_visible_ && full_body.h >= 160.0)
+      fig_h = std::min(std::floor(full_body.h * 0.40), full_body.h - 100.0);
+#endif
+    if (fig_h > 0.0) {
+      ipython_figure_rect_ = Rect{full_body.x, full_body.y, full_body.w, fig_h};
+      ipython_console_body_rect_ =
+          Rect{full_body.x, full_body.y + fig_h, full_body.w, std::max(0.0, full_body.h - fig_h)};
+    } else {
+      ipython_figure_rect_ = Rect{};
+      ipython_console_body_rect_ = full_body;
+    }
     const double bh = std::max(18.0, header_h - 8.0);
     const double by = ipython_console_header_rect_.y + (header_h - bh) * 0.5;
     const double close_w = 26.0;
@@ -376,6 +392,7 @@ void Workspace::layout_views() {
     ipython_console_rect_ = Rect{};
     ipython_console_header_rect_ = Rect{};
     ipython_console_body_rect_ = Rect{};
+    ipython_figure_rect_ = Rect{};
     ipython_data_toggle_btn_ = Rect{};
     ipython_data_close_btn_ = Rect{};
     ipython_restart_btn_ = Rect{};
@@ -652,6 +669,24 @@ void Workspace::draw_ipython_dock(Painter& p) {
     draw_btn(ipython_clear_btn_, 2, "清空");
     draw_btn(ipython_close_btn_, 3, "×");
   }
+#ifdef _WIN32
+  if (!ipython_figure_rect_.empty() && !ipython_preview_pixels_.empty() &&
+      ipython_preview_w_ > 0 && ipython_preview_h_ > 0) {
+    const Rect& fr = ipython_figure_rect_;
+    const Theme& th = *theme_;
+    p.fill(fr, th.window);
+    const double pad = 6.0;
+    const double avail_w = std::max(1.0, fr.w - pad * 2.0);
+    const double avail_h = std::max(1.0, fr.h - pad * 2.0);
+    const double s = std::min(avail_w / static_cast<double>(ipython_preview_w_),
+                              avail_h / static_cast<double>(ipython_preview_h_));
+    const double dw = static_cast<double>(ipython_preview_w_) * s;
+    const double dh = static_cast<double>(ipython_preview_h_) * s;
+    const Rect dst{fr.x + (fr.w - dw) * 0.5, fr.y + (fr.h - dh) * 0.5, dw, dh};
+    p.image(dst, ipython_preview_pixels_.data(), ipython_preview_w_, ipython_preview_h_);
+    p.fill(Rect{fr.x, fr.bottom() - 1, fr.w, 1}, th.border);
+  }
+#endif
   if (ipython_term_ && ipython_term_->visible()) ipython_term_->draw(p, t);
   p.fill(Rect{ipython_dock_rect_.x, ipython_dock_rect_.y, 1, ipython_dock_rect_.h}, t.border);
 }

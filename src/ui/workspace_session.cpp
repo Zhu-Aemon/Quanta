@@ -1823,11 +1823,23 @@ void Workspace::toggle_data_panel() {
 
 bool Workspace::data_tick() {
   constexpr std::uintmax_t kMaxSnapshotBytes = 512 * 1024;
+  auto clear_preview = [&]() {
+#ifdef _WIN32
+    if (!ipython_preview_file_.empty() || !ipython_preview_pixels_.empty()) {
+      ipython_preview_file_.clear();
+      ipython_preview_pixels_.clear();
+      ipython_preview_w_ = 0;
+      ipython_preview_h_ = 0;
+      full_repaint_ = true;
+    }
+#endif
+  };
   const auto set_oversize = [&]() {
     if (data_tick_oversize_) return false;
     data_tick_oversize_ = true;
     data_tick_content_.clear();
     data_tick_content_valid_ = false;
+    clear_preview();
     core::IpythonDataSnapshot snap;
     snap.valid = false;
     snap.error = "snapshot 文件过大（超过 512KB），已忽略";
@@ -1840,6 +1852,7 @@ bool Workspace::data_tick() {
         data_tick_content_valid_ || data_tick_oversize_ || !data_tick_dir_.empty();
     if (changed) {
       data_panel_.clear();
+      clear_preview();
       data_tick_dir_.clear();
       data_tick_content_.clear();
       data_tick_content_valid_ = false;
@@ -1854,6 +1867,7 @@ bool Workspace::data_tick() {
     data_poll_needed_ = true;
     data_poll_next_ms_ = 0.0;
     data_panel_.clear();
+    clear_preview();
     data_tick_dir_ = ipython_bridge_dir_;
     data_tick_content_.clear();
     data_tick_content_valid_ = false;
@@ -1866,6 +1880,7 @@ bool Workspace::data_tick() {
       if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
           !data_panel_.snapshot().error.empty()) {
         data_panel_.clear();
+        clear_preview();
         data_tick_content_.clear();
         data_tick_content_valid_ = false;
         data_tick_oversize_ = false;
@@ -1882,6 +1897,29 @@ bool Workspace::data_tick() {
     data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
     data_tick_content_ = std::move(content);
     data_tick_content_valid_ = true;
+#ifdef _WIN32
+    // Windows 本地：缓存最新一张图给 IPython 控制台顶部预览区（不往终端文本行里插图）。
+    if (!is_remote()) {
+      const auto& figs = data_panel_.snapshot().figures;
+      const std::string want = figs.empty() ? std::string() : figs.back().file;
+      if (want != ipython_preview_file_) {
+        ipython_preview_file_ = want;
+        ipython_preview_pixels_.clear();
+        ipython_preview_w_ = 0;
+        ipython_preview_h_ = 0;
+        if (!want.empty()) {
+          std::vector<unsigned char> px;
+          int pw = 0, ph = 0;
+          if (read_png_argb(vfs_ref().join_path(data_tick_dir_, want), px, pw, ph)) {
+            ipython_preview_pixels_ = std::move(px);
+            ipython_preview_w_ = pw;
+            ipython_preview_h_ = ph;
+          }
+        }
+        full_repaint_ = true;
+      }
+    }
+#endif
     // 快照里出现新图时直接内嵌到 IPython 终端：不依赖经 ConPTY 转发的 OSC 7777 标记
     // （Windows ConPTY 可能吞掉/改写 BEL，导致提示符一直卡在标记缓冲里像“阻塞”）。
     // Linux/macOS 的 OSC 标记路径也会插入并记入 ipython_inline_files_，这里自动跳过。

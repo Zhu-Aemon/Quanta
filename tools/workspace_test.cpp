@@ -13486,7 +13486,9 @@ void test_ipython_data_panel_ui(const fs::path& root) {
   ws.ipython_feed("\x1b[2J\x1b[H");
   ImagePainter cleared;
   ws.draw(cleared);
-  check(cleared.images == 1, "IPython 执行 clear 清屏时内嵌图一并清掉");
+  // clear 清掉的是终端行内嵌图；打开的图标签（以及 Windows 控制台顶部自动图预览）保留。
+  check(cleared.images < img.images && cleared.images >= 1,
+        "IPython 执行 clear 清屏时内嵌图一并清掉");
   // Windows 本地 ConPTY 不保证透传 OSC 7777：快照轮询必须能独立把新图内嵌进 IPython 终端。
   {
     const std::string snap2 = R"JSON({"version":1,"vars":[
