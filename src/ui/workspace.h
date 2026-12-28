@@ -1183,12 +1183,6 @@ class Workspace {
   Rect ipython_console_rect_{};
   Rect ipython_console_header_rect_{};
   Rect ipython_console_body_rect_{};
-  // Windows 本地：在 IPython 控制台底部固定预留图预览区（不动终端文本行，不干扰提示符）。
-  Rect ipython_figure_rect_{};
-  std::string ipython_preview_file_;
-  std::vector<unsigned char> ipython_preview_pixels_;
-  int ipython_preview_w_ = 0;
-  int ipython_preview_h_ = 0;
   Rect ipython_data_toggle_btn_{};
   Rect ipython_data_close_btn_{};
   Rect ipython_restart_btn_{};

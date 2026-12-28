@@ -1823,23 +1823,11 @@ void Workspace::toggle_data_panel() {
 
 bool Workspace::data_tick() {
   constexpr std::uintmax_t kMaxSnapshotBytes = 512 * 1024;
-  auto clear_preview = [&]() {
-#ifdef _WIN32
-    if (!ipython_preview_file_.empty() || !ipython_preview_pixels_.empty()) {
-      ipython_preview_file_.clear();
-      ipython_preview_pixels_.clear();
-      ipython_preview_w_ = 0;
-      ipython_preview_h_ = 0;
-      full_repaint_ = true;
-    }
-#endif
-  };
   const auto set_oversize = [&]() {
     if (data_tick_oversize_) return false;
     data_tick_oversize_ = true;
     data_tick_content_.clear();
     data_tick_content_valid_ = false;
-    clear_preview();
     core::IpythonDataSnapshot snap;
     snap.valid = false;
     snap.error = "snapshot 文件过大（超过 512KB），已忽略";
@@ -1852,7 +1840,6 @@ bool Workspace::data_tick() {
         data_tick_content_valid_ || data_tick_oversize_ || !data_tick_dir_.empty();
     if (changed) {
       data_panel_.clear();
-      clear_preview();
       data_tick_dir_.clear();
       data_tick_content_.clear();
       data_tick_content_valid_ = false;
@@ -1867,7 +1854,6 @@ bool Workspace::data_tick() {
     data_poll_needed_ = true;
     data_poll_next_ms_ = 0.0;
     data_panel_.clear();
-    clear_preview();
     data_tick_dir_ = ipython_bridge_dir_;
     data_tick_content_.clear();
     data_tick_content_valid_ = false;
@@ -1880,7 +1866,6 @@ bool Workspace::data_tick() {
       if (data_tick_content_valid_ || data_tick_oversize_ || data_panel_.has_data() ||
           !data_panel_.snapshot().error.empty()) {
         data_panel_.clear();
-        clear_preview();
         data_tick_content_.clear();
         data_tick_content_valid_ = false;
         data_tick_oversize_ = false;
@@ -1897,33 +1882,10 @@ bool Workspace::data_tick() {
     data_panel_.set_snapshot(core::parse_ipython_data_snapshot(content, nullptr));
     data_tick_content_ = std::move(content);
     data_tick_content_valid_ = true;
-#ifdef _WIN32
-    // Windows 本地：缓存最新一张图给 IPython 控制台底部固定预览区（不往终端文本行里插图）。
-    if (!is_remote()) {
-      const auto& figs = data_panel_.snapshot().figures;
-      const std::string want = figs.empty() ? std::string() : figs.back().file;
-      if (want != ipython_preview_file_) {
-        ipython_preview_file_ = want;
-        ipython_preview_pixels_.clear();
-        ipython_preview_w_ = 0;
-        ipython_preview_h_ = 0;
-        if (!want.empty()) {
-          std::vector<unsigned char> px;
-          int pw = 0, ph = 0;
-          if (read_png_argb(vfs_ref().join_path(data_tick_dir_, want), px, pw, ph)) {
-            ipython_preview_pixels_ = std::move(px);
-            ipython_preview_w_ = pw;
-            ipython_preview_h_ = ph;
-          }
-        }
-        full_repaint_ = true;
-      }
-    }
-#endif
-#ifndef _WIN32
-    // 快照里出现新图时插入 IPython 终端（行内，位于 Out 之后、下一个提示符之前）。
-    // 桥接的 post_run_cell 会等 inline_ack.txt 再返回，因此 IPython 是在图插入之后才打印
-    // 新提示符，prompt_toolkit 的光标起点就在图下方，继续输入不会错位。
+    // 快照里出现新图时登记内嵌图：
+    // - Windows 本地（--simple-prompt）由桥接先打印 12 行不可见 marker 占位行，这里按 marker 叠画；
+    // - Linux/macOS 的 OSC 标记路径会提前插图并写入同一份 set，这里自动跳过；
+    // - 远端/其他情况由这里插入终端行并等桥接 ACK 后再放行提示符。
     if (ipython_term_) {
       std::string ack_last;
       for (const core::IpythonFigure& figure : data_panel_.snapshot().figures) {
@@ -1934,16 +1896,34 @@ bool Workspace::data_tick() {
         int ih = 0;
         if (!read_png_argb(full, pixels, iw, ih)) continue;
         const size_t before = ipython_term_->inline_image_count();
-        ipython_term_->add_inline_image(figure.file, std::move(pixels), iw, ih);
+#ifdef _WIN32
+        if (!is_remote()) {
+          std::string base = figure.file;
+          const size_t slash = base.find_last_of('/');
+          if (slash != std::string::npos) base = base.substr(slash + 1);
+          const size_t dot = base.rfind('.');
+          if (dot != std::string::npos) base.resize(dot);
+          const std::string marker = "__QIMG_" + base + "__";
+          // 只有桥接真的打印过占位行（或测试里终端已有该 marker）才登记，避免快照轮询
+          // 抢先占掉文件名导致后续真正的 OSC 标记/占位行被跳过。
+          if (!ipython_term_->has_text_marker(marker)) continue;
+          ipython_term_->add_inline_image_preprinted(figure.file, std::move(pixels), iw, ih, 12,
+                                                      marker);
+        } else
+#endif
+        {
+          ipython_term_->add_inline_image(figure.file, std::move(pixels), iw, ih);
+        }
         if (ipython_term_->inline_image_count() > before) {
           ipython_inline_files_.insert(figure.file);
           ack_last = figure.file;
         }
       }
+#ifndef _WIN32
       if (!ack_last.empty())
         ws_write_file(vfs_ref().join_path(data_tick_dir_, "inline_ack.txt"), ack_last);
-    }
 #endif
+    }
     for (Tab& tab : tabs_) {
       DataPreviewTabContent* preview = tab.content ? tab.content->as_data_preview() : nullptr;
       if (!preview) continue;

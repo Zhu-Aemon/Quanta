@@ -3812,6 +3812,13 @@ bool Workspace::handle_terminal_key(Terminal& tm, const KeyEvent& ev_in, bool is
       return true;
     }
   }
+  if (is_ipython && ev.ctrl && !ev.shift && !ev.alt && !ev.super &&
+      (ev.code == 'v' || ev.code == 'V') && clipboard_) {
+    // Windows 的 IPython 使用 --simple-prompt，没有 prompt_toolkit 的 Ctrl+V 粘贴；统一走终端粘贴。
+    tm.send_paste(clipboard_->get());
+    key_eaten_ = true;
+    return true;
+  }
   if (is_ipython && ev.key == Key::Escape) {
     if (tm.search_open()) tm.close_search();
     set_focus(FocusArea::Editor);

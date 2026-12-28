@@ -464,7 +464,7 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
     env += core::shell::target_env_prefix(is_remote(), "MPLCONFIGDIR", mpldir);
     env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
 #ifndef _WIN32
-    // 有 UI 的本地/远端会话：桥接会等 Quanta 插图确认再返回，让新提示符从图片下方开始。
+    // 非 Windows 通过 ACK 等 Quanta 行内插图完成后再放行下一个提示符。
     env += core::shell::target_env_prefix(is_remote(), "QUANTA_INLINE_ACK", "1");
 #endif
   }
@@ -478,8 +478,15 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
              core::shell::target_quote(
                  is_remote(), ipydir + "/profile_default/startup/00_quanta_bridge.py");
     }
-    bin += simple_prompt ? " --simple-prompt --no-banner --no-confirm-exit"
-                         : " --no-banner --no-confirm-exit";
+#ifdef _WIN32
+    // Windows 本地 ConPTY 下 prompt_toolkit 会整屏重绘历史，把插在 Out 与提示符之间的行内图覆盖掉；
+    // 改用 --simple-prompt 后 IPython 逐行输出，图片可正常留在 console 输出里并随历史滚动。
+    const bool use_simple_prompt = simple_prompt || !is_remote();
+#else
+    const bool use_simple_prompt = simple_prompt;
+#endif
+    bin += use_simple_prompt ? " --simple-prompt --no-banner --no-confirm-exit"
+                             : " --no-banner --no-confirm-exit";
   }
   // 让 IPython 退出时 shell 也一起退出，平台层才能用 running() 可靠检测控制台已结束。
   return ReplLaunch{core::shell::exec_or_exit(env, bin), ipython};
@@ -549,7 +556,8 @@ void Workspace::open_ipython_panel(bool focus_console) {
 
 void Workspace::queue_ipython_payload(const std::string& payload) {
   ensure_ipython_terminal();
-  ipython_term_->text(payload + "\n");
+  // Windows 的 --simple-prompt 用 input() 读行，必须发 CR 才会提交（LF 在 ConPTY 输入里可能只是换行）。
+  ipython_term_->text(payload + "\r");
   full_repaint_ = true;
 }
 

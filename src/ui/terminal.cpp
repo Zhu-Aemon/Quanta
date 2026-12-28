@@ -416,14 +416,34 @@ void Terminal::add_inline_image(std::string file, std::vector<unsigned char> arg
   const int vh = std::max(2, static_cast<int>(vt_.rows()));
   const int room = std::max(2, vh - std::max(0, cy) - 2);
   if (rows > room) rows = room;
-  const int anchor = static_cast<int>(off) + std::max(0, cy);
-  std::string blank;
-  blank.reserve(static_cast<size_t>(rows) * 2);
-  for (int i = 0; i < rows; ++i) blank += "\r\n";
-  feed(blank);
+  // 用不可见 SGR 8 标记占位行：标记随终端文本一起滚动/回滚，绘制时按标记所在行定位图片。
+  // 不能依赖 scrollbar 绝对行号（Ghostty 的 scrollbar.offset 在 ConPTY 输出下不可靠）。
+  char mbuf[32] = {0};
+  std::snprintf(mbuf, sizeof(mbuf), "__QIMG%04d__", ++inline_marker_seq_);
+  const std::string marker = mbuf;
+  std::string mark_line = "\x1b[8m" + marker + "\x1b[0m";
+  for (int i = 0; i < rows; ++i) mark_line += "\r\n";
+  feed(mark_line);
   InlineImage image;
   image.file = std::move(file);
-  image.anchor_row = anchor;
+  image.marker = marker;
+  image.rows = rows;
+  image.width = width;
+  image.height = height;
+  image.pixels = std::move(argb32);
+  inline_images_.push_back(std::move(image));
+  has_prev_frame_ = false;
+  ++ui_rev_;
+}
+
+void Terminal::add_inline_image_preprinted(std::string file, std::vector<unsigned char> argb32,
+                                            int width, int height, int rows, std::string marker) {
+  if (!visible_ || area_.w <= 0 || width <= 0 || height <= 0 || argb32.empty() || rows <= 0 ||
+      marker.empty())
+    return;
+  InlineImage image;
+  image.file = std::move(file);
+  image.marker = std::move(marker);
   image.rows = rows;
   image.width = width;
   image.height = height;
@@ -1008,6 +1028,25 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
     }
   };
 
+  std::vector<int> inline_vp_rows(inline_images_.size(), -1);
+  if (!inline_images_.empty()) {
+    // 用屏幕文本定位不可见图的 marker 行：视口滚动/回滚时行号随之变化，图片跟着文本走。
+    const std::string screen = vt_.screen_text(false);
+    size_t s = 0;
+    int line_no = 0;
+    while (s < screen.size() && line_no < static_cast<int>(vt_.rows())) {
+      const size_t nl = screen.find('\n', s);
+      const size_t e = nl == std::string::npos ? screen.size() : nl;
+      const std::string_view line(screen.data() + s, e - s);
+      for (size_t ii = 0; ii < inline_images_.size(); ++ii) {
+        if (line.find(inline_images_[ii].marker) != std::string_view::npos)
+          inline_vp_rows[ii] = line_no;
+      }
+      if (nl == std::string::npos) break;
+      s = nl + 1;
+      ++line_no;
+    }
+  }
   const bool rendered =
       vt_.render_frame(force_all, cur, def_bg_rgb, def_fg_rgb, [&](const core::VtRowView& row) {
         const double ry = y0 + row.viewport_y * lh_;
@@ -1274,10 +1313,11 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
     const Rect clip = body_clip;
     p.save();
     p.clip(clip);
-    for (const InlineImage& image : inline_images_) {
-      const int top_row = image.anchor_row - static_cast<int>(sb_off);
-      if (top_row + image.rows <= 0 || top_row >= static_cast<int>(std::max<size_t>(1, sb_len)))
-        continue;
+    for (size_t ii = 0; ii < inline_images_.size(); ++ii) {
+      const InlineImage& image = inline_images_[ii];
+      // 顶部行 = 不可见标记文本当前所在的视口行；文本滚动/回滚时图和标记一起移动。
+      const int top_row = inline_vp_rows[ii];
+      if (top_row < 0) continue;
       const double full_h = image.rows * lh_;
       const double full_w = std::min(area_.w - kPadX * 2.0,
                                      full_h * image.width / std::max(1, image.height));

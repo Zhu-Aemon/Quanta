@@ -65,7 +65,14 @@ class Terminal {
   /// 在当前光标行插入一张内嵌图（如 IPython matplotlib 输出）：自动占位换行，
   /// 并锚定到回滚缓冲的绝对行，随输出滚动/回滚一起移动。
   void add_inline_image(std::string file, std::vector<unsigned char> argb32, int width, int height);
+  /// Windows 本地：占位行（含不可见 marker）已由 IPython 侧真实打印，这里只登记图片并绑定 marker；
+  /// 不再本地插行，避免和 ConPTY 自己的屏幕/光标状态错位。
+  void add_inline_image_preprinted(std::string file, std::vector<unsigned char> argb32, int width,
+                                   int height, int rows, std::string marker);
   size_t inline_image_count() const { return inline_images_.size(); }
+  bool has_text_marker(std::string_view marker) const {
+    return !marker.empty() && vt_.screen_text(false).find(marker) != std::string::npos;
+  }
   void set_running(bool v) {
     if (running_ == v) return;
     running_ = v;
@@ -169,6 +176,7 @@ class Terminal {
   bool theme_synced_ = false;
   struct InlineImage {
     std::string file;
+    std::string marker;  // 终端里不可见的定位标记（SGR conceal）；图随该行滚动/回滚
     int anchor_row = 0;  // 回滚缓冲绝对行号（含滚动偏移）
     int rows = 1;        // 占用的终端行数
     int width = 0;
@@ -176,6 +184,7 @@ class Terminal {
     std::vector<unsigned char> pixels;
   };
   std::vector<InlineImage> inline_images_;
+  int inline_marker_seq_ = 0;
   std::string inline_ctrl_tail_;
   Rect clip_rect_{};
   bool suppress_row_resize_ = false;

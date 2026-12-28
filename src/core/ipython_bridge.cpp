@@ -457,10 +457,17 @@ def install(ip):
         pass
 
     def emit_inline_marker(rel, path):
-        # Windows 本地 ConPTY 会改写 OSC 7777 的 BEL，也会把普通标记行按屏幕宽度拆开，提示符
-        # 会卡在标记缓冲里像“阻塞”。本地 Windows 不发出任何 stdout 标记，图由 Quanta 侧从
-        # snapshot.json 的「图」列表展示；Linux/macOS/远端的原始 PTY 仍走 OSC 标记行内内嵌。
+        # Windows 本地 ConPTY 会改写 OSC 7777 的 BEL。配合 --simple-prompt，这里直接打印 12 行
+        # 不可见 marker 占位行，让 ConPTY 自己把图的位置留出来；Quanta 只在 marker 行上叠画图，
+        # 不插入伪行，因此后续输出、滚动和回滚都由 ConPTY 正常排版。
         if _q_os.name == "nt":
+            try:
+                base = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                marker = "__QIMG_" + base + "__"
+                out = "\x1b[8m" + marker + "\x1b[0m\n" + "\n" * 11
+                _q_os.write(1, out.encode("utf-8"))
+            except BaseException:
+                pass
             return
         try:
             with _q_open(path, "rb") as handle:

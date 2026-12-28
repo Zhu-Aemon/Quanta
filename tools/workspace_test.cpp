@@ -15,6 +15,13 @@
 #include <thread>
 #include <unordered_set>
 
+// Windows 本地 IPython 用 --simple-prompt 才能让 ConPTY 下行内图正常随输出滚动。
+#ifdef _WIN32
+constexpr bool kIpythonSimplePrompt = true;
+#else
+constexpr bool kIpythonSimplePrompt = false;
+#endif
+
 #include "core/file.h"
 #include "core/frame_pacer.h"
 #include "core/ipython_bridge.h"
@@ -13739,7 +13746,7 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
             launch.find(core::shell::env_prefix("MPLBACKEND", "Agg")) != std::string::npos &&
             launch.find("--no-banner") != std::string::npos &&
             launch.find("--no-confirm-exit") != std::string::npos &&
-            launch.find("--simple-prompt") == std::string::npos,
+            (launch.find("--simple-prompt") != std::string::npos) == kIpythonSimplePrompt,
         "右侧 IPython 面板：启动命令重用项目解释器与桥接/IPython 参数");
   std::string stdin_echo_check;
   check(!ws.ipython_take_input(stdin_echo_check) || stdin_echo_check.empty(),
@@ -14128,8 +14135,8 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
         "IPython 右控制台：启动注入 UTF-8/桥接/MPL 环境变量");
   check(launch_line.find("--no-banner") != std::string::npos &&
             launch_line.find("--no-confirm-exit") != std::string::npos &&
-            launch_line.find("--simple-prompt") == std::string::npos,
-        "IPython 右控制台：附加 --no-banner/--no-confirm-exit 且不带 --simple-prompt");
+            (launch_line.find("--simple-prompt") != std::string::npos) == kIpythonSimplePrompt,
+        "IPython 右控制台：附加 --no-banner/--no-confirm-exit，Windows 本地用 --simple-prompt 支持行内图");
   check(payload_line.find("%run -i \"") == 0 &&
             payload_line.find(quoted_script) != std::string::npos,
         "IPython 右控制台：运行当前文件生成正确引用的 %run -i 绝对路径");
@@ -14155,7 +14162,8 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   send.key = ui::Key::Enter;
   ws.key(send);
   std::string single;
-  check(ws.ipython_take_input(single) && single == "alpha = 42\n" &&
+  check(ws.ipython_take_input(single) &&
+            single == (kIpythonSimplePrompt ? "alpha = 42\r" : "alpha = 42\n") &&
             !ws.ipython_focused() && ws.term_tab_count() == base_terms,
         "IPython 右控制台：Ctrl+Alt+Enter 单行发送到右侧控制台且保持编辑器焦点");
   // 默认 Shift+Enter 在 Python 编辑器里发送当前行到 IPython。
@@ -14165,7 +14173,8 @@ void test_ipython_dock_launch_and_runtime(const fs::path& root) {
   shift_send.shift = true;
   ws.key(shift_send);
   std::string single_shift;
-  check(ws.ipython_take_input(single_shift) && single_shift == "alpha = 42\n" &&
+  check(ws.ipython_take_input(single_shift) &&
+            single_shift == (kIpythonSimplePrompt ? "alpha = 42\r" : "alpha = 42\n") &&
             !ws.ipython_focused() && ws.term_tab_count() == base_terms,
         "IPython 右控制台：Shift+Enter 默认发送当前行到 IPython 且保持编辑器焦点");
   // 多行选区通过 exec 发送。
@@ -14733,7 +14742,7 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
         "真实 IPython 控制台：发送当前行到右侧控制台求值得到 84 且保持编辑器焦点");
   if (!got_eval) return;
 
-  shells[ipy_id]->write("exit()\n");
+  shells[ipy_id]->write(kIpythonSimplePrompt ? "exit()\r" : "exit()\n");
   const bool exited = wait_for(
       [&] { return !ws.ipython_running() && !shells[ipy_id]->running(); });
   if (!exited) dump("exit() 后 shell 未结束");
@@ -14881,7 +14890,7 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
     check(send_ws.ipython_take_input(payload), "桥接启动注入：代码进入输入队列");
     check(launch.find(quoted_python) != std::string::npos &&
               launch.find("-m IPython") != std::string::npos &&
-              payload == "alpha = 1\n",
+              payload == (kIpythonSimplePrompt ? "alpha = 1\r" : "alpha = 1\n"),
           "桥接启动注入：自动启动使用项目解释器并送入当前行");
   }
 
