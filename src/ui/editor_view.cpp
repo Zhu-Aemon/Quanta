@@ -3011,13 +3011,7 @@ void EditorView::scroll_horizontal(double pixels) {
     return;
   }
   rebuild_segs();
-  double widest = 0;
-  const int first = std::clamp(scroll_, 0, std::max(0, visual_total() - 1));
-  const int last = std::min(visual_total(), first + rows_ + 1);
-  for (int i = first; i < last; ++i) {
-    const Seg& sg = segs_[static_cast<size_t>(i)];
-    widest = std::max(widest, width_between(sg.begin, sg.end));
-  }
+  const double widest = hscroll_widest_all();
   const double visible = std::max(1.0, w_ - text_x_ - minimap_width() - 24);
   const double max_scroll = std::max(0.0, widest - visible);
   const double next = std::clamp(scroll_x_ + pixels, 0.0, max_scroll);
@@ -3068,24 +3062,29 @@ double EditorView::hscroll_visible_width() const {
   return std::max(1.0, static_cast<double>(w_) - text_x_ - minimap_width() - 24.0);
 }
 
-double EditorView::hscroll_widest_visible() const {
+double EditorView::hscroll_widest_all() const {
   auto* self = const_cast<EditorView*>(this);
   self->refresh_folds();
   self->rebuild_segs();
-  if (segs_.empty() || rows_ <= 0) return 0.0;
-  const int first = std::clamp(scroll_, 0, std::max(0, visual_total() - 1));
-  const int last = std::min(visual_total(), first + rows_ + 1);
+  if (wrap_ || segs_.empty()) return 0.0;
+  // 按全文件（未折叠）最长行算横向范围，避免垂直滚动到短行时横向滚动条抖动或位置被截断。
+  if (hscroll_widest_ver_ == doc_.version() && hscroll_widest_adv_ == adv_ &&
+      hscroll_widest_fold_ == fold_rev_)
+    return hscroll_widest_;
   double widest = 0.0;
-  for (int i = first; i < last; ++i) {
-    const Seg& sg = segs_[static_cast<size_t>(i)];
+  for (const Seg& sg : segs_) {
     widest = std::max(widest, width_between(sg.begin, sg.end));
   }
+  hscroll_widest_ = widest;
+  hscroll_widest_ver_ = doc_.version();
+  hscroll_widest_adv_ = adv_;
+  hscroll_widest_fold_ = fold_rev_;
   return widest;
 }
 
 double EditorView::hscroll_max_scroll() const {
   if (wrap_) return 0.0;
-  return std::max(0.0, hscroll_widest_visible() - hscroll_visible_width());
+  return std::max(0.0, hscroll_widest_all() - hscroll_visible_width());
 }
 
 Rect EditorView::horizontal_scrollbar_rect() const {
@@ -3103,7 +3102,7 @@ Rect EditorView::horizontal_scrollbar_thumb_rect() const {
   if (wrap_) return {};
   const Rect track = horizontal_scrollbar_rect();
   if (track.w <= 0.0) return {};
-  const double widest = hscroll_widest_visible();
+  const double widest = hscroll_widest_all();
   const double visible = hscroll_visible_width();
   if (widest <= visible + 0.5) return {};
   const double max_scroll = widest - visible;
@@ -3140,7 +3139,7 @@ void EditorView::hscrollbar_drag_to(double x, double grab) {
     return;
   }
   const Rect track = horizontal_scrollbar_rect();
-  const double widest = hscroll_widest_visible();
+  const double widest = hscroll_widest_all();
   const double visible = hscroll_visible_width();
   const double max_scroll = std::max(0.0, widest - visible);
   if (track.w <= 0.0 || max_scroll <= 0.0) {

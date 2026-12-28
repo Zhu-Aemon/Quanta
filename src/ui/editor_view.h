@@ -468,7 +468,7 @@ class EditorView {
 
   double width_between(size_t begin, size_t end) const;
   double hscroll_visible_width() const;
-  double hscroll_widest_visible() const;
+  double hscroll_widest_all() const;
   double hscroll_max_scroll() const;
   size_t column_at(int row, double x) const;
   /// 字节列 ↔ 视觉列（CJK 两格、Tab 按缩进展开）：矩形选择按视觉列对齐才不会被中文弄歪。
@@ -655,6 +655,10 @@ class EditorView {
   mutable unsigned width_cache_version_ = ~0u;
   mutable size_t width_cache_line_ = static_cast<size_t>(-1);
   mutable std::vector<WidthCheckpoint> width_cache_;
+  mutable double hscroll_widest_ = 0.0;
+  mutable unsigned hscroll_widest_ver_ = ~0u;
+  mutable double hscroll_widest_adv_ = 0.0;
+  mutable int hscroll_widest_fold_ = -1;
 
   void draw_matches(Painter& p, double y, size_t lb, size_t le, const Theme& t,
                     double offset_x = 0);

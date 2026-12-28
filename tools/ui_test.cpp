@@ -2397,6 +2397,22 @@ void test_editor_horizontal_scroll() {
   view.scroll_horizontal(400);
   view.goto_position_centered(0, 5);
   check(view.horizontal_scroll() == 0, "跳转居中定位时横向回到左对齐");
+
+  {
+    core::Document multi = core::Document::blank();
+    std::string body = std::string(1000, 'a') + "\n";
+    for (int i = 0; i < 80; ++i) body += "x\n";
+    multi.insert(0, body);
+    ui::EditorView mv(multi, theme);
+    mv.set_metrics(8, 16, 20, 14);
+    mv.resize(800, 600);
+    mv.scroll_horizontal(400);
+    mv.scroll_rows(30);
+    RecordingPainter mp;
+    mv.draw(mp);
+    check(mv.horizontal_scroll() == 400 && mv.horizontal_scrollbar_visible(),
+          "编辑器垂直滚动到短行后横向滚动位置与横向滚动条保持不变");
+  }
 }
 
 void test_editor_inline_values_on_long_lines() {
