@@ -556,8 +556,12 @@ void Workspace::open_ipython_panel(bool focus_console) {
 
 void Workspace::queue_ipython_payload(const std::string& payload) {
   ensure_ipython_terminal();
+#ifdef _WIN32
   // Windows 的 --simple-prompt 用 input() 读行，必须发 CR 才会提交（LF 在 ConPTY 输入里可能只是换行）。
   ipython_term_->text(payload + "\r");
+#else
+  ipython_term_->text(payload + "\n");
+#endif
   full_repaint_ = true;
 }
 
