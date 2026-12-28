@@ -157,7 +157,7 @@ class DiffView {
 
   void build(const std::string& old_text, const std::string& new_text, core::Lang lang_a,
              core::Lang lang_b);
-  void rebuild_wrap(double code_w);
+  void rebuild_wrap(double left_w, double right_w);
   int total_rows() const;
   double title_height() const;
   int rows_visible() const;
@@ -188,7 +188,9 @@ class DiffView {
   bool wrap_dirty_ = true;
   bool pending_jump_diff_ = false;
   int pending_anchor_row_ = -1;
+  int pending_anchor_seg_ = 0;
   double wrapped_w_ = 0;
+  double wrapped_rw_ = 0;
   int first_diff_row_ = -1;
   ScrollModel vscroll_;
   bool scroll_drag_ = false;

@@ -3496,6 +3496,80 @@ void test_diff_view_clip_and_scroll() {
   }
 
   {
+    ui::DiffView wv;
+    wv.set_metrics(8, 16, 20, 14);
+    wv.place({0, 0, 800, 400});
+    std::string wa;
+    std::string wb;
+    for (int i = 0; i < 120; ++i) {
+      const std::string line =
+          "int line_" + std::to_string(i) + " = " + std::string(80, 'x') + ";";
+      wa += line + "\n";
+      wb += (i == 0 ? "int changed = 1;" + std::string(80, 'y') + ";" : line) + "\n";
+    }
+    wv.set_word_wrap(true);
+    wv.open("wrap.cpp", wa, wb, core::Lang::Plain);
+    const auto top_line = [&](const DiffPainter& p) {
+      std::string best;
+      double best_y = 1e9;
+      for (const auto& e : p.entries) {
+        if (e.text.find("line_") == std::string::npos) continue;
+        if (e.baseline < 40 || e.baseline > 390) continue;
+        if (e.baseline < best_y) {
+          best_y = e.baseline;
+          best = e.text;
+        }
+      }
+      return best;
+    };
+    DiffPainter w0;
+    wv.draw(w0, theme);  // 先生成 wrapped_，否则折行模式下行数未知
+    wv.scroll(40.0, false);
+    DiffPainter w1;
+    wv.draw(w1, theme);
+    const std::string before = top_line(w1);
+    wv.mouse_down(400, 150);
+    wv.mouse_move_changed(260, 150);
+    DiffPainter w2;
+    wv.draw(w2, theme);
+    const std::string after = top_line(w2);
+    check(!before.empty() && before == after,
+          "DiffView 换行模式下拖中轴重排时保持顶部源行不跳");
+  }
+
+  {
+    ui::DiffView wv;
+    wv.set_metrics(8, 16, 20, 14);
+    wv.place({0, 0, 800, 400});
+    const std::string long_line = "L " + std::string(120, 'z') + "\n";
+    wv.set_word_wrap(true);
+    wv.open("wrap2.cpp", long_line, long_line, core::Lang::Plain);
+    DiffPainter w0;
+    wv.draw(w0, theme);
+    wv.mouse_down(400, 150);
+    wv.mouse_move_changed(260, 150);
+    DiffPainter w1;
+    wv.draw(w1, theme);
+    size_t left_len = 0;
+    size_t right_len = 0;
+    double best_y = 1e9;
+    for (const auto& e : w1.entries) {
+      if (e.text.find('z') == std::string::npos) continue;
+      if (e.baseline < 40 || e.baseline > 390) continue;
+      if (e.baseline < best_y) {
+        best_y = e.baseline;
+        left_len = right_len = 0;
+      }
+      if (std::abs(e.baseline - best_y) < 0.01) {
+        if (e.x < 260) left_len = e.text.size();
+        else right_len = e.text.size();
+      }
+    }
+    check(left_len > 0 && right_len > left_len,
+          "DiffView 换行模式下左栏拖窄后右栏按自身宽度折行不被挤窄");
+  }
+
+  {
     ui::DiffView s;
     s.set_metrics(8, 16, 20, 14);
     s.place({0, 0, 800, 300});

@@ -236,8 +236,10 @@ void DiffView::set_word_wrap(bool on) {
   if (wrap_) {
     scroll_x_ = 0;
     pending_anchor_row_ = anchor_row;
+    pending_anchor_seg_ = 0;
   } else {
     pending_anchor_row_ = -1;
+    pending_anchor_seg_ = 0;
     vscroll_.pos = static_cast<double>(anchor_row);
     ++vscroll_.rev;
   }
@@ -293,6 +295,7 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   }
   pending_jump_diff_ = first_diff_row_ >= 0 && wrap_;
   pending_anchor_row_ = -1;
+  pending_anchor_seg_ = 0;
   const int vis = rows_visible();
   if (!wrap_ && first_diff_row_ >= 0 && first_diff_row_ >= vis - 2) {
     vscroll_.pos = static_cast<double>(std::max(0, first_diff_row_ - 3));
@@ -372,15 +375,18 @@ void DiffView::recompute_max_line_w() {
   }
 }
 
-void DiffView::rebuild_wrap(double code_w) {
+void DiffView::rebuild_wrap(double left_w, double right_w) {
   if (!wrap_) {
     wrapped_.clear();
     wrap_dirty_ = false;
     return;
   }
-  if (!wrap_dirty_ && std::abs(wrapped_w_ - code_w) <= 0.5) return;
+  if (!wrap_dirty_ && std::abs(wrapped_w_ - left_w) <= 0.5 &&
+      std::abs(wrapped_rw_ - right_w) <= 0.5)
+    return;
   wrapped_.clear();
-  wrapped_w_ = code_w;
+  wrapped_w_ = left_w;
+  wrapped_rw_ = right_w;
   wrap_dirty_ = false;
   int jump_visual = -1;
   int anchor_visual = -1;
@@ -392,9 +398,9 @@ void DiffView::rebuild_wrap(double code_w) {
     if (i == pending_anchor_row_ && anchor_visual < 0) {
       anchor_visual = static_cast<int>(wrapped_.size());
     }
-    const auto sa = r.a >= 0 ? slice_wrapped(r.text_a, code_w, adv_, adv_wide_)
+    const auto sa = r.a >= 0 ? slice_wrapped(r.text_a, left_w, adv_, adv_wide_)
                              : std::vector<std::pair<size_t, size_t>>{{0, 0}};
-    const auto sb = r.b >= 0 ? slice_wrapped(r.text_b, code_w, adv_, adv_wide_)
+    const auto sb = r.b >= 0 ? slice_wrapped(r.text_b, right_w, adv_, adv_wide_)
                              : std::vector<std::pair<size_t, size_t>>{{0, 0}};
     const size_t n = std::max(sa.size(), sb.size());
     for (size_t k = 0; k < n; ++k) {
@@ -418,8 +424,16 @@ void DiffView::rebuild_wrap(double code_w) {
     if (jump_visual >= 0 && jump_visual >= vis - 2)
       vscroll_.pos = static_cast<double>(std::max(0, jump_visual - 3));
   } else if (pending_anchor_row_ >= 0) {
-    if (anchor_visual >= 0) vscroll_.pos = static_cast<double>(anchor_visual);
+    if (anchor_visual >= 0) {
+      int segs = 1;
+      for (size_t k = static_cast<size_t>(anchor_visual) + 1;
+           k < wrapped_.size() && wrapped_[k].row == pending_anchor_row_; ++k)
+        ++segs;
+      vscroll_.pos =
+          static_cast<double>(anchor_visual + std::min(pending_anchor_seg_, segs - 1));
+    }
     pending_anchor_row_ = -1;
+    pending_anchor_seg_ = 0;
   }
   clamp_scroll();
 }
@@ -933,7 +947,18 @@ void DiffView::drag_divider_to(double x) {
   const double frac = std::clamp(left_w / usable, 0.0, 1.0);
   if (std::abs(frac - split_frac_) < 1e-6) return;
   split_frac_ = frac;
-  if (wrap_) wrap_dirty_ = true;
+  if (wrap_) {
+    wrap_dirty_ = true;
+    // 折行宽度随分栏变化，重排前记下当前顶部源行及其折行段号，避免拖中轴时内容上下跳。
+    const int cur = static_cast<int>(std::floor(vscroll_.pos));
+    if (cur >= 0 && cur < static_cast<int>(wrapped_.size())) {
+      const int row = wrapped_[static_cast<size_t>(cur)].row;
+      int seg = 0;
+      for (int k = cur - 1; k >= 0 && wrapped_[static_cast<size_t>(k)].row == row; --k) ++seg;
+      pending_anchor_row_ = row;
+      pending_anchor_seg_ = seg;
+    }
+  }
   layout_.valid = false;
   ++ui_rev_;
 }
@@ -1258,7 +1283,11 @@ void DiffView::draw(Painter& p, const Theme& t) {
   // 右侧留出 diff code map 与滚动条空间，开启折行时文本绝不压到标记条底下。
   const double code_w =
       std::max(adv_ * 4.0, std::min(left_code_w, right_code_w) - code_pad);
-  if (wrap_) rebuild_wrap(code_w);
+  if (wrap_) {
+    // 折行宽度按各自栏宽算：拖窄一边不应把另一边也挤窄。
+    rebuild_wrap(std::max(adv_ * 4.0, left_code_w - code_pad),
+                 std::max(adv_ * 4.0, right_code_w - code_pad));
+  }
 
   const int vis = rows_visible();
   const int count = total_rows();
