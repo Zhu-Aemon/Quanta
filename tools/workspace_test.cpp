@@ -14780,7 +14780,8 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
   if (!restarted) return;
   ws.set_focus(ui::Workspace::FocusArea::Ipython);
   const size_t out_before_fresh = output.size();
-  ws.text("fresh = 5\nprint('AFTER_RESTART')\n");
+  ws.text(kIpythonSimplePrompt ? "fresh = 5\rprint('AFTER_RESTART')\r"
+                               : "fresh = 5\nprint('AFTER_RESTART')\n");
   const bool fresh_ok = wait_for([&] {
     return output.find("AFTER_RESTART", out_before_fresh) != std::string::npos &&
            find_var(ws.ipython_data_snapshot(), "fresh") != nullptr;
@@ -14830,7 +14831,8 @@ void test_ipython_dock_real_ipython_pty(const fs::path& root) {
           "真实 IPython 控制台：清空控制台只清屏不杀进程");
   }
   const size_t out_before_clear_eval = output.size();
-  ws.text("print('CLEAR_OK', fresh * 2)\n");
+  ws.text(kIpythonSimplePrompt ? "print('CLEAR_OK', fresh * 2)\r"
+                               : "print('CLEAR_OK', fresh * 2)\n");
   const bool clear_eval = wait_for(
       [&] { return output.find("CLEAR_OK 10", out_before_clear_eval) != std::string::npos; });
   check(clear_eval, "真实 IPython 控制台：清屏后仍可继续求值（变量保留）");
