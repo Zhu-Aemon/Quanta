@@ -507,11 +507,6 @@ void Workspace::start_ipython_console(bool clear_terminal) {
     ipython_term_->take_input(discarded);
     ipython_term_->clear();
     ipython_inline_files_.clear();
-    ipython_preview_file_.clear();
-    ipython_preview_pixels_.clear();
-    ipython_preview_w_ = 0;
-    ipython_preview_h_ = 0;
-    ipython_figure_rect_ = Rect{};
   }
   const ReplLaunch launch = repl_launch_command(false);
   repl_ipython_ = launch.ipython;

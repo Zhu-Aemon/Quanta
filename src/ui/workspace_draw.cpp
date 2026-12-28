@@ -348,22 +348,21 @@ void Workspace::layout_views() {
                                         ipython_console_rect_.w, header_h};
     const Rect full_body{ipython_console_rect_.x, ipython_console_rect_.y + header_h,
                          ipython_console_rect_.w, std::max(0.0, ipython_console_rect_.h - header_h)};
-    // Windows 本地 ConPTY 下不能安全往终端文本行里插图；改为在控制台顶部自动留一块图预览区，
-    // 终端区域下移并缩高，提示符和后续输入仍由 Terminal 自己排版，互不干扰。
+    // Windows 本地 ConPTY 下 prompt_toolkit 重绘会覆盖插入终端文本行的图；在控制台底部固定预留
+    // 一块图预览区（从会话开始就固定高度，仅图出现时重绘，不改变终端行列数）。
     double fig_h = 0.0;
 #ifdef _WIN32
-    // 预留区从会话开始就固定存在（未出图时留空），这样新图出现只重绘不改变终端行列数，
-    // 不会触发 ConPTY/prompt_toolkit 重排导致输入回显丢失。
     if (!is_remote() && ipython_data_visible_ && full_body.h >= 160.0)
       fig_h = std::min(std::floor(full_body.h * 0.40), full_body.h - 100.0);
 #endif
     if (fig_h > 0.0) {
-      ipython_figure_rect_ = Rect{full_body.x, full_body.y, full_body.w, fig_h};
       ipython_console_body_rect_ =
-          Rect{full_body.x, full_body.y + fig_h, full_body.w, std::max(0.0, full_body.h - fig_h)};
+          Rect{full_body.x, full_body.y, full_body.w, std::max(0.0, full_body.h - fig_h)};
+      ipython_figure_rect_ =
+          Rect{full_body.x, full_body.bottom() - fig_h, full_body.w, fig_h};
     } else {
-      ipython_figure_rect_ = Rect{};
       ipython_console_body_rect_ = full_body;
+      ipython_figure_rect_ = Rect{};
     }
     const double bh = std::max(18.0, header_h - 8.0);
     const double by = ipython_console_header_rect_.y + (header_h - bh) * 0.5;
@@ -684,7 +683,7 @@ void Workspace::draw_ipython_dock(Painter& p) {
     const double dh = static_cast<double>(ipython_preview_h_) * s;
     const Rect dst{fr.x + (fr.w - dw) * 0.5, fr.y + (fr.h - dh) * 0.5, dw, dh};
     p.image(dst, ipython_preview_pixels_.data(), ipython_preview_w_, ipython_preview_h_);
-    p.fill(Rect{fr.x, fr.bottom() - 1, fr.w, 1}, th.border);
+    p.fill(Rect{fr.x, fr.y, fr.w, 1}, th.border);
   }
 #endif
   if (ipython_term_ && ipython_term_->visible()) ipython_term_->draw(p, t);

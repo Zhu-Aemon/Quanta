@@ -13982,7 +13982,7 @@ void test_ipython_dock_layout_and_focus(const fs::path& root) {
     ws.draw(restored);
     check(!ws.ipython_data_rect().empty() && painter_has_text(restored, "IPython 数据") &&
               std::abs(ws.ipython_data_rect().h - std::floor(full_dock.h * 0.42)) <= 1.0 &&
-              ws.ipython_console_rect().bottom() >= full_dock.bottom() - 1.0,
+              ws.ipython_console_rect().bottom() <= full_dock.bottom() + 0.5,
           "点控制台「数据」按钮恢复上半部变量面板");
   }
 

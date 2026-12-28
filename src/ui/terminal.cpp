@@ -411,6 +411,11 @@ void Terminal::add_inline_image(std::string file, std::vector<unsigned char> arg
   size_t total = 0, off = 0, len = 0;
   vt_.scrollbar(total, off, len);
   if (!vt_.cursor_position(cx, cy)) cy = std::max(0, vt_.rows() - 1);
+  // 图下方还要留给 IPython 的 Out[n] 与下一个提示符；按当前光标位置限制图高，
+  // 保证 ACK 后打印的提示符就在可见范围内（否则会像“卡住”/要滚动才看得到）。
+  const int vh = std::max(2, static_cast<int>(vt_.rows()));
+  const int room = std::max(2, vh - std::max(0, cy) - 2);
+  if (rows > room) rows = room;
   const int anchor = static_cast<int>(off) + std::max(0, cy);
   std::string blank;
   blank.reserve(static_cast<size_t>(rows) * 2);

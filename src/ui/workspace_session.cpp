@@ -1898,7 +1898,7 @@ bool Workspace::data_tick() {
     data_tick_content_ = std::move(content);
     data_tick_content_valid_ = true;
 #ifdef _WIN32
-    // Windows 本地：缓存最新一张图给 IPython 控制台顶部预览区（不往终端文本行里插图）。
+    // Windows 本地：缓存最新一张图给 IPython 控制台底部固定预览区（不往终端文本行里插图）。
     if (!is_remote()) {
       const auto& figs = data_panel_.snapshot().figures;
       const std::string want = figs.empty() ? std::string() : figs.back().file;
@@ -1920,12 +1920,10 @@ bool Workspace::data_tick() {
       }
     }
 #endif
-    // 快照里出现新图时直接内嵌到 IPython 终端：不依赖经 ConPTY 转发的 OSC 7777 标记
-    // （Windows ConPTY 可能吞掉/改写 BEL，导致提示符一直卡在标记缓冲里像“阻塞”）。
-    // Linux/macOS 的 OSC 标记路径也会插入并记入 ipython_inline_files_，这里自动跳过。
-    // Windows 本地不插入终端行内图：ConPTY 会把提示符重绘/换行重新排版，插入的行会与
-    // prompt_toolkit 的光标位置冲突；图仍会自动出现在右侧 IPython 数据的「图」列表里。
 #ifndef _WIN32
+    // 快照里出现新图时插入 IPython 终端（行内，位于 Out 之后、下一个提示符之前）。
+    // 桥接的 post_run_cell 会等 inline_ack.txt 再返回，因此 IPython 是在图插入之后才打印
+    // 新提示符，prompt_toolkit 的光标起点就在图下方，继续输入不会错位。
     if (ipython_term_) {
       std::string ack_last;
       for (const core::IpythonFigure& figure : data_panel_.snapshot().figures) {
@@ -1942,7 +1940,6 @@ bool Workspace::data_tick() {
           ack_last = figure.file;
         }
       }
-      // 告知桥接 post_run_cell：图已插入终端，可以返回并让 IPython 打印下一个提示符了。
       if (!ack_last.empty())
         ws_write_file(vfs_ref().join_path(data_tick_dir_, "inline_ack.txt"), ack_last);
     }
