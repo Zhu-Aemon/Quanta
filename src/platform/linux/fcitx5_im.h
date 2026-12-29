@@ -20,7 +20,8 @@ class Fcitx5IM {
   Fcitx5IM(const Fcitx5IM&) = delete;
   Fcitx5IM& operator=(const Fcitx5IM&) = delete;
 
-  bool available() const { return conn_ != nullptr; }
+  /// fcitx5 可能比编辑器后启动或中途重启：这里会按节流重试建连，连上才算可用。
+  bool available();
   bool focused_ = false;
   std::string last_im_;
 
@@ -42,9 +43,17 @@ class Fcitx5IM {
   void dispatch_preedit(const std::string& text, int cursor_bytes);
   void dispatch_commit(const std::string& text);
 
+  /// fcitx5 服务名消失/重新出现时由 DBus 信号调用。
+  void reset_connection();
+
  private:
-  void* conn_ = nullptr;
-  unsigned sub_ = 0;
+  bool connect_service();
+  bool ensure_connected();
+
+  void* conn_ = nullptr;  // 会话总线连接（服务重启后仍复用）
+  unsigned sub_ = 0;      // IC 信号订阅
+  unsigned bus_sub_ = 0;  // NameOwnerChanged 订阅
+  long long last_attempt_ms_ = 0;
   std::string path_;
   std::string last_preedit_;
   int last_preedit_cursor_ = 0;

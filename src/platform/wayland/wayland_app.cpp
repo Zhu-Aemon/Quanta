@@ -34,6 +34,7 @@
 #include "platform/app_host.h"
 #include "platform/linux/dialogs.h"
 #include "platform/linux/fcitx5_im.h"
+#include <gio/gio.h>
 #include "platform/process.h"
 #include "platform/surface_host.h"
 #include "platform/wayland/wayland_surface.h"
@@ -933,6 +934,34 @@ const wl_pointer_listener kPointerListener = {
 };
 
 // ---------- wl_keyboard + xkbcommon ----------
+
+// KWin 的 text-input-v3 只有在 kwinrc 配了 Wayland/InputMethod（KWin 自己拉起输入法进程）
+// 时才真的把按键送进 fcitx5。没配时 KWin 的 /VirtualKeyboard available=false，v3 是死路：
+// 按键全变成英文。此函数只对 KDE 返回真（非 KDE / 查询失败都当作不限制，维持原有行为）。
+bool kwin_input_method_unavailable() {
+  GError* err = nullptr;
+  GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
+  if (!bus) {
+    if (err) g_error_free(err);
+    return false;
+  }
+  GVariant* r = g_dbus_connection_call_sync(
+      bus, "org.kde.KWin", "/VirtualKeyboard", "org.freedesktop.DBus.Properties", "Get",
+      g_variant_new("(ss)", "org.kde.kwin.VirtualKeyboard", "available"), G_VARIANT_TYPE("(v)"),
+      G_DBUS_CALL_FLAGS_NONE, 300, nullptr, &err);
+  g_object_unref(bus);
+  if (!r) {
+    if (err) g_error_free(err);
+    return false;
+  }
+  GVariant* v = g_variant_get_child_value(r, 0);
+  const bool available =
+      g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(v);
+  g_variant_unref(v);
+  g_variant_unref(r);
+  return !available;
+}
+
 unsigned fcitx_state_from_app(const WlApp& app) {
   unsigned s = 0;
   if (app.shift_down) s |= 1u;
@@ -1356,8 +1385,14 @@ int run_wayland_app(int argc, char** argv) {
   app.host.set_backend(std::move(backend));
 
   const char* ime_env = std::getenv("QUANTA_IME");
-  const bool prefer_dbus_ime = (ime_env && std::strcmp(ime_env, "dbus") == 0);
-  if (app.ti_mgr && app.seat && !prefer_dbus_ime) {
+  const char* ime_mode = ime_env && *ime_env ? ime_env : "auto";
+  const bool force_dbus_ime = std::strcmp(ime_mode, "dbus") == 0;
+  const bool force_wayland_ime = std::strcmp(ime_mode, "wayland") == 0;
+  // 只有真能用的 compositor 输入法才走 text-input-v3；否则退回 fcitx5 DBus 前端
+  // （和 X11 后端同一套通道，不依赖 KWin 输入法进程，天然不受其状态影响）。
+  const bool ti_usable =
+      force_wayland_ime || (!force_dbus_ime && !kwin_input_method_unavailable());
+  if (app.ti_mgr && app.seat && ti_usable) {
     app.text_input = zwp_text_input_manager_v3_get_text_input(app.ti_mgr, app.seat);
     if (app.text_input) {
       zwp_text_input_v3_add_listener(app.text_input, &kTextInputListener, &app);

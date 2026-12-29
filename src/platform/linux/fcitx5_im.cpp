@@ -2,6 +2,8 @@
 
 #include <gio/gio.h>
 
+#include <chrono>
+
 namespace platform {
 namespace {
 
@@ -58,57 +60,125 @@ void call_async(GDBusConnection* conn, const std::string& path, const char* meth
                          G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr, nullptr);
 }
 
+long long now_ms() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void on_bus_signal(GDBusConnection*, const char*, const char*, const char*, const char* signal,
+                   GVariant* params, gpointer user) {
+  auto* self = static_cast<Fcitx5IM*>(user);
+  if (g_strcmp0(signal, "NameOwnerChanged") != 0) return;
+  const char* name = nullptr;
+  const char* old_owner = nullptr;
+  const char* new_owner = nullptr;
+  g_variant_get(params, "(&s&s&s)", &name, &old_owner, &new_owner);
+  if (g_strcmp0(name, kService) != 0) return;
+  self->reset_connection();
+}
+
 }  // namespace
 
-Fcitx5IM::Fcitx5IM() {
-  GError* err = nullptr;
-  auto* conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
-  if (!conn) {
-    if (err) g_error_free(err);
-    return;
+Fcitx5IM::Fcitx5IM() { connect_service(); }
+
+bool Fcitx5IM::available() {
+  if (!path_.empty()) return true;
+  return ensure_connected();
+}
+
+bool Fcitx5IM::ensure_connected() {
+  if (!path_.empty()) return true;
+  const long long now = now_ms();
+  if (last_attempt_ms_ != 0 && now - last_attempt_ms_ < 1000) return false;
+  return connect_service();
+}
+
+bool Fcitx5IM::connect_service() {
+  last_attempt_ms_ = now_ms();
+  if (!conn_) {
+    GError* err = nullptr;
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
+    if (!bus) {
+      if (err) g_error_free(err);
+      return false;
+    }
+    conn_ = bus;
+  }
+  auto* conn = static_cast<GDBusConnection*>(conn_);
+  // 常驻监听 fcitx5 服务名：它退出/重启后旧 IC 路径失效，重置后下次按键会重新建连。
+  if (!bus_sub_) {
+    bus_sub_ = g_dbus_connection_signal_subscribe(
+        conn, "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+        "/org/freedesktop/DBus", kService, G_DBUS_SIGNAL_FLAGS_NONE, on_bus_signal, this,
+        nullptr);
   }
   GVariantBuilder builder;
   g_variant_builder_init(&builder, G_VARIANT_TYPE("a(ss)"));
   g_variant_builder_add(&builder, "(ss)", "program", "quanta");
   g_variant_builder_add(&builder, "(ss)", "display", "x11");
-  GVariant* r = g_dbus_connection_call_sync(conn, kService, kManagerPath, kManagerIface, "CreateInputContext",
-                                            g_variant_new("(a(ss))", &builder), G_VARIANT_TYPE("(oay)"),
-                                            G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
+  GError* err = nullptr;
+  GVariant* r = g_dbus_connection_call_sync(conn, kService, kManagerPath, kManagerIface,
+                                            "CreateInputContext",
+                                            g_variant_new("(a(ss))", &builder),
+                                            G_VARIANT_TYPE("(oay)"), G_DBUS_CALL_FLAGS_NONE, 3000,
+                                            nullptr, &err);
   if (!r) {
     if (err) g_error_free(err);
-    g_object_unref(conn);
-    return;
+    return false;
   }
   GVariant* child = g_variant_get_child_value(r, 0);
   path_ = g_variant_get_string(child, nullptr);
   g_variant_unref(child);
   g_variant_unref(r);
-  conn_ = conn;
-  sub_ = g_dbus_connection_signal_subscribe(conn, kService, kIface, nullptr, path_.c_str(), nullptr,
-                                            G_DBUS_SIGNAL_FLAGS_NONE, on_signal, this, nullptr);
+  sub_ = g_dbus_connection_signal_subscribe(conn, kService, kIface, nullptr, path_.c_str(),
+                                            nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_signal, this,
+                                            nullptr);
   // 声明 Preedit(1<<1) | FormattedPreedit(1<<4) = 18：让 fcitx5 把组字串交给编辑器行内绘制，
   // 候选窗只保留候选词列表，不再把拼音顶在弹窗里遮挡代码。
-  if (GVariant* sup = call(conn, path_, "SetSupportedCapability", g_variant_new("(t)", static_cast<guint64>(18)))) g_variant_unref(sup);
-  if (GVariant* cap = call(conn, path_, "SetCapability", g_variant_new("(t)", static_cast<guint64>(18)))) g_variant_unref(cap);
-  if (GVariant* rect = call(conn, path_, "SetCursorRect", g_variant_new("(iiii)", 0, 0, 1, 1))) g_variant_unref(rect);
+  if (GVariant* sup = call(conn, path_, "SetSupportedCapability",
+                           g_variant_new("(t)", static_cast<guint64>(18))))
+    g_variant_unref(sup);
+  if (GVariant* cap = call(conn, path_, "SetCapability",
+                           g_variant_new("(t)", static_cast<guint64>(18))))
+    g_variant_unref(cap);
+  if (GVariant* rect = call(conn, path_, "SetCursorRect", g_variant_new("(iiii)", 0, 0, 1, 1)))
+    g_variant_unref(rect);
+  return true;
+}
+
+void Fcitx5IM::reset_connection() {
+  auto* conn = static_cast<GDBusConnection*>(conn_);
+  if (conn && sub_) g_dbus_connection_signal_unsubscribe(conn, sub_);
+  sub_ = 0;
+  path_.clear();
+  last_attempt_ms_ = 0;  // 允许下一次 available()/按键立刻重连
+  focused_ = false;
+  if (!last_preedit_.empty()) {
+    last_preedit_.clear();
+    last_preedit_cursor_ = 0;
+    if (on_preedit) on_preedit({}, 0);
+  }
 }
 
 Fcitx5IM::~Fcitx5IM() {
   if (!conn_) return;
   auto* conn = static_cast<GDBusConnection*>(conn_);
-  if (GVariant* r = call(conn, path_, "DestroyIC", nullptr)) g_variant_unref(r);
+  if (!path_.empty()) {
+    if (GVariant* r = call(conn, path_, "DestroyIC", nullptr)) g_variant_unref(r);
+  }
   if (sub_) g_dbus_connection_signal_unsubscribe(conn, sub_);
+  if (bus_sub_) g_dbus_connection_signal_unsubscribe(conn, bus_sub_);
   g_object_unref(conn);
 }
 
 void Fcitx5IM::focus_in() {
-  if (!conn_) return;
+  if (!ensure_connected()) return;
   call_async(static_cast<GDBusConnection*>(conn_), path_, "FocusIn");
   focused_ = true;
 }
 
 void Fcitx5IM::focus_out() {
-  if (!conn_) return;
+  if (!conn_ || path_.empty()) return;
   call_async(static_cast<GDBusConnection*>(conn_), path_, "FocusOut");
   focused_ = false;
   if (!last_preedit_.empty()) {
@@ -119,7 +189,7 @@ void Fcitx5IM::focus_out() {
 }
 
 void Fcitx5IM::set_cursor_rect(int x, int y, int w, int h) {
-  if (!conn_) return;
+  if (!ensure_connected()) return;
   if (x == rect_x_ && y == rect_y_ && w == rect_w_ && h == rect_h_) return;
   rect_x_ = x;
   rect_y_ = y;
@@ -131,7 +201,7 @@ void Fcitx5IM::set_cursor_rect(int x, int y, int w, int h) {
 }
 
 bool Fcitx5IM::process_key(unsigned keyval, unsigned keycode, unsigned state, bool is_release, unsigned time) {
-  if (!conn_) return false;
+  if (!ensure_connected()) return false;
   if (!focused_) focus_in();  // 窗口有时拿不到 FocusIn 事件，第一次按键时补一次
 
   GVariant* r = call(static_cast<GDBusConnection*>(conn_), path_, "ProcessKeyEvent",
