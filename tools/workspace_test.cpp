@@ -16010,6 +16010,45 @@ void test_rebased_git_workflow(const fs::path& root) {
     wt_sh("cherry-pick --abort");
     git_sh("worktree remove --force " + std::string(core::shell::quote(wt.string())));
   }
+
+  // 8) git am 冲突：操作条显示「打补丁中」，中止走 git am --abort（不能误发 rebase --abort）
+  {
+    const fs::path patch = root / "cp.patch";
+    write_file(patch, git_sh("format-patch -1 cp-source --stdout").out);
+    check(git_sh("am " + std::string(core::shell::quote(patch.string()))).code != 0,
+          "布置 git am 冲突（git 回报非零）");
+    ui::Workspace ws_am(ui::resolve_theme("Quanta Light"));
+    ws_am.set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+    ws_am.resize(1280, 860);
+    ws_am.set_metrics(8, 16, 20, 15);
+    ws_am.open_folder(repo.string());
+    ws_am.toggle_scm();
+    PositionPainter::Entry am_abort{};
+    bool saw_am_title = false;
+    for (int i = 0; i < 2000; ++i) {
+      ws_am.poll_scm();
+      PositionPainter pp_am;
+      ws_am.draw(pp_am);
+      for (const auto& e : pp_am.entries) {
+        if (e.x >= 288.0) continue;
+        if (e.text == "打补丁中") saw_am_title = true;
+        if (e.text == "中止") am_abort = e;
+      }
+      if (saw_am_title && !am_abort.text.empty()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(saw_am_title, "git am 冲突时 SCM 操作条显示打补丁中");
+    check(!am_abort.text.empty(), "git am 冲突时 SCM 操作条提供中止按钮");
+    if (!am_abort.text.empty()) ws_am.mouse_down(am_abort.x + 4, am_abort.baseline - 4, false);
+    for (int i = 0; i < 2000; ++i) {
+      ws_am.poll_scm();
+      if (!fs::exists(repo / ".git" / "rebase-apply")) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(!fs::exists(repo / ".git" / "rebase-apply") &&
+              read_file(repo / "app.cpp") == "int v = 200;\nint k = 2;\n",
+          "SCM 操作条「中止」执行 git am --abort 并恢复工作区");
+  }
 }
 
 void test_x11_scroll_and_retained_invariants(const fs::path& root) {

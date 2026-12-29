@@ -54,6 +54,7 @@ const char* Scm::op_title() const {
   switch (op_) {
     case ScmOp::Merge: return "合并中";
     case ScmOp::Rebase: return "变基中";
+    case ScmOp::Am: return "打补丁中";
     case ScmOp::CherryPick: return "拣选中";
     case ScmOp::Revert: return "回退中";
     case ScmOp::Idle: break;

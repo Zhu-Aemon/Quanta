@@ -30,7 +30,7 @@ struct ScmEntry {
 };
 
 /// 仓库里正在进行的 git 操作：决定 SCM 顶部操作条的标题，以及「继续/中止」跑哪条命令。
-enum class ScmOp { Idle, Merge, Rebase, CherryPick, Revert };
+enum class ScmOp { Idle, Merge, Rebase, Am, CherryPick, Revert };
 
 /// 源代码管理视图：对标 Rebased / JetBrains Commit 工具窗（内联提交框 + 冲突/暂存/更改分组 + Diff/回滚）。
 class Scm {

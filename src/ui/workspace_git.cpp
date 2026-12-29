@@ -641,21 +641,14 @@ void Workspace::scm_conflict_op(bool cont) {
   std::string out;
   // 继续都要提交，用 -c core.editor=true 免得弹编辑器把后台线程挂住。
   switch (scm_op_) {
-    case ScmOp::Rebase: {
-      // rebase-apply 也可能是 `git am` 留下的（没有 rebase-merge），此时 rebase --continue
-      // 会直接报错，得用 git am。
-      const std::string gdir = git_meta_dir();
-      const bool is_am = !ws_stat(ws_join(gdir, "rebase-merge")).exists &&
-                         ws_stat(ws_join(gdir, "rebase-apply")).exists;
-      if (is_am) {
-        out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true am --continue 2>&1"
-                            : "git -C " + qroot + " am --abort 2>&1");
-      } else {
-        out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true rebase --continue 2>&1"
-                            : "git -C " + qroot + " rebase --abort 2>&1");
-      }
+    case ScmOp::Rebase:
+      out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true rebase --continue 2>&1"
+                          : "git -C " + qroot + " rebase --abort 2>&1");
       break;
-    }
+    case ScmOp::Am:
+      out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true am --continue 2>&1"
+                          : "git -C " + qroot + " am --abort 2>&1");
+      break;
     case ScmOp::Merge:
       out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true merge --continue 2>&1"
                           : "git -C " + qroot + " merge --abort 2>&1");

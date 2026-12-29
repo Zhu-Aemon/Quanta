@@ -1703,11 +1703,21 @@ bool Workspace::poll_scm() {
         return ws_stat(ws_join(gdir, name)).exists;
       };
       // 按优先级判：变基期间也可能留着冲突文件，先看 rebase；cherry-pick/revert 各只看自己的头。
-      if (has("rebase-merge") || has("rebase-apply")) scm_op_ = ScmOp::Rebase;
-      else if (has("MERGE_HEAD")) scm_op_ = ScmOp::Merge;
-      else if (has("CHERRY_PICK_HEAD")) scm_op_ = ScmOp::CherryPick;
-      else if (has("REVERT_HEAD")) scm_op_ = ScmOp::Revert;
-      else scm_op_ = ScmOp::Idle;
+      // rebase-apply 也可能是 `git am`（`git rebase --apply` 会额外写 rebasing 标记）。
+      const bool rebase_apply = has("rebase-apply");
+      if (has("rebase-merge") || (rebase_apply && has("rebase-apply/rebasing"))) {
+        scm_op_ = ScmOp::Rebase;
+      } else if (rebase_apply) {
+        scm_op_ = ScmOp::Am;
+      } else if (has("MERGE_HEAD")) {
+        scm_op_ = ScmOp::Merge;
+      } else if (has("CHERRY_PICK_HEAD")) {
+        scm_op_ = ScmOp::CherryPick;
+      } else if (has("REVERT_HEAD")) {
+        scm_op_ = ScmOp::Revert;
+      } else {
+        scm_op_ = ScmOp::Idle;
+      }
     } else {
       scm_op_ = ScmOp::Idle;
     }
