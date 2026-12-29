@@ -5806,6 +5806,48 @@ void test_font_face_lifecycle_stress() {
   check(ok, "多字号字体引用反复创建销毁保持稳定");
 }
 
+void test_tree_multi_delete_via_context_menu(const fs::path& root) {
+  const fs::path dir = root / "tree-multi-del";
+  write_file(dir / "a.log", "a\n");
+  write_file(dir / "b.log", "b\n");
+  write_file(dir / "c.log", "c\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(dir.string());
+  const auto tree_row = [&](const std::string& name) {
+    PositionPainter p;
+    ws.draw(p);
+    for (const auto& e : p.entries)
+      if (e.x < 288.0 && e.text == name) return e;
+    return PositionPainter::Entry{};
+  };
+  const auto click_menu_item = [&](const std::string& label) {
+    PositionPainter p;
+    ws.draw(p);
+    for (const auto& e : p.entries)
+      if (e.text == label) {
+        ws.mouse_down(e.x + 1, e.baseline - 7, false);
+        return true;
+      }
+    return false;
+  };
+  const auto a = tree_row("a.log");
+  const auto b = tree_row("b.log");
+  check(!a.text.empty() && !b.text.empty(), "文件树列出待删文件");
+  ws.mouse_down(a.x + 1, a.baseline - 6, false);
+  ws.mouse_down(b.x + 1, b.baseline - 6, false, false, true);
+  ws.right_click(b.x + 1, b.baseline - 6);
+  PositionPainter menu;
+  ws.draw(menu);
+  check(painter_has_exact(menu, "删除 2 个项目"),
+        "Ctrl 多选后右键菜单给出批量删除");
+  check(click_menu_item("删除 2 个项目"), "点击批量删除菜单项");
+  check(click_menu_item("删除 2 个项目"), "确认批量删除");
+  check(!fs::exists(dir / "a.log") && !fs::exists(dir / "b.log") && fs::exists(dir / "c.log"),
+        "Ctrl 多选的两个文件都被删除，未选中的保持不动");
+}
+
 void test_disk_reload_safety(const fs::path& root) {
   const fs::path clean = root / "disk-clean.txt";
   write_file(clean, "before\n");
@@ -5863,6 +5905,34 @@ void test_disk_reload_safety(const fs::path& root) {
     workspace.disk_tick();
     check(first_count == 1 && warning_count() == 2,
           "保存后再次外部修改仍会重新提醒");
+  }
+
+  const fs::path live = root / "live.log";
+  {
+    std::string content;
+    for (int i = 0; i < 400; ++i) content += "L" + std::to_string(i) + "\n";
+    write_file(live, content);
+    ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(9.0, 18.0, 20.0, 15.0);
+    workspace.resize(1280, 860);
+    workspace.open_path(live.string());
+    workspace.set_smooth_scroll_default(false);
+    for (int i = 0; i < 10; ++i) workspace.scroll_at(600, 400, 6.0, false);
+    const int row_before = workspace.active_scroll_row();
+    check(row_before >= 30, "日志滚动到中段");
+    write_external(live, content + "appended tail\n");
+    check(workspace.disk_tick(), "日志追加触发外部重载");
+    check(workspace.active_scroll_row() == row_before,
+          "日志实时重载后视口停在原行，不跳回第一行");
+    {
+      ToastPainter tp;
+      workspace.draw(tp);
+      check(std::none_of(tp.texts.begin(), tp.texts.end(),
+                         [](const std::string& s) {
+                           return s.find("重新加载") != std::string::npos;
+                         }),
+            "日志实时重载静默进行，不再每次弹「已重新加载」气泡");
+    }
   }
 
   const fs::path deleted = root / "disk-deleted.txt";
@@ -16049,6 +16119,380 @@ void test_rebased_git_workflow(const fs::path& root) {
               read_file(repo / "app.cpp") == "int v = 200;\nint k = 2;\n",
           "SCM 操作条「中止」执行 git am --abort 并恢复工作区");
   }
+
+  // 9) rebase --apply 冲突：同样写 rebase-apply，但有 rebasing 标记，仍归「变基中」
+  {
+    check(git_sh("checkout -b rb-apply main").code == 0, "创建 rb-apply 分支");
+    write_file(repo / "app.cpp", "int v = 400;\nint k = 2;\n");
+    git_sh("add app.cpp");
+    git_sh("commit -m \"rb: rewrite v\"");
+    check(git_sh("rebase --apply cp-source").code != 0, "布置 rebase --apply 冲突（git 回报非零）");
+    check(fs::exists(repo / ".git" / "rebase-apply" / "rebasing"),
+          "rebase --apply 会写 rebasing 标记以区别于 git am");
+    ui::Workspace ws_rb(ui::resolve_theme("Quanta Light"));
+    ws_rb.set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+    ws_rb.resize(1280, 860);
+    ws_rb.set_metrics(8, 16, 20, 15);
+    ws_rb.open_folder(repo.string());
+    ws_rb.toggle_scm();
+    PositionPainter::Entry rb_abort{};
+    bool saw_rb_title = false;
+    for (int i = 0; i < 2000; ++i) {
+      ws_rb.poll_scm();
+      PositionPainter pp_rb;
+      ws_rb.draw(pp_rb);
+      for (const auto& e : pp_rb.entries) {
+        if (e.x >= 288.0) continue;
+        if (e.text == "变基中") saw_rb_title = true;
+        if (e.text == "中止") rb_abort = e;
+      }
+      if (saw_rb_title && !rb_abort.text.empty()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(saw_rb_title, "rebase --apply 冲突时操作条显示变基中而不是打补丁中");
+    if (!rb_abort.text.empty()) ws_rb.mouse_down(rb_abort.x + 4, rb_abort.baseline - 4, false);
+    for (int i = 0; i < 2000; ++i) {
+      ws_rb.poll_scm();
+      if (!fs::exists(repo / ".git" / "rebase-apply")) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(!fs::exists(repo / ".git" / "rebase-apply") &&
+              read_file(repo / "app.cpp") == "int v = 400;\nint k = 2;\n",
+          "rebase --apply 的「中止」执行 rebase --abort 并恢复工作区");
+  }
+}
+
+void test_log_reload_retained_no_ghost(const fs::path& root) {
+  const fs::path f = root / "live-retained.log";
+  std::string content;
+  for (int i = 0; i < 120; ++i) content += "L" + std::to_string(i) + "\n";
+  write_file(f, content);
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_smooth_scroll_default(false);
+  cairo_surface_t* s_ret = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* cr_ret = cairo_create(s_ret);
+  cairo_surface_t* s_ref = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* cr_ref = cairo_create(s_ref);
+  // 第三个 surface 模拟真实窗口：按 FrameUpdate 做「窗口像素平移 + 脏矩形贴图」，和 X11 present 一致
+  cairo_surface_t* s_win = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* cr_win = cairo_create(s_win);
+  cairo_set_source_rgb(cr_win, 0, 0, 0);
+  cairo_paint(cr_win);
+  ui::CairoPainter cp_ret(cr_ret, 1280, 860, 15);
+  ws.set_metrics(cp_ret.advance(), cp_ret.advance_wide(), cp_ret.line_height(), cp_ret.ascent());
+  ws.resize(1280, 860);
+  ws.open_path(f.string());
+  int first_bad = -1;
+  int worst = 0;
+  uint32_t rng = 0x12345u;
+  auto next_rand = [&]() {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  for (int frame = 0; frame < 160; ++frame) {
+    const int op = static_cast<int>(next_rand() % 4);
+    if (op == 0 || op == 1) {
+      content += "tail " + std::to_string(frame) + "\n";
+      write_external(f, content);
+      ws.force_disk_refresh();
+      ws.disk_tick();
+    } else if (op == 2) {
+      ws.scroll_at(600, 400, static_cast<double>(static_cast<int>(next_rand() % 5) - 2), false);
+    } else {
+      // 轮转：截断重写为更短内容
+      content = "rotated " + std::to_string(frame) + "\n";
+      for (int k = 0; k < 20; ++k) content += "r" + std::to_string(k) + "\n";
+      write_external(f, content);
+      ws.force_disk_refresh();
+      ws.disk_tick();
+      ws.scroll_at(600, 400, 1.0, false);
+    }
+    ui::FrameUpdate upd;
+    ws.draw_retained(cp_ret, upd);
+    {
+      // 模拟 X11 present：窗口上先按 scroll_dy 平移，再贴脏矩形；否则贴 bounds
+      auto copy_rect = [&](const ui::Rect& r) {
+        const int x = std::max(0, static_cast<int>(std::floor(r.x)));
+        const int y = std::max(0, static_cast<int>(std::floor(r.y)));
+        const int x1 = std::min(1280, static_cast<int>(std::ceil(r.right())));
+        const int y1 = std::min(860, static_cast<int>(std::ceil(r.bottom())));
+        if (x1 <= x || y1 <= y) return;
+        cairo_surface_flush(s_ret);
+        const int sr = cairo_image_surface_get_stride(s_ret);
+        const unsigned char* src = cairo_image_surface_get_data(s_ret);
+        cairo_surface_flush(s_win);
+        const int wr = cairo_image_surface_get_stride(s_win);
+        unsigned char* dst = cairo_image_surface_get_data(s_win);
+        for (int yy = y; yy < y1; ++yy)
+          std::memcpy(dst + static_cast<size_t>(yy) * wr + x * 4,
+                      src + static_cast<size_t>(yy) * sr + x * 4,
+                      static_cast<size_t>(x1 - x) * 4);
+        cairo_surface_mark_dirty_rectangle(s_win, x, y, x1 - x, y1 - y);
+      };
+      if (upd.has_scroll && !upd.scroll_rect.empty() && !upd.dirty_rects.empty()) {
+        const int sx = std::max(0, static_cast<int>(std::floor(upd.scroll_rect.x)));
+        const int sy = std::max(0, static_cast<int>(std::floor(upd.scroll_rect.y)));
+        const int sw = std::min(1280, static_cast<int>(std::ceil(upd.scroll_rect.right()))) - sx;
+        const int sh = std::min(860, static_cast<int>(std::ceil(upd.scroll_rect.bottom()))) - sy;
+        const int idy = static_cast<int>(std::lround(upd.scroll_dy));
+        cairo_surface_flush(s_win);
+        unsigned char* wd = cairo_image_surface_get_data(s_win);
+        const int wr = cairo_image_surface_get_stride(s_win);
+        if (sw > 0 && sh > std::abs(idy)) {
+          if (idy < 0) {
+            for (int yy = sy; yy < sy + sh + idy; ++yy)
+              std::memmove(wd + static_cast<size_t>(yy) * wr + sx * 4,
+                           wd + static_cast<size_t>(yy - idy) * wr + sx * 4,
+                           static_cast<size_t>(sw) * 4);
+          } else if (idy > 0) {
+            for (int yy = sy + sh - 1; yy >= sy + idy; --yy)
+              std::memmove(wd + static_cast<size_t>(yy) * wr + sx * 4,
+                           wd + static_cast<size_t>(yy - idy) * wr + sx * 4,
+                           static_cast<size_t>(sw) * 4);
+          }
+          cairo_surface_mark_dirty_rectangle(s_win, sx, sy, sw, sh);
+        }
+        for (const ui::Rect& dr : upd.dirty_rects) copy_rect(dr);
+      } else {
+        copy_rect(upd.bounds);
+      }
+    }
+    {
+      cairo_set_source_rgb(cr_ref, 0, 0, 0);
+      cairo_paint(cr_ref);
+      ui::CairoPainter ref(cr_ref, 1280, 860, 15);
+      ws.draw(ref);
+    }
+    cairo_surface_flush(s_ret);
+    cairo_surface_flush(s_ref);
+    int st_r = 0, st_f = 0;
+    const unsigned char* a = cairo_image_surface_get_data(s_ret);
+    const unsigned char* b = cairo_image_surface_get_data(s_ref);
+    st_r = cairo_image_surface_get_stride(s_ret);
+    st_f = cairo_image_surface_get_stride(s_ref);
+    int mism = 0;
+    for (int y = 90; y < 600; ++y) {
+      for (int x = 300; x < 1000; ++x) {
+        const int oa = y * st_r + x * 4, ob = y * st_f + x * 4;
+        const int d = std::abs((int)a[oa] - (int)b[ob]) + std::abs((int)a[oa + 1] - (int)b[ob + 1]) +
+                      std::abs((int)a[oa + 2] - (int)b[ob + 2]);
+        if (d > 6) ++mism;
+      }
+    }
+    if (mism > 0 && first_bad < 0) first_bad = frame;
+    worst = std::max(worst, mism);
+    // 窗口 surface（增量合成）与离屏 surface 也必须一致，否则屏幕上就是旧字没擦掉的重影
+    cairo_surface_flush(s_win);
+    const unsigned char* wd = cairo_image_surface_get_data(s_win);
+    const int wstr = cairo_image_surface_get_stride(s_win);
+    int wmism = 0;
+    for (int y = 90; y < 600; ++y) {
+      for (int x = 300; x < 1000; ++x) {
+        const int oa = y * st_r + x * 4, ob = y * wstr + x * 4;
+        if (a[oa] != wd[ob] || a[oa + 1] != wd[ob + 1] || a[oa + 2] != wd[ob + 2]) ++wmism;
+      }
+    }
+    if (wmism > 0 && first_bad < 0) first_bad = frame;
+    worst = std::max(worst, wmism);
+  }
+  std::error_code ec;
+  const fs::path dump_ret = root / "ghost_ret.raw";
+  const fs::path dump_ref = root / "ghost_ref.raw";
+  {
+    cairo_surface_write_to_png(s_ret, ("build/agent/ghost_ret.png"));
+    cairo_surface_write_to_png(s_ref, ("build/agent/ghost_ref.png"));
+    cairo_surface_write_to_png(s_win, ("build/agent/ghost_win.png"));
+  }
+  (void)ec;
+  (void)dump_ret;
+  (void)dump_ref;
+  check(worst == 0, "日志实时重载 + 滚动后保留绘制/窗口增量合成与整帧重绘逐像素一致");
+  cairo_destroy(cr_ret);
+  cairo_destroy(cr_ref);
+  cairo_destroy(cr_win);
+  cairo_surface_destroy(s_win);
+  cairo_surface_destroy(s_ret);
+  cairo_surface_destroy(s_ref);
+}
+
+void test_smooth_scroll_reload_no_ghost(const fs::path& root) {
+  const fs::path f = root / "smooth-live.log";
+  std::string content;
+  for (int i = 0; i < 150; ++i) content += "S" + std::to_string(i) + "\n";
+  write_file(f, content);
+  ui::Workspace a(ui::resolve_theme("Quanta Light"));
+  ui::Workspace b(ui::resolve_theme("Quanta Light"));
+  a.set_smooth_scroll_default(true);
+  b.set_smooth_scroll_default(true);
+  cairo_surface_t* sa = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_surface_t* sb = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* cra = cairo_create(sa);
+  cairo_t* crb = cairo_create(sb);
+  ui::CairoPainter pa(cra, 1280, 860, 15);
+  ui::CairoPainter pb(crb, 1280, 860, 15);
+  for (ui::Workspace* w : {&a, &b}) {
+    w->set_metrics(pa.advance(), pa.advance_wide(), pa.line_height(), pa.ascent());
+    w->resize(1280, 860);
+    w->open_path(f.string());
+  }
+  uint32_t rng = 0x9e3779b9u;
+  auto next_rand = [&]() {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  int worst = 0;
+  for (int frame = 0; frame < 200; ++frame) {
+    const int op = static_cast<int>(next_rand() % 5);
+    if (op <= 1) {
+      const double delta = static_cast<double>(static_cast<int>(next_rand() % 7) - 3);
+      a.scroll_at(600, 400, delta, false);
+      b.scroll_at(600, 400, delta, false);
+    } else if (op == 2) {
+      content += "tail " + std::to_string(frame) + "\n";
+      write_external(f, content);
+      a.force_disk_refresh();
+      b.force_disk_refresh();
+      a.disk_tick();
+      b.disk_tick();
+    }
+    a.set_anim_dt_ms(16.0);
+    b.set_anim_dt_ms(16.0);
+    ui::FrameUpdate upd;
+    a.draw_retained(pa, upd);
+    {
+      ui::CairoPainter ref(crb, 1280, 860, 15);
+      cairo_set_source_rgb(crb, 0, 0, 0);
+      cairo_paint(crb);
+      b.draw(ref);
+    }
+    cairo_surface_flush(sa);
+    cairo_surface_flush(sb);
+    const unsigned char* da = cairo_image_surface_get_data(sa);
+    const unsigned char* db = cairo_image_surface_get_data(sb);
+    const int stra = cairo_image_surface_get_stride(sa);
+    const int strb = cairo_image_surface_get_stride(sb);
+    int mism = 0;
+    for (int y = 90; y < 600; ++y) {
+      for (int x = 300; x < 1000; ++x) {
+        const int oa = y * stra + x * 4, ob = y * strb + x * 4;
+        if (da[oa] != db[ob] || da[oa + 1] != db[ob + 1] || da[oa + 2] != db[ob + 2]) ++mism;
+      }
+    }
+    worst = std::max(worst, mism);
+  }
+  check(worst == 0, "平滑滚动 + 实时重载下保留绘制与整帧重绘逐像素一致（无重影）");
+  cairo_destroy(cra);
+  cairo_destroy(crb);
+  cairo_surface_destroy(sa);
+  cairo_surface_destroy(sb);
+}
+
+class TwoSlotTestBackend : public platform::RenderSurfaceBackend {
+ public:
+  const char* name() const override { return "two-slot-test"; }
+  int max_slots() const override { return 2; }
+  bool ensure_buffers(int w, int h, double) override {
+    teardown_buffers();
+    for (int i = 0; i < 2; ++i) {
+      surfaces_[i] = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    }
+    have_ = false;
+    return true;
+  }
+  void teardown_buffers() override {
+    for (cairo_surface_t*& s : surfaces_) {
+      if (s) cairo_surface_destroy(s);
+      s = nullptr;
+    }
+    have_ = false;
+  }
+  int acquire_back_slot(int front) override { return (front + 1) % 2; }
+  cairo_surface_t* slot_surface(int idx) override { return surfaces_[idx]; }
+  void present(int slot_idx, const ui::FrameUpdate&, uint64_t&, uint64_t&, ui::Rect&) override {
+    front_ = slot_idx;
+    have_ = true;
+  }
+  cairo_surface_t* front_surface() const { return have_ ? surfaces_[front_] : nullptr; }
+
+ private:
+  cairo_surface_t* surfaces_[2]{nullptr, nullptr};
+  int front_ = 0;
+  bool have_ = false;
+};
+
+void test_two_slot_swapchain_reload_no_ghost(const fs::path& root) {
+  const fs::path f = root / "swapchain-live.log";
+  std::string content;
+  for (int i = 0; i < 150; ++i) content += "T" + std::to_string(i) + "\n";
+  write_file(f, content);
+  ui::Workspace a(ui::resolve_theme("Quanta Light"));
+  ui::Workspace b(ui::resolve_theme("Quanta Light"));
+  a.set_smooth_scroll_default(false);
+  b.set_smooth_scroll_default(false);
+  platform::SurfaceHost host;
+  host.set_backend(std::make_unique<TwoSlotTestBackend>());
+  bool recreated = false;
+  check(host.ensure_device(&a, 1280, 860, 1.0, recreated) && host.painter(),
+        "双槽测试后端初始化成功");
+  ui::CairoPainter* pa = host.painter();
+  b.set_metrics(pa->advance(), pa->advance_wide(), pa->line_height(), pa->ascent());
+  b.resize(1280, 860);
+  a.open_path(f.string());
+  b.open_path(f.string());
+  cairo_surface_t* sb = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+  cairo_t* crb = cairo_create(sb);
+  uint32_t rng = 0xabcdef01u;
+  auto next_rand = [&]() {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  int worst = 0;
+  for (int frame = 0; frame < 160; ++frame) {
+    const int op = static_cast<int>(next_rand() % 5);
+    if (op <= 1) {
+      const double delta = static_cast<double>(static_cast<int>(next_rand() % 5) - 2);
+      a.scroll_at(600, 400, delta, false);
+      b.scroll_at(600, 400, delta, false);
+    } else if (op == 2) {
+      content += "tail " + std::to_string(frame) + "\n";
+      write_external(f, content);
+      a.force_disk_refresh();
+      b.force_disk_refresh();
+      a.disk_tick();
+      b.disk_tick();
+    } else if (op == 3) {
+      a.mouse_move(120.0 + static_cast<double>(frame % 7), 300.0);
+      b.mouse_move(120.0 + static_cast<double>(frame % 7), 300.0);
+    }
+    bool presented = false;
+    host.render_and_present(a, 1280, 860, 1.0, presented);
+    {
+      cairo_set_source_rgb(crb, 0, 0, 0);
+      cairo_paint(crb);
+      ui::CairoPainter ref(crb, 1280, 860, 15);
+      b.draw(ref);
+    }
+    auto* be = static_cast<TwoSlotTestBackend*>(host.backend());
+    cairo_surface_t* front = be->front_surface();
+    if (!front) continue;
+    cairo_surface_flush(front);
+    cairo_surface_flush(sb);
+    const unsigned char* da = cairo_image_surface_get_data(front);
+    const unsigned char* db = cairo_image_surface_get_data(sb);
+    const int stra = cairo_image_surface_get_stride(front);
+    const int strb = cairo_image_surface_get_stride(sb);
+    int mism = 0;
+    for (int y = 90; y < 600; ++y) {
+      for (int x = 300; x < 1000; ++x) {
+        const int oa = y * stra + x * 4, ob = y * strb + x * 4;
+        if (da[oa] != db[ob] || da[oa + 1] != db[ob + 1] || da[oa + 2] != db[ob + 2]) ++mism;
+      }
+    }
+    worst = std::max(worst, mism);
+  }
+  check(worst == 0, "双槽交换链 + 实时重载/滚动/悬停后落屏槽位与整帧重绘逐像素一致（无重影）");
+  cairo_destroy(crb);
+  cairo_surface_destroy(sb);
 }
 
 void test_x11_scroll_and_retained_invariants(const fs::path& root) {
@@ -17373,6 +17817,7 @@ int main(int argc, char** argv) {
   test_hundredk_scroll_performance(temp.path);
   test_terminal_output_performance();
   test_disk_reload_safety(temp.path);
+  test_tree_multi_delete_via_context_menu(temp.path);
   test_scm_workspace_generation(temp.path);
   test_scm_multi_root_refresh(temp.path);
   test_git_diff_does_not_block_open(temp.path);
@@ -17464,6 +17909,9 @@ int main(int argc, char** argv) {
   test_git_show_version_rules();
   test_git_command_prefix();
   test_rebased_git_workflow(temp.path);
+  test_log_reload_retained_no_ghost(temp.path);
+  test_smooth_scroll_reload_no_ghost(temp.path);
+  test_two_slot_swapchain_reload_no_ghost(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
   test_remote_ssh_and_agent_integration(temp.path);
   test_real_ssh_remote(temp.path);
