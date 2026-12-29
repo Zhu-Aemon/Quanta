@@ -250,7 +250,10 @@ std::string build_bootstrap_sh(const std::string& ver) {
   // 远端不能留下 0 字节可执行文件，否则后续连接会一直 exec 空文件失败。
   return "sh -c 'arch=$(uname -m); dir=\"${XDG_CACHE_HOME:-$HOME/.cache}/quanta-agent/" + v +
          "-$arch\"; bin=\"$dir/quanta-agent\"; "
-         "if [ -s \"$bin\" ] && [ -x \"$bin\" ] && \"$bin\" --probe >/dev/null 2>&1; then "
+         // 探测旧缓存时必须关掉 stdin 并校验魔法串：老 version agent 不认识 --probe，
+         // 会直接起协议循环读 ssh 的 stdin 把引导卡死；且不能只凭退出码 0 判为可用。
+         "if [ -s \"$bin\" ] && [ -x \"$bin\" ] && "
+         "[ \"$(\"$bin\" --probe </dev/null 2>/dev/null)\" = \"QUANTA_AGENT_PROBE_OK\" ]; then "
          "printf \"__Q_READY__\\n\"; exec \"$bin\"; fi; "
          "printf \"__Q_NEED__ %s %s\\n\" \"$(uname -s)\" \"$arch\"; "
          "mkdir -p \"$dir\" || exit 1; tmp=\"$bin.tmp.$$\"; b64=\"$tmp.b64\"; ok=0; "
