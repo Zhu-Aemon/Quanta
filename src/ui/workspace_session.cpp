@@ -2936,6 +2936,7 @@ bool Workspace::poll_remote_disk() {
       }
       continue;
     }
+    const int top = t.view->scroll_row();  // 日志类文件被追加时视口要留在原处
     try {
       t.doc->reload();
     } catch (const std::exception& e) {
@@ -2947,8 +2948,9 @@ bool Workspace::poll_remote_disk() {
     }
     const int row = std::clamp(t.view->cursor_row(), 0, t.doc->line_count() - 1);
     t.view->goto_position(row, 0);
+    t.view->set_scroll_row(top);
     disk_warned_.erase(full);
-    notify("已重新加载 " + t.doc->name());
+    // 干净文档的外部修改静默重载：实时日志每秒追加都会命中这里，弹气泡会一直闪烁。
     lsp_dirty_ = true;
     changed = true;
   }
@@ -3028,6 +3030,7 @@ bool Workspace::disk_tick() {
       }
       continue;
     }
+    const int top = t.view->scroll_row();  // 日志类文件被追加时视口要留在原处
     try {
       t.doc->reload();
     } catch (const std::exception& e) {
@@ -3040,8 +3043,9 @@ bool Workspace::disk_tick() {
     }
     const int row = std::clamp(t.view->cursor_row(), 0, t.doc->line_count() - 1);
     t.view->goto_position(row, 0);
+    t.view->set_scroll_row(top);
     disk_warned_.erase(full);
-    notify("已重新加载 " + t.doc->name());
+    // 干净文档的外部修改静默重载：实时日志每秒追加都会命中这里，弹气泡会一直闪烁。
     lsp_dirty_ = true;
     changed = true;
   }

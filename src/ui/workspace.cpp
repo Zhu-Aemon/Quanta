@@ -676,7 +676,14 @@ void Workspace::right_click(double x, double y) {
                    }});
   items.push_back({"", {}, true});
   items.push_back({"重命名", [this, path] { prompt_rename(path); }, false, "F2"});
-  items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }, false, "Delete"});
+  // Ctrl 多选后右键其中一个：删除要作用于整个选区，不能只删右键命中的那一个。
+  const std::vector<std::string> sel = sidebar_.selection();
+  if (sel.size() > 1 && sidebar_.is_selected(path)) {
+    items.push_back({"删除 " + std::to_string(sel.size()) + " 个项目",
+                     [this, sel, x, y] { confirm_delete_many(sel, x, y); }, false, "Delete"});
+  } else {
+    items.push_back({"删除", [this, path, x, y] { confirm_delete(path, x, y); }, false, "Delete"});
+  }
   ctx_.open(x, y, std::move(items));
 }
 
