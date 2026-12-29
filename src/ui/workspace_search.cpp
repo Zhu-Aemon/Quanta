@@ -1626,6 +1626,32 @@ void Workspace::scm_refresh() {
 }
 
 
+std::string Workspace::git_meta_dir() const {
+  std::vector<std::string> roots = workspace_roots();
+  if (roots.empty()) roots.push_back(".");
+  const std::string& main_root = roots[0];
+  std::string gdir = ws_join(main_root, ".git");
+  // .git 在 linked worktree / --separate-git-dir 下是文件，内容为 "gitdir: <路径>"；
+  // 这几种进行中的状态都放在它指向的 worktree gitdir 里。工作区根落在仓库子目录时
+  // 这里查不到 .git，调用方会退化为 Idle（不猜，避免误报操作条）。
+  const auto gs = ws_stat(gdir);
+  if (gs.exists && !gs.is_dir) {
+    std::string text;
+    if (ws_read_file(gdir, text)) {
+      std::string target = core::parse_gitdir_file(text);
+      // 绝对路径：/ 开头、X: 盘符、或 Windows UNC（\\host\share）。
+      const bool absolute =
+          !target.empty() &&
+          (target.front() == '/' ||
+           (target.size() >= 2 &&
+            (target[1] == ':' || (target[0] == '\\' && target[1] == '\\'))));
+      if (!target.empty() && !absolute) target = ws_join(main_root, target);
+      if (!target.empty()) gdir = target;
+    }
+  }
+  return gdir;
+}
+
 bool Workspace::poll_scm() {
   bool updated = false;
   if (git_op_ready_) {
@@ -1671,26 +1697,8 @@ bool Workspace::poll_scm() {
     }
     std::vector<std::string> roots = workspace_roots();
     if (roots.empty()) roots.push_back(".");
-    const std::string& main_root = roots[0];
     if (!is_remote() || scm_.visible()) {
-      std::string gdir = ws_join(main_root, ".git");
-      // .git 在 linked worktree / --separate-git-dir 下是文件，内容为 "gitdir: <路径>"；
-      // 这几种进行中的状态都放在它指向的 worktree gitdir 里。工作区根落在仓库子目录时
-      // 这里查不到 .git，退化为 Idle（不猜，避免误报操作条）。
-      const auto gs = ws_stat(gdir);
-      if (gs.exists && !gs.is_dir) {
-        std::string text;
-        if (ws_read_file(gdir, text)) {
-          std::string target = core::parse_gitdir_file(text);
-          const bool absolute =
-              !target.empty() &&
-              (target.front() == '/' ||
-               (target.size() >= 2 && std::isalpha(static_cast<unsigned char>(target[0])) &&
-                target[1] == ':'));
-          if (!target.empty() && !absolute) target = ws_join(main_root, target);
-          if (!target.empty()) gdir = target;
-        }
-      }
+      const std::string gdir = git_meta_dir();
       const auto has = [this, &gdir](const char* name) {
         return ws_stat(ws_join(gdir, name)).exists;
       };

@@ -1632,6 +1632,8 @@ class Workspace {
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
+  /// 当前工作区的 git 元数据目录（.git，worktree 时是它指向的 worktree gitdir）。
+  std::string git_meta_dir() const;
   ScmOp scm_op_ = ScmOp::Idle;
 
   std::thread git_op_thread_;
