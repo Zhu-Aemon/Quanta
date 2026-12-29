@@ -18,4 +18,7 @@ ExecResult exec(const std::string& command);
 /// 否则内置终端里的 git push/fetch 也会失去密码提示。
 std::string git_command(const std::string& command);
 
+/// POSIX shell 版本的前缀（远端 agent 在另一台机器的 /bin/sh 里跑，固定用这一份）。
+std::string git_command_posix(const std::string& command);
+
 }  // namespace platform

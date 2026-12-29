@@ -129,6 +129,19 @@ bool is_porcelain_code(char c) {
 
 }  // namespace
 
+std::string parse_gitdir_file(std::string_view content) {
+  const size_t eol = content.find('\n');
+  std::string line(content.substr(0, eol == std::string_view::npos ? content.size() : eol));
+  while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+    line.pop_back();
+  }
+  const std::string prefix = "gitdir:";
+  if (line.rfind(prefix, 0) != 0) return {};
+  size_t i = prefix.size();
+  while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+  return line.substr(i);
+}
+
 std::string git_branch_name_problem(std::string_view name) {
   // 照 git check-ref-format --branch 的规则在本地判，非法名不进 git 子进程。
   // 这里不做 trim：调用方随后把同一个串交给 git，口径必须一致（首尾空格由下面的字符检查拦下）。

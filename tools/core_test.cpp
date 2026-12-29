@@ -2199,6 +2199,20 @@ void test_git_model() {
             full[0].refs[3].kind == core::GitRef::Kind::Local,
         "--decorate=full 完整 ref 正确分类（过滤 origin/HEAD，feature/x 不被误判为远端）");
 
+  // 6a) .git 文件解析（linked worktree）
+  check(core::parse_gitdir_file("gitdir: /repo/.git/worktrees/wt\n") ==
+            "/repo/.git/worktrees/wt",
+        ".git 文件解析绝对 gitdir");
+  check(core::parse_gitdir_file("gitdir: ../.git/worktrees/wt\r\n") ==
+            "../.git/worktrees/wt",
+        ".git 文件解析相对 gitdir 并去掉 CR");
+  check(core::parse_gitdir_file("gitdir:    C:/repo/.git/worktrees/wt  \n") ==
+            "C:/repo/.git/worktrees/wt",
+        ".git 文件解析 Windows 盘符路径并去掉多余空白");
+  check(core::parse_gitdir_file("not a gitdir file\n").empty() &&
+            core::parse_gitdir_file("").empty() && core::parse_gitdir_file("gitdir:\n").empty(),
+        ".git 文件非 gitdir 形式或空路径返回空串");
+
   // 6) 分支名本地校验（照 git check-ref-format --branch）
   check(core::git_branch_name_problem("feature/x-1").empty() &&
             core::git_branch_name_problem("修复/中文名").empty() &&

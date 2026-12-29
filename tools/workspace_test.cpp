@@ -15492,8 +15492,9 @@ void test_git_command_prefix() {
   check(std::getenv("GIT_TERMINAL_PROMPT") == nullptr,
         "绑定工作区宿主不改写进程环境 GIT_TERMINAL_PROMPT（内置终端里的 git 仍可交互）");
 #ifdef _WIN32
+  // cmd 在整行解析期就展开 %VAR%，所以用执行期的 `set VAR` 查值
   const std::string child =
-      platform::exec(platform::git_command("echo %GIT_TERMINAL_PROMPT%%GIT_OPTIONAL_LOCKS%")).out;
+      platform::exec(platform::git_command("set GIT_TERMINAL_PROMPT&&set GIT_OPTIONAL_LOCKS")).out;
 #else
   // 链路里第二段命令也必须拿到环境（export 覆盖整组，而不是只作用于第一条命令）。
   const std::string child =
@@ -15502,8 +15503,14 @@ void test_git_command_prefix() {
                          "sh -c 'printf %s $GIT_OPTIONAL_LOCKS'"))
           .out;
 #endif
+#ifdef _WIN32
+  check(child.find("GIT_TERMINAL_PROMPT=0") != std::string::npos &&
+            child.find("GIT_OPTIONAL_LOCKS=0") != std::string::npos,
+        "git 命令前缀经 cmd 传给子进程");
+#else
   check(child.find("00") != std::string::npos,
         "git 命令前缀经 shell 传给子进程（含链式命令的每一段）");
+#endif
 }
 
 void test_rebased_git_workflow(const fs::path& root) {
@@ -15964,6 +15971,44 @@ void test_rebased_git_workflow(const fs::path& root) {
                                            return e.text.find("分支名不能包含") != std::string::npos;
                                          });
     check(saw_problem, "非法分支名提示具体原因而不丢给 git 报错");
+  }
+
+  // 7) linked worktree：.git 是文件，仍能认出 cherry-pick 冲突并显示操作条
+  {
+    const fs::path wt = root / "rebased-git-wt";
+    check(git_sh("worktree add -b wt-conflict " + std::string(core::shell::quote(wt.string()))).code ==
+              0,
+          "创建 linked worktree 用于验证 .git 文件解析");
+    const auto wt_sh = [&](const std::string& args) {
+      return platform::exec("git -C " + std::string(core::shell::quote(wt.string())) + " " + args);
+    };
+    write_file(wt / "app.cpp", "int v = 300;\nint k = 2;\n");
+    wt_sh("add app.cpp");
+    wt_sh("commit -m \"wt: rewrite v\"");
+    check(wt_sh("cherry-pick cp-source").code != 0, "布置 worktree 内的 cherry-pick 冲突");
+
+    ui::Workspace ws_wt(ui::resolve_theme("Quanta Light"));
+    ws_wt.set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+    ws_wt.resize(1280, 860);
+    ws_wt.set_metrics(8, 16, 20, 15);
+    ws_wt.open_folder(wt.string());
+    ws_wt.toggle_scm();
+    bool saw_wt_title = false;
+    for (int i = 0; i < 2000 && !saw_wt_title; ++i) {
+      ws_wt.poll_scm();
+      PositionPainter pp_wt;
+      ws_wt.draw(pp_wt);
+      for (const auto& e : pp_wt.entries) {
+        if (e.x < 288.0 && e.text == "拣选中") {
+          saw_wt_title = true;
+          break;
+        }
+      }
+      if (!saw_wt_title) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(saw_wt_title, "linked worktree 的 .git 文件解析后仍能识别 cherry-pick 冲突");
+    wt_sh("cherry-pick --abort");
+    git_sh("worktree remove --force " + std::string(core::shell::quote(wt.string())));
   }
 }
 

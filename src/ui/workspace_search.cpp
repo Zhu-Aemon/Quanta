@@ -1681,20 +1681,14 @@ bool Workspace::poll_scm() {
       if (gs.exists && !gs.is_dir) {
         std::string text;
         if (ws_read_file(gdir, text)) {
-          const size_t eol = text.find('\n');
-          std::string line = text.substr(0, eol == std::string::npos ? text.size() : eol);
-          while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-          const std::string prefix = "gitdir:";
-          if (line.rfind(prefix, 0) == 0) {
-            std::string target = line.substr(prefix.size());
-            while (!target.empty() && (target.front() == ' ' || target.front() == '\t')) {
-              target.erase(0, 1);
-            }
-            const bool absolute =
-                !target.empty() && (target.front() == '/' || target.find(':') != std::string::npos);
-            if (!target.empty() && !absolute) target = ws_join(main_root, target);
-            if (!target.empty()) gdir = target;
-          }
+          std::string target = core::parse_gitdir_file(text);
+          const bool absolute =
+              !target.empty() &&
+              (target.front() == '/' ||
+               (target.size() >= 2 && std::isalpha(static_cast<unsigned char>(target[0])) &&
+                target[1] == ':'));
+          if (!target.empty() && !absolute) target = ws_join(main_root, target);
+          if (!target.empty()) gdir = target;
         }
       }
       const auto has = [this, &gdir](const char* name) {

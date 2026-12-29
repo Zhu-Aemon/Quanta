@@ -124,6 +124,10 @@ std::vector<GitCommitFile> parse_git_commit_files(std::string_view raw);
 /// 解析 git for-each-ref 分支/标签列表（\x1f 分隔 HEAD/short/ref/upstream/track/date/subject）
 std::vector<GitBranch> parse_git_branches(std::string_view raw);
 
+/// 从 `.git` 文件内容（`gitdir: <路径>`，linked worktree / --separate-git-dir 时出现）
+/// 取出 gitdir 路径；不是这种文件返回空串。返回值可能是相对路径（相对 worktree 根）。
+std::string parse_gitdir_file(std::string_view content);
+
 /// 照 `git check-ref-format --branch` 的规则本地校验分支名；
 /// 空串表示可用，否则是给用户看的原因。
 std::string git_branch_name_problem(std::string_view name);
