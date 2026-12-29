@@ -267,19 +267,36 @@ inline std::vector<std::string> python_local_venv_candidates(const std::string& 
     if (!p.empty() && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
   };
   core::Vfs& v = vfs ? *vfs : core::local_vfs();
-#ifdef _WIN32
-  const std::vector<const char*> bins =
-      v.is_remote() ? std::vector<const char*>{"bin/python", "bin/python3"}
-                    : std::vector<const char*>{"Scripts/python.exe", "bin/python.exe", "bin/python"};
-#else
-  const std::vector<const char*> bins = {"bin/python", "bin/python3"};
-#endif
+  if (v.is_remote()) {
+    for (const char* env_dir : core::kVenvDirNames) {
+      const std::string dir_path = v.join_path(folder, env_dir);
+      for (const char* bin : {"bin/python", "bin/python3"}) {
+        const std::string cand = v.join_path(dir_path, bin);
+        if (v.stat(cand).is_regular) {
+          add(cand);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+  const std::filesystem::path base = to_path(folder);
   for (const char* env_dir : core::kVenvDirNames) {
-    const std::string dir_path = v.join_path(folder, env_dir);
-    for (const char* bin : bins) {
-      const std::string cand = v.join_path(dir_path, bin);
-      if (v.stat(cand).is_regular) {
-        add(cand);
+    const std::filesystem::path dir = base / env_dir;
+#ifdef _WIN32
+    const std::vector<std::filesystem::path> candidates = {
+        dir / "Scripts" / "python.exe",
+        dir / "bin" / "python.exe",  // MSYS/MinGW 也使用 POSIX 布局。
+        dir / "bin" / "python"};
+#else
+    const std::vector<std::filesystem::path> candidates = {
+        dir / "bin" / "python",
+        dir / "bin" / "python3"};
+#endif
+    for (const auto& candidate : candidates) {
+      std::error_code ec;
+      if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+        add(from_path(candidate.lexically_normal()));
         break;
       }
     }
