@@ -1639,8 +1639,8 @@ void test_settings_editor_display_toggles() {
       ++accent_tracks;
     }
   }
-  // 默认仅 行号(1) 与 平滑滚动(7) 为开启状态（indent_guides/render_whitespace 刚被设为 false）。
-  check(accent_tracks == 2, "设置页后五项开关各自独立反映自身状态");
+  // 默认仅 行号(1)、平滑滚动(7) 与 Jedi 补全辅助(18) 为开启状态。
+  check(accent_tracks == 3, "设置页开关各自独立反映自身状态");
 
   class TallPainter : public RecordingPainter {
    public:
@@ -4956,6 +4956,31 @@ int main() {
   test_remote_panel_interactions();
   test_ref_popup_diff_peek_and_gutter();
   test_empty_sidebar_retina_image_and_dropdown();
+  {
+    ui::Settings py_set;
+    py_set.set_python_lsp("ty");
+    py_set.set_python_lsp_command("my-py-lsp --stdio");
+    py_set.set_python_jedi_assist(false);
+    const core::Json saved = py_set.save();
+    ui::Settings loaded;
+    loaded.load(saved);
+    check(loaded.python_lsp() == "ty" && loaded.python_lsp_command() == "my-py-lsp --stdio" &&
+              !loaded.python_jedi_assist(),
+          "Settings 持久化 Python LSP 后端 / 自定义命令 / Jedi 辅助开关");
+    loaded.open();
+    RecordingPainter sp;
+    ui::Theme st;
+    loaded.draw(sp, st, 900, 2400);
+    auto has_text = [&](std::string_view needle) {
+      return std::any_of(sp.texts.begin(), sp.texts.end(),
+                         [&](const std::string& tx) {
+                           return tx.find(needle) != std::string::npos;
+                         });
+    };
+    check(has_text("Python 语言服务") && has_text("ty (Rust)") && has_text("ruff (Rust)") &&
+              has_text("basedpyright") && has_text("重启 LSP"),
+          "Settings 渲染专属 Python 语言服务配置面板与重启按钮");
+  }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

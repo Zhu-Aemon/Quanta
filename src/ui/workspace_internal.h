@@ -13,6 +13,7 @@
 #include "core/file.h"
 #include "core/json.h"
 #include "core/paths.h"
+#include "core/python_env.h"
 #include "core/shell.h"
 #include "core/text.h"
 #include "core/vfs.h"
@@ -259,29 +260,61 @@ inline std::string python_settings_interpreter(const std::string& folder,
   return python_expand_value(folder, configured->str(), &v);
 }
 
-inline std::string python_venv_interpreter(const std::string& folder,
-                                           core::Vfs* vfs = nullptr) {
+inline std::vector<std::string> python_local_venv_candidates(const std::string& folder,
+                                                            core::Vfs* vfs = nullptr) {
+  std::vector<std::string> out;
+  auto add = [&](const std::string& p) {
+    if (!p.empty() && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+  };
   core::Vfs& v = vfs ? *vfs : core::local_vfs();
-  if (v.is_remote()) {
-    for (const char* rel : {".venv/bin/python", ".venv/bin/python3"}) {
-      const std::string cand = v.join_path(folder, rel);
-      if (v.stat(cand).is_regular) return cand;
-    }
-    return {};
-  }
 #ifdef _WIN32
-  const std::vector<std::filesystem::path> candidates = {
-      to_path(folder) / ".venv" / "Scripts" / "python.exe",
-      to_path(folder) / ".venv" / "bin" / "python.exe",  // MSYS/MinGW 也使用 POSIX 布局。
-      to_path(folder) / ".venv" / "bin" / "python"};
+  const std::vector<const char*> bins =
+      v.is_remote() ? std::vector<const char*>{"bin/python", "bin/python3"}
+                    : std::vector<const char*>{"Scripts/python.exe", "bin/python.exe", "bin/python"};
 #else
-  const std::vector<std::filesystem::path> candidates = {
-      to_path(folder) / ".venv" / "bin" / "python",
-      to_path(folder) / ".venv" / "bin" / "python3"};
+  const std::vector<const char*> bins = {"bin/python", "bin/python3"};
 #endif
-  for (const auto& candidate : candidates) {
+  for (const char* env_dir : core::kVenvDirNames) {
+    const std::string dir_path = v.join_path(folder, env_dir);
+    for (const char* bin : bins) {
+      const std::string cand = v.join_path(dir_path, bin);
+      if (v.stat(cand).is_regular) {
+        add(cand);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+inline std::string python_env_var_interpreter(const char* var_name) {
+  const char* raw = std::getenv(var_name);
+  if (!raw || !*raw) return {};
+  const std::filesystem::path env_dir = to_path(raw);
+#ifdef _WIN32
+  const std::vector<std::filesystem::path> rels = {
+      env_dir / "Scripts" / "python.exe",
+      env_dir / "bin" / "python.exe",
+      env_dir / "bin" / "python"};
+#else
+  const std::vector<std::filesystem::path> rels = {
+      env_dir / "bin" / "python",
+      env_dir / "bin" / "python3"};
+#endif
+  for (const auto& candidate : rels) {
     std::error_code ec;
     if (std::filesystem::is_regular_file(candidate, ec) && !ec) return from_path(candidate);
+  }
+  return {};
+}
+
+inline std::string python_venv_interpreter(const std::string& folder,
+                                           core::Vfs* vfs = nullptr) {
+  const std::vector<std::string> found = python_local_venv_candidates(folder, vfs);
+  if (!found.empty()) return found.front();
+  if (!(vfs && vfs->is_remote())) {
+    if (std::string p = python_env_var_interpreter("VIRTUAL_ENV"); !p.empty()) return p;
+    if (std::string p = python_env_var_interpreter("CONDA_PREFIX"); !p.empty()) return p;
   }
   return {};
 }
@@ -376,7 +409,11 @@ inline std::vector<std::string> python_interpreter_suggestions(const std::string
   add(python_interpreter_display(folder, &v));
   add(python_launch_interpreter(folder, &v));
   add(python_settings_interpreter(folder, &v));
-  add(python_venv_interpreter(folder, &v));
+  for (const std::string& cand : python_local_venv_candidates(folder, &v)) add(cand);
+  if (!v.is_remote()) {
+    add(python_env_var_interpreter("VIRTUAL_ENV"));
+    add(python_env_var_interpreter("CONDA_PREFIX"));
+  }
   if (v.is_remote()) {
     add("python3");
     add("python");

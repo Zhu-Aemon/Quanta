@@ -793,6 +793,14 @@ struct RemoteSession::Impl {
       return start(dir, cols, rows, {});
     }
     bool start(const std::string& dir, int cols, int rows, const std::string& command) override {
+      return open_impl(dir, cols, rows, command, {});
+    }
+    bool start_with_venv(const std::string& dir, int cols, int rows,
+                         const std::string& venv_dir) override {
+      return open_impl(dir, cols, rows, {}, venv_dir);
+    }
+    bool open_impl(const std::string& dir, int cols, int rows, const std::string& command,
+                   const std::string& venv_dir) {
       stop();
       auto o = owner_.lock();
       if (!o || !o->alive()) return false;
@@ -805,6 +813,7 @@ struct RemoteSession::Impl {
       req.set("cols", core::Json(cols));
       req.set("rows", core::Json(rows));
       if (!command.empty()) req.set("command", core::Json(command));
+      if (!venv_dir.empty()) req.set("venv_dir", core::Json(venv_dir));
       core::Json resp;
       std::string raw;
       if (!o->call_rpc(req, {}, resp, raw, 10000) ||
@@ -1765,22 +1774,25 @@ bool RemoteSession::probe_disk(const std::vector<std::string>& dirs,
   return true;
 }
 
-bool RemoteSession::tool_available(const std::string& name) {
+bool RemoteSession::tool_available(const std::string& name, bool exists_only) {
+  if (!impl_->alive()) return false;
+  const std::string cache_key = (exists_only ? "exists:" : "ver:") + name;
   {
     std::lock_guard<std::mutex> lk(impl_->tool_mu);
-    auto it = impl_->tool_cache.find(name);
+    auto it = impl_->tool_cache.find(cache_key);
     if (it != impl_->tool_cache.end()) return it->second;
   }
   core::Json req = core::Json::object();
   req.set("op", core::Json("tool_check"));
   req.set("name", core::Json(name));
+  if (exists_only) req.set("mode", core::Json("exists"));
   core::Json resp;
   std::string raw;
   if (!impl_->call_rpc(req, {}, resp, raw, 5000)) return false;
   const core::Json* a = resp.find("available");
   const bool ok = a && a->is_bool() && a->boolean();
   std::lock_guard<std::mutex> lk(impl_->tool_mu);
-  impl_->tool_cache[name] = ok;
+  impl_->tool_cache[cache_key] = ok;
   return ok;
 }
 

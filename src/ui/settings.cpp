@@ -59,28 +59,61 @@ Rect Settings::page_rect(double w, double h) const {
   return Rect{0, 0, w, h};
 }
 
+const Settings::SettingDesc* Settings::core_specs() {
+  static constexpr SettingDesc kSpecs[kCoreItems] = {
+      {"外观", "主题", "切换编辑器、侧边栏与高亮主题配色", ControlKind::ArrowCycle, nullptr,
+       nullptr, nullptr, true},
+      {"编辑器", "行号", "在编辑器左侧显示行号槽与代码折叠箭头", ControlKind::Toggle,
+       &Settings::numbers_, "显示", "隐藏", false},
+      {nullptr, "缩进宽度", "按 Tab 或自动缩进时使用的空格数量", ControlKind::SegmentedIndent,
+       nullptr, nullptr, nullptr, false},
+      {nullptr, "字号", "控制编辑器与界面文字的字号（12–32 px）", ControlKind::Stepper, nullptr,
+       nullptr, nullptr, false},
+      {nullptr, "自动换行", "单行超过视口宽度时自动折行显示（Word Wrap，Alt+Z）",
+       ControlKind::Toggle, &Settings::wrap_, "开", "关", false},
+      {"文件与缩进", "自动保存", "停止输入短暂停顿后自动写入磁盘", ControlKind::Toggle,
+       &Settings::auto_save_, "开", "关", false},
+      {nullptr, "使用 Tab 缩进", "按 Tab 键插入真实制表符而非空格", ControlKind::Toggle,
+       &Settings::use_tabs_, "开", "关", false},
+      {nullptr, "平滑滚动", "滚轮滚动时平滑补间动画（VNC/远程桌面建议关闭以单帧到位）",
+       ControlKind::Toggle, &Settings::smooth_scroll_, "开", "关", false},
+      {nullptr, "保存时删除行尾空格", "保存前删掉每行末尾的空格和制表符", ControlKind::Toggle,
+       &Settings::trim_trailing_, "开", "关", false},
+      {nullptr, "保存时补最终换行", "保存前确保文件以换行结尾（空文件不加）", ControlKind::Toggle,
+       &Settings::insert_final_newline_, "开", "关", false},
+      {"编辑器显示", "保存时格式化", "保存前调用 clang-format / black 等格式化器",
+       ControlKind::Toggle, &Settings::format_on_save_, "开", "关", false},
+      {nullptr, "缩进参考线", "在缩进层级处画竖直参考线", ControlKind::Toggle,
+       &Settings::indent_guides_, "显示", "隐藏", false},
+      {nullptr, "显示空白字符", "用点显示空格、用箭头显示 Tab", ControlKind::Toggle,
+       &Settings::render_ws_, "显示", "隐藏", false},
+      {nullptr, "字形光栅化", "配置字形抗锯齿与覆盖率量化策略（远程桌面默认开启亚像素量化）",
+       ControlKind::ArrowCycle, nullptr, nullptr, nullptr, false},
+      {nullptr, "标签栏自动换行", "开启后标签过多时自动折行显示，否则保持单行并支持横向滚动",
+       ControlKind::Toggle, &Settings::tab_wrap_, "开", "关", false},
+      {nullptr, "界面缩放", "原生矢量缩放界面、图标与边框（自动读 Xft.dpi 与 GDK_SCALE）",
+       ControlKind::ArrowCycle, nullptr, nullptr, nullptr, false},
+  };
+  return kSpecs;
+}
+
 std::string Settings::value_text(int index) const {
+  if (index >= kCoreItems) return python_lsp_.value_text(index - kCoreItems);
+  if (index < 0) return {};
+  const SettingDesc& spec = core_specs()[index];
+  if (spec.kind == ControlKind::Toggle && spec.toggle_member) {
+    return (this->*spec.toggle_member) ? spec.on_label : spec.off_label;
+  }
   switch (index) {
     case 0: return theme_;
-    case 1: return numbers_ ? "显示" : "隐藏";
     case 2: return std::to_string(indent_);
     case 3: return std::to_string(font_px_) + " px";
-    case 4: return wrap_ ? "开" : "关";
-    case 5: return auto_save_ ? "开" : "关";
-    case 6: return use_tabs_ ? "开" : "关";
-    case 7: return smooth_scroll_ ? "开" : "关";
-    case 8: return trim_trailing_ ? "开" : "关";
-    case 9: return insert_final_newline_ ? "开" : "关";
-    case 10: return format_on_save_ ? "开" : "关";
-    case 11: return indent_guides_ ? "显示" : "隐藏";
-    case 12: return render_ws_ ? "显示" : "隐藏";
     case 13:
       return glyph_mode_ == "subpixel_quantized"
                  ? "亚像素量化"
                  : (glyph_mode_ == "aliased"
                         ? "无抗锯齿"
                         : (glyph_mode_ == "default" ? "标准抗锯齿" : "自动"));
-    case 14: return tab_wrap_ ? "开" : "关";
     case 15:
       if (ui_scale_ <= 0.0) return "自动";
       return std::to_string(static_cast<int>(std::lround(ui_scale_ * 100.0))) + "%";
@@ -116,6 +149,23 @@ void Settings::set_ui_scale(double scale) {
 }
 
 void Settings::cycle(int index, int dir) {
+  if (index >= kCoreItems) {
+    bool sec_changed = false;
+    if (python_lsp_.cycle(index - kCoreItems, dir, sec_changed)) {
+      if (sec_changed) changed_ = true;
+      ++ui_rev_;
+    }
+    return;
+  }
+  if (index < 0) return;
+  const SettingDesc& spec = core_specs()[index];
+  if (spec.kind == ControlKind::Toggle && spec.toggle_member) {
+    this->*spec.toggle_member = !(this->*spec.toggle_member);
+    if (spec.toggle_member == &Settings::smooth_scroll_) smooth_scroll_set_ = true;
+    changed_ = true;
+    ++ui_rev_;
+    return;
+  }
   switch (index) {
     case 0: {
       const std::vector<ThemeEntry>& list = all_themes();
@@ -126,7 +176,6 @@ void Settings::cycle(int index, int dir) {
       theme_ = list[(i + (dir > 0 ? 1 : n - 1)) % n].name;
       break;
     }
-    case 1: numbers_ = !numbers_; break;
     case 2:
       if (dir > 0) {
         indent_ = indent_ == 2 ? 4 : (indent_ == 4 ? 8 : 2);
@@ -137,18 +186,6 @@ void Settings::cycle(int index, int dir) {
     case 3:
       font_px_ = std::clamp(font_px_ + dir, 12, 32);
       break;
-    case 4: wrap_ = !wrap_; break;
-    case 5: auto_save_ = !auto_save_; break;
-    case 6: use_tabs_ = !use_tabs_; break;
-    case 7:
-      smooth_scroll_ = !smooth_scroll_;
-      smooth_scroll_set_ = true;
-      break;
-    case 8: trim_trailing_ = !trim_trailing_; break;
-    case 9: insert_final_newline_ = !insert_final_newline_; break;
-    case 10: format_on_save_ = !format_on_save_; break;
-    case 11: indent_guides_ = !indent_guides_; break;
-    case 12: render_ws_ = !render_ws_; break;
     case 13: {
       static constexpr const char* kModes[4] = {"auto", "subpixel_quantized", "aliased",
                                                 "default"};
@@ -161,7 +198,6 @@ void Settings::cycle(int index, int dir) {
       glyph_mode_ = kModes[cur];
       break;
     }
-    case 14: tab_wrap_ = !tab_wrap_; break;
     case 15: {
       static constexpr double kScales[6] = {0.0, 1.0, 1.25, 1.5, 1.75, 2.0};
       int cur = 0;
@@ -222,7 +258,8 @@ void Settings::key(const KeyEvent& ev) {
 
 void Settings::scroll(double rows) {
   if (!active_) return;
-  const int total_px = static_cast<int>(std::ceil(std::max(last_total_h_, last_body_h_ + max_scroll_)));
+  const int total_px =
+      static_cast<int>(std::ceil(std::max(last_total_h_, last_body_h_ + max_scroll_)));
   scroll_.scroll_by(rows * 36.0, total_px, std::max(1.0, last_body_h_));
 }
 
@@ -238,18 +275,23 @@ bool Settings::mouse_move(double x, double y) {
   const bool prev_close = hot_close_;
   hot_ = -1;
   hot_close_ = false;
-  if (!active_) return hot_ != prev_hot || hot_close_ != prev_close;
+  if (!active_) {
+    const bool sec_changed = python_lsp_.mouse_move(-1, -1);
+    return hot_ != prev_hot || hot_close_ != prev_close || sec_changed;
+  }
   if (inside(close_box_, x, y)) {
     hot_close_ = true;
-    return hot_ != prev_hot || hot_close_ != prev_close;
+    python_lsp_.mouse_move(-1, -1);
+    return true;
   }
+  const bool sec_changed = python_lsp_.mouse_move(x, y);
   for (int i = 0; i < kItems; ++i) {
     if (inside(row_boxes_[i], x, y)) {
       hot_ = i;
       break;
     }
   }
-  const bool changed = hot_ != prev_hot || hot_close_ != prev_close;
+  const bool changed = hot_ != prev_hot || hot_close_ != prev_close || sec_changed;
   if (changed) ++ui_rev_;
   return changed;
 }
@@ -263,6 +305,12 @@ void Settings::mouse_down(double x, double y, double w, double h) {
       y >= body_box_.y && y <= body_box_.bottom()) {
     scroll_drag_ = true;
     mouse_move(x, y);
+    return;
+  }
+  // 先让独立设置分区处理自身子控件命中。
+  bool sec_changed = false;
+  if (python_lsp_.mouse_down(x, y, kCoreItems, index_, sec_changed)) {
+    if (sec_changed) changed_ = true;
     return;
   }
   // 缩进 2 / 4 / 8 分段按钮直接切换为对应宽度。
@@ -318,32 +366,17 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.save();
   p.clip(body);
 
-  static const char* kNames[kItems] = {
-      "主题",             "行号",         "缩进宽度",       "字号",       "自动换行",
-      "自动保存",         "使用 Tab 缩进", "平滑滚动",       "保存时删除行尾空格",
-      "保存时补最终换行", "保存时格式化",  "缩进参考线",     "显示空白字符", "字形光栅化",
-      "标签栏自动换行",   "界面缩放"};
-  static const char* kDescs[kItems] = {
-      "切换编辑器、侧边栏与高亮主题配色",
-      "在编辑器左侧显示行号槽与代码折叠箭头",
-      "按 Tab 或自动缩进时使用的空格数量",
-      "控制编辑器与界面文字的字号（12–32 px）",
-      "单行超过视口宽度时自动折行显示（Word Wrap，Alt+Z）",
-      "停止输入短暂停顿后自动写入磁盘",
-      "按 Tab 键插入真实制表符而非空格",
-      "滚轮滚动时平滑补间动画（VNC/远程桌面建议关闭以单帧到位）",
-      "保存前删掉每行末尾的空格和制表符",
-      "保存前确保文件以换行结尾（空文件不加）",
-      "保存前调用 clang-format / black 等格式化器",
-      "在缩进层级处画竖直参考线",
-      "用点显示空格、用箭头显示 Tab",
-      "配置字形抗锯齿与覆盖率量化策略（远程桌面默认开启亚像素量化）",
-      "开启后标签过多时自动折行显示，否则保持单行并支持横向滚动",
-      "原生矢量缩放界面、图标与边框（自动读 Xft.dpi 与 GDK_SCALE）",
+  const SettingDesc* specs = core_specs();
+  auto item_name = [&](int i) -> const char* {
+    return i < kCoreItems ? specs[i].name : python_lsp_.item_name(i - kCoreItems);
   };
-  static const char* kSecTitle[kItems] = {
-      "外观",     "编辑器",       nullptr, nullptr, nullptr, "文件与缩进", nullptr, nullptr,
-      nullptr,    nullptr,        "编辑器显示", nullptr, nullptr, nullptr, nullptr, nullptr};
+  auto item_desc = [&](int i) -> const char* {
+    return i < kCoreItems ? specs[i].desc : python_lsp_.item_desc(i - kCoreItems);
+  };
+  auto item_sec_title = [&](int i) -> const char* {
+    if (i < kCoreItems) return specs[i].section;
+    return i == kCoreItems ? PythonLspSettingsSection::kSectionTitle : nullptr;
+  };
 
   for (int i = 0; i < kItems; ++i) {
     row_boxes_[i] = Rect{};
@@ -351,6 +384,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     inc_boxes_[i] = Rect{};
   }
   for (int s = 0; s < 3; ++s) seg_boxes_[s] = Rect{};
+  python_lsp_.clear_hit_boxes();
 
   // 先估算每张卡片右侧控件占宽与说明折行结果，确保滚动总高与卡片高度精确匹配且绝不遮挡控件。
   const double ctrl_h = std::max(26.0, lh + 6.0);
@@ -360,11 +394,20 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   const double seg_w = lh > 21.0 ? std::round(lh * 1.6) : 34.0;
   const double btn_w = lh > 21.0 ? std::round(lh * 1.3) : 28.0;
   auto ctrl_width = [&](int i) -> double {
-    if (i == 0 || i == 13 || i == 15)
-      return arrow_w * 2 + std::max(120.0, p.text_width(value_text(i)) + 20.0);
-    if (i == 2) return seg_w * 3.0;
-    if (i == 3) return btn_w * 2 + std::max(56.0, p.text_width(value_text(i)) + 16.0);
-    return sw + 10.0 + p.text_width(value_text(i));
+    if (i < kCoreItems) {
+      switch (specs[i].kind) {
+        case ControlKind::ArrowCycle:
+          return arrow_w * 2 + std::max(120.0, p.text_width(value_text(i)) + 20.0);
+        case ControlKind::SegmentedIndent:
+          return seg_w * 3.0;
+        case ControlKind::Stepper:
+          return btn_w * 2 + std::max(56.0, p.text_width(value_text(i)) + 16.0);
+        case ControlKind::Toggle:
+          return sw + 10.0 + p.text_width(value_text(i));
+      }
+    }
+    const double w_sec = python_lsp_.ctrl_width(p, i - kCoreItems);
+    return w_sec > 0.0 ? w_sec : (sw + 10.0 + p.text_width(value_text(i)));
   };
 
   std::vector<std::string> desc_lines[kItems];
@@ -376,10 +419,13 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   double total_h = 18.0 + intro_h + 6.0;
   for (int i = 0; i < kItems; ++i) {
     const double text_max_w = std::max(40.0, col_w - 32.0 - ctrl_width(i) - 16.0);
-    desc_lines[i] = wrap_desc_lines(p, kDescs[i], text_max_w);
+    desc_lines[i] = wrap_desc_lines(p, item_desc(i), text_max_w);
     const int extra = std::max(0, static_cast<int>(desc_lines[i].size()) - 1);
     card_heights[i] = base_card_h + extra * lh;
-    if (kSecTitle[i]) total_h += (i == 0 ? 0.0 : 12.0) + sec_h;
+    if (i >= kCoreItems) {
+      card_heights[i] += python_lsp_.extra_card_height(p, i - kCoreItems, col_w, lh);
+    }
+    if (item_sec_title(i)) total_h += (i == 0 ? 0.0 : 12.0) + sec_h;
     total_h += card_heights[i] + card_gap;
   }
   total_h += 24.0;
@@ -395,9 +441,9 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   p.fill(Rect{col_x, y + intro_h - 2, col_w, 1}, t.hairline);
   y += intro_h + 6.0;
   for (int i = 0; i < kItems; ++i) {
-    if (kSecTitle[i]) {
+    if (const char* sec = item_sec_title(i)) {
       if (i > 0) y += 12.0;
-      p.text(col_x + 4, y + (sec_h - lh) / 2.0 + asc, kSecTitle[i], t.text_secondary);
+      p.text(col_x + 4, y + (sec_h - lh) / 2.0 + asc, sec, t.text_secondary);
       y += sec_h;
     }
 
@@ -419,7 +465,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
 
     const double title_y = card.y + 10.0 + asc;
     const double desc_y0 = card.y + 10.0 + lh * 1.1 + asc;
-    p.text(card.x + 16, title_y, kNames[i], t.text_primary);
+    p.text(card.x + 16, title_y, item_name(i), t.text_primary);
     for (size_t li = 0; li < desc_lines[i].size(); ++li) {
       p.text(card.x + 16, desc_y0 + static_cast<double>(li) * lh, desc_lines[i][li],
              t.text_tertiary);
@@ -430,7 +476,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
     const double ctrl_base = ctrl_y + (ctrl_h - lh) / 2.0 + asc;
     const double right = card.right() - 16.0;
 
-    if (i == 0 || i == 13 || i == 15) {
+    if (i < kCoreItems && specs[i].kind == ControlKind::ArrowCycle) {
       // 分段左右箭头选择器：<  值  >
       const std::string val = value_text(i);
       const double label_w = std::max(120.0, p.text_width(val) + 20.0);
@@ -443,10 +489,10 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       p.text(dec_boxes_[i].x + (arrow_w - p.text_width("<")) / 2.0, ctrl_base, "<",
              t.text_secondary);
       p.text(pill.x + arrow_w + (label_w - p.text_width(val)) / 2.0, ctrl_base, val,
-             i == 0 ? t.accent : t.text_primary);
+             specs[i].accent_value ? t.accent : t.text_primary);
       p.text(inc_boxes_[i].x + (arrow_w - p.text_width(">")) / 2.0, ctrl_base, ">",
              t.text_secondary);
-    } else if (i == 2) {
+    } else if (i < kCoreItems && specs[i].kind == ControlKind::SegmentedIndent) {
       // 缩进宽度分段胶囊：[ 2 | 4 | 8 ]
       static constexpr int kVals[3] = {2, 4, 8};
       const double box_w = seg_w * 3.0;
@@ -464,7 +510,7 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
         p.text(sr.x + (sr.w - p.text_width(lbl)) / 2.0, ctrl_base, lbl,
                on ? Color::hex(0xFFFFFF) : t.text_secondary);
       }
-    } else if (i == 3) {
+    } else if (i < kCoreItems && specs[i].kind == ControlKind::Stepper) {
       // 字号步进器：[ - | 21 px | + ]
       const std::string val = value_text(i);
       const double mid_w = std::max(56.0, p.text_width(val) + 16.0);
@@ -479,23 +525,14 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
       p.text(pill.x + btn_w + (mid_w - p.text_width(val)) / 2.0, ctrl_base, val, t.text_primary);
       p.text(inc_boxes_[i].x + (btn_w - p.text_width("+")) / 2.0, ctrl_base, "+",
              t.text_secondary);
+    } else if (i >= kCoreItems && python_lsp_.ctrl_width(p, i - kCoreItems) > 0.0) {
+      const double desc_bottom_y = desc_y0 + static_cast<double>(desc_lines[i].size()) * lh - asc;
+      python_lsp_.draw_controls(p, t, i - kCoreItems, card, desc_bottom_y, ctrl_y, ctrl_h,
+                                ctrl_base, lh, asc);
     } else {
-      // 现代 Switch 开关：覆盖所有布尔开关条目，避免新增项误落回 smooth_scroll_。
-      bool on = false;
-      switch (i) {
-        case 1: on = numbers_; break;
-        case 4: on = wrap_; break;
-        case 5: on = auto_save_; break;
-        case 6: on = use_tabs_; break;
-        case 7: on = smooth_scroll_; break;
-        case 8: on = trim_trailing_; break;
-        case 9: on = insert_final_newline_; break;
-        case 10: on = format_on_save_; break;
-        case 11: on = indent_guides_; break;
-        case 12: on = render_ws_; break;
-        case 14: on = tab_wrap_; break;
-        default: break;
-      }
+      const bool on = (i < kCoreItems && specs[i].toggle_member)
+                          ? (this->*specs[i].toggle_member)
+                          : python_lsp_.jedi_assist();
       const std::string state = value_text(i);
       const double sy = card.y + (card.h - sh) / 2.0;
       const Rect track{right - sw, sy, sw, sh};
@@ -581,6 +618,7 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("ui_scale")) {
     set_ui_scale(parse_ui_scale(*v));
   }
+  python_lsp_.load(j);
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
   }
@@ -613,6 +651,7 @@ core::Json Settings::save() const {
     j.set("ui_scale", core::Json(ui_scale_));
   else
     j.set("ui_scale", core::Json("auto"));
+  python_lsp_.save(j);
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();
   for (const std::string& p : expanded_) dirs.push(core::Json(p));

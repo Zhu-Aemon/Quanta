@@ -3705,6 +3705,7 @@ void Workspace::refresh_python_bar() {
     python_bar_stamp_.clear();
     python_bar_root_.clear();
     python_bar_text_.clear();
+    cached_python_interpreter_.clear();
     return;
   }
   if (is_remote()) {
@@ -3713,21 +3714,151 @@ void Workspace::refresh_python_bar() {
     python_bar_dirty_ = false;
     python_bar_root_ = root;
     python_bar_stamp_.clear();
-    python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
+    const std::string disp = python_interpreter_display(root, vfs_);
+    cached_python_interpreter_ = disp;
+    python_bar_text_ = "Python: " + disp;
     return;
   }
   const std::string primary = core::launch_config_path(root);
   const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
   const std::string settings = from_path(to_path(root) / ".vscode" / "settings.json");
-  const std::string venv = from_path(to_path(root) / ".venv");
-  const std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
-                            path_change_stamp(legacy) + "|" + path_change_stamp(settings) +
-                            "|" + dir_change_stamp(venv);
+  std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
+                      path_change_stamp(legacy) + "|" + path_change_stamp(settings);
+  if (!is_remote()) {
+    for (const char* env_name : core::kVenvDirNames) {
+      stamp += "|" + dir_change_stamp(from_path(to_path(root) / env_name));
+    }
+    if (const char* ve = std::getenv("VIRTUAL_ENV"); ve && *ve) stamp += std::string("|VE:") + ve;
+    if (const char* cp = std::getenv("CONDA_PREFIX"); cp && *cp) stamp += std::string("|CP:") + cp;
+  }
   if (!python_bar_dirty_ && stamp == python_bar_stamp_ && root == python_bar_root_) return;
   python_bar_dirty_ = false;
   python_bar_stamp_ = stamp;
   python_bar_root_ = root;
-  python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
+  const std::string disp = python_interpreter_display(root, vfs_);
+  cached_python_interpreter_ = disp;
+  python_bar_text_ = "Python: " + disp;
+}
+
+std::string Workspace::cached_python_launcher(const std::string& pyroot) const {
+  auto format_cmd = [&](const std::string& value) -> std::string {
+    if (value.empty()) return std::string(is_remote() ? "python3" : core::shell::kPython);
+    if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos) return value;
+    if (is_remote()) return core::shell::posix_quote(value);
+    return quote(value);
+  };
+  if (is_remote()) {
+    // 远端按键/补全热路径绝不发同步 SSH read_file/stat RPC：复用后台异步探得的解释器缓存。
+    return format_cmd(cached_python_interpreter_);
+  }
+  if (!cached_python_interpreter_.empty() && !python_bar_dirty_ && pyroot == python_bar_root_) {
+    return format_cmd(cached_python_interpreter_);
+  }
+  return python_launcher(pyroot, nullptr);
+}
+
+std::string Workspace::active_python_venv_dir() const {
+  if (root_dir_.empty() && active_file_for_tools().empty()) return {};
+  const std::string root = workspace_launch_root();
+  const std::string interp = python_interpreter_value(root, vfs_);
+  const std::string venv = core::venv_dir_from_python_path(interp);
+  if (venv.empty()) return {};
+  core::Vfs& v = vfs_ ? *vfs_ : core::local_vfs();
+  for (const char* marker : core::kVenvMarkers) {
+    const auto st = v.stat(v.join_path(venv, marker));
+    if (st.is_regular || st.is_dir) return venv;
+  }
+  return {};
+}
+
+void Workspace::sync_python_lsp_status(std::string active_label, std::string active_command,
+                                       std::string status_text) {
+  py_lsp_status_.active_label = std::move(active_label);
+  py_lsp_status_.active_command = std::move(active_command);
+  py_lsp_status_.status_text = std::move(status_text);
+  settings_.set_python_lsp_status(py_lsp_status_.status_text);
+}
+
+void Workspace::restart_python_lsp() {
+  if (lsp_py_) {
+    lsp_py_->stop();
+    lsp_start_state_.erase(lsp_py_);
+  }
+  py_lsp_status_.configured_id = core::normalize_python_lsp_id(settings_.python_lsp());
+  py_lsp_status_.configured_custom_cmd = settings_.python_lsp_command();
+  if (active() && active()->view && active()->view->lang() == core::Lang::Python) {
+    lsp_synced_path_.clear();
+  }
+  sync_python_lsp_status(
+      core::python_lsp_display_name(py_lsp_status_.configured_id,
+                                    py_lsp_status_.configured_custom_cmd),
+      {},
+      std::string("将在编辑/打开 Python 文件时启动：") +
+          core::python_lsp_choice(py_lsp_status_.configured_id).label);
+  lsp_dirty_ = true;
+}
+
+void Workspace::edit_python_lsp_command() {
+  prompt_.open("自定义 Python LSP 启动命令", settings_.python_lsp_command(),
+               [this](const std::string& text) {
+                 settings_.set_python_lsp("custom");
+                 settings_.set_python_lsp_command(text);
+                 apply_settings_now();
+                 save_settings();
+                 restart_python_lsp();
+                 notify(text.empty() ? "已清空自定义 Python LSP 命令"
+                                     : ("Python LSP 已设为自定义命令：" + text));
+               });
+}
+
+void Workspace::pick_python_lsp() {
+  std::vector<Picker::Item> items;
+  const std::string cur = core::normalize_python_lsp_id(settings_.python_lsp());
+  for (int k = 0; k < core::kPythonLspChoiceCount; ++k) {
+    const core::PythonLspChoice& ch = core::kPythonLspChoices[k];
+    const std::string id = ch.id;
+    const std::string hint = (cur == id ? std::string("当前 · ") : std::string()) + ch.install_hint;
+    items.push_back(Picker::Item{ch.label, hint, [this, id] {
+                                   if (id == "custom") {
+                                     edit_python_lsp_command();
+                                     return;
+                                   }
+                                   settings_.set_python_lsp(id);
+                                   apply_settings_now();
+                                   save_settings();
+                                   notify("Python LSP 已切换为：" +
+                                          std::string(core::python_lsp_choice(id).label));
+                                 }});
+  }
+  picker_.open("选择 Python 语言服务器 (LSP)", std::move(items));
+}
+
+void Workspace::pick_python_interpreter() {
+  const std::string root = workspace_launch_root();
+  const std::string current = python_interpreter_display(root, &vfs_ref());
+  std::vector<Picker::Item> items;
+  for (const std::string& candidate : python_interpreter_suggestions(root, &vfs_ref())) {
+    const std::string venv = core::venv_dir_from_python_path(candidate);
+    std::string detail;
+    if (candidate == current) detail = "当前";
+    if (!venv.empty()) {
+      const size_t sep = venv.find_last_of("/\\");
+      const std::string tag = sep == std::string::npos ? venv : venv.substr(sep + 1);
+      detail = detail.empty() ? ("venv · " + tag) : (detail + " · " + tag);
+    }
+    items.push_back(Picker::Item{candidate, detail, [this, candidate] {
+                                   apply_python_interpreter(candidate);
+                                 }});
+  }
+  items.push_back(Picker::Item{"输入解释器路径…", "自定义", [this, current] {
+                                 prompt_.open("Python 解释器路径", current,
+                                              [this](const std::string& text) {
+                                                if (!text.empty()) apply_python_interpreter(text);
+                                              });
+                               }});
+  items.push_back(Picker::Item{"恢复自动发现", ".venv / venv / PATH",
+                               [this] { apply_python_interpreter(""); }});
+  picker_.open("选择 Python 解释器 / 虚拟环境", std::move(items));
 }
 
 void Workspace::apply_python_interpreter(const std::string& value) {
@@ -3758,10 +3889,16 @@ void Workspace::apply_python_interpreter(const std::string& value) {
   }
   invalidate_python_bar();
   refresh_python_bar();
+  if (python_completer_) python_completer_->stop();
+  restart_python_lsp();
+  const std::string display = python_interpreter_display(root, &vfs_ref());
+  const std::string venv = core::venv_dir_from_python_path(display);
+  const std::string term_hint =
+      venv.empty() ? std::string() : "（新建终端将自动激活该虚拟环境）";
   if (stored.empty())
-    notify("已恢复自动发现 Python 解释器：" + python_interpreter_display(root, &vfs_ref()));
+    notify("已恢复自动发现 Python 解释器：" + display + term_hint);
   else
-    notify("Python 默认解释器已设为 " + python_interpreter_display(root, &vfs_ref()));
+    notify("Python 解释器已切换为 " + display + term_hint);
 }
 
 void Workspace::open_python_interpreter_menu(const Rect& anchor) {
@@ -3772,6 +3909,8 @@ void Workspace::open_python_interpreter_menu(const Rect& anchor) {
   }
   if (!items.empty()) items.push_back({"", nullptr, true});
   const std::string current = python_interpreter_display(root, &vfs_ref());
+  items.push_back({"选择虚拟环境 / 命令面板视图…",
+                   [this] { pick_python_interpreter(); }});
   items.push_back({"输入解释器路径…", [this, current] {
                      prompt_.open("Python 解释器路径", current, [this](const std::string& text) {
                        if (!text.empty()) apply_python_interpreter(text);
@@ -3804,104 +3943,124 @@ void Workspace::refresh_cmake_bar(bool force) {
     cmake_bar_dirty_ = false;
     cmake_bar_root_ = root;
     cmake_bar_stamp_.clear();
-    CmakeBarState state;
-    state.root = root;
-    auto cache_build_type = [&](const std::string& bdir) {
-      std::string text;
-      if (!vfs_ref().read_file(ws_join(bdir, "CMakeCache.txt"), text)) return std::string();
-      std::istringstream iss(text);
-      std::string line;
-      while (std::getline(iss, line)) {
-        if (line.rfind("CMAKE_BUILD_TYPE:", 0) != 0) continue;
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string value = trim_simple(line.substr(eq + 1));
-        if (!value.empty()) return value;
-      }
-      return std::string();
-    };
-    auto remote_label = [&](const std::string& lists) {
-      const std::string rel = vfs_ref().relative_path(ws_parent(lists), root);
-      if (!rel.empty() && rel != ".") return rel;
-      const std::string base = vfs_ref().filename(root);
-      return base.empty() ? std::string(".") : base;
-    };
-    const core::LaunchLoadResult doc = load_launch_config_ws(root);
-    const core::LaunchConfig* chosen = nullptr;
-    if (doc.ok) {
-      if (!active_cpp_config_.empty()) {
-        for (const core::LaunchConfig& cfg : doc.configs) {
-          if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
-              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
-            chosen = &cfg;
-            break;
+    auto compute_remote = [](core::Vfs& rvfs, const std::string& rroot,
+                             const std::string& active_cpp, const std::string& active_lists,
+                             const std::string& active_bdir) {
+      CmakeBarState state;
+      state.root = rroot;
+      auto r_abs = [&](const std::string& p) { return rvfs.normalize_path(p, rroot); };
+      auto r_same = [&](const std::string& a, const std::string& b) {
+        return rvfs.same_path(a, b);
+      };
+      auto r_canon = [&](const std::string& p) {
+        if (p.empty()) return std::string();
+        std::string out = r_abs(p);
+        if (rvfs.filename(out) != "CMakeLists.txt" && rvfs.stat(out).is_dir)
+          out = rvfs.join_path(out, "CMakeLists.txt");
+        return r_abs(out);
+      };
+      auto cache_build_type = [&](const std::string& bdir) {
+        std::string text;
+        if (!rvfs.read_file(rvfs.join_path(bdir, "CMakeCache.txt"), text)) return std::string();
+        std::istringstream iss(text);
+        std::string line;
+        while (std::getline(iss, line)) {
+          if (line.rfind("CMAKE_BUILD_TYPE:", 0) != 0) continue;
+          const size_t eq = line.find('=');
+          if (eq == std::string::npos) continue;
+          const std::string value = trim_simple(line.substr(eq + 1));
+          if (!value.empty()) return value;
+        }
+        return std::string();
+      };
+      auto remote_label = [&](const std::string& lists) {
+        const std::string rel = rvfs.relative_path(rvfs.parent_path(lists), rroot);
+        if (!rel.empty() && rel != ".") return rel;
+        const std::string base = rvfs.filename(rroot);
+        return base.empty() ? std::string(".") : base;
+      };
+      const core::LaunchLoadResult doc = core::load_launch_config(rvfs, rroot);
+      const core::LaunchConfig* chosen = nullptr;
+      if (doc.ok) {
+        if (!active_cpp.empty()) {
+          for (const core::LaunchConfig& cfg : doc.configs) {
+            if (cfg.name == active_cpp && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+                !config_cmake_lists_path(rroot, cfg.cmake_lists, &rvfs).empty()) {
+              chosen = &cfg;
+              break;
+            }
           }
         }
-      }
-      if (!chosen && !active_cmake_lists_.empty()) {
-        const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
-        for (const core::LaunchConfig& cfg : doc.configs) {
-          if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
-          if (!lists.empty() && ws_same(lists, wanted)) {
-            chosen = &cfg;
-            break;
+        if (!chosen && !active_lists.empty()) {
+          const std::string wanted = r_canon(active_lists);
+          for (const core::LaunchConfig& cfg : doc.configs) {
+            if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+            const std::string lists = config_cmake_lists_path(rroot, cfg.cmake_lists, &rvfs);
+            if (!lists.empty() && r_same(lists, wanted)) {
+              chosen = &cfg;
+              break;
+            }
           }
         }
-      }
-      if (!chosen) {
-        for (const core::LaunchConfig& cfg : doc.configs) {
-          if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
-              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
-            chosen = &cfg;
-            break;
-          }
-        }
-      }
-    }
-    std::string lists;
-    std::string build;
-    if (chosen) {
-      lists = config_cmake_lists_path(root, chosen->cmake_lists, &vfs_ref());
-      build = resolve_config_path(root, chosen->build_directory, &vfs_ref());
-      if (build.empty() && !lists.empty()) build = ws_join(ws_parent(lists), "build");
-      state.config_name = chosen->name;
-      state.target = chosen->target;
-      state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
-      if (!chosen->build_type.empty()) state.build_type = chosen->build_type;
-    } else {
-      if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
-      if (lists.empty()) {
-        const std::string root_lists = ws_join(root, "CMakeLists.txt");
-        if (vfs_ref().stat(root_lists).is_regular)
-          lists = canonical_cmake_lists(root_lists);
-        else {
-          for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
-            if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
-                e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
-                e.name.rfind("cmake-build", 0) == 0)
-              continue;
-            const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
-            if (vfs_ref().stat(sub).is_regular) {
-              lists = canonical_cmake_lists(sub);
+        if (!chosen) {
+          for (const core::LaunchConfig& cfg : doc.configs) {
+            if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+                !config_cmake_lists_path(rroot, cfg.cmake_lists, &rvfs).empty()) {
+              chosen = &cfg;
               break;
             }
           }
         }
       }
-      if (build.empty() && !lists.empty())
-        build = active_build_dir_.empty() ? ws_join(ws_parent(lists), "build") : active_build_dir_;
-      state.build_target = "ALL";
-    }
-    if (!lists.empty()) {
-      state.visible = true;
-      state.cmake_lists = lists;
-      state.build_dir = ws_abs(build);
-      if (state.build_type.empty()) state.build_type = cache_build_type(state.build_dir);
-      if (state.build_type.empty()) state.build_type = "Debug";
-      state.project_label = remote_label(lists);
-    }
-    cmake_bar_ = std::move(state);
+      std::string lists;
+      std::string build;
+      if (chosen) {
+        lists = config_cmake_lists_path(rroot, chosen->cmake_lists, &rvfs);
+        build = resolve_config_path(rroot, chosen->build_directory, &rvfs);
+        if (build.empty() && !lists.empty())
+          build = rvfs.join_path(rvfs.parent_path(lists), "build");
+        state.config_name = chosen->name;
+        state.target = chosen->target;
+        state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
+        if (!chosen->build_type.empty()) state.build_type = chosen->build_type;
+      } else {
+        if (!active_lists.empty()) lists = r_canon(active_lists);
+        if (lists.empty()) {
+          const std::string root_lists = rvfs.join_path(rroot, "CMakeLists.txt");
+          if (rvfs.stat(root_lists).is_regular)
+            lists = r_canon(root_lists);
+          else {
+            for (const core::DirEntry& e : rvfs.list_dir(rroot)) {
+              if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+                  e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+                  e.name.rfind("cmake-build", 0) == 0)
+                continue;
+              const std::string sub =
+                  rvfs.join_path(rvfs.join_path(rroot, e.name), "CMakeLists.txt");
+              if (rvfs.stat(sub).is_regular) {
+                lists = r_canon(sub);
+                break;
+              }
+            }
+          }
+        }
+        if (build.empty() && !lists.empty())
+          build = active_bdir.empty() ? rvfs.join_path(rvfs.parent_path(lists), "build")
+                                      : active_bdir;
+        state.build_target = "ALL";
+      }
+      if (!lists.empty()) {
+        state.visible = true;
+        state.cmake_lists = lists;
+        state.build_dir = r_abs(build);
+        if (state.build_type.empty()) state.build_type = cache_build_type(state.build_dir);
+        if (state.build_type.empty()) state.build_type = "Debug";
+        state.project_label = remote_label(lists);
+      }
+      return state;
+    };
+    cmake_bar_ =
+        compute_remote(vfs_ref(), root, active_cpp_config_, active_cmake_lists_, active_build_dir_);
     return;
   }
   const std::string primary = core::launch_config_path(root);

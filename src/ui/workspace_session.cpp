@@ -540,6 +540,17 @@ void Workspace::init_commands() {
       {"remote.disconnect", [this] {
          if (on_disconnect_ssh) on_disconnect_ssh();
        }},
+      {"python.selectInterpreter", [this] { pick_python_interpreter(); }},
+      {"python.selectLsp", [this] { pick_python_lsp(); }},
+      {"python.restartLsp", [this] {
+         restart_python_lsp();
+         notify("正在重启 Python 语言服务器…");
+       }},
+  };
+  settings_.python_lsp_section().on_edit_command = [this] { edit_python_lsp_command(); };
+  settings_.python_lsp_section().on_restart = [this] {
+    restart_python_lsp();
+    notify("正在重启 Python 语言服务器…");
   };
 }
 
@@ -959,7 +970,7 @@ void Workspace::show_about() {
   items.push_back({"版本", core::app_version(), {}});
   items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
   items.push_back({"渲染", renderer_name_, {}});
-  items.push_back({"语言服务", "clangd / pylsp", {}});
+  items.push_back({"语言服务", "clangd / " + core::python_lsp_auto_order_text(" / "), {}});
   items.push_back({"调试", "DAP（debugpy / gdb / lldb-dap）", {}});
   picker_.open("关于", std::move(items));
 }
@@ -1169,6 +1180,12 @@ void Workspace::apply_settings_now() {
   if (ui_scale_changed) {
     applied_ui_scale_ = settings_.ui_scale();
     full_repaint_ = true;
+  }
+  const bool py_lsp_changed =
+      core::normalize_python_lsp_id(settings_.python_lsp()) != py_lsp_status_.configured_id ||
+      settings_.python_lsp_command() != py_lsp_status_.configured_custom_cmd;
+  if (py_lsp_changed) {
+    restart_python_lsp();
   }
   tab_wrap_ = settings_.tab_wrap();
   if ((font_changed || glyph_changed) && metrics_ready_ && on_zoom) {
