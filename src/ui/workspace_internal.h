@@ -8,7 +8,6 @@
 #include <fstream>
 #include <functional>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "core/file.h"
@@ -51,11 +50,13 @@ inline std::string shell_quote(const std::string& s) {
 
 /// 取 `spec`（`<rev>:./<rel>` 或 `:./<rel>`）的版本内容。空输出既可能是「该版本没有这个文件」、
 /// 0 字节文件，也可能是 git 读失败；用同一 spec 的 `cat-file -s` 区分，否则一次瞬时失败会把
-/// 整个文件渲染成新增。返回 false 表示确认是读失败（已重试三轮）。
+/// 整个文件渲染成新增。返回 false 表示确认是读失败（复查一次仍读不出来）。
+/// 注意：runner 只拿得到 stdout，git 根本跑不起来时 cat-file 同样没输出，会落到「不存在」这一支。
+/// 调用方都在 UI 线程，这里不睡眠重试，最多多花一次 git 调用。
 inline bool git_show_version(const std::function<std::string(const std::string&)>& runner,
                              const std::string& qroot, const std::string& spec,
                              const std::string& err_null, std::string& out) {
-  for (int attempt = 0; attempt < 3; ++attempt) {
+  for (int attempt = 0; attempt < 2; ++attempt) {
     out = runner("git -C " + qroot + " show " + shell_quote(spec) + err_null);
     if (!out.empty()) return true;
     std::string size_text =
@@ -64,7 +65,6 @@ inline bool git_show_version(const std::function<std::string(const std::string&)
       size_text.pop_back();
     }
     if (size_text.empty() || size_text == "0") return true;  // 不存在，或确实是空文件
-    if (attempt < 2) std::this_thread::sleep_for(std::chrono::milliseconds(120 * (attempt + 1)));
   }
   return false;
 }

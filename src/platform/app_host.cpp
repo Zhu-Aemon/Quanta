@@ -4,7 +4,6 @@
 
 #include <atomic>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <system_error>
 
@@ -34,20 +33,7 @@ void ensure_font_provider() {
   if (!ui::font_provider()) ui::set_font_provider(make_platform_font_provider());
 }
 
-/// 后台 git 查询不能抢 index.lock（GIT_OPTIONAL_LOCKS=0），也不能停下来等人输密码
-/// （GIT_TERMINAL_PROMPT=0）：fetch/push 跑在后台线程里，一旦等 stdin 就是静默挂死。
-/// 设在进程环境里让所有 git 子进程继承，不用在 100 多处命令串里逐个加前缀。
-void set_git_child_environment() {
-#ifdef _WIN32
-  _putenv_s("GIT_OPTIONAL_LOCKS", "0");
-  _putenv_s("GIT_TERMINAL_PROMPT", "0");
-#else
-  setenv("GIT_OPTIONAL_LOCKS", "0", 1);
-  setenv("GIT_TERMINAL_PROMPT", "0", 1);
-#endif
-}
-
-/// 远端 agent 在另一台机器的 /bin/sh 里跑命令，进程环境带不过去，只能写成前缀。
+/// 远端 agent 在另一台机器的 /bin/sh 里跑命令，本地前缀带不过去，要自己拼。
 std::string with_git_environment(const std::string& cmd) {
   return "GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 " + cmd;
 }
@@ -225,7 +211,7 @@ void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
   ws.remote_disk_probe = nullptr;
   svc.shell_factory = {};
   ws.set_port_lister([] { return list_listen_ports(); });
-  ws.set_git_runner([](const std::string& cmd) { return exec(cmd).out; });
+  ws.set_git_runner([](const std::string& cmd) { return exec(git_command(cmd)).out; });
   ws.set_formatter([](const std::string& path, const std::string& text, int first,
                       int last) -> std::string {
     const std::string ext = core::from_path(core::to_path(path).extension());
@@ -573,7 +559,6 @@ void HostServices::shutdown() {
 void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string& renderer_name,
                          const std::string& cpp_dap_command, bool warn_non_ascii_dap) {
   ensure_font_provider();
-  set_git_child_environment();
   core::Document::set_codec([](const std::string& enc, const std::string& data, bool to_utf8) {
     return to_utf8 ? iconv_to_utf8(enc, data) : iconv_from_utf8(enc, data);
   });

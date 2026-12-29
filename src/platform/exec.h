@@ -13,4 +13,9 @@ struct ExecResult {
 /// 一次性的查询（git status、分支列表）用它；长跑的进程走 ProcessHost / Subprocess。
 ExecResult exec(const std::string& command);
 
+/// 给 git 命令串加上后台安全前缀：不抢 index.lock（GIT_OPTIONAL_LOCKS=0）、
+/// 不等交互输入（GIT_TERMINAL_PROMPT=0）。只作用于 git 子进程，不改进程环境——
+/// 否则内置终端里的 git push/fetch 也会失去密码提示。
+std::string git_command(const std::string& command);
+
 }  // namespace platform

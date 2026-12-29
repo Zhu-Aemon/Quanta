@@ -15471,22 +15471,32 @@ void test_git_show_version_rules() {
         "版本读取：文件有内容却读不出来 → 重试后报失败，不伪装成空文件");
 }
 
-void test_git_child_environment() {
-  // 后台 git 子进程必须继承 GIT_OPTIONAL_LOCKS=0 / GIT_TERMINAL_PROMPT=0：
-  // 前者避免刷新抢 index.lock，后者避免 fetch/push 在后台等密码挂死。
+void test_git_command_prefix() {
+  // 后台 git 命令串要带 GIT_OPTIONAL_LOCKS=0 / GIT_TERMINAL_PROMPT=0 前缀，
+  // 但绝不能写进进程环境——否则内置终端和任务里的 git 会失去密码提示。
+  const std::string base = "git -C x status";
+  const std::string cmd = platform::git_command(base);
+  check(cmd.find("GIT_OPTIONAL_LOCKS=0") != std::string::npos &&
+            cmd.find("GIT_TERMINAL_PROMPT=0") != std::string::npos &&
+            cmd.size() > base.size() &&
+            cmd.compare(cmd.size() - base.size(), base.size(), base) == 0,
+        "git 命令串带后台安全前缀且原命令不变");
+  const char* env_locks_before = std::getenv("GIT_OPTIONAL_LOCKS");
+  const char* env_prompt_before = std::getenv("GIT_TERMINAL_PROMPT");
   ui::Workspace ws(ui::resolve_theme("Quanta Light"));
   platform::HostServices svc;
   platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
-  const char* locs = std::getenv("GIT_OPTIONAL_LOCKS");
-  const char* prompt = std::getenv("GIT_TERMINAL_PROMPT");
-  check(locs && std::string(locs) == "0",
-        "git 子进程环境设置 GIT_OPTIONAL_LOCKS=0（后台刷新不抢 index.lock）");
-  check(prompt && std::string(prompt) == "0",
-        "git 子进程环境设置 GIT_TERMINAL_PROMPT=0（后台操作不等交互输入）");
+  check((env_locks_before != nullptr) ||
+            std::getenv("GIT_OPTIONAL_LOCKS") == nullptr,
+        "绑定工作区宿主不改写进程环境 GIT_OPTIONAL_LOCKS（内置终端里的 git 仍可交互）");
+  check((env_prompt_before != nullptr) ||
+            std::getenv("GIT_TERMINAL_PROMPT") == nullptr,
+        "绑定工作区宿主不改写进程环境 GIT_TERMINAL_PROMPT（内置终端里的 git 仍可交互）");
 #ifndef _WIN32
+  // 前缀经 shell 真的传给了 git 子进程（echo 只验证前缀语法可执行）。
   const std::string child =
-      platform::exec("echo \"$GIT_OPTIONAL_LOCKS/$GIT_TERMINAL_PROMPT\"").out;
-  check(child.find("0/0") != std::string::npos, "git 子进程环境经 shell 传递给子进程");
+      platform::exec(platform::git_command("sh -c 'echo $GIT_TERMINAL_PROMPT'")).out;
+  check(child.find('0') != std::string::npos, "git 命令前缀经 shell 传给子进程");
 #endif
 }
 
@@ -15607,6 +15617,17 @@ void test_rebased_git_workflow(const fs::path& root) {
   });
   check(saw_commits && saw_file_stat,
         "GitLogView 在主编辑区标签页渲染多分支历史图谱与选中提交的改动文件");
+  {
+    const bool saw_ref_pill = std::any_of(pp_log.entries.begin(), pp_log.entries.end(),
+                                          [](const auto& e) { return e.text == "main"; });
+    const bool saw_full_ref = std::any_of(pp_log.entries.begin(), pp_log.entries.end(),
+                                          [](const auto& e) {
+                                            return e.text.find("refs/heads/") != std::string::npos ||
+                                                   e.text.find("refs/remotes/") != std::string::npos;
+                                          });
+    check(saw_ref_pill && !saw_full_ref,
+          "Git 图谱 ref 胶囊显示短名 main，而不是 --decorate=full 的 refs/heads/main");
+  }
 
   // 回归：点击 GitLogView 右侧改动文件触发 add_tab 扩容 tabs_ 后不得解引用悬垂 Tab* t。
   {
@@ -17348,7 +17369,7 @@ int main(int argc, char** argv) {
   test_ipython_bridge_launch_injection(temp.path);
   test_ipython_bridge_real_e2e(temp.path);
   test_git_show_version_rules();
-  test_git_child_environment();
+  test_git_command_prefix();
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
   test_remote_ssh_and_agent_integration(temp.path);

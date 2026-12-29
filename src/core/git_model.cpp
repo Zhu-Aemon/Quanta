@@ -75,9 +75,12 @@ std::vector<GitRef> parse_decorations(std::string_view dec, bool& is_head_out) {
       continue;
     }
     // 旧格式短名兜底（未带 --decorate=full）：只有 origin/ 能确认是远端；
-    // 猜首段会错判 feature/x 这类本地分支。
-    const bool remote = part.rfind("origin/", 0) == 0;
-    refs.push_back({std::string(part), remote ? GitRef::Kind::Remote : GitRef::Kind::Local});
+    // 猜首段会错判 feature/x 这类本地分支。完整 ref 的未知命名空间（refs/stash 等）
+    // 在 --all 下也会出现，剥掉 refs/ 前缀再当胶囊文字。
+    std::string_view name = part;
+    if (name.rfind("refs/", 0) == 0) name.remove_prefix(5);
+    const bool remote = name.rfind("origin/", 0) == 0;
+    refs.push_back({std::string(name), remote ? GitRef::Kind::Remote : GitRef::Kind::Local});
   }
   return refs;
 }
@@ -123,8 +126,7 @@ bool is_porcelain_code(char c) {
 
 std::string git_branch_name_problem(std::string_view name) {
   // 照 git check-ref-format --branch 的规则在本地判，非法名不进 git 子进程。
-  while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.remove_prefix(1);
-  while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.remove_suffix(1);
+  // 这里不做 trim：调用方随后把同一个串交给 git，口径必须一致（首尾空格由下面的字符检查拦下）。
   if (name.empty()) return "请输入分支名";
   if (name.front() == '-') return "分支名不能以 - 开头";
   if (name == "@") return "分支名不能是 @";

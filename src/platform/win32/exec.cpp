@@ -65,4 +65,9 @@ ExecResult exec(const std::string& command) {
   return r;
 }
 
+std::string git_command(const std::string& command) {
+  // cmd.exe 不认 `VAR=0 cmd` 前缀，用 set 串起来；不引引号，避免干扰 exec 的 /s /c 包裹。
+  return "set GIT_OPTIONAL_LOCKS=0&&set GIT_TERMINAL_PROMPT=0&&" + command;
+}
+
 }  // namespace platform

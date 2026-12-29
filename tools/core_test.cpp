@@ -2216,6 +2216,7 @@ void test_git_model() {
             !core::git_branch_name_problem("x/.y").empty() &&
             !core::git_branch_name_problem("x.lock").empty() &&
             !core::git_branch_name_problem("has space").empty() &&
+            !core::git_branch_name_problem(" main ").empty() &&
             !core::git_branch_name_problem("a~b").empty() &&
             !core::git_branch_name_problem("@").empty() &&
             !core::git_branch_name_problem("HEAD").empty(),

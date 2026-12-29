@@ -20,4 +20,8 @@ ExecResult exec(const std::string& command) {
   return r;
 }
 
+std::string git_command(const std::string& command) {
+  return "GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 " + command;
+}
+
 }  // namespace platform
