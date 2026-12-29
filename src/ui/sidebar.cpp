@@ -68,6 +68,7 @@ Color git_mark_color(const Theme& t, char code) {
 core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
 
 void Sidebar::set_marks(std::map<std::string, char> marks) {
+  if (marks == marks_) return;
   marks_ = std::move(marks);
   file_marks_.clear();
   dir_marks_.clear();
@@ -1172,12 +1173,13 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
         file_code = it->second;
       else if (const auto it2 = marks_.find(row.node->path); it2 != marks_.end())
         file_code = it2->second;
-      // git status 对未跟踪目录只报 `?? dir/`：展开后的子文件继承目录的 U 修饰。
+      // 只有 git status 直接报出的未跟踪目录（如 ?? dir/）才记录在 file_marks_ 里；
+      // 不能查 dir_marks_，否则目录里只要有 1 个未跟踪文件，整目录所有干净文件都会被误标成 U。
       if (file_code == 0) {
         std::string anc = sidebar_path_key(v.parent_path(row.node->path), v);
         for (int guard = 0; guard < 64 && !anc.empty(); ++guard) {
-          const auto it = dir_marks_.find(anc);
-          if (it != dir_marks_.end() && it->second == 'U') {
+          const auto it = file_marks_.find(anc);
+          if (it != file_marks_.end() && it->second == 'U') {
             file_code = 'U';
             break;
           }

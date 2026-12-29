@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <string_view>
 #include <vector>
 
@@ -175,20 +176,19 @@ struct UiCompactScope {
   UiCompactScope& operator=(const UiCompactScope&) = delete;
 };
 
-/// 柔和多层圆角阴影：用极低透明度逐层扩散，替代生硬的纯黑直角投影。
-/// 浮层底部与四周方向性投影：贴合 macOS / VS Code 的层次感（先近景描边晕，再逐层向下扩散半影）。
+/// 柔和多层圆角阴影：16 层连续衰减（单层增量 <= 3.7/255），消除低层数阶梯色带，
+/// 在浅/深色主题及 HiDPI 缩放下接近真实高斯模糊的方向性投影。
 inline void draw_soft_shadow(Painter& p, Rect r, double radius) {
   if (r.empty()) return;
-  p.fill_rounded({r.x - 10, r.y + 4, r.w + 20, r.h + 22}, radius + 10,
-                 Color::hex(0x000000, 0.025));
-  p.fill_rounded({r.x - 7, r.y + 3, r.w + 14, r.h + 15}, radius + 7,
-                 Color::hex(0x000000, 0.04));
-  p.fill_rounded({r.x - 4, r.y + 2, r.w + 8, r.h + 10}, radius + 4,
-                 Color::hex(0x000000, 0.055));
-  p.fill_rounded({r.x - 2, r.y + 1, r.w + 4, r.h + 5}, radius + 2,
-                 Color::hex(0x000000, 0.07));
-  p.fill_rounded({r.x - 0.5, r.y, r.w + 1, r.h + 2}, radius + 0.5,
-                 Color::hex(0x000000, 0.08));
+  constexpr int kSteps = 16;
+  for (int i = kSteps; i >= 1; --i) {
+    const double t = static_cast<double>(i) / static_cast<double>(kSteps);
+    const double spread = t * 12.0;
+    const double oy = 0.5 + t * 5.0;
+    const double alpha = 0.0045 + 0.0115 * std::pow(1.0 - t, 2.2);
+    p.fill_rounded({r.x - spread, r.y + oy - spread, r.w + spread * 2.0, r.h + spread * 2.0},
+                   radius + spread, Color::hex(0x000000, alpha));
+  }
 }
 
 }  // namespace ui

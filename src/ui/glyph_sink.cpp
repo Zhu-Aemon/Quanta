@@ -17,9 +17,11 @@ class NativeGlyphSink final : public GlyphSink {
   const char* name() const override { return "default"; }
   void configure_font_options(cairo_t*) const override {}
   bool prefers_glyph_array() const override { return false; }
-  void draw_glyphs(cairo_t* cr, cairo_scaled_font_t*, const cairo_glyph_t* glyphs, int count,
+  void draw_glyphs(cairo_t* cr, cairo_scaled_font_t* sf, const cairo_glyph_t* glyphs, int count,
                    Color, bool) override {
-    if (count > 0) cairo_show_glyphs(cr, glyphs, count);
+    if (count <= 0) return;
+    if (sf && cairo_get_scaled_font(cr) != sf) cairo_set_scaled_font(cr, sf);
+    cairo_show_glyphs(cr, glyphs, count);
   }
 };
 
@@ -38,9 +40,11 @@ class AliasedGlyphSink final : public GlyphSink {
     cairo_font_options_destroy(opts);
   }
   bool prefers_glyph_array() const override { return false; }
-  void draw_glyphs(cairo_t* cr, cairo_scaled_font_t*, const cairo_glyph_t* glyphs, int count,
+  void draw_glyphs(cairo_t* cr, cairo_scaled_font_t* sf, const cairo_glyph_t* glyphs, int count,
                    Color, bool) override {
-    if (count > 0) cairo_show_glyphs(cr, glyphs, count);
+    if (count <= 0) return;
+    if (sf && cairo_get_scaled_font(cr) != sf) cairo_set_scaled_font(cr, sf);
+    cairo_show_glyphs(cr, glyphs, count);
   }
 };
 
@@ -93,6 +97,7 @@ class QuantizedSubpixelGlyphSink final : public GlyphSink {
         (fmt != CAIRO_FORMAT_RGB24 && fmt != CAIRO_FORMAT_ARGB32) || std::abs(sx - 1.0) > 1e-3 ||
         std::abs(sy - 1.0) > 1e-3 || std::abs(ctm.xx - 1.0) > 1e-3 ||
         std::abs(ctm.yy - 1.0) > 1e-3 || std::abs(ctm.xy) > 1e-3 || std::abs(ctm.yx) > 1e-3) {
+      if (sf && cairo_get_scaled_font(cr) != sf) cairo_set_scaled_font(cr, sf);
       cairo_show_glyphs(cr, glyphs, count);
       return;
     }

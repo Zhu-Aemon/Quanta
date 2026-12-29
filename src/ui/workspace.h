@@ -388,6 +388,11 @@ class Workspace {
   /// 统一同步 Python LSP 状态到单一事实源与设置面板。
   void sync_python_lsp_status(std::string active_label, std::string active_command,
                               std::string status_text);
+  /// 声明式状态栏命中表（统一 hover/cursor/click，彻底消除状态栏误穿透与漏同步）。
+  void add_status_bar_hit(const Rect& rect, double pad_x, int cursor,
+                          std::function<void()> on_click);
+  void rebuild_status_bar_hits();
+  bool handle_status_bar_click(double x, double y);
   /// 注入项目解释器的 Jedi 补全辅助进程（Python 编辑器补全优先走它，失败回退 LSP）。
   void set_python_completer(core::PythonCompleter* completer);
   /// 平台层提供的一次性命令执行器（用于 git）。
@@ -436,6 +441,8 @@ class Workspace {
   std::function<std::string(const std::string&)> ascii_alias_factory;
   /// 递归删除文件/目录（长路径安全）；未注入时退回 std::filesystem。
   std::function<bool(const std::string&)> remove_tree;
+  /// 移入系统回收站（优先于硬删 remove_tree，避免误删不可恢复）。
+  std::function<bool(const std::string&)> trash_path;
   /// 递归复制文件/目录（长路径安全）；未注入时退回 std::filesystem。
   std::function<bool(const std::string&, const std::string&)> copy_tree;
   /// Ctrl+Shift+G：源代码管理视图。
@@ -1658,6 +1665,7 @@ class Workspace {
     uint64_t ipython_rev = 0;
     uint64_t status_rev = 0;
     uint64_t debug_toolbar_rev = 0;
+    uint64_t overlay_rev = 0;
     bool operator==(const DrawnState&) const = default;
   } drawn_state_;
   DrawnState move_ack_state_;
@@ -1785,7 +1793,15 @@ class Workspace {
   Rect status_cmake_action_debug_rect_;
   Rect status_csv_toggle_rect_;
   Rect status_python_rect_;
+  Rect status_lsp_rect_;
   Rect status_lsp_down_rect_;
+  struct StatusBarHit {
+    Rect rect;
+    double pad_x = 0.0;
+    int cursor = 4;
+    std::function<void()> on_click;
+  };
+  std::vector<StatusBarHit> status_bar_hits_;
   core::PythonLspStatus py_lsp_status_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;
