@@ -318,19 +318,27 @@ Rect SearchView::field_rect(Field field) const {
   const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
                    input_h()};
   if (field == Field::Query) return query;
-  const double btn_w = replace_button_rect().w;
+  const Rect one_btn = replace_one_button_rect();
+  const double buttons_w = query.right() - one_btn.x;
   const Rect replace{query.x, query.bottom() + 6,
-                     std::max(40.0, query.w - btn_w - 6), input_h()};
+                     std::max(40.0, query.w - buttons_w - 6), input_h()};
   if (field == Field::Replace) return replace;
   const Rect include{query.x, query.bottom() + 6 + input_h() + 6, query.w, filter_h()};
   if (field == Field::Include) return include;
   return Rect{query.x, include.bottom() + 4, query.w, filter_h()};
 }
 
-Rect SearchView::replace_button_rect() const {
+Rect SearchView::replace_one_button_rect() const {
   const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
                    input_h()};
-  return Rect{query.right() - 72.0, query.bottom() + 6, 72.0, input_h()};
+  const Rect all_btn = replace_all_button_rect();
+  return Rect{all_btn.x - 4.0 - 46.0, query.bottom() + 6, 46.0, input_h()};
+}
+
+Rect SearchView::replace_all_button_rect() const {
+  const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
+                   input_h()};
+  return Rect{query.right() - 76.0, query.bottom() + 6, 76.0, input_h()};
 }
 
 Rect SearchView::input_rect() const { return field_rect(Field::Query); }
@@ -426,15 +434,16 @@ void SearchView::draw(Painter& p, const Theme& t) {
   draw_field(p, t, Field::Query, "输入关键字后回车", false);
   draw_field(p, t, Field::Replace, "替换为…（留空等于删除）", true);
   {
-    const Rect rbtn = replace_button_rect();
     const bool enabled = !query_.text.empty();
-    p.fill_rounded(rbtn, 6, enabled               ? ui_active_row(t)
-                            : hot_replace_        ? ui_hover(t)
-                                                  : t.elevated);
-    p.frame_rounded(rbtn, 6, enabled ? t.accent : t.border.with_alpha(0.75), 1);
-    const double lw = p.text_width("全部替换");
-    p.text(rbtn.x + std::max(2.0, (rbtn.w - lw) / 2), rbtn.y + (rbtn.h - lh) / 2 + asc,
-           "全部替换", enabled ? t.text_primary : t.text_secondary);
+    const auto draw_btn = [&](const Rect& rect, std::string_view label, bool hot) {
+      p.fill_rounded(rect, 6, enabled ? ui_active_row(t) : hot ? ui_hover(t) : t.elevated);
+      p.frame_rounded(rect, 6, enabled ? t.accent : t.border.with_alpha(0.75), 1);
+      const double lw = p.text_width(label);
+      p.text(rect.x + std::max(2.0, (rect.w - lw) / 2), rect.y + (rect.h - lh) / 2 + asc, label,
+             enabled ? t.text_primary : t.text_secondary);
+    };
+    draw_btn(replace_one_button_rect(), "替换", hot_replace_one_);
+    draw_btn(replace_all_button_rect(), "全部替换", hot_replace_all_);
   }
   draw_field(p, t, Field::Include, "包含：*.cpp, src/", true);
   draw_field(p, t, Field::Exclude, "排除：build, *.min.js", true);
@@ -579,10 +588,15 @@ int SearchView::mouse_down(double x, double y, bool shift) {
   ++ui_rev_;
   dragging_ = false;
   {
-    const Rect rbtn = replace_button_rect();
-    if (x >= rbtn.x && x < rbtn.right() && y >= rbtn.y && y < rbtn.bottom()) {
+    const Rect all_btn = replace_all_button_rect();
+    if (x >= all_btn.x && x < all_btn.right() && y >= all_btn.y && y < all_btn.bottom()) {
       set_focus(true);
       return -4;
+    }
+    const Rect one_btn = replace_one_button_rect();
+    if (x >= one_btn.x && x < one_btn.right() && y >= one_btn.y && y < one_btn.bottom()) {
+      set_focus(true);
+      return -5;
     }
   }
   for (int i = 0; i < 4; ++i) {
@@ -621,13 +635,17 @@ void SearchView::mouse_move(double x, double y) {
   if (!visible_) return;
   const int prev_opt = hot_option_;
   const int prev_hot = hot_;
-  const bool prev_replace = hot_replace_;
+  const bool prev_replace_one = hot_replace_one_;
+  const bool prev_replace_all = hot_replace_all_;
   if (focus_ && dragging_) {
     move_cursor(edit(field_), offset_at(field_, x), true);
     ++ui_rev_;
   }
-  const Rect rbtn = replace_button_rect();
-  hot_replace_ = x >= rbtn.x && x < rbtn.right() && y >= rbtn.y && y < rbtn.bottom();
+  const auto in_rect = [&](const Rect& r) {
+    return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+  };
+  hot_replace_one_ = in_rect(replace_one_button_rect());
+  hot_replace_all_ = in_rect(replace_all_button_rect());
   hot_option_ = -1;
   for (int i = 0; i < 4; ++i) {
     const Rect opt = option_rect(i);
@@ -641,10 +659,23 @@ void SearchView::mouse_move(double x, double y) {
   if (x >= area_.x && x < area_.right() && y >= top && y < area_.bottom()) {
     hot_ = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
   }
-  if (hot_option_ != prev_opt || hot_ != prev_hot || hot_replace_ != prev_replace) ++ui_rev_;
+  if (hot_option_ != prev_opt || hot_ != prev_hot || hot_replace_one_ != prev_replace_one ||
+      hot_replace_all_ != prev_replace_all)
+    ++ui_rev_;
 }
 
 void SearchView::mouse_up() { dragging_ = false; }
+
+void SearchView::select_hit(int index) {
+  if (hits_.empty()) {
+    selected_ = -1;
+    ++ui_rev_;
+    return;
+  }
+  selected_ = std::clamp(index, 0, static_cast<int>(hits_.size()) - 1);
+  ensure_selected_visible();
+  ++ui_rev_;
+}
 
 void SearchView::scroll(double rows) {
   const double body = area_.bottom() - (option_rect(0).bottom() + 16 + lh_);

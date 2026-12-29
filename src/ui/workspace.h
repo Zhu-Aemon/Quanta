@@ -885,8 +885,11 @@ class Workspace {
   void run_replace_in_files(const std::string& repl);
   /// 侧栏搜索结果里的「全部替换」：按当前查询重新搜索后确认并替换。
   void replace_in_sidebar();
+  /// 侧栏搜索结果里的「替换」：替换当前选中的命中（无选中则第一条），随后选中下一条。
+  void replace_one_in_sidebar();
   void apply_global_replace(const std::vector<core::SearchHit>& hits, const std::string& repl,
-                            bool preserve_case);
+                            bool preserve_case, bool refresh_search = true,
+                            bool keep_backups = false);
   /// 全局替换的大小写模式：侧栏搜索选项和「在文件中替换」共用。
   void toggle_preserve_case();
   void undo_global_replace();
@@ -1514,6 +1517,7 @@ class Workspace {
   std::string replace_query_;
   std::string replace_text_;
   std::string sidebar_replace_text_;
+  int pending_sidebar_select_ = -1;
   struct ReplaceBackup {
     std::string path;
     std::string before;

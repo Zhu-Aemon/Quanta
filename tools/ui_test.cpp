@@ -1565,6 +1565,7 @@ void test_search_view_editing() {
   check(filters.replacement() == "replacement" && !filters.take_options_changed(),
         "编辑替换内容不触发重新搜索");
   check(filters.mouse_down(170, 90) == -4, "点击「全部替换」按钮发出替换请求");
+  check(filters.mouse_down(120, 90) == -5, "点击「替换」按钮发出逐个替换请求");
   results.key(alt('p'));
   check(results.options().preserve_case && results.take_options_changed(),
         "Alt+P 打开保留大小写并触发重搜");

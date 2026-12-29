@@ -2012,6 +2012,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       run_sidebar_search();
     else if (hit == -4)
       replace_in_sidebar();
+    else if (hit == -5)
+      replace_one_in_sidebar();
     else
       open_search_hit(hit);
     return;
@@ -3492,7 +3494,7 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
             }
             if (ev.key == Key::Enter) {
               if (search_view_.replace_field_focused() && !ev.ctrl && !ev.alt && !ev.shift) {
-                replace_in_sidebar();
+                replace_one_in_sidebar();
                 return true;
               }
               const int selected = search_view_.selected_hit();
@@ -3510,6 +3512,7 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
           },
           [this](std::string_view s) {
             search_view_.text(std::string(s));
+            if (search_view_.take_options_changed()) run_sidebar_search();
             return true;
           },
           [this, caret_from](int& x, int& y, int& h) {

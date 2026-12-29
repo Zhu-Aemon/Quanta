@@ -952,9 +952,128 @@ void test_sidebar_search_replace(const fs::path& root) {
   ws.key(select_all);
   ws.text("-OTHER");
   ws.key(enter);
-  check(wait_search(), "替换框回车弹出确认菜单");
+  check(read_file(b) == "second -OTHER\n", "替换框回车逐个替换当前命中");
+  check(wait_search(), "逐个替换后侧栏自动刷新结果");
+}
+
+void test_sidebar_replace_filter_and_step(const fs::path& root) {
+  const fs::path project = root / "sidebar-filter-replace";
+  const fs::path a = project / "a.py";
+  const fs::path b = project / "b.py";
+  const fs::path c = project / "c.py";
+  const fs::path d = project / "d.txt";
+  for (const fs::path& f : {a, b, c, d}) write_file(f, "v = 123456\n");
+
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  const auto wait_search = [&ws] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  const auto find_text = [&](const std::string& needle, bool exact, double& x, double& y) {
+    PositionPainter p;
+    ws.draw(p);
+    for (const auto& e : p.entries) {
+      if (exact ? e.text == needle : e.text.find(needle) != std::string::npos) {
+        x = e.x;
+        y = e.baseline;
+        return true;
+      }
+    }
+    return false;
+  };
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  ws.key(search);
+  double x = 0;
+  double y = 0;
+  check(find_text("包含：*.cpp", false, x, y), "侧栏过滤输入框可见");
+  ws.mouse_down(x + 2, y - 7, false);
+  ws.text("*.py");
+  check(find_text("输入关键字后回车", false, x, y), "侧栏搜索输入框可见");
+  ws.mouse_down(x + 2, y - 7, false);
+  ws.text("123456");
   ws.key(enter);
-  check(read_file(b) == "second -OTHER\n", "替换框回车同样执行全局替换");
+  check(wait_search(), "带 *.py 过滤的搜索收到结果");
+  check(find_text("替换为", false, x, y), "侧栏替换输入框可见");
+  ws.mouse_down(x + 2, y - 7, false);
+  ws.text("999999");
+  check(find_text("全部替换", true, x, y), "全部替换按钮可见");
+  ws.mouse_down(x + 5, y - 7, false);
+  check(wait_search(), "过滤后的全部替换收到确认");
+  ws.key(enter);
+  check(read_file(a) == "v = 999999\n" && read_file(b) == "v = 999999\n" &&
+            read_file(c) == "v = 999999\n" && read_file(d) == "v = 123456\n",
+        "带包含过滤的全部替换不会改动被排除的 .txt 文件");
+
+  // 场景二：多命中选择后逐个替换，自动跳到下一条。
+  const fs::path project2 = root / "sidebar-step-replace";
+  const fs::path s_a = project2 / "a.py";
+  const fs::path s_b = project2 / "b.py";
+  const fs::path s_c = project2 / "c.py";
+  const fs::path s_d = project2 / "d.txt";
+  for (const fs::path& f : {s_a, s_b, s_c, s_d}) write_file(f, "v = 123456\n");
+
+  ui::Workspace ws2(ui::Theme{});
+  ws2.set_metrics(8, 16, 20, 15);
+  ws2.resize(1280, 860);
+  ws2.open_folder(project2.string());
+  const auto wait_search2 = [&ws2] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws2.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  const auto find_text2 = [&](const std::string& needle, bool exact, double& x2, double& y2) {
+    PositionPainter p;
+    ws2.draw(p);
+    for (const auto& e : p.entries) {
+      if (exact ? e.text == needle : e.text.find(needle) != std::string::npos) {
+        x2 = e.x;
+        y2 = e.baseline;
+        return true;
+      }
+    }
+    return false;
+  };
+  ws2.key(search);
+  check(find_text2("包含：*.cpp", false, x, y), "侧栏过滤输入框可见（逐个替换）");
+  ws2.mouse_down(x + 2, y - 7, false);
+  ws2.text("*.py");
+  check(find_text2("输入关键字后回车", false, x, y), "侧栏搜索输入框可见（逐个替换）");
+  ws2.mouse_down(x + 2, y - 7, false);
+  ws2.text("123456");
+  ws2.key(enter);
+  check(wait_search2(), "逐个替换测试搜索结果就绪");
+  check(find_text2("替换为", false, x, y), "替换输入框可见（逐个替换）");
+  ws2.mouse_down(x + 2, y - 7, false);
+  ws2.text("888888");
+  ui::KeyEvent down;
+  down.key = ui::Key::Down;
+  ws2.key(down);
+  ws2.key(down);
+  check(find_text2("替换", true, x, y), "逐个替换按钮可见");
+  ws2.mouse_down(x + 5, y - 7, false);
+  check(read_file(s_b) == "v = 888888\n" && read_file(s_a) == "v = 123456\n" &&
+            read_file(s_c) == "v = 123456\n" && read_file(s_d) == "v = 123456\n",
+        "逐个替换只改当前选中的命中");
+  check(wait_search2(), "逐个替换后自动刷新结果");
+  check(find_text2("替换", true, x, y), "逐个替换按钮仍可见");
+  ws2.mouse_down(x + 5, y - 7, false);
+  check(read_file(s_c) == "v = 888888\n" && read_file(s_a) == "v = 123456\n" &&
+            read_file(s_d) == "v = 123456\n",
+        "逐个替换后自动选中下一条继续替换");
+  check(wait_search2(), "下一条替换后结果刷新");
 }
 
 void test_global_replace_preserve_case(const fs::path& root) {
@@ -17883,6 +18002,7 @@ int main(int argc, char** argv) {
   test_global_empty_replace(temp.path);
   test_search_excludes_settings(temp.path);
   test_sidebar_search_replace(temp.path);
+  test_sidebar_replace_filter_and_step(temp.path);
   test_global_replace_preserve_case(temp.path);
   test_find_bar_click_editor_and_replace_toggle(temp.path);
   test_global_replace_cancellation(temp.path);

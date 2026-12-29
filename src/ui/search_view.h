@@ -57,7 +57,10 @@ class SearchView {
   void clear_results();
   const std::string& replacement() const { return replace_.text; }
   bool replace_field_focused() const { return focus_ && field_ == Field::Replace; }
-  Rect replace_button_rect() const;
+  Rect replace_one_button_rect() const;
+  Rect replace_all_button_rect() const;
+  /// 选中第 index 条结果（越界时夹到首尾，空列表清空选中）并滚到可见位置。
+  void select_hit(int index);
 
   size_t hit_count() const { return hits_.size(); }
   const Hit& hit(size_t i) const { return hits_[i]; }
@@ -140,7 +143,8 @@ class SearchView {
   int selected_ = -1;
   int hot_ = -1;
   int hot_option_ = -1;
-  bool hot_replace_ = false;
+  bool hot_replace_one_ = false;
+  bool hot_replace_all_ = false;
   uint64_t ui_rev_ = 0;
   double adv_ = 9;
   double adv_wide_ = 18;

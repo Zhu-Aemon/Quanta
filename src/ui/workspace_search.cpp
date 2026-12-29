@@ -401,6 +401,10 @@ bool Workspace::poll_search() {
     if (completion.query != search_view_.query()) return false;
     search_view_.set_results(std::move(completion.result.hits), completion.query,
                              completion.result.truncated, completion.result.error);
+    if (pending_sidebar_select_ >= 0) {
+      search_view_.select_hit(pending_sidebar_select_);
+      pending_sidebar_select_ = -1;
+    }
     return true;
   }
 
@@ -551,6 +555,25 @@ void Workspace::replace_in_sidebar() {
 }
 
 
+void Workspace::replace_one_in_sidebar() {
+  const std::string query = search_view_.query();
+  if (query.empty() || search_view_.hit_count() == 0) {
+    notify("先搜索出可替换的结果");
+    return;
+  }
+  int index = search_view_.selected_hit();
+  if (index < 0) index = 0;
+  if (index >= static_cast<int>(search_view_.hit_count())) return;
+  const core::SearchHit hit = search_view_.hit(static_cast<size_t>(index));
+  const std::string repl = search_view_.replacement();
+  const bool preserve_case = search_view_.options().preserve_case;
+  apply_global_replace({hit}, repl, preserve_case, false, true);
+  // 刷新结果后选中原位置的下一条；连续点「替换」即可跨文件逐个替换。
+  pending_sidebar_select_ = index;
+  run_sidebar_search();
+}
+
+
 void Workspace::toggle_preserve_case() {
   search_view_.toggle_preserve_case();
   notify(search_view_.options().preserve_case ? "全局替换将保留每个命中的大小写"
@@ -559,10 +582,11 @@ void Workspace::toggle_preserve_case() {
 
 
 void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
-                                     const std::string& repl, bool preserve_case) {
+                                     const std::string& repl, bool preserve_case,
+                                     bool refresh_search, bool keep_backups) {
   std::map<std::string, std::vector<core::SearchHit>> by_path;
   for (const core::SearchHit& hit : hits) by_path[hit.path].push_back(hit);
-  replace_backups_.clear();
+  if (!keep_backups) replace_backups_.clear();
   size_t changed_files = 0;
   size_t replacements = 0;
   size_t failed = 0;
@@ -618,7 +642,8 @@ void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
   notify(message);
   lsp_dirty_ = true;
   // 替换后旧结果的行号/文本已经过期，侧栏开着时刷新一次。
-  if (search_view_.visible() && !search_view_.query().empty()) run_sidebar_search();
+  if (refresh_search && search_view_.visible() && !search_view_.query().empty())
+    run_sidebar_search();
 }
 
 
