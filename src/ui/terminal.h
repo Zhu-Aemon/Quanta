@@ -176,9 +176,11 @@ class Terminal {
   bool theme_synced_ = false;
   struct InlineImage {
     std::string file;
-    std::string marker;  // 终端里不可见的定位标记（SGR conceal）；图随该行滚动/回滚
-    int anchor_row = 0;  // 回滚缓冲绝对行号（含滚动偏移）
-    int rows = 1;        // 占用的终端行数
+    /// 定位标记：number=true 时是每行标记的前缀（"__QIMG0005_"），
+    /// 否则是 Windows 预打印占位行里的完整 marker。
+    std::string marker;
+    bool numbered = false;
+    int rows = 1;  // 占用的终端行数（窗口缩放时图片在块内等比适配）
     int width = 0;
     int height = 0;
     std::vector<unsigned char> pixels;

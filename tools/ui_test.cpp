@@ -2522,6 +2522,48 @@ void test_editor_highlight_version_cache() {
   check(!view.needs_highlight(), "重绘后高亮缓存重新对齐新版本");
 }
 
+void test_terminal_inline_image_adaptive() {
+  class ImgPainter : public RecordingPainter {
+   public:
+    void image(ui::Rect r, const unsigned char*, int, int) override { images.push_back(r); }
+    std::vector<ui::Rect> images;
+  };
+  ui::Theme theme{};
+  ui::Terminal term;
+  term.set_visible(true);
+  term.set_metrics(9, 18, 20, 15);
+  term.set_show_header(false);
+  term.resize({0, 0, 380, 460});
+  term.feed("In [1]: df.plot()\r\nOut[1]: <Axes>\r\n");
+  std::vector<unsigned char> pixels(200 * 100 * 4, 0x7f);
+  term.add_inline_image("figures/fig_0001.png", pixels, 200, 100);
+  const auto aspect_ok = [](const ui::Rect& r) {
+    return r.w > 0 && r.h > 0 && std::abs(r.w / r.h - 2.0) < 0.03;
+  };
+  ImgPainter p1;
+  term.draw(p1, theme);
+  check(p1.images.size() == 1 && aspect_ok(p1.images[0]) && p1.images[0].w <= 368.5,
+        "终端内嵌图：按控制台宽度等比绘制");
+  const ui::Rect r1 = p1.images[0];
+  term.resize({0, 0, 260, 300});
+  ImgPainter p2;
+  term.draw(p2, theme);
+  check(p2.images.size() == 1 && aspect_ok(p2.images[0]) && p2.images[0].w <= 248.5 &&
+            p2.images[0].h <= 300.5,
+        "终端内嵌图：面板缩窄/变矮后等比适配可见区域");
+  term.resize({0, 0, 520, 500});
+  ImgPainter p3;
+  term.draw(p3, theme);
+  check(p3.images.size() == 1 && aspect_ok(p3.images[0]) && p3.images[0].w <= 508.5 &&
+            p3.images[0].w >= r1.w - 0.5,
+        "终端内嵌图：面板变宽后保持比例并随宽度放大");
+  term.resize({0, 0, 260, 200});
+  ImgPainter p4;
+  term.draw(p4, theme);
+  check(p4.images.size() == 1 && aspect_ok(p4.images[0]) && p4.images[0].h <= 200.5,
+        "终端内嵌图：窗口变矮内容滚动后仍等比显示");
+}
+
 void test_terminal_trim_preserves_view_state() {
   const auto output = [](int begin, int end) {
     std::string text;
@@ -4930,6 +4972,7 @@ int main() {
   test_match_result_limit();
   test_editor_highlight_version_cache();
   test_terminal_trim_preserves_view_state();
+  test_terminal_inline_image_adaptive();
   test_terminal_utf8_selection();
   test_terminal_wide_cursor_controls();
   test_terminal_search_cache_updates();

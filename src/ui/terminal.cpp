@@ -398,9 +398,10 @@ void Terminal::add_inline_image(std::string file, std::vector<unsigned char> arg
   const double inner_h = std::max(0.0, area_.h - header_h_ - kPadY * 2);
   const int visible_rows =
       std::max(2, static_cast<int>(std::floor(inner_h / std::max(1.0, lh_))));
-  // 优先按控制台宽度等比放大；图太高时收一点尺寸，保证整张图和下一行提示符同时可见。
-  const int max_rows = std::max(2, visible_rows - 1);
-  int rows = std::max(2, static_cast<int>(std::ceil(img_h / std::max(1.0, lh_))));
+  // 图片在块内按当前宽度/高度实时等比适配，占位块多留 1 行余量，
+  // 面板变宽时图还能长一点；至少留 2 行给提示符，超出时可随终端滚动查看。
+  const int max_rows = std::max(2, visible_rows - 2);
+  int rows = std::max(2, static_cast<int>(std::ceil(img_h / std::max(1.0, lh_)))) + 1;
   if (rows > max_rows) rows = max_rows;
   int cx = 0, cy = 0;
   if (!vt_.cursor_position(cx, cy)) cy = std::max(0, vt_.rows() - 1);
@@ -408,25 +409,23 @@ void Terminal::add_inline_image(std::string file, std::vector<unsigned char> arg
     // 当前行已有提示符/输出：先换一行再锚定图，否则内嵌图会盖住 In [2]: 让用户以为卡死。
     feed("\r\n");
   }
-  size_t total = 0, off = 0, len = 0;
-  vt_.scrollbar(total, off, len);
-  if (!vt_.cursor_position(cx, cy)) cy = std::max(0, vt_.rows() - 1);
-  // 图下方还要留给 IPython 的 Out[n] 与下一个提示符；按当前光标位置限制图高，
-  // 保证 ACK 后打印的提示符就在可见范围内（否则会像“卡住”/要滚动才看得到）。
-  const int vh = std::max(2, static_cast<int>(vt_.rows()));
-  const int room = std::max(2, vh - std::max(0, cy) - 2);
-  if (rows > room) rows = room;
-  // 用不可见 SGR 8 标记占位行：标记随终端文本一起滚动/回滚，绘制时按标记所在行定位图片。
-  // 不能依赖 scrollbar 绝对行号（Ghostty 的 scrollbar.offset 在 ConPTY 输出下不可靠）。
-  char mbuf[32] = {0};
-  std::snprintf(mbuf, sizeof(mbuf), "__QIMG%04d__", ++inline_marker_seq_);
-  const std::string marker = mbuf;
-  std::string mark_line = "\x1b[8m" + marker + "\x1b[0m";
-  for (int i = 0; i < rows; ++i) mark_line += "\r\n";
-  feed(mark_line);
+  // 每行都放一个不可见 SGR 8 编号标记：任何一行滚进/滚出视口时都能换算图片顶部行号，
+  // 窗口缩放或部分滚动时图片都能正确跟随、局部显示，不会整块消失或拉伸变形。
+  char prefix_buf[32] = {0};
+  std::snprintf(prefix_buf, sizeof(prefix_buf), "__QIMG%04d_", ++inline_marker_seq_);
+  const std::string prefix = prefix_buf;
+  std::string mark_lines;
+  mark_lines.reserve(static_cast<size_t>(rows) * 30);
+  for (int i = 0; i < rows; ++i) {
+    char tok[48] = {0};
+    std::snprintf(tok, sizeof(tok), "\x1b[8m%s%02d__\x1b[0m\r\n", prefix.c_str(), i);
+    mark_lines += tok;
+  }
+  feed(mark_lines);
   InlineImage image;
   image.file = std::move(file);
-  image.marker = marker;
+  image.marker = prefix;
+  image.numbered = true;
   image.rows = rows;
   image.width = width;
   image.height = height;
@@ -1028,10 +1027,12 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
     }
   };
 
-  std::vector<int> inline_vp_rows(inline_images_.size(), -1);
+  constexpr int kNoRow = -1000000;
+  std::vector<int> inline_vp_rows(inline_images_.size(), kNoRow);
   if (!inline_images_.empty()) {
-    // 用屏幕文本定位不可见图的 marker 行：视口滚动/回滚时行号随之变化，图片跟着文本走。
-    const std::string screen = vt_.screen_text(false);
+    // 用逐行视口文本定位不可见图的 marker 行（不能合并软换行，否则行号与视口错位）。
+    // 编号标记允许任意一行可见时换算出图片顶部行号（可为负，由 body_clip 裁掉超出部分）。
+    const std::string screen = vt_.viewport_rows_text();
     size_t s = 0;
     int line_no = 0;
     while (s < screen.size() && line_no < static_cast<int>(vt_.rows())) {
@@ -1039,8 +1040,25 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
       const size_t e = nl == std::string::npos ? screen.size() : nl;
       const std::string_view line(screen.data() + s, e - s);
       for (size_t ii = 0; ii < inline_images_.size(); ++ii) {
-        if (line.find(inline_images_[ii].marker) != std::string_view::npos)
+        const InlineImage& image = inline_images_[ii];
+        const size_t pos = line.find(image.marker);
+        if (pos == std::string_view::npos) continue;
+        if (!image.numbered) {
           inline_vp_rows[ii] = line_no;
+          continue;
+        }
+        size_t q = pos + image.marker.size();
+        int row_index = 0;
+        bool digits = false;
+        while (q < line.size() && line[q] >= '0' && line[q] <= '9') {
+          row_index = row_index * 10 + (line[q] - '0');
+          digits = true;
+          ++q;
+        }
+        if (!digits) continue;
+        const int top = line_no - row_index;
+        if (inline_vp_rows[ii] == kNoRow || top > inline_vp_rows[ii])
+          inline_vp_rows[ii] = top;
       }
       if (nl == std::string::npos) break;
       s = nl + 1;
@@ -1315,15 +1333,27 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
     p.clip(clip);
     for (size_t ii = 0; ii < inline_images_.size(); ++ii) {
       const InlineImage& image = inline_images_[ii];
-      // 顶部行 = 不可见标记文本当前所在的视口行；文本滚动/回滚时图和标记一起移动。
+      // 顶部行 = 图片占位块在视口里的行号（来自任一可见行标记）；可部分/全部在视口外。
       const int top_row = inline_vp_rows[ii];
-      if (top_row < 0) continue;
-      const double full_h = image.rows * lh_;
-      const double full_w = std::min(area_.w - kPadX * 2.0,
-                                     full_h * image.width / std::max(1, image.height));
-      const Rect dst{area_.x + (area_.w - full_w) * 0.5, y0 + top_row * lh_, full_w, full_h};
-      if (dst.bottom() < clip.y || dst.y > clip.bottom()) continue;
-      p.fill(dst, t.panel);
+      if (top_row == kNoRow) continue;
+      if (top_row >= static_cast<int>(vt_.rows()) || top_row + image.rows <= 0) continue;
+      const double block_y = y0 + top_row * lh_;
+      const double block_h = image.rows * lh_;
+      const double vis_top = std::max(block_y, clip.y);
+      const double vis_bottom = std::min(block_y + block_h, clip.bottom());
+      if (vis_bottom <= vis_top) continue;
+      const double vis_h = vis_bottom - vis_top;
+      const double avail_w = std::max(1.0, area_.w - kPadX * 2.0);
+      // 始终等比适配：宽度随控制台/面板变化自适应；窗口变矮时按当前可见区域缩放，
+      // 保证整张图完整可见，不再拉伸变形或截断消失。
+      const double scale = std::min(avail_w / std::max(1, image.width),
+                                    vis_h / std::max(1, image.height));
+      const double full_w = image.width * scale;
+      const double full_h = image.height * scale;
+      const double dst_x = area_.x + (area_.w - full_w) * 0.5;
+      const double dst_y = vis_top + (vis_h - full_h) * 0.5;
+      const Rect dst{dst_x, dst_y, full_w, full_h};
+      p.fill(Rect{area_.x, block_y, area_.w, block_h}, t.panel);
       p.image(dst, image.pixels.data(), image.width, image.height);
     }
     p.restore();

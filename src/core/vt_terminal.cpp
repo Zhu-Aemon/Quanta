@@ -943,6 +943,39 @@ std::string VtTerminal::screen_text(bool include_scrollback) const {
   return out;
 }
 
+std::string VtTerminal::viewport_rows_text() const {
+  if (!impl_->term) return {};
+  GhosttyFormatter fmt = nullptr;
+  if (ghostty_formatter_terminal_new(nullptr, &fmt, impl_->term) != GHOSTTY_SUCCESS) return {};
+  GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+  bool unwrap = false;
+  bool trim = true;
+  ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_EMIT, &emit);
+  ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
+  ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_TRIM, &trim);
+  GhosttyPoint p0{};
+  p0.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+  p0.value.coordinate = {0, 0};
+  GhosttyPoint p1{};
+  p1.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+  p1.value.coordinate = {static_cast<uint16_t>(std::max(0, impl_->cols - 1)),
+                         static_cast<uint16_t>(std::max(0, impl_->rows - 1))};
+  GhosttySelection sel{};
+  if (ghostty_terminal_grid_ref(impl_->term, p0, &sel.start) == GHOSTTY_SUCCESS &&
+      ghostty_terminal_grid_ref(impl_->term, p1, &sel.end) == GHOSTTY_SUCCESS) {
+    ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_SELECTION, &sel);
+  }
+  uint8_t* buf = nullptr;
+  size_t len = 0;
+  std::string out;
+  if (ghostty_formatter_format_alloc(fmt, nullptr, &buf, &len) == GHOSTTY_SUCCESS && buf) {
+    out.assign(reinterpret_cast<const char*>(buf), len);
+    ghostty_free(nullptr, buf, len);
+  }
+  ghostty_formatter_free(fmt);
+  return out;
+}
+
 bool VtTerminal::render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_bg_out,
                               VtRgb& def_fg_out,
                               const std::function<void(const VtRowView&)>& visit_row) {

@@ -201,6 +201,9 @@ class VtTerminal {
 
   /// 无头读取整屏/历史文本（测试与无障碍检查用）。
   std::string screen_text(bool include_scrollback = false) const;
+  /// 逐视口行读取文本（不合并软换行）：每个视口行恰好对应输出的一行，
+  /// 供终端内嵌图按视口行号定位占位标记。
+  std::string viewport_rows_text() const;
 
   /// force_all=false 时仅回调脏行（含光标移出/移入行）；返回本次是否有画面变化。
   bool render_frame(bool force_all, VtCursor& cursor_out, VtRgb& def_bg_out, VtRgb& def_fg_out,
