@@ -227,19 +227,26 @@ void Document::set_replacer(Replacer replacer) { g_replacer = std::move(replacer
 void Document::set_syncer(Syncer syncer) { g_syncer = std::move(syncer); }
 
 Document Document::open(const std::string& path, Vfs* vfs) {
-  Document d;
-  d.path_ = path;
-  d.vfs_ = vfs;
   std::string raw;
+  int64_t remote_mtime = 0;
   if (vfs && vfs->is_remote()) {
-    d.remote_mtime_ns_ = vfs->stat(path).mtime_ns;
+    remote_mtime = vfs->stat(path).mtime_ns;
     std::string err;
     if (!vfs->read_file(path, raw, &err))
       throw std::runtime_error(err.empty() ? "打不开文件: " + path : err);
-  } else {
-    d.mtime_ = mtime_of(path);
-    raw = read_file(path);
+    return from_bytes(path, vfs, std::move(raw), remote_mtime);
   }
+  Document d = from_bytes(path, vfs, read_file(path), 0);
+  d.mtime_ = mtime_of(path);
+  return d;
+}
+
+Document Document::from_bytes(const std::string& path, Vfs* vfs, std::string raw,
+                              int64_t remote_mtime_ns) {
+  Document d;
+  d.path_ = path;
+  d.vfs_ = vfs;
+  d.remote_mtime_ns_ = remote_mtime_ns;
   d.text_ = strip_utf8_bom(std::move(raw), d.utf8_bom_);
   // 不是合法 UTF-8 的按 GB18030 试一次（GBK 的超集，覆盖绝大多数中文老文件）。
   // 只有「解码再编码能逐字节还原」才接受，否则老文件/二进制会被误判并在保存时转码损坏。

@@ -11,6 +11,8 @@
 #include "ui/theme.h"
 
 namespace core {
+struct DirEntry;
+struct FileStat;
 class Vfs;
 }
 
@@ -25,8 +27,14 @@ enum class FileMode { Open, Save, Folder };
 class FileDialog {
  public:
   void set_vfs(core::Vfs* vfs) { vfs_ = vfs; }
+  void set_async_remote(bool on) { async_remote_ = on; }
   void open(FileMode mode, const std::filesystem::path& start, const std::string& name);
   void open_utf8(FileMode mode, const std::string& start, const std::string& name);
+  std::string take_pending_dir();
+  std::string take_pending_confirm();
+  void apply_remote_dir(const std::string& dir, const core::FileStat& st,
+                        const std::vector<core::DirEntry>& list);
+  void apply_remote_confirm(const std::string& target, const core::FileStat& st);
   bool active() const { return active_; }
   bool hit_input(double x, double y) const {
     return active_ && input_.w > 0 && x >= input_.x && x <= input_.right() && y >= input_.y &&
@@ -81,6 +89,11 @@ class FileDialog {
   bool has_result_ = false;
   bool input_dragging_ = false;
   bool show_hidden_ = false;
+  bool async_remote_ = false;
+  bool loading_ = false;
+  std::string pending_dir_;
+  std::string pending_confirm_;
+  uint64_t async_gen_ = 0;
   int hot_btn_ = 0;    // 0=无, 1=确认, 2=取消, 3=上级, 4=隐藏文件, 5=主目录
   int hot_crumb_ = -1;
   int hot_row_ = -1;

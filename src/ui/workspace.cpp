@@ -624,7 +624,7 @@ void Workspace::right_click(double x, double y) {
     ctx_.open(x, y, {{"新建文件", [this, root] { prompt_new(root, false); }},
                      {"新建文件夹", [this, root] { prompt_new(root, true); }},
                      {"刷新", [this] {
-                        sidebar_.reload();
+                        refresh_remote_sidebar_async();
                         scm_refresh();
                       }}});
     return;
@@ -642,7 +642,7 @@ void Workspace::right_click(double x, double y) {
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
   items.push_back({"", {}, true});
   if (!is_dir) {
-    items.push_back({"打开文件", [this, path] { open_or_focus(path, false); }, false, "Enter"});
+    items.push_back({"打开文件", [this, path] { open_or_focus_ui(path, false); }, false, "Enter"});
     items.push_back({"选择以比较", [this, path] { compare_path_ = path; }});
     if (!compare_path_.empty() && compare_path_ != path) {
       const std::string other = compare_path_;
@@ -1046,8 +1046,9 @@ void Workspace::key(const KeyEvent& raw_ev) {
     }
     std::string opened;
     if (sidebar_.key(ev, opened)) {
+      pump_remote_ui_requests();
       if (!opened.empty()) {
-        open_or_focus(opened);
+        open_or_focus_ui(opened);
         set_focus(FocusArea::Editor);
       }
       return;
@@ -2137,8 +2138,9 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       sb_click_y_ = y;
     }
     const bool hitx = sidebar_.mouse_down(x, y, opened, ctrl, shift, dbl);
+    pump_remote_ui_requests();
     if (hitx && !opened.empty()) {
-      open_or_focus(opened, false);  // 双击打开，直接落成正式标签
+      open_or_focus_ui(opened, false);  // 双击打开，直接落成正式标签
       set_focus(FocusArea::Editor);
     }
     return;
@@ -2903,6 +2905,7 @@ void Workspace::focus_tab(int index) {
       !tabs_[static_cast<size_t>(index)].is_virtual()) {
     refresh_git_marks();
   }
+  ensure_visible_deferred_tabs_loaded();
 }
 
 
@@ -3367,7 +3370,7 @@ void Workspace::open_breadcrumb_dir(const std::string& dir) {
     if (e.is_dir) {
       items.push_back({e.name + "/", "目录", [this, full = e.full] { open_breadcrumb_dir(full); }});
     } else {
-      items.push_back({e.name, "", [this, full = e.full] { open_or_focus(full); }});
+      items.push_back({e.name, "", [this, full = e.full] { open_or_focus_ui(full); }});
     }
   }
   const std::string title = ws_filename(abs_dir);

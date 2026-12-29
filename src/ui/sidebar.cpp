@@ -109,12 +109,30 @@ void Sidebar::set_marks(std::map<std::string, char> marks) {
   ++ui_rev_;
 }
 
+namespace {
+std::string dir_signature(const std::vector<core::DirEntry>& list) {
+  std::vector<std::string> entries;
+  entries.reserve(list.size());
+  for (const core::DirEntry& entry : list) {
+    if (entry.name.empty()) continue;
+    entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
+  }
+  std::sort(entries.begin(), entries.end());
+  std::string signature;
+  for (const std::string& entry : entries)
+    signature += std::to_string(entry.size()) + ":" + entry;
+  return signature;
+}
+}  // namespace
+
 void Sidebar::set_root(const std::string& path) {
   scroll_.pos = 0;
   ++scroll_.rev;
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
+  pending_dir_loads_.clear();
+  loading_dirs_.clear();
   ++ui_rev_;
   if (path.empty()) {
     roots_.clear();
@@ -129,6 +147,101 @@ void Sidebar::set_root(const std::string& path) {
   roots_ = {path};
   root_ = core::fs_root(path, vfs_);
   dirty_ = true;
+}
+
+void Sidebar::apply_preloaded_tree(
+    const std::string& root_path, const std::map<std::string, std::vector<core::DirEntry>>& dirs,
+    const std::vector<std::string>& expanded) {
+  scroll_.pos = 0;
+  ++scroll_.rev;
+  hot_row_ = -1;
+  focused_row_ = -1;
+  clear_selection();
+  pending_dir_loads_.clear();
+  loading_dirs_.clear();
+  want_expanded_ = expanded;
+  disk_dirs_.clear();
+  for (const auto& [dp, list] : dirs) disk_dirs_[dp] = dir_signature(list);
+
+  if (root_path.empty()) {
+    set_root("");
+    return;
+  }
+  core::Vfs& v = vfs_ref();
+  roots_ = {root_path};
+  root_ = core::FsNode{};
+  root_.path = root_path;
+  root_.name = v.filename(root_path);
+  if (root_.name.empty()) root_.name = root_path;
+  root_.dir = true;
+  root_.expanded = true;
+
+  const auto populate = [&](core::FsNode& n, auto&& self) -> void {
+    auto it = dirs.find(n.path);
+    if (it == dirs.end()) return;
+    core::fs_load_entries(n, it->second, vfs_);
+    for (core::FsNode& c : n.children) {
+      if (!c.dir) continue;
+      if (std::find(want_expanded_.begin(), want_expanded_.end(), c.path) ==
+          want_expanded_.end()) {
+        continue;
+      }
+      c.expanded = true;
+      self(c, self);
+    }
+  };
+  populate(root_, populate);
+  dirty_ = true;
+  ++ui_rev_;
+}
+
+std::vector<std::string> Sidebar::take_pending_dir_loads() {
+  std::vector<std::string> out;
+  out.swap(pending_dir_loads_);
+  return out;
+}
+
+void Sidebar::clear_loading_dirs() {
+  if (loading_dirs_.empty()) return;
+  loading_dirs_.clear();
+  ++ui_rev_;
+}
+
+bool Sidebar::apply_remote_dir(const std::string& dir_path,
+                               const std::vector<core::DirEntry>& entries) {
+  loading_dirs_.erase(dir_path);
+  core::Vfs& v = vfs_ref();
+  bool applied = false;
+  const auto visit = [&](core::FsNode& n, auto&& self) -> void {
+    if (applied || !n.dir) return;
+    if (v.same_path(n.path, dir_path)) {
+      n.children.clear();
+      n.loaded = false;
+      core::fs_load_entries(n, entries, vfs_);
+      disk_dirs_[n.path] = dir_signature(entries);
+      // 若展开过程中父节点里本身就有记住要展开的子目录，继续排队异步加载，不阻塞主线程。
+      for (core::FsNode& c : n.children) {
+        if (!c.dir) continue;
+        if (std::find(want_expanded_.begin(), want_expanded_.end(), c.path) !=
+            want_expanded_.end()) {
+          c.expanded = true;
+          if (!c.loaded) {
+            pending_dir_loads_.push_back(c.path);
+            loading_dirs_.insert(c.path);
+          }
+        }
+      }
+      applied = true;
+      return;
+    }
+    for (core::FsNode& c : n.children) self(c, self);
+  };
+  visit(root_, visit);
+  if (applied) {
+    dirty_ = true;
+    ++ui_rev_;
+  }
+  return applied;
 }
 
 void Sidebar::set_roots(const std::vector<std::string>& paths) {
@@ -216,13 +329,15 @@ void Sidebar::set_filter(std::string f) {
 void Sidebar::rebuild() {
   rows_.clear();
   if (!filter_.empty()) {
-    // 过滤模式：先把整棵树读满，再只保留命中项和它们的祖先目录
-    std::function<void(core::FsNode&)> load_all = [&](core::FsNode& n) {
-      if (!n.dir) return;
-      if (!n.loaded) core::fs_load(n, vfs_);
-      for (core::FsNode& c : n.children) load_all(c);
-    };
-    load_all(root_);
+    // 过滤模式：本地直接补全树；远端只在已加载子树里过滤，不在 UI 线程发全树阻塞 RPC。
+    if (!vfs_ref().is_remote()) {
+      std::function<void(core::FsNode&)> load_all = [&](core::FsNode& n) {
+        if (!n.dir) return;
+        if (!n.loaded) core::fs_load(n, vfs_);
+        for (core::FsNode& c : n.children) load_all(c);
+      };
+      load_all(root_);
+    }
     const auto match = [this](const std::string& name) {
       const std::string needle = filter_;
       auto it = std::search(name.begin(), name.end(), needle.begin(), needle.end(),
@@ -250,7 +365,7 @@ void Sidebar::rebuild() {
     walk(root_, 0);
     dirty_ = false;
     clamp_scroll();
-    disk_dirs_ = directory_snapshot();
+    if (!vfs_ref().is_remote()) disk_dirs_ = directory_snapshot();
     return;
   }
   const auto walk = [&](core::FsNode& n, int depth, auto&& self) -> void {
@@ -262,7 +377,7 @@ void Sidebar::rebuild() {
   walk(root_, 0, walk);
   dirty_ = false;
   clamp_scroll();
-  disk_dirs_ = directory_snapshot();
+  if (!vfs_ref().is_remote()) disk_dirs_ = directory_snapshot();
 }
 
 std::vector<std::string> Sidebar::expanded_paths() const {
@@ -520,9 +635,17 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
     case Key::Right:
       if (n->dir && !n->expanded) {
         n->expanded = true;
-        core::fs_load(*n, vfs_);
+        if (!n->loaded) {
+          if (async_remote_ && vfs_ref().is_remote()) {
+            pending_dir_loads_.push_back(n->path);
+            loading_dirs_.insert(n->path);
+          } else {
+            core::fs_load(*n, vfs_);
+          }
+        }
         dirty_ = true;
         expanded_changed_ = true;
+        ++ui_rev_;
       } else if (n->dir && focused_row_ + 1 < static_cast<int>(rows_.size()) &&
                  rows_[static_cast<size_t>(focused_row_ + 1)].depth >
                      rows_[static_cast<size_t>(focused_row_)].depth) {
@@ -548,9 +671,17 @@ bool Sidebar::key(const KeyEvent& ev, std::string& out) {
     case Key::Enter:
       if (n->dir) {
         n->expanded = !n->expanded;
-        if (n->expanded) core::fs_load(*n, vfs_);
+        if (n->expanded && !n->loaded) {
+          if (async_remote_ && vfs_ref().is_remote()) {
+            pending_dir_loads_.push_back(n->path);
+            loading_dirs_.insert(n->path);
+          } else {
+            core::fs_load(*n, vfs_);
+          }
+        }
         dirty_ = true;
         expanded_changed_ = true;
+        ++ui_rev_;
       } else {
         out = n->path;
       }
@@ -650,9 +781,17 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
   if (n->dir) {
     // 第一次单击已经展开/收起，双击的第二次点击不要再翻回去。
     if (!dbl) n->expanded = !n->expanded;
-    if (n->expanded) core::fs_load(*n, vfs_);
+    if (n->expanded && !n->loaded) {
+      if (async_remote_ && vfs_ref().is_remote()) {
+        pending_dir_loads_.push_back(n->path);
+        loading_dirs_.insert(n->path);
+      } else {
+        core::fs_load(*n, vfs_);
+      }
+    }
     dirty_ = true;
     expanded_changed_ = true;
+    ++ui_rev_;
     return true;
   }
   // 单击只选中，双击才打开文件。
@@ -771,19 +910,10 @@ bool Sidebar::apply_remote_dirs(const std::map<std::string, std::vector<core::Di
   if (!root_.dir) return false;
   std::map<std::string, std::string> next_snap;
   for (const auto& [dir_path, list] : dirs) {
-    std::vector<std::string> entries;
-    entries.reserve(list.size());
-    for (const core::DirEntry& entry : list) {
-      if (entry.name.empty()) continue;
-      entries.push_back(std::string(entry.dir ? "D:" : "F:") + entry.name);
-    }
-    std::sort(entries.begin(), entries.end());
-    std::string signature;
-    for (const std::string& entry : entries)
-      signature += std::to_string(entry.size()) + ":" + entry;
-    next_snap[dir_path] = std::move(signature);
+    next_snap[dir_path] = dir_signature(list);
   }
   if (next_snap == disk_dirs_) return false;
+  disk_dirs_ = next_snap;
 
   std::string focused_path;
   if (focused_row_ >= 0 && focused_row_ < static_cast<int>(rows_.size()))
@@ -1021,11 +1151,14 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
       const bool has_dmark = dmark != dir_marks_.end();
       const Color dcolor = has_dmark ? git_mark_color(t, dmark->second) : t.text_secondary;
       const double text_right = has_dmark ? (mark_right - 14.0) : mark_right;
+      const bool dir_loading = loading_dirs_.count(row.node->path) > 0;
+      const std::string dir_label =
+          dir_loading ? (row.node->name + " (加载中…)") : row.node->name;
       p.text(x, baseline, row.node->expanded ? "\uf282" : "\uf285", t.text_tertiary);
       p.text(icon_x, baseline, "\uf3d1", Color::hex(0x7FA9C9));
       p.save();
       p.clip(Rect{name_x, y, std::max(0.0, text_right - name_x), rh});
-      p.text(name_x, baseline, row.node->name, dcolor);
+      p.text(name_x, baseline, dir_label, dir_loading ? t.text_tertiary : dcolor);
       p.restore();
       if (has_dmark) {
         p.fill_rounded(Rect{mark_right - 6.0, y + (rh - 6.0) * 0.5, 6.0, 6.0}, 3.0, dcolor);

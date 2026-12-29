@@ -1,9 +1,14 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -46,6 +51,9 @@ enum class RemoteOpenMode {
   BrowseDialog,
 };
 
+struct PendingRemotePrefetch;
+struct PendingRepoPickerDirs;
+
 /// 三端共享的后端宿主资源（构建进程、REPL、LSP、DAP、终端 PTY 池）。
 struct HostServices {
   ProcessHost proc;
@@ -81,11 +89,27 @@ struct HostServices {
   bool askpass_active = false;
   bool remote_disconnect_notified = false;
 
+  std::mutex remote_bg_mu;
+  std::condition_variable remote_bg_cv;
+  std::deque<std::function<void()>> remote_bg_queue;
+  std::thread remote_bg_thread;
+  bool remote_bg_started = false;
+  bool remote_bg_stop = false;
+
+  std::shared_ptr<RemoteSession> pending_init_session;
+  std::thread pending_init_thread;
+  std::atomic<uint64_t> pending_init_gen{0};
+  std::shared_ptr<PendingRemotePrefetch> pending_init_result;
+  std::shared_ptr<PendingRepoPickerDirs> pending_picker_dirs;
+  std::atomic<uint64_t> pending_picker_gen{0};
+
   int remote_wake_fd() const;
   void drain_remote_wake();
   bool has_activity(const ui::Workspace& ws) const;
   /// 退出前同步断开远端连接与后端子进程，避免后台线程在宿主互斥量销毁后触发回调。
   void shutdown();
+  bool shutdown_done = false;
+  ~HostServices() { shutdown(); }
 };
 
 /// 弹出远程 SSH 连接/断开/端口转发菜单。

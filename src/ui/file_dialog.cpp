@@ -95,7 +95,24 @@ void FileDialog::open_utf8(FileMode mode, const std::string& start, const std::s
   hot_btn_ = 0;
   hot_crumb_ = -1;
   hot_row_ = -1;
+  ++async_gen_;
+  pending_confirm_.clear();
   core::Vfs& v = vfs_ref();
+  if (async_remote_ && v.is_remote()) {
+    std::string dir = v.normalize_path(start.empty() ? v.home_dir() : start);
+    if (dir.empty()) dir = v.home_dir();
+    cwd_ = dir;
+    entries_.clear();
+    entries_.push_back(Entry{"..", true});
+    loading_ = true;
+    pending_dir_ = dir;
+    sel_ = 0;
+    scroll_.pos = 0;
+    ++scroll_.rev;
+    return;
+  }
+  loading_ = false;
+  pending_dir_.clear();
   std::string dir = v.normalize_path(start.empty() ? v.home_dir() : start);
   const core::FileStat st = v.stat(dir);
   if (st.exists && !st.is_dir) dir = v.parent_path(dir);
@@ -104,12 +121,91 @@ void FileDialog::open_utf8(FileMode mode, const std::string& start, const std::s
   reload();
 }
 
-void FileDialog::reload() {
+std::string FileDialog::take_pending_dir() {
+  std::string out;
+  out.swap(pending_dir_);
+  return out;
+}
+
+std::string FileDialog::take_pending_confirm() {
+  std::string out;
+  out.swap(pending_confirm_);
+  return out;
+}
+
+void FileDialog::apply_remote_dir(const std::string& dir, const core::FileStat& st,
+                                  const std::vector<core::DirEntry>& list) {
+  if (!active_) return;
+  cwd_ = dir;
+  loading_ = false;
+  error_.clear();
   entries_.clear();
   entries_.push_back(Entry{"..", true});
   std::vector<Entry> dirs;
   std::vector<Entry> files;
+  if (!st.exists || !st.is_dir) {
+    error_ = "打不开目录: " + cwd_;
+  } else {
+    const bool allow_dot = show_hidden_ || (!typed_.empty() && typed_.front() == '.');
+    for (const core::DirEntry& e : list) {
+      if (e.name.empty()) continue;
+      if (!allow_dot && e.name.front() == '.') continue;
+      (e.dir ? dirs : files).push_back(Entry{e.name, e.dir});
+    }
+  }
+  const auto by_name = [](const Entry& a, const Entry& b) { return a.name < b.name; };
+  std::sort(dirs.begin(), dirs.end(), by_name);
+  std::sort(files.begin(), files.end(), by_name);
+  for (const Entry& e : dirs) entries_.push_back(e);
+  for (const Entry& e : files) entries_.push_back(e);
+  sel_ = 0;
+  scroll_.pos = 0;
+  ++scroll_.rev;
+}
+
+void FileDialog::apply_remote_confirm(const std::string& target, const core::FileStat& st) {
+  if (!active_) return;
+  if (mode_ == FileMode::Folder) {
+    if (!st.exists || !st.is_dir) {
+      error_ = "请选择文件夹";
+      return;
+    }
+    result_ = target;
+    has_result_ = true;
+    active_ = false;
+    return;
+  }
+  if (st.exists && st.is_dir) {
+    enter(target);
+    return;
+  }
+  if (mode_ == FileMode::Open && (!st.exists || !st.is_regular)) {
+    error_ = "不是文件: " + vfs_ref().filename(target);
+    return;
+  }
+  result_ = target;
+  has_result_ = true;
+  active_ = false;
+}
+
+void FileDialog::reload() {
   core::Vfs& v = vfs_ref();
+  if (async_remote_ && v.is_remote()) {
+    loading_ = true;
+    error_.clear();
+    entries_.clear();
+    entries_.push_back(Entry{"..", true});
+    pending_dir_ = cwd_;
+    sel_ = 0;
+    scroll_.pos = 0;
+    ++scroll_.rev;
+    return;
+  }
+  loading_ = false;
+  entries_.clear();
+  entries_.push_back(Entry{"..", true});
+  std::vector<Entry> dirs;
+  std::vector<Entry> files;
   const core::FileStat st = v.stat(cwd_);
   if (!st.exists || !st.is_dir) {
     error_ = "打不开目录: " + cwd_;
@@ -128,6 +224,7 @@ void FileDialog::reload() {
   for (const Entry& e : files) entries_.push_back(e);
   sel_ = 0;
   scroll_.pos = 0;
+  ++scroll_.rev;
 }
 
 void FileDialog::enter(const std::string& p) {
@@ -382,7 +479,8 @@ void FileDialog::draw(Painter& p, const Theme& t, int win_w, int win_h) {
         p.fill_rounded(r, 5.0, ui_hover(t));
 
       const double base = baseline_in(r.y, r.h, lh_, asc_);
-      const std::string hint = e.name == ".." ? ".." : (e.dir && row_hot ? "进入 →" : "");
+      const std::string hint =
+          e.name == ".." ? (loading_ ? "加载中…" : "..") : (e.dir && row_hot ? "进入 →" : "");
       const double hint_w = hint.empty() ? 0.0 : p.text_width(hint) + 14.0;
       if (e.name == "..") {
         const double ax = std::round(r.x + 17.0);
@@ -589,15 +687,40 @@ void FileDialog::scroll(double rows) {
 void FileDialog::confirm() {
   if (!active_) return;
   core::Vfs& v = vfs_ref();
+  const bool async_r = async_remote_ && v.is_remote();
   if (mode_ == FileMode::Folder) {
     std::string dir;
     if (!typed_.empty()) {
       dir = v.normalize_path(normalize_name(typed_), cwd_);
+      if (async_r) {
+        for (const Entry& e : entries_) {
+          if (e.name == normalize_name(typed_) && e.dir) {
+            result_ = v.join_path(cwd_, e.name);
+            has_result_ = true;
+            active_ = false;
+            return;
+          }
+        }
+        pending_confirm_ = dir;
+        return;
+      }
     } else if (sel_ > 0 && sel_ < static_cast<int>(entries_.size())) {
       const Entry& e = entries_[static_cast<size_t>(sel_)];
       dir = v.join_path(cwd_, e.name);
+      if (async_r && e.dir) {
+        result_ = dir;
+        has_result_ = true;
+        active_ = false;
+        return;
+      }
     } else {
       dir = cwd_;  // 没选或停在 “..” 上：直接要当前目录，否则没法选 home 这种起点
+      if (async_r && !dir.empty()) {
+        result_ = dir;
+        has_result_ = true;
+        active_ = false;
+        return;
+      }
     }
     const core::FileStat st = dir.empty() ? core::FileStat{} : v.stat(dir);
     if (!st.exists || !st.is_dir) {
@@ -614,6 +737,22 @@ void FileDialog::confirm() {
 
   if (!typed.empty()) {
     target = v.normalize_path(typed, cwd_);
+    if (async_r) {
+      for (const Entry& e : entries_) {
+        if (e.name != typed) continue;
+        const std::string ep = v.join_path(cwd_, e.name);
+        if (e.dir) {
+          enter(ep);
+          return;
+        }
+        result_ = ep;
+        has_result_ = true;
+        active_ = false;
+        return;
+      }
+      pending_confirm_ = target;
+      return;
+    }
     const core::FileStat st = v.stat(target);
     if (st.exists && st.is_dir) {
       enter(target);
@@ -630,10 +769,20 @@ void FileDialog::confirm() {
       enter(target);
       return;
     }
+    if (async_r) {
+      result_ = target;
+      has_result_ = true;
+      active_ = false;
+      return;
+    }
   }
   if (target.empty()) return;
 
   if (mode_ == FileMode::Open) {
+    if (async_r) {
+      pending_confirm_ = target;
+      return;
+    }
     const core::FileStat st = v.stat(target);
     if (!st.exists || !st.is_regular) {
       error_ = "不是文件: " + v.filename(target);

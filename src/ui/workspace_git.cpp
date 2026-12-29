@@ -383,7 +383,7 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
       notify("未跟踪目录：" + path + "（可在资源管理器展开查看）");
       return;
     }
-    open_or_focus(full);
+    open_or_focus_ui(full);
     return;
   }
   if (conflicted) {
@@ -397,7 +397,7 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
     return;
   }
   if (!git_run_) {
-    open_or_focus(full);
+    open_or_focus_ui(full);
     return;
   }
   const std::string qroot = shell_quote(root);
@@ -453,7 +453,7 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
     }
     if (working_diff_has_changes(rel, !staged)) open_working_diff(rel, !staged, false, false);
   };
-  hact.on_open_file = [this, full] { open_or_focus(full); };
+  hact.on_open_file = [this, full] { open_or_focus_ui(full); };
   t->diff()->set_hunk_actions(std::move(hact));
 }
 
@@ -700,7 +700,7 @@ void Workspace::show_branch_picker() {
                                        shell_quote(name) + " 2>&1");
       notify(out.empty() ? "已创建并切换到分支 " + name : git_last_msg(out));
       scm_refresh();
-      sidebar_.reload();
+      refresh_remote_sidebar_async();
       lsp_dirty_ = true;
     });
   }});

@@ -46,6 +46,7 @@ class RemoteSession : public std::enable_shared_from_this<RemoteSession> {
   /// 测试或本地管道桥接用：直接启动给定 argv（例如本地 quanta-agent 可执行文件），不走 ssh。
   bool start_command(const std::vector<std::string>& argv, const std::string& display_host,
                      std::function<void()> on_wake = {});
+  void clear_wake_callback();
   void disconnect();
 
   RemoteConnState state() const;

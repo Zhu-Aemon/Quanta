@@ -3713,6 +3713,25 @@ void Workspace::refresh_python_bar() {
     python_bar_dirty_ = false;
     python_bar_root_ = root;
     python_bar_stamp_.clear();
+    if (async_remote_ui_) {
+      core::Vfs* vfs_ptr = &vfs_ref();
+      const uint64_t ui_gen = remote_ui_gen_;
+      queue_remote_io_task([this, ui_gen, root, vfs_ptr]() {
+        {
+          std::lock_guard<std::mutex> lk(remote_io_mu_);
+          if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
+        }
+        std::string text = "Python: " + python_interpreter_display(root, vfs_ptr);
+        {
+          std::lock_guard<std::mutex> lk(remote_io_mu_);
+          if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
+          remote_io_results_.python_bars.push_back(
+              RemoteUiResults::PythonBarRes{ui_gen, root, std::move(text)});
+        }
+        if (on_async_wake) on_async_wake();
+      });
+      return;
+    }
     python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
     return;
   }
@@ -3804,104 +3823,146 @@ void Workspace::refresh_cmake_bar(bool force) {
     cmake_bar_dirty_ = false;
     cmake_bar_root_ = root;
     cmake_bar_stamp_.clear();
-    CmakeBarState state;
-    state.root = root;
-    auto cache_build_type = [&](const std::string& bdir) {
-      std::string text;
-      if (!vfs_ref().read_file(ws_join(bdir, "CMakeCache.txt"), text)) return std::string();
-      std::istringstream iss(text);
-      std::string line;
-      while (std::getline(iss, line)) {
-        if (line.rfind("CMAKE_BUILD_TYPE:", 0) != 0) continue;
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string value = trim_simple(line.substr(eq + 1));
-        if (!value.empty()) return value;
-      }
-      return std::string();
-    };
-    auto remote_label = [&](const std::string& lists) {
-      const std::string rel = vfs_ref().relative_path(ws_parent(lists), root);
-      if (!rel.empty() && rel != ".") return rel;
-      const std::string base = vfs_ref().filename(root);
-      return base.empty() ? std::string(".") : base;
-    };
-    const core::LaunchLoadResult doc = load_launch_config_ws(root);
-    const core::LaunchConfig* chosen = nullptr;
-    if (doc.ok) {
-      if (!active_cpp_config_.empty()) {
-        for (const core::LaunchConfig& cfg : doc.configs) {
-          if (cfg.name == active_cpp_config_ && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
-              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
-            chosen = &cfg;
-            break;
+    auto compute_remote = [](core::Vfs& rvfs, const std::string& rroot,
+                             const std::string& active_cpp, const std::string& active_lists,
+                             const std::string& active_bdir) {
+      CmakeBarState state;
+      state.root = rroot;
+      auto r_abs = [&](const std::string& p) { return rvfs.normalize_path(p, rroot); };
+      auto r_same = [&](const std::string& a, const std::string& b) {
+        return rvfs.same_path(a, b);
+      };
+      auto r_canon = [&](const std::string& p) {
+        if (p.empty()) return std::string();
+        std::string out = r_abs(p);
+        if (rvfs.filename(out) != "CMakeLists.txt" && rvfs.stat(out).is_dir)
+          out = rvfs.join_path(out, "CMakeLists.txt");
+        return r_abs(out);
+      };
+      auto cache_build_type = [&](const std::string& bdir) {
+        std::string text;
+        if (!rvfs.read_file(rvfs.join_path(bdir, "CMakeCache.txt"), text)) return std::string();
+        std::istringstream iss(text);
+        std::string line;
+        while (std::getline(iss, line)) {
+          if (line.rfind("CMAKE_BUILD_TYPE:", 0) != 0) continue;
+          const size_t eq = line.find('=');
+          if (eq == std::string::npos) continue;
+          const std::string value = trim_simple(line.substr(eq + 1));
+          if (!value.empty()) return value;
+        }
+        return std::string();
+      };
+      auto remote_label = [&](const std::string& lists) {
+        const std::string rel = rvfs.relative_path(rvfs.parent_path(lists), rroot);
+        if (!rel.empty() && rel != ".") return rel;
+        const std::string base = rvfs.filename(rroot);
+        return base.empty() ? std::string(".") : base;
+      };
+      const core::LaunchLoadResult doc = core::load_launch_config(rvfs, rroot);
+      const core::LaunchConfig* chosen = nullptr;
+      if (doc.ok) {
+        if (!active_cpp.empty()) {
+          for (const core::LaunchConfig& cfg : doc.configs) {
+            if (cfg.name == active_cpp && cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+                !config_cmake_lists_path(rroot, cfg.cmake_lists, &rvfs).empty()) {
+              chosen = &cfg;
+              break;
+            }
           }
         }
-      }
-      if (!chosen && !active_cmake_lists_.empty()) {
-        const std::string wanted = canonical_cmake_lists(active_cmake_lists_);
-        for (const core::LaunchConfig& cfg : doc.configs) {
-          if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
-          const std::string lists = config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref());
-          if (!lists.empty() && ws_same(lists, wanted)) {
-            chosen = &cfg;
-            break;
+        if (!chosen && !active_lists.empty()) {
+          const std::string wanted = r_canon(active_lists);
+          for (const core::LaunchConfig& cfg : doc.configs) {
+            if (!cfg.is_cpp() || cfg.cmake_lists.empty()) continue;
+            const std::string lists = config_cmake_lists_path(rroot, cfg.cmake_lists, &rvfs);
+            if (!lists.empty() && r_same(lists, wanted)) {
+              chosen = &cfg;
+              break;
+            }
           }
         }
-      }
-      if (!chosen) {
-        for (const core::LaunchConfig& cfg : doc.configs) {
-          if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
-              !config_cmake_lists_path(root, cfg.cmake_lists, &vfs_ref()).empty()) {
-            chosen = &cfg;
-            break;
-          }
-        }
-      }
-    }
-    std::string lists;
-    std::string build;
-    if (chosen) {
-      lists = config_cmake_lists_path(root, chosen->cmake_lists, &vfs_ref());
-      build = resolve_config_path(root, chosen->build_directory, &vfs_ref());
-      if (build.empty() && !lists.empty()) build = ws_join(ws_parent(lists), "build");
-      state.config_name = chosen->name;
-      state.target = chosen->target;
-      state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
-      if (!chosen->build_type.empty()) state.build_type = chosen->build_type;
-    } else {
-      if (!active_cmake_lists_.empty()) lists = canonical_cmake_lists(active_cmake_lists_);
-      if (lists.empty()) {
-        const std::string root_lists = ws_join(root, "CMakeLists.txt");
-        if (vfs_ref().stat(root_lists).is_regular)
-          lists = canonical_cmake_lists(root_lists);
-        else {
-          for (const core::DirEntry& e : vfs_ref().list_dir(root)) {
-            if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
-                e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
-                e.name.rfind("cmake-build", 0) == 0)
-              continue;
-            const std::string sub = ws_join(ws_join(root, e.name), "CMakeLists.txt");
-            if (vfs_ref().stat(sub).is_regular) {
-              lists = canonical_cmake_lists(sub);
+        if (!chosen) {
+          for (const core::LaunchConfig& cfg : doc.configs) {
+            if (cfg.is_cpp() && !cfg.cmake_lists.empty() &&
+                !config_cmake_lists_path(rroot, cfg.cmake_lists, &rvfs).empty()) {
+              chosen = &cfg;
               break;
             }
           }
         }
       }
-      if (build.empty() && !lists.empty())
-        build = active_build_dir_.empty() ? ws_join(ws_parent(lists), "build") : active_build_dir_;
-      state.build_target = "ALL";
+      std::string lists;
+      std::string build;
+      if (chosen) {
+        lists = config_cmake_lists_path(rroot, chosen->cmake_lists, &rvfs);
+        build = resolve_config_path(rroot, chosen->build_directory, &rvfs);
+        if (build.empty() && !lists.empty())
+          build = rvfs.join_path(rvfs.parent_path(lists), "build");
+        state.config_name = chosen->name;
+        state.target = chosen->target;
+        state.build_target = chosen->build_target.empty() ? "ALL" : chosen->build_target;
+        if (!chosen->build_type.empty()) state.build_type = chosen->build_type;
+      } else {
+        if (!active_lists.empty()) lists = r_canon(active_lists);
+        if (lists.empty()) {
+          const std::string root_lists = rvfs.join_path(rroot, "CMakeLists.txt");
+          if (rvfs.stat(root_lists).is_regular)
+            lists = r_canon(root_lists);
+          else {
+            for (const core::DirEntry& e : rvfs.list_dir(rroot)) {
+              if (!e.dir || e.name.empty() || e.name[0] == '.' || e.name == "build" ||
+                  e.name.rfind("build-", 0) == 0 || e.name.rfind("build_", 0) == 0 ||
+                  e.name.rfind("cmake-build", 0) == 0)
+                continue;
+              const std::string sub =
+                  rvfs.join_path(rvfs.join_path(rroot, e.name), "CMakeLists.txt");
+              if (rvfs.stat(sub).is_regular) {
+                lists = r_canon(sub);
+                break;
+              }
+            }
+          }
+        }
+        if (build.empty() && !lists.empty())
+          build = active_bdir.empty() ? rvfs.join_path(rvfs.parent_path(lists), "build")
+                                      : active_bdir;
+        state.build_target = "ALL";
+      }
+      if (!lists.empty()) {
+        state.visible = true;
+        state.cmake_lists = lists;
+        state.build_dir = r_abs(build);
+        if (state.build_type.empty()) state.build_type = cache_build_type(state.build_dir);
+        if (state.build_type.empty()) state.build_type = "Debug";
+        state.project_label = remote_label(lists);
+      }
+      return state;
+    };
+    if (async_remote_ui_) {
+      core::Vfs* vfs_ptr = &vfs_ref();
+      const uint64_t ui_gen = remote_ui_gen_;
+      queue_remote_io_task([this, ui_gen, root, active_cpp = active_cpp_config_,
+                            active_lists = active_cmake_lists_, active_bdir = active_build_dir_,
+                            vfs_ptr, compute_remote]() {
+        {
+          std::lock_guard<std::mutex> lk(remote_io_mu_);
+          if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
+        }
+        CmakeBarState state =
+            compute_remote(*vfs_ptr, root, active_cpp, active_lists, active_bdir);
+        {
+          std::lock_guard<std::mutex> lk(remote_io_mu_);
+          if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
+          remote_io_results_.cmake_bars.push_back(
+              RemoteUiResults::CmakeBarRes{ui_gen, root, std::move(state)});
+        }
+        if (on_async_wake) on_async_wake();
+      });
+      return;
     }
-    if (!lists.empty()) {
-      state.visible = true;
-      state.cmake_lists = lists;
-      state.build_dir = ws_abs(build);
-      if (state.build_type.empty()) state.build_type = cache_build_type(state.build_dir);
-      if (state.build_type.empty()) state.build_type = "Debug";
-      state.project_label = remote_label(lists);
-    }
-    cmake_bar_ = std::move(state);
+    cmake_bar_ =
+        compute_remote(vfs_ref(), root, active_cpp_config_, active_cmake_lists_, active_build_dir_);
     return;
   }
   const std::string primary = core::launch_config_path(root);

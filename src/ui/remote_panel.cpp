@@ -293,7 +293,7 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
           int fid = -1;
           int rid = -1;
           if (flive) {
-            fid = add_hit(frow, HitRepoRow, hi, fi, 0, fpath);
+            fid = add_hit(frow, HitRepoRow, hi, fi);
             rid = add_hit(rm_r, HitRepoRemove, hi, fi, 0, "从历史记录移除此目录");
           }
           const bool fhot = hot_index_ >= 0 && (hot_index_ == fid || hot_index_ == rid);

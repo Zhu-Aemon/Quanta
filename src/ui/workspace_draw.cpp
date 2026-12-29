@@ -1149,6 +1149,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     h = rev_mix(h, static_cast<uint64_t>(hot_status_cmake_));
     h = rev_mix_str(h, remote_label_);
     h = rev_mix_str(h, remote_progress_);
+    h = rev_mix_str(h, remote_busy_msg_);
     h = rev_mix(h, remote_connected_ ? 1u : 0u);
     h = rev_mix(h, remote_reconnecting_ ? 1u : 0u);
     h = rev_mix_str(h, scm_.branch());
@@ -2442,6 +2443,8 @@ void Workspace::draw_status_bar(Painter& p) {
         if (!remote_progress_.empty()) rlbl += " · " + remote_progress_;
       } else if (!remote_connected_)
         rlbl = "SSH 已断开";
+      else if (!remote_busy_msg_.empty())
+        rlbl = remote_busy_msg_;
       else if (!remote_label_.empty())
         rlbl = "SSH: " + remote_label_;
     }
