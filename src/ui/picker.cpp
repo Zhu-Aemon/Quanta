@@ -63,8 +63,7 @@ void Picker::open(std::string title, std::vector<Item> items) {
   dragging_ = false;
   input_scroll_ = 0;
   selected_ = 0;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   hot_ = -1;
   last_mouse_x_ = -1.0;
   last_mouse_y_ = -1.0;
@@ -199,8 +198,7 @@ void Picker::refilter() {
   hits_.reserve(scored.size());
   for (const auto& s : scored) hits_.push_back(s.second);
   selected_ = 0;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   hot_ = -1;
 }
 

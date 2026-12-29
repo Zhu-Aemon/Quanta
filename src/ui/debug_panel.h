@@ -65,6 +65,12 @@ class DebugPanel {
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   /// 点断点行返回 -(i+1)，点调用栈帧返回 i，未命中返回 -1。
   int mouse_down(double x, double y);
   /// 鼠标落在第几个断点行（0 起）；不是断点行返回 -1（供右键菜单使用）。

@@ -68,6 +68,7 @@ Color git_mark_color(const Theme& t, char code) {
 core::Vfs& Sidebar::vfs_ref() const { return vfs_ ? *vfs_ : core::local_vfs(); }
 
 void Sidebar::set_marks(std::map<std::string, char> marks) {
+  if (marks == marks_) return;
   marks_ = std::move(marks);
   file_marks_.clear();
   dir_marks_.clear();
@@ -126,8 +127,7 @@ std::string dir_signature(const std::vector<core::DirEntry>& list) {
 }  // namespace
 
 void Sidebar::set_root(const std::string& path) {
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
@@ -152,8 +152,7 @@ void Sidebar::set_root(const std::string& path) {
 void Sidebar::apply_preloaded_tree(
     const std::string& root_path, const std::map<std::string, std::vector<core::DirEntry>>& dirs,
     const std::vector<std::string>& expanded) {
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
@@ -266,7 +265,7 @@ void Sidebar::set_roots(const std::vector<std::string>& paths) {
     core::fs_load(n, vfs_);
     root_.children.push_back(std::move(n));
   }
-  scroll_.pos = 0;
+  scroll_.reset(0);
   hot_row_ = -1;
   focused_row_ = -1;
   clear_selection();
@@ -306,7 +305,7 @@ void Sidebar::collapse_all() {
   };
   walk(root_);
   dirty_ = true;
-  scroll_.pos = 0;
+  scroll_.reset(0);
   focused_row_ = -1;
   hot_row_ = -1;
   clear_selection();  // 折叠后不可见的子项不能继续参与批量操作。
@@ -318,8 +317,7 @@ void Sidebar::set_filter(std::string f) {
   if (f == filter_) return;
   filter_ = std::move(f);
   dirty_ = true;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   focused_row_ = -1;
   hot_row_ = -1;
   clear_selection();  // 过滤前的隐藏多选不能继续成为复制、删除的目标。
@@ -410,7 +408,7 @@ void Sidebar::set_expanded(const std::vector<std::string>& paths) {
   if (!root_.loaded) core::fs_load(root_, vfs_);
   walk(root_);
   dirty_ = true;
-  scroll_.pos = 0;
+  scroll_.reset(0);
 }
 
 bool Sidebar::reveal(const std::string& path) {
@@ -503,8 +501,7 @@ void Sidebar::clamp_timeline() {
 
 void Sidebar::set_timeline(std::vector<TimelineItem> items) {
   timeline_ = std::move(items);
-  timeline_scroll_.pos = 0;
-  ++timeline_scroll_.rev;
+  timeline_scroll_.reset(0);
   hot_timeline_ = -1;
   clamp_scroll();
   ++ui_rev_;
@@ -540,11 +537,12 @@ int Sidebar::row_at(double y) const {
 void Sidebar::scroll(double rows) {
   if (!timeline_.empty() && hot_timeline_ >= 0) {
     const int visible = std::min(static_cast<int>(timeline_.size()), kTimelineRows);
-    timeline_scroll_.scroll_by(rows, static_cast<int>(timeline_.size()), visible);
+    timeline_scroll_.wheel_by_rows(rows, lh_, row_h(), static_cast<int>(timeline_.size()), visible);
     return;
   }
   const double list_h = std::max(0.0, list_bottom() - tree_top());
-  scroll_.scroll_by(rows, static_cast<int>(rows_.size()), std::max(1.0, list_h / row_h()));
+  scroll_.wheel_by_rows(rows, lh_, row_h(), static_cast<int>(rows_.size()),
+                        std::max(1.0, list_h / row_h()));
 }
 
 void Sidebar::mouse_move(double x, double y) {
@@ -1114,9 +1112,10 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   const bool has_scroll = static_cast<int>(rows_.size()) > vis_rows;
   const double mark_right = area_.right() - (has_scroll ? 16.0 : 12.0);
   const double row_w = std::max(0.0, area_.w - (has_scroll ? 16.0 : 10.0));
-  const int first = scroll_.first_row(static_cast<int>(rows_.size()));
-  const int end = scroll_.end_row(static_cast<int>(rows_.size()), vis_rows_f);
-  const double frac_y = scroll_.frac_y(rh);
+  scroll_.step_frame();
+  const int first = scroll_.draw_first_row(static_cast<int>(rows_.size()));
+  const int end = scroll_.draw_end_row(static_cast<int>(rows_.size()), vis_rows_f);
+  const double frac_y = scroll_.draw_frac_y(rh, p.pixel_scale());
   for (int i = first; i < end; ++i) {
     const Row& row = rows_[static_cast<size_t>(i)];
     const double y = top + (i - first) * rh - frac_y;
@@ -1219,7 +1218,7 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
     const double thumb_h =
         std::max(24.0, track_h * vis_rows_f / static_cast<double>(rows_.size()));
     const double thumb_y =
-        top + (track_h - thumb_h) * scroll_.ratio(static_cast<int>(rows_.size()), vis_rows_f);
+        top + (track_h - thumb_h) * scroll_.draw_ratio(static_cast<int>(rows_.size()), vis_rows_f);
     p.fill_rounded(Rect{area_.right() - 13, top + 2, 8, std::max(0.0, track_h - 4)}, 4.0,
                    t.text_tertiary.with_alpha(0.08));
     p.fill_rounded(Rect{area_.right() - 13, thumb_y, 8, thumb_h}, 4.0,

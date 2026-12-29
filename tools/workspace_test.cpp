@@ -13066,6 +13066,28 @@ void test_workspace_precise_trackpad_scroll(const fs::path& root) {
   check(!ws.animating() && std::abs(ws.active_scroll_pos() - 0.90) < 1e-6 &&
             ws.active_scroll_row() == 0,
         "Workspace 触控板反向回滚可连续跨行回到 0.90");
+
+  // 触控板单帧位移恰好撞上行高整数倍（如 macOS dy=20pt/lh=20 -> rows=1.0）时，
+  // 绝不能被误判为鼠标离散滚轮启动弹簧并在下一帧被吞掉 90% 位移。
+  ws.scroll_at(500, 350, 0.95, false, false, true);
+  ws.scroll_at(500, 350, 1.0, false, false, true);
+  ws.scroll_at(500, 350, 1.05, false, false, true);
+  check(!ws.animating() && std::abs(ws.active_scroll_pos() - 3.90) < 1e-6,
+        "Workspace 触控板整数倍行高位移不误触弹簧、零位移吞噬");
+
+  // 同样验证 ScrollModel 视图（如 DiffView）：precise=true 下整数行增量也不启动弹簧。
+  const fs::path p2 = root / "trackpad_scroll_b.txt";
+  std::string content2 = content;
+  content2 += "extra tail\n";
+  write_file(p2, content2);
+  ws.compare_files(p.string(), p2.string());
+  PositionPainter dp;
+  ws.draw(dp);
+  const double diff_start = ws.active_scroll_pos();
+  ws.scroll_at(500, 350, -1.0, false, false, true);
+  ws.scroll_at(500, 350, -2.0, false, false, true);
+  check(!ws.animating() && std::abs(ws.active_scroll_pos() - std::max(0.0, diff_start - 3.0)) < 1e-6,
+        "DiffView ScrollModel 触控板整数倍行高位移不误触弹簧");
 }
 
 void test_terminal_trackpad_horizontal_drift_ignored() {
@@ -13292,6 +13314,51 @@ void test_editor_scroll_copy_pixel_equivalence() {
   render_full(ev_ref, px_ref, false, 5);
   render_full(ev_blit, px_blit, true, 5);
   check(px_ref == px_blit, "EditorView scroll_copy 增量平移与整帧重绘像素完全一致");
+
+  // 宽行显示底部横向滚动条（hbar_reserve=14px）时，小步向下/向上 scroll_copy 必须与整帧重绘完全一致，
+  // 不能在底边 14px 产生残影或冻结行。
+  core::Document wide_doc = core::Document::blank();
+  std::string wide_body;
+  for (int i = 0; i < 120; ++i) {
+    wide_body += "int wide_row_" + std::to_string(i) + " = " + std::string(140, 'A' + (i % 26)) +
+                 ";\n";
+  }
+  wide_doc.insert(0, wide_body);
+  auto render_wide = [&](ui::EditorView& ev, std::vector<unsigned char>& out, bool blit,
+                         bool& saw_hbar, int& blit_frames) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 900, 500);
+    cairo_t* cr = cairo_create(s);
+    ui::CairoPainter cp(cr, 900, 500, 18.0);
+    ev.set_metrics(cp.advance(), cp.advance_wide(), cp.line_height(), cp.ascent());
+    ev.resize(900, 500);
+    ev.set_status_visible(false);
+    ev.set_word_wrap(false);
+    ev.set_smooth_scroll(false);
+    ev.draw(cp, false);
+    saw_hbar = ev.horizontal_scrollbar_visible();
+    const double steps[] = {0.1, 0.15, 0.2, -0.1, -0.15, 1.0, -0.25};
+    for (const double d : steps) {
+      ev.scroll_precise(d);
+      ev.draw(cp, blit);
+      if (ev.last_frame_update().has_scroll) ++blit_frames;
+    }
+    cairo_surface_flush(s);
+    const int stride = cairo_image_surface_get_stride(s);
+    out.assign(cairo_image_surface_get_data(s),
+               cairo_image_surface_get_data(s) + stride * 500);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  };
+  ui::EditorView wide_ref(wide_doc, theme);
+  ui::EditorView wide_blit(wide_doc, theme);
+  std::vector<unsigned char> wpx_ref, wpx_blit;
+  bool wide_hbar = false;
+  int wide_blits = 0;
+  render_wide(wide_ref, wpx_ref, false, wide_hbar, wide_blits);
+  wide_blits = 0;
+  render_wide(wide_blit, wpx_blit, true, wide_hbar, wide_blits);
+  check(wide_hbar && wide_blits >= 5 && wpx_ref == wpx_blit,
+        "EditorView 宽行带横向滚动条时小步上下 scroll_copy 与整帧重绘像素完全一致");
 
   if (running_ci()) {
     // CI runner 的 Cairo/字体回退版本与本地不同，2x 中文抗锯齿像素会有环境差异；
@@ -13524,6 +13591,7 @@ void test_ipython_data_panel_scrolling() {
   panel.set_snapshot(snap);
 
   painter.entries.clear();
+  panel.set_smooth_scroll(false);
   panel.scroll(100);
   panel.draw(painter, theme);
   check(has_entry(painter, "v23") && !has_entry(painter, "v00") &&
@@ -13564,6 +13632,7 @@ void test_ipython_data_panel_scrolling() {
             preview_has("形状：(60, 2)") && preview_has("row_00"),
         "数据面板：变量预览绘制头部元信息与表格起始行");
   vp.entries.clear();
+  preview->set_smooth_scroll(false);
   check(preview->scroll(12, false, false, 0, 0) && preview->scroll_pos() > 0.0,
         "数据面板：变量预览支持鼠标滚轮滚动");
   preview->draw(vp, theme, {0, 0, 420, 280}, false);
@@ -18921,6 +18990,7 @@ int main(int argc, char** argv) {
     cairo_surface_destroy(s_dv);
 
     // 回归：设置页滚到底部后点击空白处，滚动位置必须保留而不能突然跳回顶部。
+    ws_tabs.set_smooth_scroll_default(false);
     ws_tabs.key(open_set);
     PositionPainter pp_s0;
     ws_tabs.draw(pp_s0);
@@ -19841,6 +19911,263 @@ int main(int argc, char** argv) {
     check(jedi_tr.starts == 1 && jedi_tr.outgoing.find("value.ap") != std::string::npos,
           "无 LSP 时防抖到期前多次 lsp_tick 不抹掉补全计时器，到点正常触发 Jedi 补全");
   }
+      // 回归：SmoothScroller 临界阻尼弹簧跨多帧平滑收敛（供编辑器与 PDF 预览共用）。
+      ui::SmoothScroller sc(30.0);
+      sc.jump_to(0.0);
+      sc.set_target(10.0, 0.005, 0.05);
+      check(sc.animating(), "SmoothScroller 设置新目标后进入动画态");
+      sc.set_dt_ms(16.0);
+      const double p1 = sc.step();
+      check(p1 > 0.0 && p1 < 10.0, "SmoothScroller 首帧产生中间插值位置");
+      double last = p1;
+      for (int i = 0; i < 60 && sc.animating(); ++i) {
+        sc.set_dt_ms(16.0);
+        last = sc.step();
+      }
+      check(!sc.animating() && std::abs(last - 10.0) < 1e-6,
+            "SmoothScroller 在多帧 VSync dt 后平滑收敛到目标位置");
+
+      // 回归：统一 ScrollModel 区分整数离散滚轮（平滑）与小数连续触控板（1:1 瞬时）。
+      ui::ScrollModel sm;
+      sm.wheel_by(3.0, 100, 10.0);
+      check(sm.animating() && sm.pos == 3.0 && sm.draw_pos() == 0.0,
+            "ScrollModel 整数滚轮进入弹簧动画并立即更新目标 pos");
+      sm.set_dt_ms(16.0);
+      const double mid_pos = sm.step_frame();
+      check(mid_pos > 0.0 && mid_pos < 3.0, "ScrollModel 离散滚轮首帧产生中间插值");
+      sm.wheel_by(0.4, 100, 10.0);
+      check(!sm.animating() && std::abs(sm.pos - (mid_pos + 0.4)) < 1e-9,
+            "ScrollModel 连续触控板增量停止弹簧并 1:1 跟手推进");
+      sm.wheel_by(3.0, 100, 10.0);
+      sm.scroll_to(20.0, 100, 10.0);
+      check(!sm.animating() && sm.pos == 20.0 && sm.draw_pos() == 20.0,
+            "ScrollModel scroll_to 立即同步弹簧，避免拖拽滚动条时回弹");
+
+      // 回归：不同行高视图（Editor=28 / Sidebar=38 / Search=58 / PDF=px）滚 1 格移动相同物理像素。
+      ui::ScrollModel sm_ed, sm_sb, sm_sr, sm_px;
+      constexpr double kBaseLh = 28.0;
+      sm_ed.wheel_by_rows(3.0, kBaseLh, 28.0, 200, 20.0);
+      sm_sb.wheel_by_rows(3.0, kBaseLh, 38.0, 200, 20.0);
+      sm_sr.wheel_by_rows(3.0, kBaseLh, 58.0, 200, 20.0);
+      sm_px.wheel_by_px(3.0, kBaseLh, 5000.0);
+      const double px_ed = sm_ed.pos * 28.0;
+      const double px_sb = sm_sb.pos * 38.0;
+      const double px_sr = sm_sr.pos * 58.0;
+      const double px_px = sm_px.pos;
+      check(std::abs(px_ed - 84.0) < 1e-9 && std::abs(px_sb - 84.0) < 1e-9 &&
+                std::abs(px_sr - 84.0) < 1e-9 && std::abs(px_px - 84.0) < 1e-9,
+            "Editor/Sidebar/Search/PDF 滚轮 1 格移动完全一致的物理像素（84px）");
+
+      // 回归：draw_frac_y 必须对齐到 dpr 物理像素格，消除非整数缩放下的字形亚像素抖动。
+      ui::ScrollModel sm_dpr;
+      sm_dpr.scroll_to(1.13, 100, 10.0);
+      const double fy_15 = sm_dpr.draw_frac_y(28.0, 1.5);
+      check(std::abs(fy_15 * 1.5 - std::round(fy_15 * 1.5)) < 1e-9,
+            "ScrollModel draw_frac_y 在 1.5x 缩放下严格对齐物理像素格");
+
+      // 回归：EditorView 触控板小数滚动后再触发离散滚轮，目标值严格保持 +3.0 浮点连续。
+      core::Document ed_doc;
+      std::string ed_txt;
+      for (int i = 0; i < 80; ++i) ed_txt += "line\n";
+      ed_doc.insert(0, ed_txt);
+      ui::EditorView ed_view(ed_doc, ui::resolve_theme("Quanta Light"));
+      ed_view.set_metrics(8, 16, 20, 15);
+      ed_view.resize(800, 400);
+      ed_view.scroll_precise(0.4);
+      ed_view.scroll_rows(3);
+      check(std::abs(ed_view.visual_scroll_pos() - 0.4) < 1e-9 && ed_view.animating(),
+            "EditorView 小数滚动后接离散滚轮从当前浮点显示位置平滑起步");
+      for (int i = 0; i < 80 && ed_view.animating(); ++i) {
+        ed_view.set_anim_dt_ms(16.0);
+        PositionPainter ep;
+        ed_view.draw(ep, false);
+      }
+      check(std::abs(ed_view.visual_scroll_pos() - 3.4) < 1e-3,
+            "EditorView 小数 0.4 后接离散 +3 严格收敛到 3.4 而非截断到 3.0");
+    }
+    {
+      // 远端 VFS 下也能安装 IPython 桥接启动脚本并建立可写的 IPYTHONDIR / MPLCONFIGDIR。
+      struct MockRemoteBridgeVfs final : core::Vfs {
+        std::map<std::string, std::string> files;
+        std::vector<std::string> dirs;
+        bool is_remote() const override { return true; }
+        std::string target_label() const override { return "ssh://remote"; }
+        core::FileStat stat(const std::string& p) override {
+          core::FileStat st;
+          st.exists = files.count(p) > 0;
+          st.is_regular = st.exists;
+          return st;
+        }
+        bool read_file(const std::string& p, std::string& out, std::string*) override {
+          auto it = files.find(p);
+          if (it == files.end()) return false;
+          out = it->second;
+          return true;
+        }
+        bool write_file_atomic(const std::string& p, std::string_view d, std::string*) override {
+          files[p] = std::string(d);
+          return true;
+        }
+        std::vector<core::DirEntry> list_dir(const std::string&) override { return {}; }
+        bool mkdir_p(const std::string& p) override {
+          dirs.push_back(p);
+          return true;
+        }
+        bool remove_file(const std::string& p) override {
+          files.erase(p);
+          return true;
+        }
+        bool remove_tree(const std::string&) override { return true; }
+        bool copy_tree(const std::string&, const std::string&) override { return true; }
+        bool rename_path(const std::string&, const std::string&) override { return true; }
+        std::string normalize_path(const std::string& p, const std::string&) override {
+          return core::posix_normalize(p);
+        }
+        std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+        std::string filename(const std::string& p) override { return core::posix_filename(p); }
+        std::string join_path(const std::string& a, const std::string& b) override {
+          return core::posix_join(a, b);
+        }
+        std::string relative_path(const std::string& f, const std::string& r) override {
+          return core::posix_relative(f, r);
+        }
+        bool same_path(const std::string& a, const std::string& b) override { return a == b; }
+        bool path_inside(const std::string& c, const std::string& r) override {
+          return core::posix_path_inside(c, r);
+        }
+        std::string path_to_uri(const std::string& p) override { return core::posix_path_to_uri(p); }
+        std::string uri_to_path(const std::string& u) override { return core::posix_uri_to_path(u); }
+        std::string home_dir() override { return "/home/remote"; }
+      } rvfs;
+      std::string bdir, berr;
+      const bool ok = core::install_ipython_bridge(
+          "/home/remote/proj", "/home/remote/.cache/quanta/ipython", bdir, &berr, &rvfs);
+      check(ok &&
+                rvfs.files.count("/home/remote/.cache/quanta/ipython/profile_default/startup/"
+                                 "00_quanta_bridge.py") == 1 &&
+                std::find(rvfs.dirs.begin(), rvfs.dirs.end(),
+                          "/home/remote/.cache/quanta/matplotlib") != rvfs.dirs.end(),
+            "远端 SSH VFS 下同样创建 IPYTHONDIR/MPLCONFIGDIR 并写出 00_quanta_bridge.py");
+    }
+    {
+      // 回归：CairoPainter::scroll_copy 整行块搬运（全宽单次 memmove/memcpy）与像素参考完全等价。
+      constexpr int kW = 120, kH = 90;
+      auto make_grad = []() {
+        cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, kW, kH);
+        cairo_surface_flush(s);
+        unsigned char* d = cairo_image_surface_get_data(s);
+        const int st = cairo_image_surface_get_stride(s);
+        for (int y = 0; y < kH; ++y) {
+          for (int x = 0; x < kW; ++x) {
+            d[y * st + x * 4 + 0] = static_cast<unsigned char>((x * 3 + y * 5) & 0xFF);
+            d[y * st + x * 4 + 1] = static_cast<unsigned char>((y * 7) & 0xFF);
+            d[y * st + x * 4 + 2] = static_cast<unsigned char>((x * 11) & 0xFF);
+            d[y * st + x * 4 + 3] = 0xFF;
+          }
+        }
+        cairo_surface_mark_dirty(s);
+        return s;
+      };
+      auto cmp_surf = [&](cairo_surface_t* a, cairo_surface_t* b, int y0, int y1) {
+        cairo_surface_flush(a);
+        cairo_surface_flush(b);
+        const unsigned char* pa = cairo_image_surface_get_data(a);
+        const unsigned char* pb = cairo_image_surface_get_data(b);
+        const int sa = cairo_image_surface_get_stride(a);
+        const int sb = cairo_image_surface_get_stride(b);
+        for (int y = y0; y < y1; ++y) {
+          if (std::memcmp(pa + y * sa, pb + y * sb, kW * 4) != 0) return false;
+        }
+        return true;
+      };
+      cairo_surface_t* src = make_grad();
+      cairo_surface_t* dst_ext = make_grad();
+      cairo_surface_t* dst_inp = make_grad();
+      cairo_t* cr_ext = cairo_create(dst_ext);
+      cairo_t* cr_inp = cairo_create(dst_inp);
+      ui::CairoPainter p_ext(cr_ext, kW, kH, 14.0);
+      ui::CairoPainter p_inp(cr_inp, kW, kH, 14.0);
+      p_ext.set_scroll_source(src);
+      check(p_ext.scroll_copy(ui::Rect{0, 10, kW, 70}, -12.0) &&
+                p_inp.scroll_copy(ui::Rect{0, 10, kW, 70}, -12.0),
+            "CairoPainter 全宽整行 scroll_copy 向上平移成功");
+      check(cmp_surf(dst_ext, dst_inp, 10, 80 - 12),
+            "CairoPainter 全宽 scroll_copy 跨缓冲 memcpy 与原地 memmove 向上搬运逐像素一致");
+      check(cmp_surf(dst_ext, src, 0, 10) && cmp_surf(dst_ext, src, 80, kH),
+            "CairoPainter 全宽 scroll_copy 不越界改写区域外像素");
+      cairo_destroy(cr_ext);
+      cairo_destroy(cr_inp);
+      cairo_surface_destroy(dst_ext);
+      cairo_surface_destroy(dst_inp);
+      dst_ext = make_grad();
+      dst_inp = make_grad();
+      cr_ext = cairo_create(dst_ext);
+      cr_inp = cairo_create(dst_inp);
+      ui::CairoPainter p_ext2(cr_ext, kW, kH, 14.0);
+      ui::CairoPainter p_inp2(cr_inp, kW, kH, 14.0);
+      p_ext2.set_scroll_source(src);
+      check(p_ext2.scroll_copy(ui::Rect{0, 10, kW, 70}, 15.0) &&
+                p_inp2.scroll_copy(ui::Rect{0, 10, kW, 70}, 15.0),
+            "CairoPainter 全宽整行 scroll_copy 向下平移成功");
+      check(cmp_surf(dst_ext, dst_inp, 25, 80),
+            "CairoPainter 全宽 scroll_copy 跨缓冲 memcpy 与原地 memmove 向下搬运逐像素一致");
+      cairo_destroy(cr_ext);
+      cairo_destroy(cr_inp);
+      cairo_surface_destroy(dst_ext);
+      cairo_surface_destroy(dst_inp);
+      cairo_surface_destroy(src);
+    }
+    {
+      // 回归：pump_workspace_runtime 后台刷新在 Git/磁盘状态未变时不得破坏 scroll_blit。
+      const fs::path sb_dir = temp.path / "scroll_pump_guard";
+      fs::create_directories(sb_dir);
+      const fs::path sb_file = sb_dir / "sample.cpp";
+      std::string src;
+      for (int i = 0; i < 120; ++i) {
+        src += "int line_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+      }
+      write_file(sb_file, src);
+
+      ui::Workspace ws_p(ui::resolve_theme("Quanta Light"));
+      platform::HostServices svc_p;
+      platform::bind_workspace_host(ws_p, svc_p, "test", "gdb -q --interpreter=dap", true);
+      ws_p.set_lsp_servers(nullptr, nullptr);
+      ws_p.set_git_runner([](const std::string& cmd) -> std::string {
+        if (cmd.find("status") != std::string::npos) return "## main\n M sample.cpp\n";
+        if (cmd.find("diff") != std::string::npos) return "@@ -1 +1 @@\n";
+        return "";
+      });
+      ws_p.open_folder(sb_dir.string());
+      ws_p.open_path(sb_file.string());
+
+      cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1000, 700);
+      cairo_t* cr = cairo_create(surf);
+      ui::CairoPainter painter(cr, 1000, 700, 15.0);
+      ws_p.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
+                       painter.ascent());
+      ws_p.resize(1000, 700);
+      ui::FrameUpdate upd;
+      ws_p.draw_retained(painter, upd);
+      for (int k = 0; k < 10; ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        platform::pump_workspace_runtime(ws_p, svc_p);
+        ws_p.draw_retained(painter, upd);
+      }
+
+      ws_p.scroll_at(600, 350, 3.0, false, false);
+      ws_p.force_disk_refresh();
+      platform::pump_workspace_runtime(ws_p, svc_p);
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      platform::pump_workspace_runtime(ws_p, svc_p);
+      check(!ws_p.needs_full_repaint(),
+            "后台 disk/scm/git 刷新在状态未变时不触发 full_repaint_");
+      const bool drew = ws_p.draw_retained(painter, upd);
+      check(drew && upd.has_scroll,
+            "后台刷新状态下编辑器滚动仍保持 scroll_blit 局部平移");
+
+      cairo_destroy(cr);
+      cairo_surface_destroy(surf);
+      svc_p.shutdown();
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

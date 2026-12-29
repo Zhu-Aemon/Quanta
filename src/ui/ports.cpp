@@ -40,7 +40,7 @@ void Ports::resize(Rect area) { area_ = area; }
 
 void Ports::scroll(double rows) {
   const double vis_rows = std::max(1.0, (area_.h - header_h_) / lh_);
-  scroll_.scroll_by(rows, static_cast<int>(rows_.size()), vis_rows);
+  scroll_.wheel_by_rows(rows, lh_, lh_, static_cast<int>(rows_.size()), vis_rows);
 }
 
 void Ports::draw(Painter& p, const Theme& t) {
@@ -71,9 +71,10 @@ void Ports::draw(Painter& p, const Theme& t) {
   scroll_.clamp(n_rows, vis_rows);
   p.save();
   p.clip(Rect{area_.x, area_.y + header_h_, area_.w, body_h});
-  const int first = scroll_.first_row(n_rows);
-  const int end = scroll_.end_row(n_rows, vis_rows);
-  const double frac_y = scroll_.frac_y(lh_);
+  scroll_.step_frame();
+  const int first = scroll_.draw_first_row(n_rows);
+  const int end = scroll_.draw_end_row(n_rows, vis_rows);
+  const double frac_y = scroll_.draw_frac_y(lh_, p.pixel_scale());
   for (int i = first; i < end; ++i) {
     const core::PortInfo& row = rows_[static_cast<size_t>(i)];
     const double y = area_.y + header_h_ + (i - first) * lh_ - frac_y;

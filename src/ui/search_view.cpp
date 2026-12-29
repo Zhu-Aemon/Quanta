@@ -83,7 +83,7 @@ void SearchView::replace_selection(TextEdit& e, std::string_view text) {
   e.cursor = begin + text.size();
   e.anchor = e.cursor;
   e.scroll = 0;
-  scroll_.pos = 0;
+  scroll_.reset(0);
   selected_ = -1;
 }
 
@@ -149,12 +149,12 @@ bool SearchView::edit_key(TextEdit& e, const KeyEvent& ev) {
         e.cursor = begin;
         e.anchor = begin;
         e.scroll = 0;
-        scroll_.pos = 0;
+        scroll_.reset(0);
         selected_ = -1;
       } else if (ev.key == Key::Delete && e.cursor < e.text.size()) {
         e.text.erase(e.cursor, core::next_codepoint(e.text, e.cursor) - e.cursor);
         e.scroll = 0;
-        scroll_.pos = 0;
+        scroll_.reset(0);
         selected_ = -1;
       }
       return true;
@@ -282,8 +282,7 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
   error_ = std::move(error);
   searching_ = false;
   truncated_ = truncated;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   selected_ = -1;
   hot_ = -1;
   ++ui_rev_;
@@ -295,8 +294,7 @@ void SearchView::set_searching(std::string note) {
   error_.clear();
   searching_ = true;
   truncated_ = false;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   selected_ = -1;
   hot_ = -1;
   ++ui_rev_;
@@ -308,8 +306,7 @@ void SearchView::clear_results() {
   error_.clear();
   searching_ = false;
   truncated_ = false;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   selected_ = -1;
   ++ui_rev_;
 }
@@ -495,9 +492,10 @@ void SearchView::draw(Painter& p, const Theme& t) {
 
     p.save();
     p.clip(Rect{area_.x, list_top + lh + 6, area_.w, body});
-    const int first = scroll_.first_row(n_hits);
-    const int end = scroll_.end_row(n_hits, vis_rows);
-    double y = list_top + lh + 6 - scroll_.frac_y(row_h());
+    scroll_.step_frame();
+    const int first = scroll_.draw_first_row(n_hits);
+    const int end = scroll_.draw_end_row(n_hits, vis_rows);
+    double y = list_top + lh + 6 - scroll_.draw_frac_y(row_h(), p.pixel_scale());
     for (int i = first; i < end; ++i) {
       if (i == selected_)
         p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
@@ -679,7 +677,8 @@ void SearchView::select_hit(int index) {
 
 void SearchView::scroll(double rows) {
   const double body = area_.bottom() - (option_rect(0).bottom() + 16 + lh_);
-  scroll_.scroll_by(rows, static_cast<int>(hits_.size()), std::max(1.0, body / row_h()));
+  scroll_.wheel_by_rows(rows, lh_, row_h(), static_cast<int>(hits_.size()),
+                        std::max(1.0, body / row_h()));
 }
 
 }  // namespace ui

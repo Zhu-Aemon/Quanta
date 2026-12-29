@@ -113,6 +113,12 @@ class Scm {
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   bool key(const KeyEvent& ev);
   bool text(const std::string& utf8);
   bool mouse_down(double x, double y);

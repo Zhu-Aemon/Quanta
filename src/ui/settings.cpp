@@ -258,9 +258,9 @@ void Settings::key(const KeyEvent& ev) {
 
 void Settings::scroll(double rows) {
   if (!active_) return;
-  const int total_px =
-      static_cast<int>(std::ceil(std::max(last_total_h_, last_body_h_ + max_scroll_)));
-  scroll_.scroll_by(rows * 36.0, total_px, std::max(1.0, last_body_h_));
+  const double max_px = std::max(0.0, std::max(last_total_h_, last_body_h_ + max_scroll_) -
+                                          std::max(1.0, last_body_h_));
+  scroll_.wheel_by_px(rows, last_lh_, max_px);
 }
 
 bool Settings::mouse_move(double x, double y) {
@@ -432,10 +432,13 @@ void Settings::draw(Painter& p, const Theme& t, double w, double h) {
   body_box_ = body;
   last_body_h_ = std::max(1.0, body.h);
   last_total_h_ = total_h;
+  last_lh_ = std::max(12.0, lh);
   max_scroll_ = std::max(0.0, total_h - body.h);
   scroll_.clamp(static_cast<int>(std::ceil(total_h)), last_body_h_);
+  scroll_.step_frame();
+  const double draw_scroll = scroll_.draw_px(p.pixel_scale());
 
-  double y = body.y + 18.0 - scroll_.pos;
+  double y = body.y + 18.0 - draw_scroll;
   p.text(col_x + 4, y + (intro_h - lh) / 2.0 + asc, "工作区配置 · 本地用户目录自动保存",
          t.text_tertiary);
   p.fill(Rect{col_x, y + intro_h - 2, col_w, 1}, t.hairline);

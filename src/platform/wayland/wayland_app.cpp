@@ -44,6 +44,7 @@
 #include "ui/workspace.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-foreign-unstable-v2-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 namespace platform {
@@ -232,6 +233,7 @@ struct WlApp {
   wp_viewporter* viewporter = nullptr;
   wp_fractional_scale_manager_v1* frac_mgr = nullptr;
   zwp_text_input_manager_v3* ti_mgr = nullptr;
+  zxdg_exporter_v2* exporter = nullptr;
 
   wl_surface* surface = nullptr;
   xdg_surface* xdg_surf = nullptr;
@@ -786,7 +788,8 @@ bool render_now(WlApp& app) {
   app.pending_anim_dt_ms = -1.0;
   set_title(app, app.ws->title());
   const bool ok = app.host.render_current(*app.ws);
-  update_ime_rect(app);
+  // 滚动惯性期间若无组字态，跳过每帧 zwp_text_input_v3_commit，避免 160Hz IPC 往返；动画结束再同步。
+  if (ok && (!app.ws->animating() || app.ti_preedit_active)) update_ime_rect(app);
   wl_display_flush(app.display);
   return ok;
 }
@@ -892,6 +895,8 @@ void ptr_frame(void* data, wl_pointer*) {
   const double lh = std::max(12.0, app->host.current_line_height());
   const double px_per_row = lh * std::max(0.25, app->rel_scale);
   // 连续滚动（触控板/无极滚轮）按 1:1 窗口像素映射到行数，不再按 /10 放大约 3 倍。
+  const bool precise_y = !app->axis_has_v120_y;
+  const bool precise_x = !app->axis_has_v120_x;
   const double dy_rows =
       app->axis_has_v120_y ? (app->axis_v120_y / 120.0) * 3.0 : (app->axis_cont_y / px_per_row);
   const double dx_rows = app->axis_has_v120_x ? (app->axis_v120_x / 120.0) * 3.0
@@ -904,13 +909,14 @@ void ptr_frame(void* data, wl_pointer*) {
     if (app->ctrl_down) {
       app->ws->zoom(dy_rows < 0.0 ? 1 : -1);
     } else {
-      app->ws->scroll_at(app->ptr_x, app->ptr_y, dy_rows, app->shift_down, app->shift_down);
+      app->ws->scroll_at(app->ptr_x, app->ptr_y, dy_rows, app->shift_down, app->shift_down,
+                         precise_y);
     }
     app->dirty = true;
     app->interactive_dirty = true;
   }
   if (std::abs(dx_rows) > 1e-5) {
-    app->ws->scroll_at(app->ptr_x, app->ptr_y, dx_rows, true, app->shift_down);
+    app->ws->scroll_at(app->ptr_x, app->ptr_y, dx_rows, true, app->shift_down, precise_x);
     app->dirty = true;
     app->interactive_dirty = true;
   }
@@ -1209,6 +1215,9 @@ void reg_global(void* data, wl_registry* reg, uint32_t name, const char* iface, 
   } else if (std::strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0) {
     app->ti_mgr = static_cast<zwp_text_input_manager_v3*>(
         wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1u));
+  } else if (std::strcmp(iface, zxdg_exporter_v2_interface.name) == 0) {
+    app->exporter = static_cast<zxdg_exporter_v2*>(
+        wl_registry_bind(reg, name, &zxdg_exporter_v2_interface, 1u));
   }
 }
 
@@ -1237,6 +1246,7 @@ void cleanup(WlApp& app) {
   if (app.data_dev) wl_data_device_destroy(app.data_dev);
   if (app.data_mgr) wl_data_device_manager_destroy(app.data_mgr);
   if (app.text_input) zwp_text_input_v3_destroy(app.text_input);
+  if (app.exporter) zxdg_exporter_v2_destroy(app.exporter);
   if (app.frac_scale) wp_fractional_scale_v1_destroy(app.frac_scale);
   if (app.viewport) wp_viewport_destroy(app.viewport);
   if (app.decoration) zxdg_toplevel_decoration_v1_destroy(app.decoration);
@@ -1360,27 +1370,58 @@ int run_wayland_app(int argc, char** argv) {
     return !app.modal_quit;
   };
   if (linux_dialogs_available()) {
+    struct ExportedParent {
+      zxdg_exported_v2* obj = nullptr;
+      std::string handle;
+      bool done = false;
+      ~ExportedParent() {
+        if (obj) zxdg_exported_v2_destroy(obj);
+      }
+    };
+    static const zxdg_exported_v2_listener kExportedListener = {
+        [](void* data, zxdg_exported_v2*, const char* handle) {
+          auto* ep = static_cast<ExportedParent*>(data);
+          if (handle && *handle) ep->handle = std::string("wayland:") + handle;
+          ep->done = true;
+        },
+    };
+    // 导出 xdg-foreign-v2 句柄传给 Portal，使 Hyprland 等 Wayland 合成器把文件选择器作为模态悬浮窗弹出。
+    const auto export_parent = [&app](ExportedParent& ep) {
+      if (!app.exporter || !app.surface) return;
+      ep.obj = zxdg_exporter_v2_export_toplevel(app.exporter, app.surface);
+      if (!ep.obj) return;
+      zxdg_exported_v2_add_listener(ep.obj, &kExportedListener, &ep);
+      wl_display_roundtrip(app.display);
+    };
     const auto prep = [&app] {
       app.modal_quit = false;
       app.ws->cancel_drags();
       render_now(app);
     };
-    app.ws->pick_folder = [prep, pump_modal](const std::string& start) -> std::string {
+    app.ws->pick_folder =
+        [prep, export_parent, pump_modal](const std::string& start) -> std::string {
       prep();
+      ExportedParent ep;
+      export_parent(ep);
       std::string chosen;
-      pick_folder_dialog(0, start, chosen, pump_modal);
+      pick_folder_dialog(0, start, chosen, pump_modal, ep.handle);
       return chosen;
     };
-    app.ws->pick_file = [prep, pump_modal](const std::string& start) -> std::string {
+    app.ws->pick_file = [prep, export_parent, pump_modal](const std::string& start) -> std::string {
       prep();
+      ExportedParent ep;
+      export_parent(ep);
       std::string chosen;
-      pick_file_dialog(0, false, start, chosen, pump_modal);
+      pick_file_dialog(0, false, start, chosen, pump_modal, ep.handle);
       return chosen;
     };
-    app.ws->pick_save_file = [prep, pump_modal](const std::string& suggested) -> std::string {
+    app.ws->pick_save_file =
+        [prep, export_parent, pump_modal](const std::string& suggested) -> std::string {
       prep();
+      ExportedParent ep;
+      export_parent(ep);
       std::string chosen;
-      pick_file_dialog(0, true, suggested, chosen, pump_modal);
+      pick_file_dialog(0, true, suggested, chosen, pump_modal, ep.handle);
       return chosen;
     };
   }
@@ -1439,6 +1480,7 @@ int run_wayland_app(int argc, char** argv) {
   app.interactive_dirty = false;
 
   const int wl_fd = wl_display_get_fd(app.display);
+  bool was_animating = false;
   while (app.running) {
     if (wl_display_dispatch_pending(app.display) < 0) break;
     if (app.ws->quit()) {
@@ -1468,21 +1510,33 @@ int run_wayland_app(int argc, char** argv) {
       app.interactive_dirty = true;
       app.im_dirty = false;
     }
-    if (app.ws->animating() && !app.frame_pending) app.dirty = true;
+    const bool now_animating = app.ws->animating();
+    if (was_animating && !now_animating) {
+      update_ime_rect(app);
+      wl_display_flush(app.display);
+    }
+    was_animating = now_animating;
+    if (now_animating && !app.frame_pending) app.dirty = true;
 
     // 原生 Wayland 下由 wl_surface.frame 驱动 VSync，不额外硬编码 160Hz/60Hz 定时器。
+    bool anim_subpixel_wait = false;
     if ((app.dirty || app.interactive_dirty || app.motion_dirty) && !app.frame_pending) {
       const bool drew = render_now(app);
       app.dirty = false;
       app.interactive_dirty = false;
       app.motion_dirty = false;
-      if (drew) app.pacer.mark_presented(std::chrono::steady_clock::now());
+      if (drew) {
+        app.pacer.mark_presented(std::chrono::steady_clock::now());
+      } else if (now_animating) {
+        // 弹簧尾段亚像素位移不足 0.5px 时不空转 1000Hz，等下一显示周期再步进。
+        anim_subpixel_wait = true;
+      }
     }
 
     wl_display_flush(app.display);
 
     // 准备非阻塞读取 Wayland 事件并统一 ppoll 所有 fd + fcitx5 DBus。
-    int wait_ms = app.ws->animating() && !app.frame_pending ? 1 : 200;
+    int wait_ms = now_animating && !app.frame_pending ? (anim_subpixel_wait ? 6 : 1) : 200;
     if (app.repeat_active && app.repeat_rate > 0) {
       const auto rem =
           std::chrono::duration_cast<std::chrono::milliseconds>(app.repeat_next - now).count();

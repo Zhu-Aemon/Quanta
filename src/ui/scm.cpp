@@ -42,7 +42,9 @@ void Scm::set_visible(bool v) {
 }
 
 void Scm::set_status(std::string_view raw, ScmOp op) {
-  status_ = core::parse_git_status(raw);
+  core::GitStatus next = core::parse_git_status(raw);
+  if (next == status_ && op == op_) return;
+  status_ = std::move(next);
   op_ = op;
   rebuild_rows();
   scroll_.clamp(static_cast<int>(rows_.size()), std::max(1.0, list_rect().h / row_h()));
@@ -302,8 +304,9 @@ void Scm::mouse_move(double x, double y) {
 }
 
 void Scm::scroll(double rows) {
-  const double vis_rows = std::max(1.0, list_rect().h / row_h());
-  scroll_.scroll_by(rows, static_cast<int>(rows_.size()), vis_rows);
+  const double rh = row_h();
+  const double vis_rows = std::max(1.0, list_rect().h / rh);
+  scroll_.wheel_by_rows(rows, lh_, rh, static_cast<int>(rows_.size()), vis_rows);
 }
 
 bool Scm::key(const KeyEvent& ev) {
@@ -816,9 +819,10 @@ void Scm::draw(Painter& p, const Theme& t) {
              hot_empty_log_ ? t.text_primary : t.text_secondary);
     }
   } else {
-    const int first = scroll_.first_row(n_rows);
-    const int end = scroll_.end_row(n_rows, vis_rows);
-    const double frac_y = scroll_.frac_y(rh);
+    scroll_.step_frame();
+    const int first = scroll_.draw_first_row(n_rows);
+    const int end = scroll_.draw_end_row(n_rows, vis_rows);
+    const double frac_y = scroll_.draw_frac_y(rh, p.pixel_scale());
     for (int i = first; i < end; ++i) {
       const DisplayRow& row = rows_[static_cast<size_t>(i)];
       const double y = lr.y + (i - first) * rh - frac_y;

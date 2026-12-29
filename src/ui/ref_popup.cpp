@@ -56,7 +56,7 @@ void RefPopup::open(std::string symbol, std::vector<Item> items,
   selected_ = 0;
   hot_ = -1;
   hot_close_ = false;
-  scroll_.pos = 0.0;
+  scroll_.reset(0.0);
   if (active_) ensure_context(0);
 }
 

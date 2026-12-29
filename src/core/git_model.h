@@ -18,6 +18,7 @@ struct GitStatusFile {
   bool untracked() const { return x == '?' && y == '?'; }
   bool staged() const { return !conflicted() && x != ' ' && x != '?'; }
   bool unstaged() const { return !conflicted() && !untracked() && y != ' '; }
+  bool operator==(const GitStatusFile&) const = default;
 };
 
 struct GitStatus {
@@ -31,6 +32,7 @@ struct GitStatus {
   int unstaged_count = 0;
   int untracked_count = 0;
   int conflicted_count = 0;
+  bool operator==(const GitStatus&) const = default;
 };
 
 struct GitRef {

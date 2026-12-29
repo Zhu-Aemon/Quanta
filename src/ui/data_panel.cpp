@@ -54,8 +54,7 @@ void DataPanel::set_snapshot(core::IpythonDataSnapshot snapshot) {
 
 void DataPanel::clear() {
   snapshot_ = core::IpythonDataSnapshot{};
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   hot_ = DataPanelHit{};
   ++ui_rev_;
 }
@@ -92,8 +91,9 @@ void DataPanel::mouse_move(double x, double y) {
 }
 
 void DataPanel::scroll(double rows) {
-  const double vis_rows = std::max(1.0, body().h / row_h());
-  scroll_.scroll_by(rows, has_data() ? total_rows() : 0, vis_rows);
+  const double rh = row_h();
+  const double vis_rows = std::max(1.0, body().h / rh);
+  scroll_.wheel_by_rows(rows, lh_, rh, has_data() ? total_rows() : 0, vis_rows);
 }
 
 DataPanelHit DataPanel::mouse_down(double x, double y) {
@@ -144,9 +144,10 @@ void DataPanel::draw(Painter& p, const Theme& t) {
   const int total = total_rows();
   const double vis_rows = std::max(1.0, b.h / rh);
   scroll_.clamp(total, vis_rows);
-  const int first = scroll_.first_row(total);
-  const int end = scroll_.end_row(total, vis_rows);
-  const double frac_y = scroll_.frac_y(rh);
+  scroll_.step_frame();
+  const int first = scroll_.draw_first_row(total);
+  const int end = scroll_.draw_end_row(total, vis_rows);
+  const double frac_y = scroll_.draw_frac_y(rh, p.pixel_scale());
   const bool need_scroll = total > static_cast<int>(std::floor(vis_rows));
   const double pad_r = need_scroll ? 10.0 : 8.0;
   const int first_var = vars_first_row();
@@ -264,8 +265,7 @@ void DataPreviewTabContent::set_variable(const core::IpythonVariable& variable) 
     }
   }
   if (key_ != old_key) {
-    scroll_.pos = 0;
-    ++scroll_.rev;
+    scroll_.reset(0);
   }
   const int total = static_cast<int>(lines_.size());
   scroll_.clamp(total, std::max(1.0, visible_rows()));
@@ -278,7 +278,7 @@ double DataPreviewTabContent::visible_rows() const {
 }
 
 void DataPreviewTabContent::scroll_by_rows(double rows) {
-  scroll_.scroll_by(rows, static_cast<int>(lines_.size()), visible_rows());
+  scroll_.wheel_by_rows(rows, lh_, row_h(), static_cast<int>(lines_.size()), visible_rows());
 }
 
 bool DataPreviewTabContent::scroll(double rows, bool horizontal, bool ctrl, int x, int y) {
@@ -307,9 +307,8 @@ bool DataPreviewTabContent::key(const KeyEvent& ev) {
       scroll_by_rows(page);
       return true;
     case Key::Home:
-      if (scroll_.pos != 0.0) {
-        scroll_.pos = 0;
-        ++scroll_.rev;
+      if (scroll_.pos != 0.0 || scroll_.animating()) {
+        scroll_.reset(0);
       }
       return true;
     case Key::End:
@@ -338,9 +337,10 @@ void DataPreviewTabContent::draw(Painter& p, const Theme& t, const Rect& pane, b
   const double rh = row_h();
   const double vis = visible_rows();
   scroll_.clamp(total, vis);
-  const int first = scroll_.first_row(total);
-  const int end = scroll_.end_row(total, vis);
-  const double frac_y = scroll_.frac_y(rh);
+  scroll_.step_frame();
+  const int first = scroll_.draw_first_row(total);
+  const int end = scroll_.draw_end_row(total, vis);
+  const double frac_y = scroll_.draw_frac_y(rh, p.pixel_scale());
   // 宽 DataFrame 一行可能有上万字符，按当前 pane 宽度只取能放下的前缀，避免每帧整行绘制。
   const double max_w = pane.w - 28.0;
   for (int i = first; i < end; ++i) {

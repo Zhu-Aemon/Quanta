@@ -112,6 +112,11 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
   };
 
   const ResolvedFont mono_rf = resolve(FontRole::MonoRegular);
+  if (cairo_surface_t* surf = cairo_get_target(cr_)) {
+    double sx = 1.0, sy = 1.0;
+    cairo_surface_get_device_scale(surf, &sx, &sy);
+    if (sy > 0.0) dpr_ = sy;
+  }
   latin_family_ = mono_rf.family;
   latin_ = acquire_face(mono_rf, font_size);
   latin_scaled_ = make_scaled();
@@ -463,12 +468,27 @@ bool CairoPainter::scroll_copy(Rect r, double dy) {
   unsigned char* base = cairo_image_surface_get_data(surf);
   const int stride = cairo_image_surface_get_stride(surf);
   const size_t row_bytes = static_cast<size_t>(iw) * 4;
+  const bool full_row = (ix == 0 && row_bytes == static_cast<size_t>(stride));
   if (use_ext) {
     cairo_surface_flush(ext);
     const unsigned char* sbase = cairo_image_surface_get_data(ext);
     const int sstride = cairo_image_surface_get_stride(ext);
     if (!base || !sbase) return false;
-    if (idy == 0) {
+    if (full_row && sstride == stride) {
+      const size_t shift = static_cast<size_t>(std::abs(idy));
+      const size_t rows = static_cast<size_t>(ih) - shift;
+      const size_t bytes = rows * static_cast<size_t>(stride);
+      if (idy == 0) {
+        std::memcpy(base + static_cast<size_t>(iy) * stride,
+                    sbase + static_cast<size_t>(iy) * stride, bytes);
+      } else if (idy < 0) {
+        std::memcpy(base + static_cast<size_t>(iy) * stride,
+                    sbase + static_cast<size_t>(iy + shift) * stride, bytes);
+      } else {
+        std::memcpy(base + static_cast<size_t>(iy + shift) * stride,
+                    sbase + static_cast<size_t>(iy) * stride, bytes);
+      }
+    } else if (idy == 0) {
       for (int y = 0; y < ih; ++y) {
         std::memcpy(base + static_cast<size_t>(iy + y) * stride + ix * 4,
                     sbase + static_cast<size_t>(iy + y) * sstride + ix * 4, row_bytes);
@@ -488,7 +508,17 @@ bool CairoPainter::scroll_copy(Rect r, double dy) {
     }
   } else {
     if (!base) return false;
-    if (idy < 0) {
+    if (full_row) {
+      const size_t shift = static_cast<size_t>(std::abs(idy));
+      const size_t bytes = (static_cast<size_t>(ih) - shift) * static_cast<size_t>(stride);
+      if (idy < 0) {
+        std::memmove(base + static_cast<size_t>(iy) * stride,
+                     base + static_cast<size_t>(iy + shift) * stride, bytes);
+      } else {
+        std::memmove(base + static_cast<size_t>(iy + shift) * stride,
+                     base + static_cast<size_t>(iy) * stride, bytes);
+      }
+    } else if (idy < 0) {
       const int shift = -idy;
       for (int y = 0; y < ih - shift; ++y) {
         std::memmove(base + static_cast<size_t>(iy + y) * stride + ix * 4,
@@ -732,7 +762,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       if (!ui_font) {
         // 等宽单元格内的 Nerd Font 图标逐字定位，过宽图标适度居中/缩放到 <= 1.45×adv_ 避免紧贴后字。
         double pen = x;
-        const double base_y = std::round(baseline);
+        const double base_y = snap_px(baseline);
         for (size_t i = 0; i < utf8.size();) {
           const size_t len =
               std::min(core::utf8_len(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
@@ -774,7 +804,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       if (glyph_sink_->prefers_glyph_array()) {
         cairo_glyph_t* raw = nullptr;
         int count = 0;
-        cairo_scaled_font_text_to_glyphs(nerd_scaled_, std::round(x), std::round(baseline), s,
+        cairo_scaled_font_text_to_glyphs(nerd_scaled_, std::round(x), snap_px(baseline), s,
                                          static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
                                          nullptr);
         if (raw && count > 0) {
@@ -784,7 +814,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
         return;
       }
       cairo_new_path(cr_);
-      cairo_move_to(cr_, std::round(x), std::round(baseline));
+      cairo_move_to(cr_, std::round(x), snap_px(baseline));
       if (bytes < 256) {
         char buf[256];
         std::copy_n(s, bytes, buf);
@@ -834,7 +864,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       if (glyph_sink_->prefers_glyph_array()) {
         cairo_glyph_t* raw = nullptr;
         int count = 0;
-        cairo_scaled_font_text_to_glyphs(scaled, x, std::round(baseline), s,
+        cairo_scaled_font_text_to_glyphs(scaled, x, snap_px(baseline), s,
                                          static_cast<int>(bytes), &raw, &count, nullptr, nullptr,
                                          nullptr);
         if (raw && count > 0) {
@@ -850,7 +880,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
       // 纯 ASCII UI 比例字体走 show_text 保留字偶距；含 ↑/↓/● 等符号时走逐码点回退避免豆腐块。
       const auto show_ascii = [&](double at_x) {
         cairo_new_path(cr_);
-        cairo_move_to(cr_, at_x, std::round(baseline));
+        cairo_move_to(cr_, at_x, snap_px(baseline));
         if (bytes < 256) {
           char buf[256];
           std::copy_n(s, bytes, buf);
@@ -887,7 +917,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
     if (lookup_glyph(emoji_scaled_, 0, bytes, check)) {
       // 简单字素一次 show_text；emoji 字体缺字形时走下方逐码点完整回退。
       cairo_new_path(cr_);
-      cairo_move_to(cr_, std::round(x), std::round(baseline));
+      cairo_move_to(cr_, std::round(x), snap_px(baseline));
       cairo_show_text(cr_, std::string(s, bytes).c_str());
       return;
     }
@@ -898,7 +928,7 @@ void CairoPainter::emit_run(const char* s, size_t bytes, RunKind kind, uint8_t s
   glyph_scratch_.clear();
   size_t i = 0;
   double pen = x;
-  const double base_y = std::round(baseline);
+  const double base_y = snap_px(baseline);
   const uint8_t s_idx = static_cast<uint8_t>(style & 3);
   while (i < utf8.size()) {
     const unsigned char b0 = static_cast<unsigned char>(utf8[i]);

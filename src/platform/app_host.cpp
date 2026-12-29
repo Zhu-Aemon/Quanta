@@ -1358,7 +1358,7 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   if (ws.poll_git_commit()) dirty = true;
   if (ws.poll_timeline()) dirty = true;
   if (ws.needs_highlight()) {
-    ws.invalidate_all();
+    ws.invalidate_editors();
     dirty = true;
   }
   if (ws.animating()) dirty = true;

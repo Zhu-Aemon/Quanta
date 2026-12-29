@@ -134,6 +134,8 @@ struct MacApp {
   bool wake_armed = false;
   int idle_vsyncs = 0;
   id display_link = nil;
+  double last_dl_ts = 0.0;
+  bool momentum_os_active = false;
   CFRunLoopObserverRef runloop_observer = nullptr;
   bool mouse_dragging = false;
   double mouse_x = 0;
@@ -211,7 +213,10 @@ static void request_interactive_render(MacApp& app) {
   app.idle_vsyncs = 0;
   if (@available(macOS 14.0, *)) {
     CADisplayLink* dl = static_cast<CADisplayLink*>(app.display_link);
-    if (dl && dl.paused) dl.paused = NO;
+    if (dl && dl.paused) {
+      app.presented_this_vsync = false;
+      dl.paused = NO;
+    }
   }
 }
 
@@ -221,7 +226,10 @@ static void request_motion_render(MacApp& app) {
   app.idle_vsyncs = 0;
   if (@available(macOS 14.0, *)) {
     CADisplayLink* dl = static_cast<CADisplayLink*>(app.display_link);
-    if (dl && dl.paused) dl.paused = NO;
+    if (dl && dl.paused) {
+      app.presented_this_vsync = false;
+      dl.paused = NO;
+    }
   }
 }
 
@@ -299,7 +307,18 @@ static void pump_all(MacApp& app, core::FrameUrgency urgency) {
       std::chrono::steady_clock::now());
   if (dec.draw_now) {
     render_frame(app);
-    if (app.ws->animating()) schedule_pacer_wake(app, core::FramePacer::kAnimIntervalMs);
+    if (app.ws->animating()) {
+      if (@available(macOS 14.0, *)) {
+        CADisplayLink* dl = static_cast<CADisplayLink*>(app.display_link);
+        if (dl) {
+          if (dl.paused) dl.paused = NO;
+        } else {
+          schedule_pacer_wake(app, core::FramePacer::kAnimIntervalMs);
+        }
+      } else {
+        schedule_pacer_wake(app, core::FramePacer::kAnimIntervalMs);
+      }
+    }
   } else {
     app.dirty = false;
     schedule_pacer_wake(app, dec.next_wake_ms);
@@ -536,14 +555,23 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 
 - (void)scrollWheel:(NSEvent*)event {
   if (!g_app || !g_app->ws) return;
-  if ([event phase] == NSEventPhaseBegan) g_app->ws->reset_scroll_accum();
+  const NSEventPhase phase = [event phase];
+  const NSEventPhase mphase = [event momentumPhase];
+  if (phase == NSEventPhaseBegan) g_app->ws->reset_scroll_accum();
+  if (mphase == NSEventPhaseBegan || mphase == NSEventPhaseChanged) {
+    g_app->momentum_os_active = true;
+  } else if (mphase == NSEventPhaseEnded || mphase == NSEventPhaseCancelled ||
+             phase == NSEventPhaseMayBegin || phase == NSEventPhaseBegan ||
+             phase == NSEventPhaseChanged) {
+    g_app->momentum_os_active = false;
+  }
   const NSPoint p = [self viewPoint:event];
   const NSEventModifierFlags flags = [event modifierFlags];
   const bool shift = (flags & NSEventModifierFlagShift) != 0;
   const double dy = [event scrollingDeltaY];
   const double dx = [event scrollingDeltaX];
-  // 触控板精准滚动与惯性（momentumPhase）直接转成连续亚行偏移，不走整数行累加器也
-  // 不叠加 90ms 缓动，消除松手后尾段像素攒够一行才跳动造成的 stutter。
+  // 触控板精准滚动与惯性（momentumPhase）直接转成连续亚行偏移（precise=true），
+  // 全程 1:1 跟随系统动量流，不误触弹簧也不拼接第二套曲线。
   bool scrolled = false;
   if ([event hasPreciseScrollingDeltas]) {
     const double lh = g_app->surface.current_line_height();
@@ -551,14 +579,15 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     const bool ignore_micro_dx =
         !shift && std::abs(dy) >= std::abs(dx) * 2.5 && std::abs(dx) < 4.0;
     if (std::abs(dy) > 1e-4) {
-      g_app->ws->scroll_at(p.x, p.y, -dy / lh, shift, shift);
+      g_app->ws->scroll_at(p.x, p.y, -dy / lh, shift, shift, true);
       scrolled = true;
     }
     if (!ignore_micro_dx && std::abs(dx) > 1e-4) {
-      g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true, false);
+      g_app->ws->scroll_at(p.x, p.y, -dx / (lh * 2.0), true, false, true);
       scrolled = true;
     }
   } else {
+    g_app->momentum_os_active = false;
     if (std::abs(dy) > 0.01) {
       g_app->ws->scroll_at(p.x, p.y, dy > 0 ? -3.0 : 3.0, shift, shift);
       scrolled = true;
@@ -575,6 +604,15 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 - (void)onDisplayLink:(id)sender {
   if (!g_app) return;
   g_app->presented_this_vsync = false;
+  if (@available(macOS 14.0, *)) {
+    CADisplayLink* dl = static_cast<CADisplayLink*>(sender);
+    const double ts = dl.timestamp;
+    if (g_app->last_dl_ts > 0.0 && ts > g_app->last_dl_ts) {
+      const double dt_ms = std::clamp((ts - g_app->last_dl_ts) * 1000.0, 2.0, 60.0);
+      if (g_app->ws && g_app->ws->animating()) g_app->ws->set_anim_dt_ms(dt_ms);
+    }
+    g_app->last_dl_ts = ts;
+  }
   if (g_app->ws && g_app->ws->animating()) {
     g_app->dirty = true;
     g_app->interactive_dirty = true;
@@ -589,10 +627,12 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
     g_app->motion_dirty = false;
     pump_all(*g_app, urg);
     g_app->idle_vsyncs = 0;
-  } else if (!g_app->ws || (!g_app->ws->animating() && !g_app->pacer.has_pending())) {
+  } else if (!g_app->momentum_os_active &&
+             (!g_app->ws || (!g_app->ws->animating() && !g_app->pacer.has_pending()))) {
     if (++g_app->idle_vsyncs >= 3) {
       if (@available(macOS 14.0, *)) {
         static_cast<CADisplayLink*>(sender).paused = YES;
+        g_app->last_dl_ts = 0.0;
       }
     }
   }

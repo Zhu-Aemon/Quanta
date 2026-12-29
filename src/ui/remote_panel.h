@@ -64,6 +64,12 @@ class RemotePanel {
   const Rect& area() const { return area_; }
   double header_h() const { return lh_ > 21.0 ? lh_ + 14.0 : kHeaderH; }
   uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
 
  private:
   struct HitBox {

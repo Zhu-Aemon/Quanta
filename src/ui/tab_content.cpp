@@ -28,6 +28,8 @@ class EditorTabContent final : public TabContent {
   uint64_t content_revision() const override { return view_.content_revision(); }
   uint64_t scroll_revision() const override { return view_.scroll_revision(); }
   bool animating() const override { return view_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { view_.set_anim_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override { view_.set_smooth_scroll(on); }
   bool supports_scroll_blit() const override { return true; }
   const FrameUpdate& last_frame_update() const override { return view_.last_frame_update(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
@@ -66,6 +68,9 @@ class SettingsTabContent final : public TabContent {
   double scroll_pos() const override { return settings_.scroll_pos(); }
   uint64_t content_revision() const override { return settings_.content_revision(); }
   uint64_t scroll_revision() const override { return settings_.scroll_revision(); }
+  bool animating() const override { return settings_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { settings_.set_anim_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override { settings_.set_smooth_scroll(on); }
   void place(const Rect& pane) override {
     pane_ = pane;
     settings_.place(pane);
@@ -117,13 +122,18 @@ class DiffTabContent final : public TabContent {
   double scroll_pos() const override { return view_.scroll_pos(); }
   uint64_t content_revision() const override { return view_.content_revision(); }
   uint64_t scroll_revision() const override { return view_.scroll_revision(); }
+  bool animating() const override { return view_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { view_.set_anim_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override { view_.set_smooth_scroll(on); }
+  bool supports_scroll_blit() const override { return true; }
+  const FrameUpdate& last_frame_update() const override { return view_.last_frame_update(); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
   void place(const Rect& pane) override { view_.place(pane); }
-  void draw(Painter& p, const Theme& t, const Rect& pane, bool) override {
+  void draw(Painter& p, const Theme& t, const Rect& pane, bool allow_scroll_blit) override {
     view_.place(pane);
-    view_.draw(p, t);
+    view_.draw(p, t, allow_scroll_blit);
   }
   bool mouse_down(int x, int y, bool, bool ctrl, bool) override {
     view_.mouse_down(x, y, ctrl);
@@ -159,6 +169,9 @@ class GitLogTabContent final : public TabContent {
   double scroll_pos() const override { return view_.scroll_pos(); }
   uint64_t content_revision() const override { return view_.content_revision(); }
   uint64_t scroll_revision() const override { return view_.scroll_revision(); }
+  bool animating() const override { return view_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { view_.set_anim_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override { view_.set_smooth_scroll(on); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }
@@ -209,6 +222,9 @@ class RebaseTabContent final : public TabContent {
   double scroll_pos() const override { return view_.scroll_pos(); }
   uint64_t content_revision() const override { return view_.content_revision(); }
   uint64_t scroll_revision() const override { return view_.scroll_revision(); }
+  bool animating() const override { return view_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { view_.set_anim_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override { view_.set_smooth_scroll(on); }
   void set_metrics(double adv, double adv_wide, double lh, double asc) override {
     view_.set_metrics(adv, adv_wide, lh, asc);
   }

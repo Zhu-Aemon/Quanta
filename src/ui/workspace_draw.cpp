@@ -994,8 +994,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
       menu_.open() || ctx_.active() || picker_.active() || ref_popup_.active() ||
       diff_peek_.active() || prompt_.active() || find_.active() || dialog_.active() ||
       md_.visible() || comp_.active || ipy_comp_active_ || !hover_text_.empty() ||
-      !toasts_.empty() || !ime_preedit_.empty() || scm_ready_ || git_op_ready_ ||
-      git_diff_ready_ || git_log_ready_ || !hot_scm_tip.empty();
+      !toasts_.empty() || !ime_preedit_.empty() || !hot_scm_tip.empty();
 
   // 各区域完全自报版本号，Workspace 不再探测或枚举子控件私有字段，避免新旧面板状态漏记。
   s.menu_rev = menu_.revision();
@@ -1043,6 +1042,14 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
         break;
     }
     s.sidebar_rev = h;
+    s.sidebar_animating =
+        sidebar_open_ && !zen_ &&
+        ((side_tab_ == SideTab::Explorer && sidebar_.animating()) ||
+         (side_tab_ == SideTab::Search && search_view_.animating()) ||
+         (side_tab_ == SideTab::Scm && scm_.animating()) ||
+         (side_tab_ == SideTab::Outline && outline_.animating()) ||
+         (side_tab_ == SideTab::Debug && debug_panel_.animating()) ||
+         (side_tab_ == SideTab::Remote && remote_panel_.animating()));
   }
 
   {
@@ -1087,6 +1094,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
     if (st.content) {
       s.split_rev = rev_mix(st.content->revision(), st.content->is_dirty() ? 1u : 0u);
+      s.split_animating = st.content->animating();
     }
   }
 
@@ -1114,6 +1122,9 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
       h = rev_mix_str(h, repl_input_);
     }
     s.bottom_rev = h;
+    s.bottom_animating =
+        (problems_view_.visible() && problems_view_.animating()) ||
+        (ports_view_.visible() && ports_view_.animating());
   }
 
   if (ipython_panel_open_) {
@@ -1182,7 +1193,10 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
   unsigned regs = dirty_regions_;
   if (cur.menu_rev != drawn_state_.menu_rev) regs |= kRegMenu;
   if (cur.activity_rev != drawn_state_.activity_rev) regs |= kRegActivity;
-  if (cur.sidebar_rev != drawn_state_.sidebar_rev) regs |= kRegSidebar;
+  if (cur.sidebar_rev != drawn_state_.sidebar_rev ||
+      cur.sidebar_animating || drawn_state_.sidebar_animating) {
+    regs |= kRegSidebar;
+  }
   if (cur.tabs_rev != drawn_state_.tabs_rev) regs |= kRegTabs;
   if (cur.breadcrumbs_rev != drawn_state_.breadcrumbs_rev) regs |= kRegBreadcrumbs;
   if (cur.active_content_rev != drawn_state_.active_content_rev ||
@@ -1190,8 +1204,14 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
       cur.active_animating || drawn_state_.active_animating) {
     regs |= (split_on() && focus_right_) ? kRegSplit : kRegEditor;
   }
-  if (cur.split_rev != drawn_state_.split_rev) regs |= kRegSplit;
-  if (cur.bottom_rev != drawn_state_.bottom_rev) regs |= kRegBottom;
+  if (cur.split_rev != drawn_state_.split_rev ||
+      cur.split_animating || drawn_state_.split_animating) {
+    regs |= kRegSplit;
+  }
+  if (cur.bottom_rev != drawn_state_.bottom_rev ||
+      cur.bottom_animating || drawn_state_.bottom_animating) {
+    regs |= kRegBottom;
+  }
   if (cur.ipython_rev != drawn_state_.ipython_rev) regs |= kRegIpython;
   if (cur.status_rev != drawn_state_.status_rev) regs |= kRegStatus;
   if ((regs & (kRegEditor | kRegSplit)) && sidebar_open_ && side_tab_ == SideTab::Outline &&

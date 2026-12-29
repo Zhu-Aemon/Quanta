@@ -62,6 +62,10 @@ class TabContent {
   /// 组合版本号：任意可视状态变化均在此反映，供工作区按区做 O(1) 脏检查。
   uint64_t revision() const { return rev_mix(content_revision(), scroll_revision()); }
   virtual bool animating() const { return false; }
+  /// 注入合成器 VSync 帧间隔（ms），供各标签页自身的平滑滚动器使用。
+  virtual void set_anim_dt_ms(double) {}
+  /// 统一开关平滑滚动（设置页与测试均可一键同步到全部可滚动视图）。
+  virtual void set_smooth_scroll(bool) {}
   virtual bool supports_scroll_blit() const { return false; }
   virtual const FrameUpdate& last_frame_update() const {
     static const FrameUpdate kEmpty{};

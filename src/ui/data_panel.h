@@ -46,6 +46,12 @@ class DataPanel {
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   DataPanelHit mouse_down(double x, double y);
 
   static constexpr double kWidth = 240;
@@ -95,6 +101,12 @@ class DataPreviewTabContent final : public TabContent {
   double scroll_pos() const override { return scroll_.pos; }
   uint64_t content_revision() const override { return ui_rev_; }
   uint64_t scroll_revision() const override { return scroll_.rev; }
+  bool animating() const override { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent) override;
   void place(const Rect& pane) override { pane_ = pane; }
   void draw(Painter& p, const Theme& t, const Rect& pane, bool allow_scroll_blit) override;

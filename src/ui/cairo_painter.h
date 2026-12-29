@@ -2,6 +2,7 @@
 
 #include <cairo.h>
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -108,10 +109,15 @@ class CairoPainter : public Painter {
   void emit_run(const char* s, size_t bytes, RunKind kind, uint8_t style, bool ui_font,
                 bool ui_compact, double x, double baseline, Color color);
 
+  double snap_px(double v) const {
+    return dpr_ > 1.01 ? std::round(v * dpr_) / dpr_ : std::round(v);
+  }
+
   cairo_t* cr_;
   cairo_surface_t* scroll_src_ = nullptr;
   int w_;
   int h_;
+  double dpr_ = 1.0;
   std::string latin_family_;
   std::string cjk_family_;
   cairo_font_face_t* latin_;

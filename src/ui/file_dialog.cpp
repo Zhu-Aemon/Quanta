@@ -107,8 +107,7 @@ void FileDialog::open_utf8(FileMode mode, const std::string& start, const std::s
     loading_ = true;
     pending_dir_ = dir;
     sel_ = 0;
-    scroll_.pos = 0;
-    ++scroll_.rev;
+    scroll_.reset(0);
     return;
   }
   loading_ = false;
@@ -159,8 +158,7 @@ void FileDialog::apply_remote_dir(const std::string& dir, const core::FileStat& 
   for (const Entry& e : dirs) entries_.push_back(e);
   for (const Entry& e : files) entries_.push_back(e);
   sel_ = 0;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
 }
 
 void FileDialog::apply_remote_confirm(const std::string& target, const core::FileStat& st) {
@@ -197,8 +195,7 @@ void FileDialog::reload() {
     entries_.push_back(Entry{"..", true});
     pending_dir_ = cwd_;
     sel_ = 0;
-    scroll_.pos = 0;
-    ++scroll_.rev;
+    scroll_.reset(0);
     return;
   }
   loading_ = false;
@@ -223,8 +220,7 @@ void FileDialog::reload() {
   for (const Entry& e : dirs) entries_.push_back(e);
   for (const Entry& e : files) entries_.push_back(e);
   sel_ = 0;
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
 }
 
 void FileDialog::enter(const std::string& p) {
