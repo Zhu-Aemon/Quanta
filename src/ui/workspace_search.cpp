@@ -1402,10 +1402,13 @@ void Workspace::show_commit_diff(const std::string& sha, const std::string& full
   const std::string dir = shell_quote(use_root.empty() ? "." : use_root);
   const std::string err_null =
       is_remote() ? std::string(" 2>/dev/null") : " 2>" + std::string(core::shell::kDevNull);
-  const std::string before =
-      git_run_("git -C " + dir + " show " + shell_quote(sha + "^:./" + rel) + err_null);
-  const std::string after =
-      git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel) + err_null);
+  std::string before;
+  std::string after;
+  if (!git_show_version(git_run_, dir, sha + "^:./" + rel, err_null, before) ||
+      !git_show_version(git_run_, dir, sha + ":./" + rel, err_null, after)) {
+    notify("读取版本内容失败：" + rel);
+    return;
+  }
   const std::string name = ws_filename(full);
   const core::Lang lang = core::lang_of(full);
   open_diff_tab("timeline", sha + "  " + name + "  (提交对比)", before, after, lang, lang, full,

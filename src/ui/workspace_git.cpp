@@ -405,11 +405,17 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
   std::string new_text;
   std::string patch_raw;
   if (staged) {
-    old_text = git_run_("git -C " + qroot + " show " + shell_quote("HEAD:./" + rel) + err_null);
-    new_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + err_null);
+    if (!git_show_version(git_run_, qroot, "HEAD:./" + rel, err_null, old_text) ||
+        !git_show_version(git_run_, qroot, ":./" + rel, err_null, new_text)) {
+      notify("读取版本内容失败：" + rel);
+      return;
+    }
     patch_raw = git_run_("git -C " + qroot + " diff --cached -- " + shell_quote(rel) + err_null);
   } else {
-    old_text = git_run_("git -C " + qroot + " show " + shell_quote(":./" + rel) + err_null);
+    if (!git_show_version(git_run_, qroot, ":./" + rel, err_null, old_text)) {
+      notify("读取版本内容失败：" + rel);
+      return;
+    }
     if (!ws_read_file(full, new_text)) new_text.clear();
     patch_raw = git_run_("git -C " + qroot + " diff -- " + shell_quote(rel) + err_null);
   }
@@ -1077,12 +1083,16 @@ void Workspace::open_git_compare_file(const std::string& base_ref, const std::st
   std::string after;
   if (f.status != 'A') {
     const std::string& old_p = f.old_path.empty() ? f.path : f.old_path;
-    before = git_run_("git -C " + qroot + " show " +
-                      shell_quote(base_ref + ":./" + old_p) + err_null);
+    if (!git_show_version(git_run_, qroot, base_ref + ":./" + old_p, err_null, before)) {
+      notify("读取版本内容失败：" + old_p);
+      return;
+    }
   }
   if (f.status != 'D') {
-    after = git_run_("git -C " + qroot + " show " +
-                     shell_quote(target_ref + ":./" + f.path) + err_null);
+    if (!git_show_version(git_run_, qroot, target_ref + ":./" + f.path, err_null, after)) {
+      notify("读取版本内容失败：" + f.path);
+      return;
+    }
   }
   const core::Lang lang = core::lang_of(f.path);
   const std::string old_full =

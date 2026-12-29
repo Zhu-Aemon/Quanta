@@ -56,6 +56,7 @@ constexpr bool kIpythonSimplePrompt = false;
 #include "ui/cairo_painter.h"
 #include "ui/themes/themes.h"
 #include "ui/workspace.h"
+#include "ui/workspace_internal.h"
 #if !defined(_WIN32) && !defined(__APPLE__)
 #include "platform/x11/x11_surface.h"
 #endif
@@ -15445,6 +15446,31 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
   host.kill();
 }
 
+void test_git_show_version_rules() {
+  // 版本内容读取：文件不存在 / 0 字节文件 / 瞬时读失败 三种情况必须区分，
+  // 否则一次读失败会把整个文件渲染成新增。
+  const auto run = [](const std::string& out, const std::string& size) {
+    return [out, size](const std::string& cmd) -> std::string {
+      if (cmd.find("cat-file -s") != std::string::npos) return size;
+      if (cmd.find(" show ") != std::string::npos) return out;
+      return std::string();
+    };
+  };
+  std::string got;
+  check(ui::ws_detail::git_show_version(run("int a;\n", ""), "'.'", "HEAD:./a.cpp", "", got) &&
+            got == "int a;\n",
+        "版本读取：有内容直接返回");
+  got = "旧值";
+  check(ui::ws_detail::git_show_version(run("", ""), "'.'", "HEAD:./a.cpp", "", got) &&
+            got.empty(),
+        "版本读取：cat-file 也查不到 → 该版本没有这个文件，视作空内容");
+  check(ui::ws_detail::git_show_version(run("", "0\n"), "'.'", ":./a.cpp", "", got) &&
+            got.empty(),
+        "版本读取：0 字节文件视作空内容而不是失败");
+  check(!ui::ws_detail::git_show_version(run("", "42\n"), "'.'", ":./a.cpp", "", got),
+        "版本读取：文件有内容却读不出来 → 重试后报失败，不伪装成空文件");
+}
+
 void test_git_child_environment() {
   // 后台 git 子进程必须继承 GIT_OPTIONAL_LOCKS=0 / GIT_TERMINAL_PROMPT=0：
   // 前者避免刷新抢 index.lock，后者避免 fetch/push 在后台等密码挂死。
@@ -17321,6 +17347,7 @@ int main(int argc, char** argv) {
   test_ipython_data_panel_ui(temp.path);
   test_ipython_bridge_launch_injection(temp.path);
   test_ipython_bridge_real_e2e(temp.path);
+  test_git_show_version_rules();
   test_git_child_environment();
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
