@@ -24,6 +24,8 @@
 #include "core/launch_config.h"
 #include "core/languages/builtin.h"
 #include "core/lsp_client.h"
+#include "core/python_env.h"
+#include "core/shell.h"
 #include "core/paths.h"
 #include "core/python_complete.h"
 #include "core/remote_mux.h"
@@ -3146,6 +3148,154 @@ int main() {
   test_cmake_discovery_and_build_plan(temp.path);
   test_launch_config_upsert(temp.path);
   test_launch_cmake_bin_and_empty_json(temp.path);
+  // Python LSP 选项元数据与 venv 路径推导 / Nushell 激活命令测试。
+  check(core::normalize_python_lsp_id("ty") == "ty" &&
+            core::normalize_python_lsp_id("ruff") == "ruff" &&
+            core::normalize_python_lsp_id("basedpyright") == "basedpyright" &&
+            core::normalize_python_lsp_id("unknown-lsp") == "auto",
+        "Python LSP id 归一化与非法回落 auto");
+  check(core::python_lsp_display_name("custom", "my-lsp --stdio") == "my-lsp" &&
+            core::python_lsp_display_name("ty") == "ty" &&
+            core::python_lsp_display_name("ruff") == "ruff",
+        "Python LSP 显示名提取");
+  check(core::venv_dir_from_python_path("/repo/.venv/bin/python") == "/repo/.venv" &&
+            core::venv_dir_from_python_path("C:\\repo\\venv\\Scripts\\python.exe") ==
+                "C:\\repo\\venv" &&
+            core::venv_dir_from_python_path("/usr/bin/python3").empty(),
+        "Python 虚拟环境根目录推导");
+  check(core::shell::detect_shell_kind("/opt/homebrew/bin/nu") ==
+                core::shell::ShellKind::Nushell &&
+            core::shell::detect_shell_kind("/bin/zsh") == core::shell::ShellKind::Zsh &&
+            core::shell::detect_shell_kind("/usr/bin/fish") == core::shell::ShellKind::Fish &&
+            core::shell::detect_shell_kind("C:\\Program Files\\PowerShell\\7\\pwsh.exe") ==
+                core::shell::ShellKind::PowerShell &&
+            core::shell::detect_shell_kind("nu.exe") == core::shell::ShellKind::Nushell,
+        "Shell 类型识别（含 nushell / fish / zsh / pwsh）");
+  check(core::shell::nu_venv_activate_cmd("/repo/.venv", "/repo/.venv/bin",
+                                          "/repo/.venv/bin/activate.nu", true) ==
+            "overlay use '/repo/.venv/bin/activate.nu'",
+        "Nushell 有 activate.nu 时使用原生 overlay use");
+  check(core::shell::nu_venv_activate_cmd("/repo/.venv", "/repo/.venv/bin",
+                                          "/repo/.venv/bin/activate.nu", false) ==
+            "$env.VIRTUAL_ENV = '/repo/.venv'; "
+            "$env.PATH = ($env.PATH | prepend '/repo/.venv/bin')",
+        "Nushell 无 activate.nu 时回退设置 VIRTUAL_ENV 与 PATH");
+  check(core::shell::nu_quote("/tmp/it's/.venv") == "\"/tmp/it's/.venv\"",
+        "Nushell 含单引号路径使用双引号安全转义");
+  // 纯表驱动 Python LSP 解析器与显式 ToolProbeMode 契约验证。
+  {
+    std::vector<std::pair<std::string, core::ToolProbeMode>> seen;
+    const auto r_auto = core::resolve_python_lsp(
+        "auto", "", "/repo/.venv/bin/python", true,
+        [&](const std::string& cmd, core::ToolProbeMode mode) {
+          seen.push_back({cmd, mode});
+          return cmd == "basedpyright-langserver";
+        });
+    check(r_auto.ok && r_auto.id == "basedpyright" &&
+              r_auto.command == "basedpyright-langserver --stdio" && seen.size() == 1 &&
+              seen[0].second == core::ToolProbeMode::ExistsInPath,
+          "resolve_python_lsp auto 优先选 basedpyright 并显式传 ExistsInPath 探测模式");
+
+    seen.clear();
+    const auto r_order = core::resolve_python_lsp(
+        "auto", "", "/repo/.venv/bin/python", true,
+        [&](const std::string& cmd, core::ToolProbeMode mode) {
+          seen.push_back({cmd, mode});
+          return cmd == "ruff";
+        });
+    check(r_order.ok && r_order.id == "ruff" && r_order.command == "ruff server" &&
+              seen.size() == 6 && seen[0].first == "basedpyright-langserver" &&
+              seen[1].first == "pyright-langserver" && seen[2].first == "ty" &&
+              seen[3].first == "/repo/.venv/bin/python -m pylsp" && seen[4].first == "pylsp" &&
+              seen[5].first == "ruff" && seen[5].second == core::ToolProbeMode::VersionFlag,
+          "resolve_python_lsp auto 严格按优先级顺序探测且传递正确探测模式");
+
+    const auto r_empty_custom = core::resolve_python_lsp("custom", "   ", "python3", true, nullptr);
+    check(!r_empty_custom.ok && !r_empty_custom.error_toast.empty(),
+          "resolve_python_lsp custom 空命令给出明确错误提示");
+
+    const auto r_no_probe = core::resolve_python_lsp("auto", "", "/repo/.venv/bin/python",
+                                                     false, nullptr);
+    check(r_no_probe.ok && r_no_probe.command == "/repo/.venv/bin/python -m pylsp",
+          "resolve_python_lsp 无预检器时兼容回落项目解释器 -m pylsp");
+    // 跨平台纯数据 ShellLaunchPlan 验证（POSIX / Nushell / Fish / Bash / Zsh / PowerShell / Cmd）。
+    const auto p_nu = core::shell::build_venv_launch_plan(
+        "/opt/homebrew/bin/nu", "/r/.venv", "/r/.venv/bin", "/usr/bin",
+        [](const std::string& p) { return p.ends_with("activate.nu"); });
+    check(p_nu.args.size() == 3 && p_nu.args[1] == "-e" &&
+              p_nu.args[2] == "overlay use '/r/.venv/bin/activate.nu'",
+          "ShellLaunchPlan Nushell 有 activate.nu 时使用 overlay use");
+    const auto p_bash = core::shell::build_venv_launch_plan(
+        "/bin/bash", "/r/.venv", "/r/.venv/bin", "/usr/bin",
+        [](const std::string& p) { return p.ends_with("/activate"); });
+    check(p_bash.temp_kind == core::shell::ShellTempKind::BashRc &&
+              p_bash.args.size() == 3 && p_bash.args[0] == "--rcfile",
+          "ShellLaunchPlan Bash 生成 rcfile 计划");
+    const auto p_ps = core::shell::build_venv_launch_plan(
+        "C:\\pwsh.exe", "C:\\r\\.venv", "C:\\r\\.venv\\Scripts", "",
+        [](const std::string& p) { return p.ends_with("Activate.ps1"); });
+    check(p_ps.args.size() == 3 && p_ps.args[0] == "-NoExit",
+          "ShellLaunchPlan PowerShell 生成 Activate.ps1 计划");
+    const auto p_fb = core::shell::build_venv_launch_plan(
+        "/bin/sh", "/r/.venv", "/r/.venv/bin", "/usr/bin",
+        [](const std::string&) { return false; });
+    check(p_fb.env_set.size() == 2 && p_fb.env_set[0].first == "VIRTUAL_ENV" &&
+              p_fb.env_set[1].second == "/r/.venv/bin:/usr/bin",
+          "ShellLaunchPlan 通用兜底注入 VIRTUAL_ENV 与 PATH");
+    check(core::python_lsp_auto_order_text(" > ").find("basedpyright > pyright > ty > pylsp > ruff") !=
+              std::string::npos,
+          "python_lsp_auto_order_text 动态从后端注册表生成优先级文案");
+  }
+  {
+    // LSP 增量 didChange + $/cancelRequest + 已取消超大响应 O(1) 跳过解析回归（针对 ty + SSH）。
+    FakeTransport tr;
+    core::LspClient client;
+    client.attach(&tr);
+    check(client.start("ty server", "/tmp"), "增量同步测试：启动 Fake LSP");
+    const std::string init_body =
+        R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"change":2,"openClose":true}}}})";
+    tr.incoming += "Content-Length: " + std::to_string(init_body.size()) + "\r\n\r\n" + init_body;
+    client.pump();
+    check(client.incremental_sync(), "服务器声明 textDocumentSync.change=2 时启用增量同步");
+
+    std::string big(50000, 'a');
+    big += "\nhello 汉🚀 world\n";
+    client.did_open("/tmp/big.py", big);
+    tr.outgoing.clear();
+
+    std::string edited = big;
+    const size_t pos = edited.find("world");
+    edited.replace(pos, 5, "quanta");
+    client.did_change("/tmp/big.py", edited);
+    check(tr.outgoing.size() < 400 &&
+              tr.outgoing.find("\"range\"") != std::string::npos &&
+              tr.outgoing.find("\"text\":\"quanta\"") != std::string::npos,
+          "50KB 文档增量 didChange 只传极小 range 补丁而非整文");
+
+    // 取消挂起请求后，300KB 过期补全响应必须跳过 JSON 解析并在毫秒级丢弃。
+    int comp_calls = 0;
+    client.on_completion = [&](int, std::vector<core::LspCompletion>) { ++comp_calls; };
+    const int cid = client.completion("/tmp/big.py", {1, 5}, 0);
+    tr.outgoing.clear();
+    client.cancel_request(cid);
+    check(tr.outgoing.find("$/cancelRequest") != std::string::npos,
+          "cancel_request 发送 $/cancelRequest 通知");
+    std::string huge =
+        "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(cid) + ",\"result\":{\"items\":[";
+    for (int i = 0; i < 1200; ++i) {
+      if (i > 0) huge += ",";
+      huge += "{\"label\":\"sym_" + std::to_string(i) + "\",\"detail\":\"very long detail text " +
+              std::string(180, 'x') + "\"}";
+    }
+    huge += "]}}";
+    tr.incoming += "Content-Length: " + std::to_string(huge.size()) + "\r\n\r\n" + huge;
+    const auto t0 = std::chrono::steady_clock::now();
+    client.pump();
+    const double skip_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    check(comp_calls == 0 && skip_ms < 5.0,
+          "已取消的 300KB 过期补全响应跳过 JSON 解析且零回调");
+  }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;
 }

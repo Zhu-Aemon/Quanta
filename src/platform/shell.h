@@ -19,6 +19,12 @@ class IShell {
     write(command + "\n");
     return true;
   }
+  /// 启动交互式终端并按当前 shell 语法原生激活虚拟环境（如 nushell `overlay use` / bash `source`）。
+  virtual bool start_with_venv(const std::string& dir, int cols, int rows,
+                               const std::string& venv_dir) {
+    (void)venv_dir;
+    return start(dir, cols, rows);
+  }
   virtual void stop() = 0;
   virtual bool running() const = 0;
   virtual int fd() const = 0;
@@ -39,6 +45,8 @@ class Shell final : public IShell {
   bool start(const std::string& dir) override;
   bool start(const std::string& dir, int cols, int rows) override;
   bool start(const std::string& dir, int cols, int rows, const std::string& command) override;
+  bool start_with_venv(const std::string& dir, int cols, int rows,
+                       const std::string& venv_dir) override;
   void stop() override;
   bool running() const override;
   /// POSIX 是可 poll 的 fd；Windows 没有 fd 概念，返回 -1。
@@ -54,6 +62,8 @@ class Shell final : public IShell {
   struct State;  // 各平台的实现细节（句柄/fd），定义在对应的 .cpp 里
 
  private:
+  bool start_impl(const std::string& dir, int cols, int rows, const std::string& command,
+                  const std::string& venv_dir);
   std::unique_ptr<State> state_;
 };
 

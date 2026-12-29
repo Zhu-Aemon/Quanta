@@ -23,6 +23,7 @@
 #include "core/json.h"
 #include "core/remote_mux.h"
 #include "core/search.h"
+#include "core/shell.h"
 #include "core/version.h"
 #include "core/vfs.h"
 #include "platform/exec.h"
@@ -432,7 +433,10 @@ class AgentSession {
     }
     if (op == "tool_check") {
       const std::string name = str_arg("name");
-      const platform::ExecResult r = platform::exec(name + " --version");
+      const bool exists_only = str_arg("mode") == "exists";
+      const platform::ExecResult r =
+          exists_only ? platform::exec("command -v " + core::shell::quote(name))
+                      : platform::exec(name + " --version");
       resp.set("ok", core::Json(true));
       resp.set("available", core::Json(r.code == 0));
       send_rpc_resp(req_id, resp);
@@ -535,8 +539,11 @@ class AgentSession {
       const int cols = int_arg("cols", 100);
       const int rows = int_arg("rows", 30);
       const std::string command = str_arg("command");
+      const std::string venv_dir = str_arg("venv_dir");
       auto sh = std::make_unique<platform::Shell>();
-      const bool ok = sh->start(dir, cols, rows, command);
+      const bool ok = !command.empty() ? sh->start(dir, cols, rows, command)
+                      : !venv_dir.empty() ? sh->start_with_venv(dir, cols, rows, venv_dir)
+                                          : sh->start(dir, cols, rows);
       if (ok) {
         std::lock_guard<std::mutex> lk(streams_mu_);
         streams_[sid].shell = std::move(sh);

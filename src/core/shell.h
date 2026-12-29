@@ -2,6 +2,8 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace core {
 
@@ -125,6 +127,133 @@ inline std::string target_in_dir(bool remote, std::string_view dir, std::string_
 
 inline std::string target_exe_name(bool remote, std::string_view stem) {
   return remote ? std::string(stem) : exe_name(stem);
+}
+
+/// Nushell 字面量引用：普通路径用单引号；若包含单引号则切换为双引号并转义反斜杠与双引号。
+inline std::string nu_quote(std::string_view s) {
+  if (s.find('\'') == std::string_view::npos) return "'" + std::string(s) + "'";
+  std::string out = "\"";
+  for (const char c : s) {
+    if (c == '\\' || c == '"') out.push_back('\\');
+    out.push_back(c);
+  }
+  out += "\"";
+  return out;
+}
+
+enum class ShellKind { PosixSh, Bash, Zsh, Fish, Nushell, Cmd, PowerShell };
+
+inline ShellKind detect_shell_kind(std::string_view shell_path) {
+  size_t pos = shell_path.find_last_of("/\\");
+  std::string name(pos == std::string_view::npos ? shell_path : shell_path.substr(pos + 1));
+  for (char& c : name) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  if (name.size() > 4 && name.substr(name.size() - 4) == ".exe") name.resize(name.size() - 4);
+  if (name == "nu" || name == "nushell") return ShellKind::Nushell;
+  if (name == "bash") return ShellKind::Bash;
+  if (name == "zsh") return ShellKind::Zsh;
+  if (name == "fish") return ShellKind::Fish;
+  if (name == "cmd") return ShellKind::Cmd;
+  if (name == "pwsh" || name == "powershell") return ShellKind::PowerShell;
+  return ShellKind::PosixSh;
+}
+
+/// 生成 Nushell 启动虚拟环境的命令：有 activate.nu 时原生用 `overlay use`，否则直接设环境与 PATH。
+inline std::string nu_venv_activate_cmd(std::string_view venv_dir, std::string_view bin_dir,
+                                        std::string_view activate_nu, bool has_activate_nu) {
+  if (has_activate_nu && !activate_nu.empty()) return "overlay use " + nu_quote(activate_nu);
+  return "$env.VIRTUAL_ENV = " + nu_quote(venv_dir) +
+         "; $env.PATH = ($env.PATH | prepend " + nu_quote(bin_dir) + ")";
+}
+
+/// 生成 fish 启动虚拟环境的命令（配合 `fish -i -C`）。
+inline std::string fish_venv_activate_cmd(std::string_view activate_fish) {
+  return "source " + posix_quote(activate_fish);
+}
+
+/// 生成 PowerShell 单引号字符串（内部单引号翻倍）。
+inline std::string ps_quote(std::string_view s) {
+  std::string out = "'";
+  for (const char c : s) {
+    if (c == '\'') out += "''";
+    else out.push_back(c);
+  }
+  out += "'";
+  return out;
+}
+
+enum class ShellTempKind { NoTemp, BashRc, ZshZdotDir };
+
+/// 跨平台纯数据虚拟环境终端启动计划：平台层只负责按计划建临时文件与拉起进程，不再各写一套 if/else。
+struct ShellLaunchPlan {
+  std::vector<std::string> args;  // 传给 shell 可执行文件的参数（不含 argv[0]）
+  std::vector<std::pair<std::string, std::string>> env_set;
+  ShellTempKind temp_kind = ShellTempKind::NoTemp;
+  std::string activate_script;
+  bool windows_cmd_k = false;     // cmd.exe 需要 `/k "<activate.bat>"` 整串拼装
+};
+
+template <typename FileExistsFn>
+inline ShellLaunchPlan build_venv_launch_plan(std::string_view shell_path,
+                                              std::string_view venv_dir,
+                                              std::string_view bin_dir,
+                                              std::string_view cur_path,
+                                              FileExistsFn&& exists) {
+  ShellLaunchPlan plan;
+  if (venv_dir.empty()) {
+    plan.args.push_back("-i");
+    return plan;
+  }
+  const ShellKind kind = detect_shell_kind(shell_path);
+  const bool is_win_layout = kind == ShellKind::Cmd || kind == ShellKind::PowerShell;
+  const std::string sep = is_win_layout ? "\\" : "/";
+  const std::string bdir(bin_dir);
+  const std::string act_sh = bdir + sep + "activate";
+  const std::string act_nu = bdir + sep + "activate.nu";
+  const std::string act_fish = bdir + sep + "activate.fish";
+  const std::string act_ps1 = bdir + sep + "Activate.ps1";
+  const std::string act_bat = bdir + sep + "activate.bat";
+
+  if (kind == ShellKind::Nushell) {
+    plan.args = {"-i", "-e", nu_venv_activate_cmd(venv_dir, bin_dir, act_nu, exists(act_nu))};
+    return plan;
+  }
+  if (kind == ShellKind::Fish && exists(act_fish)) {
+    plan.args = {"-i", "-C", fish_venv_activate_cmd(act_fish)};
+    return plan;
+  }
+  if (kind == ShellKind::Bash && exists(act_sh)) {
+    plan.temp_kind = ShellTempKind::BashRc;
+    plan.activate_script = act_sh;
+    plan.args = {"--rcfile", "", "-i"};  // args[1] 由平台层填入生成的 rc 文件路径
+    return plan;
+  }
+  if (kind == ShellKind::Zsh && exists(act_sh)) {
+    plan.temp_kind = ShellTempKind::ZshZdotDir;
+    plan.activate_script = act_sh;
+    plan.args = {"-i"};
+    return plan;
+  }
+  if (kind == ShellKind::PowerShell && exists(act_ps1)) {
+    plan.args = {"-NoExit", "-Command", "& " + ps_quote(act_ps1)};
+    return plan;
+  }
+  if (kind == ShellKind::Cmd && exists(act_bat)) {
+    plan.windows_cmd_k = true;
+    plan.activate_script = act_bat;
+    return plan;
+  }
+  // 兜底：无 activate 脚本或通用 POSIX sh，直接注入 VIRTUAL_ENV + PATH。
+  plan.args = {"-i"};
+  plan.env_set.emplace_back("VIRTUAL_ENV", std::string(venv_dir));
+  if (!bdir.empty()) {
+    const std::string path_sep = is_win_layout ? ";" : ":";
+    std::string next_path = bdir;
+    if (!cur_path.empty()) next_path += path_sep + std::string(cur_path);
+    plan.env_set.emplace_back("PATH", std::move(next_path));
+  }
+  return plan;
 }
 
 }  // namespace shell

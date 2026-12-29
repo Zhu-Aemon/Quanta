@@ -1517,8 +1517,16 @@ void Workspace::text(std::string_view s) {
       if (sig_box_) clear_hover();
     }
     if (ch != 0 && completion_prefix_ok(ch)) {
-      lsp_sync_now();
-      request_completion(false, (ch == '.' || ch == ':') ? ch : 0);
+      if (t->view->lang() == core::Lang::CMake || ch == '.' || ch == ':') {
+        comp_request_ms_ = 0;
+        comp_request_trigger_ = 0;
+        lsp_sync_now();
+        request_completion(false, (ch == '.' || ch == ':') ? ch : 0);
+      } else {
+        // 普通标识符连续打字时短防抖合并：避免 SSH + ty 每敲一字发 didChange 与 250KB 补全风暴。
+        comp_request_trigger_ = 0;
+        comp_request_ms_ = now_ms() + (is_remote() ? 140.0 : 45.0);
+      }
     }
   }
 }
@@ -1915,6 +1923,15 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     }
     if (cmake_hit(status_python_rect_)) {
       open_python_interpreter_menu(status_python_rect_);
+      return;
+    }
+    if (cmake_hit(status_lsp_down_rect_)) {
+      if (Tab* t = active(); t && t->view && t->view->lang() == core::Lang::Python) {
+        restart_python_lsp();
+        notify("正在重启 Python 语言服务器…");
+      } else {
+        show_commands();
+      }
       return;
     }
   }

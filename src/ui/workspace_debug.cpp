@@ -3705,6 +3705,7 @@ void Workspace::refresh_python_bar() {
     python_bar_stamp_.clear();
     python_bar_root_.clear();
     python_bar_text_.clear();
+    cached_python_interpreter_.clear();
     return;
   }
   if (is_remote()) {
@@ -3721,32 +3722,163 @@ void Workspace::refresh_python_bar() {
           std::lock_guard<std::mutex> lk(remote_io_mu_);
           if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
         }
-        std::string text = "Python: " + python_interpreter_display(root, vfs_ptr);
+        const std::string disp = python_interpreter_display(root, vfs_ptr);
+        std::string text = "Python: " + disp;
         {
           std::lock_guard<std::mutex> lk(remote_io_mu_);
           if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
           remote_io_results_.python_bars.push_back(
-              RemoteUiResults::PythonBarRes{ui_gen, root, std::move(text)});
+              RemoteUiResults::PythonBarRes{ui_gen, root, std::move(text), disp});
         }
         if (on_async_wake) on_async_wake();
       });
       return;
     }
-    python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
+    const std::string disp = python_interpreter_display(root, vfs_);
+    cached_python_interpreter_ = disp;
+    python_bar_text_ = "Python: " + disp;
     return;
   }
   const std::string primary = core::launch_config_path(root);
   const std::string legacy = from_path(to_path(root) / ".vscode" / "launch.json");
   const std::string settings = from_path(to_path(root) / ".vscode" / "settings.json");
-  const std::string venv = from_path(to_path(root) / ".venv");
-  const std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
-                            path_change_stamp(legacy) + "|" + path_change_stamp(settings) +
-                            "|" + dir_change_stamp(venv);
+  std::string stamp = root + "|" + path_change_stamp(primary) + "|" +
+                      path_change_stamp(legacy) + "|" + path_change_stamp(settings);
+  if (!is_remote()) {
+    for (const char* env_name : core::kVenvDirNames) {
+      stamp += "|" + dir_change_stamp(from_path(to_path(root) / env_name));
+    }
+    if (const char* ve = std::getenv("VIRTUAL_ENV"); ve && *ve) stamp += std::string("|VE:") + ve;
+    if (const char* cp = std::getenv("CONDA_PREFIX"); cp && *cp) stamp += std::string("|CP:") + cp;
+  }
   if (!python_bar_dirty_ && stamp == python_bar_stamp_ && root == python_bar_root_) return;
   python_bar_dirty_ = false;
   python_bar_stamp_ = stamp;
   python_bar_root_ = root;
-  python_bar_text_ = "Python: " + python_interpreter_display(root, vfs_);
+  const std::string disp = python_interpreter_display(root, vfs_);
+  cached_python_interpreter_ = disp;
+  python_bar_text_ = "Python: " + disp;
+}
+
+std::string Workspace::cached_python_launcher(const std::string& pyroot) const {
+  auto format_cmd = [&](const std::string& value) -> std::string {
+    if (value.empty()) return std::string(is_remote() ? "python3" : core::shell::kPython);
+    if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos) return value;
+    if (is_remote()) return core::shell::posix_quote(value);
+    return quote(value);
+  };
+  if (is_remote()) {
+    // 远端按键/补全热路径绝不发同步 SSH read_file/stat RPC：复用后台异步探得的解释器缓存。
+    return format_cmd(cached_python_interpreter_);
+  }
+  if (!cached_python_interpreter_.empty() && !python_bar_dirty_ && pyroot == python_bar_root_) {
+    return format_cmd(cached_python_interpreter_);
+  }
+  return python_launcher(pyroot, nullptr);
+}
+
+std::string Workspace::active_python_venv_dir() const {
+  if (root_dir_.empty() && active_file_for_tools().empty()) return {};
+  const std::string root = workspace_launch_root();
+  const std::string interp = python_interpreter_value(root, vfs_);
+  const std::string venv = core::venv_dir_from_python_path(interp);
+  if (venv.empty()) return {};
+  core::Vfs& v = vfs_ ? *vfs_ : core::local_vfs();
+  for (const char* marker : core::kVenvMarkers) {
+    const auto st = v.stat(v.join_path(venv, marker));
+    if (st.is_regular || st.is_dir) return venv;
+  }
+  return {};
+}
+
+void Workspace::sync_python_lsp_status(std::string active_label, std::string active_command,
+                                       std::string status_text) {
+  py_lsp_status_.active_label = std::move(active_label);
+  py_lsp_status_.active_command = std::move(active_command);
+  py_lsp_status_.status_text = std::move(status_text);
+  settings_.set_python_lsp_status(py_lsp_status_.status_text);
+}
+
+void Workspace::restart_python_lsp() {
+  if (lsp_py_) {
+    lsp_py_->stop();
+    lsp_start_state_.erase(lsp_py_);
+  }
+  py_lsp_status_.configured_id = core::normalize_python_lsp_id(settings_.python_lsp());
+  py_lsp_status_.configured_custom_cmd = settings_.python_lsp_command();
+  if (active() && active()->view && active()->view->lang() == core::Lang::Python) {
+    lsp_synced_path_.clear();
+  }
+  sync_python_lsp_status(
+      core::python_lsp_display_name(py_lsp_status_.configured_id,
+                                    py_lsp_status_.configured_custom_cmd),
+      {},
+      std::string("将在编辑/打开 Python 文件时启动：") +
+          core::python_lsp_choice(py_lsp_status_.configured_id).label);
+  lsp_dirty_ = true;
+}
+
+void Workspace::edit_python_lsp_command() {
+  prompt_.open("自定义 Python LSP 启动命令", settings_.python_lsp_command(),
+               [this](const std::string& text) {
+                 settings_.set_python_lsp("custom");
+                 settings_.set_python_lsp_command(text);
+                 apply_settings_now();
+                 save_settings();
+                 restart_python_lsp();
+                 notify(text.empty() ? "已清空自定义 Python LSP 命令"
+                                     : ("Python LSP 已设为自定义命令：" + text));
+               });
+}
+
+void Workspace::pick_python_lsp() {
+  std::vector<Picker::Item> items;
+  const std::string cur = core::normalize_python_lsp_id(settings_.python_lsp());
+  for (int k = 0; k < core::kPythonLspChoiceCount; ++k) {
+    const core::PythonLspChoice& ch = core::kPythonLspChoices[k];
+    const std::string id = ch.id;
+    const std::string hint = (cur == id ? std::string("当前 · ") : std::string()) + ch.install_hint;
+    items.push_back(Picker::Item{ch.label, hint, [this, id] {
+                                   if (id == "custom") {
+                                     edit_python_lsp_command();
+                                     return;
+                                   }
+                                   settings_.set_python_lsp(id);
+                                   apply_settings_now();
+                                   save_settings();
+                                   notify("Python LSP 已切换为：" +
+                                          std::string(core::python_lsp_choice(id).label));
+                                 }});
+  }
+  picker_.open("选择 Python 语言服务器 (LSP)", std::move(items));
+}
+
+void Workspace::pick_python_interpreter() {
+  const std::string root = workspace_launch_root();
+  const std::string current = python_interpreter_display(root, &vfs_ref());
+  std::vector<Picker::Item> items;
+  for (const std::string& candidate : python_interpreter_suggestions(root, &vfs_ref())) {
+    const std::string venv = core::venv_dir_from_python_path(candidate);
+    std::string detail;
+    if (candidate == current) detail = "当前";
+    if (!venv.empty()) {
+      const size_t sep = venv.find_last_of("/\\");
+      const std::string tag = sep == std::string::npos ? venv : venv.substr(sep + 1);
+      detail = detail.empty() ? ("venv · " + tag) : (detail + " · " + tag);
+    }
+    items.push_back(Picker::Item{candidate, detail, [this, candidate] {
+                                   apply_python_interpreter(candidate);
+                                 }});
+  }
+  items.push_back(Picker::Item{"输入解释器路径…", "自定义", [this, current] {
+                                 prompt_.open("Python 解释器路径", current,
+                                              [this](const std::string& text) {
+                                                if (!text.empty()) apply_python_interpreter(text);
+                                              });
+                               }});
+  items.push_back(Picker::Item{"恢复自动发现", ".venv / venv / PATH",
+                               [this] { apply_python_interpreter(""); }});
+  picker_.open("选择 Python 解释器 / 虚拟环境", std::move(items));
 }
 
 void Workspace::apply_python_interpreter(const std::string& value) {
@@ -3777,10 +3909,16 @@ void Workspace::apply_python_interpreter(const std::string& value) {
   }
   invalidate_python_bar();
   refresh_python_bar();
+  if (python_completer_) python_completer_->stop();
+  restart_python_lsp();
+  const std::string display = python_interpreter_display(root, &vfs_ref());
+  const std::string venv = core::venv_dir_from_python_path(display);
+  const std::string term_hint =
+      venv.empty() ? std::string() : "（新建终端将自动激活该虚拟环境）";
   if (stored.empty())
-    notify("已恢复自动发现 Python 解释器：" + python_interpreter_display(root, &vfs_ref()));
+    notify("已恢复自动发现 Python 解释器：" + display + term_hint);
   else
-    notify("Python 默认解释器已设为 " + python_interpreter_display(root, &vfs_ref()));
+    notify("Python 解释器已切换为 " + display + term_hint);
 }
 
 void Workspace::open_python_interpreter_menu(const Rect& anchor) {
@@ -3791,6 +3929,8 @@ void Workspace::open_python_interpreter_menu(const Rect& anchor) {
   }
   if (!items.empty()) items.push_back({"", nullptr, true});
   const std::string current = python_interpreter_display(root, &vfs_ref());
+  items.push_back({"选择虚拟环境 / 命令面板视图…",
+                   [this] { pick_python_interpreter(); }});
   items.push_back({"输入解释器路径…", [this, current] {
                      prompt_.open("Python 解释器路径", current, [this](const std::string& text) {
                        if (!text.empty()) apply_python_interpreter(text);

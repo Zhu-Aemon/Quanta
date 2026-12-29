@@ -120,6 +120,9 @@ class LspClient {
   void did_change(const std::string& path, const std::string& text);
   void did_save(const std::string& path);
   void did_close(const std::string& path);
+  /// 向服务器发送 $/cancelRequest 并从待响应表移除，跳过已过期的大包响应解析。
+  void cancel_request(int id);
+  bool incremental_sync() const { return incremental_sync_; }
   /// trigger 为 0 表示手动触发（Ctrl+Space），否则是自动触发字符（如 '.'）
   int completion(const std::string& path, LspPosition pos, char trigger = 0);
   int definition(const std::string& path, LspPosition pos);
@@ -193,6 +196,7 @@ class LspClient {
   std::string buffer_;
   int next_id_ = 1;
   bool initialized_ = false;
+  bool incremental_sync_ = false;
   std::string root_dir_;
   std::vector<std::pair<std::string, Json>> queued_;  // 握手前缓存的通知
   std::map<int, std::string> requests_;               // id → 请求种类

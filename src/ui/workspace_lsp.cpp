@@ -442,6 +442,8 @@ core::LspPosition Workspace::document_position() const {
 
 
 void Workspace::request_completion(bool manual, char trigger) {
+  comp_request_ms_ = 0;
+  comp_request_trigger_ = 0;
   Tab* t = active();
   if (!t || t->is_virtual()) return;
   double cx = 0;
@@ -473,15 +475,20 @@ void Workspace::request_completion(bool manual, char trigger) {
   }
   const std::string path = ws_abs(t->doc->path());
   py_comp_path_.clear();
-  // Python 优先用项目解释器的 Jedi 辅助进程（不依赖 pylsp 插件健康；失败再回退 LSP）。
-  if (t->view->lang() == core::Lang::Python && python_completer_) {
+  // ty / basedpyright / pyright 已在运行时直接走原生 LSP，不再额外拉起 Jedi 辅助进程抢补全与拖慢 SSH。
+  const bool modern_py_lsp = lsp_py_ && lsp_py_->running() &&
+                             !py_lsp_status_.active_label.empty() &&
+                             py_lsp_status_.active_label != "pylsp";
+  // Python 在 pylsp 或无 LSP 时优先用项目解释器的 Jedi 辅助进程（远端复用异步缓存，绝不在按键路径同步 stat）。
+  if (t->view->lang() == core::Lang::Python && python_completer_ &&
+      settings_.python_jedi_assist() && !modern_py_lsp) {
     const std::string pyroot = !root_dir_.empty() ? ws_abs(root_dir_) : ws_parent(path);
     std::string helper_cwd = pyroot;
     if (!is_remote() && ascii_alias_factory && !helper_cwd.empty()) {
       const std::string alias = ascii_alias_factory(helper_cwd);
       if (!alias.empty()) helper_cwd = alias;
     }
-    const std::string python = python_launcher(pyroot, is_remote() ? &vfs_ref() : nullptr);
+    const std::string python = cached_python_launcher(pyroot);
     if (python_completer_->start(python, helper_cwd)) {
       const size_t off = t->view->caret();
       const int row = t->doc->row_of(off);
@@ -502,6 +509,11 @@ void Workspace::request_completion(bool manual, char trigger) {
   }
   core::LspClient* c = lsp_for(path);
   if (!c || !c->running()) return;
+  if (comp_.pending && comp_.request >= 0) {
+    // 取消尚未返回的旧补全请求，阻止 ty 继续把旧 250KB 候选列表推过 SSH。
+    c->cancel_request(comp_.request);
+    comp_.request = -1;
+  }
   // 手动 Ctrl+Space 或首次输入可能早于 lsp_tick 的 didOpen：先补齐同步再请求，
   // 否则服务器收到的是旧文档/未打开文档，补全结果为空。
   if (lsp_synced_path_ != path) {
@@ -576,9 +588,15 @@ void Workspace::on_python_completion(int id, std::vector<core::PythonCompletion>
 
 
 void Workspace::close_completion() {
+  if (comp_.pending && comp_.request >= 0 && !lsp_synced_path_.empty()) {
+    if (core::LspClient* c = lsp_for(lsp_synced_path_); c && c->running())
+      c->cancel_request(comp_.request);
+  }
   comp_.active = false;
   comp_.pending = false;
   comp_.request = -1;
+  comp_request_ms_ = 0;
+  comp_request_trigger_ = 0;
   py_comp_request_ = -1;
   py_comp_path_.clear();
   comp_.items.clear();
@@ -737,7 +755,6 @@ void Workspace::ipython_completion_tick() {
     const unsigned char last = static_cast<unsigned char>(code.back());
     const bool trigger = ipy_comp_force_ || std::isalnum(last) || last == '_' || last == '.' ||
                          last == ']' || last == ')' || last == '\'' || last == '"';
-    const bool force_now = ipy_comp_force_;
     ipy_comp_force_ = false;
     if (!trigger) return;
     ipy_comp_query_ = code;
@@ -844,8 +861,22 @@ void Workspace::ipython_completion_tick() {
 
 
 void Workspace::reset_lsp_pending() {
+  // Python 的 Jedi 补全辅助进程独立于 LSP：无 LSP 或 LSP 未运行时的周期性 close_lsp_document
+  // 不应抹掉待触发的补全防抖计时器。
+  const Tab* cur = active();
+  const bool py_jedi_independent =
+      cur && !cur->is_virtual() && cur->view->lang() == core::Lang::Python &&
+      python_completer_ && settings_.python_jedi_assist() && lsp_synced_path_.empty();
+  if (!py_jedi_independent) {
+    comp_request_ms_ = 0;
+    comp_request_trigger_ = 0;
+  }
   // Python 的 Jedi 补全辅助进程独立于 LSP：pylsp 启动失败/未运行不应取消它。
   if (py_comp_request_ < 0 && py_comp_path_.empty()) {
+    if (comp_.pending && comp_.request >= 0 && !lsp_synced_path_.empty()) {
+      if (core::LspClient* c = lsp_for(lsp_synced_path_); c && c->running())
+        c->cancel_request(comp_.request);
+    }
     comp_.active = false;
     comp_.pending = false;
     comp_.request = -1;
@@ -2560,6 +2591,14 @@ bool Workspace::lsp_tick() {
     close_lsp_document();
     return repaint;
   }
+  if (comp_request_ms_ > 0 && now_ms() >= comp_request_ms_) {
+    comp_request_ms_ = 0;
+    const char trig = comp_request_trigger_;
+    comp_request_trigger_ = 0;
+    lsp_sync_now();
+    request_completion(false, trig);
+    repaint = true;
+  }
   std::string path;
   const std::string* lsp_text_ptr = nullptr;
   unsigned version = 0;
@@ -2609,49 +2648,48 @@ bool Workspace::lsp_tick() {
     if (now < state.retry_ms) return repaint;
     const std::string root = root_dir_.empty() ? ws_parent(path) : root_dir_;
     const bool cpp = c == lsp_cpp_;
-    std::string cmd;
+    const bool has_probe = static_cast<bool>(tool_probe) || static_cast<bool>(tool_checker);
+    auto probe_fn = [this](const std::string& probe_cmd, core::ToolProbeMode mode) {
+      if (tool_probe) return tool_probe(probe_cmd, mode);
+      return tool_checker ? tool_checker(probe_cmd) : true;
+    };
+    core::PythonLspResolution res;
     if (cpp) {
-      if (tool_checker && !tool_checker("clangd")) {
-        // 预检就缺工具时不要拉起注定失败的进程；30 秒退避，只提示一次。
-        state.started = false;
-        state.retry_ms = now + 30000;
-        if (!state.notified) {
-          notify("语言服务器不可用：未找到 clangd，请安装 clangd"
-                 "（Linux: apt install clangd；Windows: MSYS2 clang-tools-extra）；"
-                 "编辑功能不受影响");
-          state.notified = true;
-        }
-        return true;
-      }
-      cmd = "clangd --background-index=false --log=error";
-    } else {
-      const std::string py = python_launcher(root, vfs_);
-      if (tool_checker) {
-        if (tool_checker(py + " -m pylsp")) {
-          cmd = py + " -m pylsp";
-        } else if (tool_checker("pylsp")) {
-          cmd = "pylsp";
-          if (!state.fallback_notified) {
-            notify("项目解释器未安装 pylsp，已回退系统 pylsp；建议在项目环境执行 " + py +
-                   " -m pip install python-lsp-server");
-            state.fallback_notified = true;
-          }
-        } else {
-          state.started = false;
-          state.retry_ms = now + 30000;
-          if (!state.notified) {
-            notify("Python 语言服务器不可用：项目解释器 " + py +
-                   " 未安装 pylsp，PATH 中也没有 pylsp；请运行 " + py +
-                   " -m pip install python-lsp-server，或在 .vscode/settings.json 设置 "
-                   "python.defaultInterpreterPath");
-            state.notified = true;
-          }
-          return true;
-        }
+      static constexpr core::PythonLspChoice kClangdSpec{
+          "clangd", "clangd", "clangd", "Linux: apt install clangd；Windows: MSYS2 clang-tools-extra",
+          "clangd", "clangd --background-index=false --log=error", "",
+          core::ToolProbeMode::VersionFlag, 0};
+      if (!has_probe || probe_fn(kClangdSpec.probe_cmd, kClangdSpec.probe_mode)) {
+        res.ok = true;
+        res.id = kClangdSpec.id;
+        res.label = kClangdSpec.short_label;
+        res.command = kClangdSpec.launch_cmd;
       } else {
-        cmd = py + " -m pylsp";
+        res.label = kClangdSpec.short_label;
+        res.error_toast = std::string("语言服务器不可用：未找到 clangd，请安装 clangd（") +
+                          kClangdSpec.install_hint + "）；编辑功能不受影响";
       }
+    } else {
+      const std::string py = cached_python_launcher(root);
+      res = core::resolve_python_lsp(settings_.python_lsp(), settings_.python_lsp_command(), py,
+                                     has_probe, probe_fn);
     }
+    if (res.used_fallback && !state.fallback_notified) {
+      notify(res.fallback_toast);
+      state.fallback_notified = true;
+    }
+    if (!res.ok) {
+      state.started = false;
+      state.retry_ms = now + 30000;
+      if (!cpp) sync_python_lsp_status(res.label, {}, res.status_text);
+      if (!state.notified) {
+        notify(res.error_toast);
+        state.notified = true;
+      }
+      return true;
+    }
+    const std::string cmd = res.command;
+    if (!cpp) sync_python_lsp_status(res.label, res.command, res.status_text);
     // 语言服务器的 cwd 也走 ASCII 影子：clangd/pylsp 的 CreateProcess 不认超长/中文 cwd，
     // 但文件本身仍用真实路径的 URI，响应里的路径也按真实路径映射。远端 Linux 不走本地影子。
     std::string launch_root = root;
@@ -2662,9 +2700,15 @@ bool Workspace::lsp_tick() {
     state.started = false;
     state.retry_ms = now + 30000;  // 进程立即退出时也不能每个 tick 都重新拉起。
     if (!c->start(cmd, launch_root.empty() ? "." : launch_root, root)) {
+      if (!cpp) {
+        sync_python_lsp_status(py_lsp_status_.active_label, {}, "启动失败：" + cmd);
+      }
       if (!state.notified) {
-        notify(std::string("语言服务器不可用：") + (cpp ? "clangd" : "pylsp") +
-               "，30 秒后重试；编辑功能不受影响");
+        const std::string label =
+            cpp ? std::string("clangd")
+                : (py_lsp_status_.active_label.empty() ? std::string("Python LSP")
+                                                       : py_lsp_status_.active_label);
+        notify("语言服务器不可用：" + label + "，30 秒后重试；编辑功能不受影响");
         state.notified = true;
       }
       return true;  // 未运行状态与通知要立即显示，不等用户下一次输入。
@@ -2729,9 +2773,26 @@ bool Workspace::lsp_tick() {
 
 
 void Workspace::lsp_on_diagnostics(const std::string& path, std::vector<core::LspDiagnostic> diags) {
+  const std::string key = ws_abs(path);
+  auto it = lsp_diagnostics_.find(key);
+  if (it != lsp_diagnostics_.end() && it->second.size() == diags.size()) {
+    bool same = true;
+    for (size_t i = 0; i < diags.size(); ++i) {
+      const auto& a = it->second[i];
+      const auto& b = diags[i];
+      if (a.severity != b.severity || a.range.start.line != b.range.start.line ||
+          a.range.start.character != b.range.start.character ||
+          a.range.end.line != b.range.end.line ||
+          a.range.end.character != b.range.end.character || a.message != b.message) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return;
+  }
   lsp_dirty_ = true;
   // clangd 也会推送未打开头文件的诊断；先原样保存，不能依赖对应标签存在。
-  lsp_diagnostics_[ws_abs(path)] = std::move(diags);
+  lsp_diagnostics_[key] = std::move(diags);
   apply_problem_marks();
   if (problems_view_.visible()) refresh_problems();
 }
