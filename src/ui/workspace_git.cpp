@@ -143,14 +143,17 @@ void Workspace::open_git_log() {
     std::string before;
     if (f.status != 'A' && !c.parents.empty()) {
       const std::string& old_p = f.old_path.empty() ? f.path : f.old_path;
-      before = git_run_("git -C " + qroot + " show " +
-                        shell_quote(c.parents[0] + ":./" + old_p) + err_null);
+      if (!git_show_version(git_run_, qroot, c.parents[0] + ":./" + old_p, err_null, before)) {
+        notify("读取版本内容失败：" + old_p);
+        return;
+      }
     }
-    const std::string after =
-        f.status == 'D'
-            ? std::string{}
-            : git_run_("git -C " + qroot + " show " + shell_quote(c.hash + ":./" + f.path) +
-                       err_null);
+    std::string after;
+    if (f.status != 'D' &&
+        !git_show_version(git_run_, qroot, c.hash + ":./" + f.path, err_null, after)) {
+      notify("读取版本内容失败：" + f.path);
+      return;
+    }
     const core::Lang lang = core::lang_of(f.path);
     const std::string name = ws_filename(f.path);
     const std::string old_full =
@@ -656,7 +659,7 @@ void Workspace::scm_conflict_op(bool cont) {
                           : "git -C " + qroot + " revert --abort 2>&1");
       break;
     case ScmOp::Idle:
-      break;
+      return;
   }
   notify(git_last_msg(out));
   scm_refresh();

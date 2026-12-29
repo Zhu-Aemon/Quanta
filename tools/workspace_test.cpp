@@ -15481,23 +15481,29 @@ void test_git_command_prefix() {
             cmd.size() > base.size() &&
             cmd.compare(cmd.size() - base.size(), base.size(), base) == 0,
         "git 命令串带后台安全前缀且原命令不变");
-  const char* env_locks_before = std::getenv("GIT_OPTIONAL_LOCKS");
-  const char* env_prompt_before = std::getenv("GIT_TERMINAL_PROMPT");
+  // 先清干净，避免宿主环境已导出时断言退化成恒真
+  set_env("GIT_OPTIONAL_LOCKS", "");
+  set_env("GIT_TERMINAL_PROMPT", "");
   ui::Workspace ws(ui::resolve_theme("Quanta Light"));
   platform::HostServices svc;
   platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
-  check((env_locks_before != nullptr) ||
-            std::getenv("GIT_OPTIONAL_LOCKS") == nullptr,
+  check(std::getenv("GIT_OPTIONAL_LOCKS") == nullptr,
         "绑定工作区宿主不改写进程环境 GIT_OPTIONAL_LOCKS（内置终端里的 git 仍可交互）");
-  check((env_prompt_before != nullptr) ||
-            std::getenv("GIT_TERMINAL_PROMPT") == nullptr,
+  check(std::getenv("GIT_TERMINAL_PROMPT") == nullptr,
         "绑定工作区宿主不改写进程环境 GIT_TERMINAL_PROMPT（内置终端里的 git 仍可交互）");
-#ifndef _WIN32
-  // 前缀经 shell 真的传给了 git 子进程（echo 只验证前缀语法可执行）。
+#ifdef _WIN32
   const std::string child =
-      platform::exec(platform::git_command("sh -c 'echo $GIT_TERMINAL_PROMPT'")).out;
-  check(child.find('0') != std::string::npos, "git 命令前缀经 shell 传给子进程");
+      platform::exec(platform::git_command("echo %GIT_TERMINAL_PROMPT%%GIT_OPTIONAL_LOCKS%")).out;
+#else
+  // 链路里第二段命令也必须拿到环境（export 覆盖整组，而不是只作用于第一条命令）。
+  const std::string child =
+      platform::exec(platform::git_command(
+                         "sh -c 'printf %s $GIT_TERMINAL_PROMPT' && "
+                         "sh -c 'printf %s $GIT_OPTIONAL_LOCKS'"))
+          .out;
 #endif
+  check(child.find("00") != std::string::npos,
+        "git 命令前缀经 shell 传给子进程（含链式命令的每一段）");
 }
 
 void test_rebased_git_workflow(const fs::path& root) {
@@ -15618,8 +15624,11 @@ void test_rebased_git_workflow(const fs::path& root) {
   check(saw_commits && saw_file_stat,
         "GitLogView 在主编辑区标签页渲染多分支历史图谱与选中提交的改动文件");
   {
+    // 只看图谱行（x > 288 避开侧栏分支条/状态栏各自那条 "main"）
     const bool saw_ref_pill = std::any_of(pp_log.entries.begin(), pp_log.entries.end(),
-                                          [](const auto& e) { return e.text == "main"; });
+                                          [](const auto& e) {
+                                            return e.x > 288.0 && e.text == "main";
+                                          });
     const bool saw_full_ref = std::any_of(pp_log.entries.begin(), pp_log.entries.end(),
                                           [](const auto& e) {
                                             return e.text.find("refs/heads/") != std::string::npos ||

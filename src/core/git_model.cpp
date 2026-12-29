@@ -36,8 +36,13 @@ std::vector<GitRef> parse_decorations(std::string_view dec, bool& is_head_out) {
   std::vector<GitRef> refs;
   is_head_out = false;
   if (dec.empty()) return refs;
-  for (std::string_view part : split_sv(dec, ',')) {
-    part = trim_sv(part);
+  // git 的装饰分隔符是 ", "（分支名不允许空格，逗号本身却合法），按单字节 ',' 切会把
+  // refs/heads/a,b 这类分支切碎。
+  for (size_t pos = 0; pos <= dec.size();) {
+    const size_t next = dec.find(", ", pos);
+    std::string_view part =
+        trim_sv(next == std::string_view::npos ? dec.substr(pos) : dec.substr(pos, next - pos));
+    pos = next == std::string_view::npos ? dec.size() + 1 : next + 2;
     if (part.empty()) continue;
     if (part == "HEAD") {
       is_head_out = true;

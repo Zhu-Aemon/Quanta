@@ -439,11 +439,8 @@ void Workspace::start_git_remote_op(int busy_id, const std::string& label,
   scm_.set_git_busy(busy_id);
   notify("正在" + label + "…");
   auto runner = git_run_;
-#ifdef _WIN32
+  // git 非交互/锁保护由 platform::git_command 在命令前缀里统一加，这里不再重复拼。
   const std::string full_cmd = cmd;
-#else
-  const std::string full_cmd = "GIT_TERMINAL_PROMPT=0 " + cmd;
-#endif
   git_op_thread_ = std::thread([this, label, full_cmd, refresh_log, runner] {
     std::string out = runner(full_cmd);
     {

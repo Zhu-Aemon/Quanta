@@ -21,7 +21,9 @@ ExecResult exec(const std::string& command) {
 }
 
 std::string git_command(const std::string& command) {
-  return "GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 " + command;
+  // 用 export 覆盖整组命令：`VAR=0 cmd1 && cmd2` 只作用于 cmd1，链式命令（如 pull && push）
+  // 的第二段会丢掉保护。exec 用 `{ ... } 2>&1` 包裹，export 只影响这一个临时 shell。
+  return "export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0\n" + command;
 }
 
 }  // namespace platform
