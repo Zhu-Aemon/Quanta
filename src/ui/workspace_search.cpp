@@ -169,7 +169,7 @@ std::vector<Picker::Item> Workspace::file_items() {
     if (kBinaryExt.count(ws_ext(path)) != 0) continue;
     const std::string rel = ws_rel(path, root_for(path));
     items.push_back(Picker::Item{rel.empty() ? path : rel, ws_filename(path),
-                                 [this, path] { open_or_focus(path); }});
+                                 [this, path] { open_or_focus_ui(path); }});
   }
   return items;
 }
@@ -519,7 +519,7 @@ void Workspace::checkout_branch(const std::string& name) {
   (void)git_run_("git -C " + shell_quote(root) + " checkout " + shell_quote(name) + " 2>&1");
   notify("已切换到分支 " + name);
   if (scm_.visible()) scm_refresh();
-  sidebar_.reload();
+  refresh_remote_sidebar_async();
   lsp_dirty_ = true;
 }
 
@@ -737,8 +737,8 @@ void Workspace::prompt_new(const std::string& dir, bool folder) {
       notify(folder ? "新建文件夹失败：" + name : "新建文件失败：" + name);
       return;
     }
-    sidebar_.reload();
-    if (!folder) open_or_focus(p);
+    refresh_remote_sidebar_async();
+    if (!folder) open_or_focus_ui(p);
   });
 }
 
@@ -848,7 +848,7 @@ void Workspace::tree_paste() {
     clip_cut_ = false;
   }
   if (failed) notify(std::to_string(failed) + " 个项目无法粘贴到目标位置");
-  sidebar_.reload();
+  refresh_remote_sidebar_async();
 }
 
 
@@ -910,7 +910,7 @@ void Workspace::prompt_rename(const std::string& path) {
       return;
     }
     path_renamed(path, dst);
-    sidebar_.reload();
+    refresh_remote_sidebar_async();
   });
 }
 

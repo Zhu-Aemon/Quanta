@@ -19275,6 +19275,365 @@ int main(int argc, char** argv) {
             "远端 SSH VFS 下同样创建 IPYTHONDIR/MPLCONFIGDIR 并写出 00_quanta_bridge.py");
     }
   }
+  // 回归：慢速远端 SSH（每次 RPC 延迟 60ms）下，握手后预取挂载、惰性大文件占位、侧边栏展开/刷新、
+  // FileDialog、打开远端文件与切换远端目录全部走后台线程池，UI 主线程 0 次 RPC 且单步 < 30 ms。
+  {
+    struct SlowRemoteVfs final : core::Vfs {
+      explicit SlowRemoteVfs(std::thread::id ui) : ui_tid(ui) {}
+      std::thread::id ui_tid;
+      std::atomic<int> ui_rpcs{0};
+      std::atomic<int> bg_rpcs{0};
+      std::atomic<int> big1_reads{0};
+      std::atomic<int> big2_reads{0};
+      int delay_ms = 60;
+
+      void record_rpc() {
+        if (std::this_thread::get_id() == ui_tid)
+          ++ui_rpcs;
+        else
+          ++bg_rpcs;
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+      }
+
+      bool is_remote() const override { return true; }
+      std::string target_label() const override { return "ssh://slow@test"; }
+      std::string home_dir() override { return "/home/u"; }
+      std::string join_path(const std::string& a, const std::string& b) override {
+        return core::posix_join(a, b);
+      }
+      std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+      std::string filename(const std::string& p) override { return core::posix_filename(p); }
+      std::string normalize_path(const std::string& p, const std::string& base = "") override {
+        return core::posix_normalize(p, base);
+      }
+      std::string relative_path(const std::string& full, const std::string& root) override {
+        return core::posix_relative(full, root);
+      }
+      bool same_path(const std::string& a, const std::string& b) override {
+        return core::posix_normalize(a) == core::posix_normalize(b);
+      }
+      bool path_inside(const std::string& child, const std::string& root) override {
+        return core::posix_path_inside(child, root);
+      }
+      std::string path_to_uri(const std::string& path) override {
+        return core::posix_path_to_uri(path);
+      }
+      std::string uri_to_path(const std::string& uri) override {
+        return core::posix_uri_to_path(uri);
+      }
+      core::FileStat stat(const std::string& path) override {
+        record_rpc();
+        core::FileStat s;
+        if (path == "/home/u" || path == "/home/u/proj" || path == "/home/u/proj/sub" ||
+            path == "/home/u/proj/lazy" || path == "/home/u/proj2") {
+          s.exists = true;
+          s.is_dir = true;
+        } else if (path == "/home/u/proj/big1.log" || path == "/home/u/proj/big2.log") {
+          s.exists = true;
+          s.is_regular = true;
+          s.size = 15LL * 1024 * 1024;
+        } else if (path == "/home/u/proj/sub/main.cpp" || path == "/home/u/proj/doc.txt" ||
+                   path == "/home/u/proj/lazy/inside.py" || path == "/home/u/proj2/app.cpp") {
+          s.exists = true;
+          s.is_regular = true;
+          s.size = 32;
+        }
+        return s;
+      }
+      bool read_file(const std::string& path, std::string& out, std::string* = nullptr) override {
+        record_rpc();
+        if (path == "/home/u/proj/.quanta/settings.json") {
+          out = R"({"expanded":["/home/u/proj/sub"]})";
+          return true;
+        }
+        if (path == "/home/u/proj/sub/main.cpp") {
+          out = "int main() { return 0; }\n";
+          return true;
+        }
+        if (path == "/home/u/proj/doc.txt") {
+          out = "remote_doc_ready\n";
+          return true;
+        }
+        if (path == "/home/u/proj/big1.log") {
+          ++big1_reads;
+          out = "hydrated_big1_payload\n";
+          return true;
+        }
+        if (path == "/home/u/proj/big2.log") {
+          ++big2_reads;
+          out = "hydrated_big2_payload\n";
+          return true;
+        }
+        if (path == "/home/u/proj/lazy/inside.py") {
+          out = "print('async_ok')\n";
+          return true;
+        }
+        if (path == "/home/u/proj2/app.cpp") {
+          out = "int app = 7;\n";
+          return true;
+        }
+        return false;
+      }
+      bool write_file_atomic(const std::string&, std::string_view,
+                             std::string* = nullptr) override {
+        return false;
+      }
+      bool mkdir_p(const std::string&) override { return false; }
+      bool remove_file(const std::string&) override { return false; }
+      bool remove_tree(const std::string&) override { return false; }
+      bool rename_path(const std::string&, const std::string&) override { return false; }
+      bool copy_tree(const std::string&, const std::string&) override { return false; }
+      std::vector<core::DirEntry> list_dir(const std::string& dir) override {
+        record_rpc();
+        if (dir == "/home/u/proj") {
+          return {{"doc.txt", false}, {"lazy", true}, {"sub", true}};
+        }
+        if (dir == "/home/u/proj/sub") {
+          return {{"main.cpp", false}};
+        }
+        if (dir == "/home/u/proj/lazy") {
+          return {{"inside.py", false}};
+        }
+        if (dir == "/home/u/proj2") {
+          return {{"app.cpp", false}};
+        }
+        return {};
+      }
+    };
+
+    const std::thread::id ui_tid = std::this_thread::get_id();
+    SlowRemoteVfs slow_vfs(ui_tid);
+    ui::Workspace aws(ui::resolve_theme("Quanta Dark"));
+    aws.set_persist_enabled(true);
+    aws.set_vfs(&slow_vfs);
+    aws.set_remote_status("slow@test", true, false);
+    aws.set_async_remote_ui(true);
+    aws.resize(1280, 860);
+    aws.set_metrics(8, 16, 20, 15);
+
+    const fs::path slow_state_dir = core::workspace_data_dir("ssh://slow@test:/home/u/proj");
+    std::error_code slow_ec;
+    fs::create_directories(slow_state_dir, slow_ec);
+    const fs::path slow_state_file = slow_state_dir / "state.json";
+    write_file(slow_state_file,
+               R"({"expanded":["/home/u/proj/sub"],"active":0,)"
+               R"("session":["/home/u/proj/sub/main.cpp",)"
+               R"("/home/u/proj/big1.log","/home/u/proj/big2.log"]})");
+
+    // 1) 后台预取文件夹 + 恢复会话：30MB 两个远端大文件仅建占位标签（0 字节预取）。
+    std::vector<std::string> peek_exp, peek_sess;
+    aws.peek_local_remote_state("ssh://slow@test", "/home/u/proj", peek_exp, peek_sess);
+    ui::Workspace::RemoteFolderPrefetch pf;
+    std::thread pre_t([&] {
+      pf = ui::Workspace::prefetch_remote_folder(slow_vfs, "/home/u/proj", peek_exp, peek_sess);
+    });
+    pre_t.join();
+    slow_vfs.ui_rpcs = 0;
+    const auto t_mount0 = std::chrono::steady_clock::now();
+    aws.apply_preloaded_remote_folder(std::move(pf));
+    PositionPainter ap0;
+    aws.draw(ap0);
+    const double mount_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_mount0)
+            .count();
+    std::printf("     SSH 预取挂载耗时=%.2f ms, ui_rpcs=%d, tabs=%d, big_reads=(%d,%d)\n",
+                mount_ms, slow_vfs.ui_rpcs.load(), aws.tab_count(), slow_vfs.big1_reads.load(),
+                slow_vfs.big2_reads.load());
+    check(slow_vfs.ui_rpcs.load() == 0 && mount_ms < 50.0,
+          "SSH 握手后预取挂载在 UI 线程 0 次 RPC 且不阻塞");
+    check(aws.root_dir() == "/home/u/proj" && aws.tab_count() == 3 &&
+              aws.active_tab_index() == 0 && painter_has_text(ap0, "main.cpp"),
+          "预取挂载完整恢复侧边栏展开目录与会话标签且激活 main.cpp");
+    check(slow_vfs.big1_reads.load() == 0 && slow_vfs.big2_reads.load() == 0,
+          "连接远端工程时不提前下载后台 30MB 两个大文件标签");
+
+    // 切到第 2 个标签 big1.log：只按需异步下载 big1.log，第 3 个标签 big2.log 仍 0 下载。
+    double big1_x = 0, big1_y = 0;
+    for (const auto& e : ap0.entries) {
+      if (e.text.find("big1.log") != std::string::npos && e.baseline < 80) {
+        big1_x = e.x + 10;
+        big1_y = e.baseline - 4;
+        break;
+      }
+    }
+    check(big1_y > 0, "在标签栏定位惰性占位标签 big1.log");
+    slow_vfs.ui_rpcs = 0;
+    aws.mouse_down(big1_x, big1_y, false);
+    check(slow_vfs.ui_rpcs.load() == 0, "点击切到占位大文件标签时不阻塞 UI 主线程");
+    bool big1_hydrated = false;
+    for (int i = 0; i < 120; ++i) {
+      aws.poll_remote_async();
+      PositionPainter ap_b1;
+      aws.draw(ap_b1);
+      if (painter_has_text(ap_b1, "hydrated_big1_payload")) {
+        big1_hydrated = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(big1_hydrated && slow_vfs.big1_reads.load() == 1 &&
+              slow_vfs.big2_reads.load() == 0,
+          "切到 big1.log 才异步下载该文件，未访问的 big2.log 仍保持 0 次下载");
+
+    // 2) 点击未加载子目录 lazy，主线程立刻返回并显示 (加载中…)，后台完成后显示 inside.py。
+    double lazy_x = 0, lazy_y = 0;
+    for (const auto& e : ap0.entries) {
+      if (e.text == "lazy" && e.x > 48 && e.x < 280) {
+        lazy_x = e.x + 10;
+        lazy_y = e.baseline - 4;
+        break;
+      }
+    }
+    check(lazy_y > 0, "在侧边栏定位未加载远端目录 lazy");
+    slow_vfs.ui_rpcs = 0;
+    const auto t_sb0 = std::chrono::steady_clock::now();
+    aws.mouse_down(lazy_x, lazy_y, false);
+    const double sb_click_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sb0)
+            .count();
+    PositionPainter ap_loading;
+    aws.draw(ap_loading);
+    check(slow_vfs.ui_rpcs.load() == 0 && sb_click_ms < 30.0 &&
+              painter_has_text(ap_loading, "(加载中…)"),
+          "点击未加载远端目录 0 次主线程 RPC 并立即展示 (加载中…)");
+
+    bool saw_inside = false;
+    for (int i = 0; i < 120; ++i) {
+      aws.poll_remote_async();
+      PositionPainter ap_check;
+      aws.draw(ap_check);
+      if (painter_has_text(ap_check, "inside.py")) {
+        saw_inside = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(saw_inside, "远端侧边栏目录展开在后台完成后异步显示 inside.py");
+
+    // 异步刷新侧边栏也不应阻塞主线程。
+    slow_vfs.ui_rpcs = 0;
+    const auto t_ref0 = std::chrono::steady_clock::now();
+    aws.refresh_remote_sidebar_async();
+    const double ref_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ref0)
+            .count();
+    check(slow_vfs.ui_rpcs.load() == 0 && ref_ms < 20.0,
+          "远端侧边栏 refresh_remote_sidebar_async 0 次主线程 RPC 且不阻塞");
+    for (int i = 0; i < 100; ++i) {
+      if (aws.poll_remote_async()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+
+    // 3) 异步打开远端文件 inside.py（0 次主线程 RPC，完成后自动切换标签）。
+    slow_vfs.ui_rpcs = 0;
+    const auto t_open0 = std::chrono::steady_clock::now();
+    aws.open_or_focus_ui("/home/u/proj/lazy/inside.py", false);
+    const double open_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open0)
+            .count();
+    PositionPainter ap_busy;
+    aws.draw(ap_busy);
+    check(slow_vfs.ui_rpcs.load() == 0 && open_ms < 20.0 &&
+              painter_has_text(ap_busy, "正在打开 inside.py"),
+          "open_or_focus_ui 打开远端文件 0 次主线程 RPC 且状态栏显示加载提示");
+    bool opened_py = false;
+    for (int i = 0; i < 120; ++i) {
+      if (aws.poll_remote_async() && aws.tab_count() == 4) {
+        opened_py = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(opened_py, "open_or_focus_ui 后台读取完成后创建 inside.py 标签页");
+
+    // 4) 远端 FileDialog 打开列目录 + 回车确认（均 0 次主线程 RPC）。
+    slow_vfs.ui_rpcs = 0;
+    const auto t_dlg0 = std::chrono::steady_clock::now();
+    aws.open_remote_file_dialog(ui::FileMode::Open, "/home/u/proj", "");
+    const double dlg_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dlg0)
+            .count();
+    PositionPainter ap_dlg0;
+    aws.draw(ap_dlg0);
+    check(slow_vfs.ui_rpcs.load() == 0 && dlg_ms < 20.0 &&
+              painter_has_text(ap_dlg0, "加载中…"),
+          "远端 FileDialog 打开瞬间 0 次主线程 RPC 并显示加载提示");
+    bool dlg_loaded = false;
+    for (int i = 0; i < 120; ++i) {
+      aws.poll_remote_async();
+      PositionPainter ap_dlg1;
+      aws.draw(ap_dlg1);
+      if (painter_has_text(ap_dlg1, "doc.txt")) {
+        dlg_loaded = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(dlg_loaded, "远端 FileDialog 后台列目录完成后渲染出 doc.txt");
+
+    slow_vfs.ui_rpcs = 0;
+    aws.text("doc.txt");
+    ui::KeyEvent enter;
+    enter.key = ui::Key::Enter;
+    const auto t_ent0 = std::chrono::steady_clock::now();
+    aws.key(enter);
+    const double ent_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ent0)
+            .count();
+    check(slow_vfs.ui_rpcs.load() == 0 && ent_ms < 20.0,
+          "远端 FileDialog 回车确认 0 次主线程 RPC 且不阻塞");
+    bool dlg_confirmed = false;
+    for (int i = 0; i < 150; ++i) {
+      aws.poll_remote_async();
+      if (aws.active_tab_index() == 4) {
+        PositionPainter ap_doc;
+        aws.draw(ap_doc);
+        if (painter_has_text(ap_doc, "remote_doc_ready")) {
+          dlg_confirmed = true;
+          break;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(dlg_confirmed, "远端 FileDialog 异步确认并激活 doc.txt 标签页");
+
+    // 5) open_folder_ui 异步切换远端目录（0 次主线程 RPC）。
+    slow_vfs.ui_rpcs = 0;
+    const auto t_fld0 = std::chrono::steady_clock::now();
+    aws.open_folder_ui("/home/u/proj2");
+    const double fld_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_fld0)
+            .count();
+    check(slow_vfs.ui_rpcs.load() == 0 && fld_ms < 20.0,
+          "open_folder_ui 切换远端目录 0 次主线程 RPC 且不阻塞");
+    bool switched_dir = false;
+    for (int i = 0; i < 150; ++i) {
+      aws.poll_remote_async();
+      if (aws.root_dir() == "/home/u/proj2") {
+        switched_dir = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    check(switched_dir, "open_folder_ui 后台预取完成后切换工作区到 /home/u/proj2");
+    check(slow_vfs.ui_rpcs.load() == 0 && slow_vfs.bg_rpcs.load() > 0,
+          "全链路远端 UI 操作累计主线程 RPC=0 且后台 RPC > 0");
+    aws.set_persist_enabled(false);
+    fs::remove_all(slow_state_dir, slow_ec);
+    fs::remove_all(core::workspace_data_dir("ssh://slow@test:/home/u/proj2"), slow_ec);
+  }
+  // 回归：HostServices::shutdown() 重复调用且持有已 attach 的远端 transport 不触发悬垂崩溃。
+  {
+    platform::HostServices svc_sd;
+    auto fake_py = std::make_unique<ScriptedTransport>();
+    auto* raw_py = fake_py.get();
+    svc_sd.lsp_py_remote_transport = std::move(fake_py);
+    svc_sd.lsp_py.attach(raw_py);
+    svc_sd.shutdown();
+    svc_sd.shutdown();
+    check(!svc_sd.lsp_py_remote_transport && svc_sd.shutdown_done,
+          "HostServices::shutdown() 解绑远端 transport 且幂等安全（修复 macOS 退出 SIGSEGV）");
+  }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

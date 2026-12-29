@@ -40,6 +40,9 @@ class Document {
  public:
   Document() { record_saved_baseline(); }
   static Document open(const std::string& path, Vfs* vfs = nullptr);
+  /// 用后台线程已拉回的原始字节直接构造文档（零阻塞 RPC）。
+  static Document from_bytes(const std::string& path, Vfs* vfs, std::string raw,
+                             int64_t remote_mtime_ns = 0);
   static Document blank();
 
   void set_vfs(Vfs* vfs) { vfs_ = vfs; }

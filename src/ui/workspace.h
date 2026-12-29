@@ -122,10 +122,54 @@ class Workspace {
 
   void open_path(const std::string& path, bool preview = false);
   void open_or_focus(const std::string& path, bool preview = false);
+  /// 交互式打开文件：远端 SSH 模式下在后台线程拉取 stat/内容，零主线程阻塞。
+  void open_or_focus_ui(const std::string& path, bool preview = false);
   void compare_files(const std::string& left, const std::string& right);
   void new_blank();
   /// 把目录设为工作区根：扫描文件树、加载该目录的 .quanta/settings.json
   void open_folder(const std::string& path);
+  /// 交互式切工作区目录：远端 SSH 模式下后台预取目录树与会话文件后挂载，零主线程阻塞。
+  void open_folder_ui(const std::string& path);
+  void set_async_remote_ui(bool on);
+  bool async_remote_ui() const { return async_remote_ui_; }
+
+  struct RemoteFilePrefetch {
+    std::string path;
+    core::FileStat stat;
+    std::string bytes;
+    bool has_bytes = false;
+    bool deferred = false;
+  };
+  struct RemoteFolderPrefetch {
+    std::string folder;
+    core::FileStat folder_stat;
+    std::string proj_cfg_text;
+    bool has_proj_cfg = false;
+    std::map<std::string, std::vector<core::DirEntry>> dirs;
+    std::vector<RemoteFilePrefetch> files;
+  };
+  /// 仅读本地状态文件解析上次展开目录与会话标签列表（零远端 RPC）。
+  void peek_local_remote_state(const std::string& target_label, const std::string& folder,
+                               std::vector<std::string>& expanded_out,
+                               std::vector<std::string>& session_files_out) const;
+  /// 供后台线程预取远端工作区所需目录、项目配置与会话文件（仅调用 vfs）。
+  static RemoteFolderPrefetch prefetch_remote_folder(
+      core::Vfs& vfs, const std::string& folder, const std::vector<std::string>& expanded_dirs,
+      const std::vector<std::string>& session_files);
+  /// 将后台预取完成的远端目录与会话一次性挂载到工作区（零主线程 RPC）。
+  void apply_preloaded_remote_folder(RemoteFolderPrefetch data);
+  /// 派发侧栏展开与 FileDialog 产生的待加载远端目录请求。
+  void pump_remote_ui_requests();
+  /// 异步刷新远端侧栏已加载目录（替代同步 sidebar_.reload()）。
+  void refresh_remote_sidebar_async();
+  /// 消费后台远端 UI 请求结果（侧栏展开、文件打开、目录切换、FileDialog）。
+  bool poll_remote_async();
+  /// 供打开远端目录浏览框时同步派发异步列目录请求。
+  void open_remote_file_dialog(FileMode mode, const std::string& start, const std::string& name);
+  /// 用后台已预取的目录内容直接打开远端文件/目录选择框（零主线程 RPC）。
+  void open_remote_file_dialog_preloaded(FileMode mode, const std::string& start,
+                                         const core::FileStat& st,
+                                         std::vector<core::DirEntry> entries);
   /// 命令行可一次指定多个目录；后续目录追加为根，不清掉之前的标签。
   void add_workspace_folder(const std::string& path);
   /// 命令行参数共用入口：先打开全部目录，再恢复会话并打开文件。
@@ -133,7 +177,7 @@ class Workspace {
   /// 单独拖目录才切工作区；混合拖放保留文件标签，并提示目录单独拖入。
   void open_dropped_path(const std::string& path, bool allow_folder);
   /// 启动时把上次留下的标签页重新打开（项目内的会话记忆）
-  void restore_session();
+  void restore_session(const std::vector<RemoteFilePrefetch>* prefetched_files = nullptr);
   /// 当前工作区私有状态文件与恢复快照目录（位于用户配置目录下，不污染项目目录）。
   std::string state_file_path() const { return workspace_state_file(); }
   std::string recovery_dir_path() const { return workspace_recovery_dir(); }
@@ -268,7 +312,8 @@ class Workspace {
   /// 把设置里的值应用到所有标签页。
   void apply_settings();
   void apply_settings_now();
-  void load_settings();
+  void load_settings(const std::string* prefetched_proj_cfg = nullptr,
+                     bool skip_sidebar_sync = false);
   void save_settings();
   void debug_start_or_continue();
   void debug_pause();
@@ -615,6 +660,9 @@ class Workspace {
     bool pinned = false;
     /// 预览标签：从文件树单击打开的临时标签，再单击别的文件时被顶掉。
     bool preview = false;
+    /// 远端会话恢复时的按需占位标签：首次切到可见区域时再异步下载内容。
+    bool deferred_remote = false;
+    bool deferred_loading = false;
 
     bool is_virtual() const { return content && content->is_virtual(); }
     bool is_settings() const { return content && content->kind() == TabKind::Settings; }
@@ -701,6 +749,7 @@ class Workspace {
   void add_tab(core::Document doc, bool preview = false);
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
   void load_image_preview(Tab& t, const std::string& path);
+  void load_image_preview_bytes(Tab& t, const std::string& path, const std::string& bytes);
   void close_active();
   /// 点击标签时同步「键盘焦点在哪一侧」：分屏下否则会出现选中 A 却改 B。
   void focus_tab(int index);
@@ -773,6 +822,16 @@ class Workspace {
   std::string compare_path_;
   /// 无脏文件时真正切工作区：清掉旧标签、旧覆盖层，再装新根。
   void apply_open_folder(const std::string& path);
+  void apply_open_folder_prefetched(RemoteFolderPrefetch* prefetched);
+  void apply_open_folder_prefetched_impl(const std::string& path,
+                                         RemoteFolderPrefetch* prefetched);
+  void open_preloaded_file(RemoteFilePrefetch file, bool preview);
+  void init_tab_from_document(Tab& t, core::Document doc);
+  void ensure_visible_deferred_tabs_loaded();
+  void hydrate_deferred_remote_tab(int idx);
+  void apply_hydrated_tab(RemoteFilePrefetch file);
+  void start_remote_io_worker();
+  void queue_remote_io_task(std::function<void()> fn);
   std::string normalized_root_key(const std::string& dir) const;
   std::string workspace_state_file() const;
   std::string workspace_recovery_dir() const;
@@ -1828,12 +1887,82 @@ class Workspace {
   std::string cpp_dap_command_;
   bool cpp_dap_warn_non_ascii_ = true;
   core::Vfs* vfs_ = nullptr;
+  bool async_remote_ui_ = false;
   std::string remote_label_;
   std::string remote_progress_;
   bool remote_connected_ = false;
   bool remote_reconnecting_ = false;
+  std::string remote_busy_msg_;
   Rect status_remote_rect_;
   bool hot_status_remote_ = false;
+
+  // 远端 SSH 异步 UI 工作线程（侧栏展开/刷新、文件打开、目录切换、FileDialog）。
+  struct RemoteUiResults {
+    struct SidebarDirRes {
+      uint64_t gen = 0;
+      std::string dir;
+      std::vector<core::DirEntry> entries;
+    };
+    struct SidebarReloadRes {
+      uint64_t gen = 0;
+      std::map<std::string, std::vector<core::DirEntry>> dirs;
+      std::map<std::string, core::FileStat> stats;
+    };
+    struct DialogDirRes {
+      uint64_t gen = 0;
+      std::string dir;
+      core::FileStat st;
+      std::vector<core::DirEntry> entries;
+    };
+    struct DialogConfirmRes {
+      uint64_t gen = 0;
+      std::string target;
+      core::FileStat st;
+    };
+    struct OpenFileRes {
+      uint64_t gen = 0;
+      bool preview = false;
+      RemoteFilePrefetch file;
+    };
+    struct OpenFolderRes {
+      uint64_t gen = 0;
+      RemoteFolderPrefetch folder;
+    };
+    struct HydrateTabRes {
+      uint64_t gen = 0;
+      RemoteFilePrefetch file;
+    };
+    struct PythonBarRes {
+      uint64_t gen = 0;
+      std::string root;
+      std::string text;
+    };
+    struct CmakeBarRes {
+      uint64_t gen = 0;
+      std::string root;
+      CmakeBarState state;
+    };
+    std::vector<SidebarDirRes> sidebar_dirs;
+    std::vector<SidebarReloadRes> sidebar_reloads;
+    std::vector<DialogDirRes> dialog_dirs;
+    std::vector<DialogConfirmRes> dialog_confirms;
+    std::vector<OpenFileRes> open_files;
+    std::vector<OpenFolderRes> open_folders;
+    std::vector<HydrateTabRes> hydrate_tabs;
+    std::vector<PythonBarRes> python_bars;
+    std::vector<CmakeBarRes> cmake_bars;
+  };
+  std::mutex remote_io_mu_;
+  std::condition_variable remote_io_cv_;
+  std::thread remote_io_thread_;
+  bool remote_io_started_ = false;
+  bool remote_io_stop_ = false;
+  std::deque<std::function<void()>> remote_io_queue_;
+  RemoteUiResults remote_io_results_;
+  uint64_t remote_ui_gen_ = 0;
+  uint64_t remote_open_gen_ = 0;
+  uint64_t remote_folder_gen_ = 0;
+  uint64_t remote_dialog_gen_ = 0;
 };
 
 }  // namespace ui

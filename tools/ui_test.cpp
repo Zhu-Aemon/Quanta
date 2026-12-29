@@ -4539,6 +4539,9 @@ void test_remote_panel_interactions() {
   check(find_text_pos("proj", cx, cy) && rp.mouse_down(cx, cy) && got_host == "gpu-node" &&
             got_folder == "/home/alice/proj",
         "RemotePanel 点击主机下历史仓库直接带路径连接");
+  rp.mouse_move(cx, cy);
+  ui::Rect tip_r;
+  check(rp.hover_tip(tip_r).empty(), "RemotePanel 悬停仓库行不显示冗余 tooltip");
   const int count_after_single = connect_count;
   check(rp.mouse_down(cx, cy, true) && connect_count == count_after_single,
         "RemotePanel 双击仓库行不再重复触发第二次连接");

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,8 @@ namespace ui {
 class Sidebar {
  public:
   void set_vfs(core::Vfs* vfs) { vfs_ = vfs; }
+  /// 开启后在远端 VFS 下展开未加载目录改为入队，交由工作区后台线程拉取，零主线程阻塞。
+  void set_async_remote(bool on) { async_remote_ = on; }
   void set_root(const std::string& path);
   /// 多根工作区：paths 里每个目录在树上各占一节；只有一项时等同于 set_root。
   void set_roots(const std::vector<std::string>& paths);
@@ -78,6 +81,15 @@ class Sidebar {
   /// 用后台批量探测得到的目录内容直接更新文件树（零主线程 RPC）。
   bool apply_remote_dirs(const std::map<std::string, std::vector<core::DirEntry>>& dirs,
                          const std::map<std::string, core::FileStat>& stats);
+  /// 用后台预取得到的根目录与展开目录快照初始化文件树（连接 SSH 直开项目零主线程 RPC）。
+  void apply_preloaded_tree(const std::string& root_path,
+                            const std::map<std::string, std::vector<core::DirEntry>>& dirs,
+                            const std::vector<std::string>& expanded);
+  /// 取走待异步加载的子目录队列（展开时未加载的远端目录）。
+  std::vector<std::string> take_pending_dir_loads();
+  /// 将后台拉回的单目录内容填入节点并结束加载态。
+  bool apply_remote_dir(const std::string& dir_path, const std::vector<core::DirEntry>& entries);
+  void clear_loading_dirs();
   /// 展开状态：导出当前所有展开的目录，或按路径列表恢复。
   std::vector<std::string> expanded_paths() const;
   void set_expanded(const std::vector<std::string>& paths);
@@ -168,7 +180,10 @@ class Sidebar {
   std::map<std::string, std::string> disk_dirs_;
   std::vector<Row> rows_;
   bool dirty_ = true;
+  bool async_remote_ = false;
   std::string filter_;
+  std::vector<std::string> pending_dir_loads_;
+  std::set<std::string> loading_dirs_;
 
   Rect area_;
   double width_ = kWidth;

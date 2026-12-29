@@ -1633,6 +1633,11 @@ bool RemoteSession::start_command(const std::vector<std::string>& argv,
   return true;
 }
 
+void RemoteSession::clear_wake_callback() {
+  std::lock_guard<std::mutex> lk(impl_->cb_mu);
+  impl_->on_wake = nullptr;
+}
+
 void RemoteSession::disconnect() {
   impl_->shutdown();
   impl_->state.store(RemoteConnState::Idle, std::memory_order_release);
@@ -1766,6 +1771,7 @@ bool RemoteSession::probe_disk(const std::vector<std::string>& dirs,
 }
 
 bool RemoteSession::tool_available(const std::string& name) {
+  if (!impl_->alive()) return false;
   {
     std::lock_guard<std::mutex> lk(impl_->tool_mu);
     auto it = impl_->tool_cache.find(name);
