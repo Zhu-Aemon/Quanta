@@ -2010,6 +2010,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     if (search_view_.focus()) set_focus(FocusArea::SearchView);
     if (hit == -3)
       run_sidebar_search();
+    else if (hit == -4)
+      replace_in_sidebar();
     else
       open_search_hit(hit);
     return;
@@ -3484,7 +3486,15 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
               layout_views();
               return true;
             }
+            if (ev.key == Key::Enter && ev.ctrl && ev.alt && !ev.shift && !ev.super) {
+              replace_in_sidebar();
+              return true;
+            }
             if (ev.key == Key::Enter) {
+              if (search_view_.replace_field_focused() && !ev.ctrl && !ev.alt && !ev.shift) {
+                replace_in_sidebar();
+                return true;
+              }
               const int selected = search_view_.selected_hit();
               if (selected >= 0)
                 open_search_hit(selected);

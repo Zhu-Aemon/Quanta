@@ -862,6 +862,101 @@ void test_search_excludes_settings(const fs::path& root) {
         "search.exclude 里的目录与文件名后缀不参与替换");
 }
 
+void test_sidebar_search_replace(const fs::path& root) {
+  const fs::path project = root / "sidebar-replace";
+  const fs::path a = project / "a.cpp";
+  const fs::path b = project / "b.cpp";
+  write_file(a, "Needle one\nother\n");
+  write_file(b, "second needle Needle\n");
+
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  const auto wait_search = [&ws] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  ws.key(search);
+  ws.text("needle");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ws.key(enter);
+  check(wait_search(), "侧栏搜索收到结果");
+  PositionPainter p0;
+  ws.draw(p0);
+  double repl_x = -1;
+  double repl_y = -1;
+  double btn_x = -1;
+  double btn_y = -1;
+  for (const auto& e : p0.entries) {
+    if (e.text.find("替换为") != std::string::npos) {
+      repl_x = e.x;
+      repl_y = e.baseline;
+    }
+    if (e.text == "全部替换") {
+      btn_x = e.x;
+      btn_y = e.baseline;
+    }
+  }
+  check(repl_x > 0 && btn_x > 0, "全局搜索侧栏显示替换输入框与「全部替换」按钮");
+  if (repl_x < 0 || btn_x < 0) return;
+  ws.mouse_down(repl_x + 2, repl_y - 7, false);
+  ws.text("VALUE");
+  ws.mouse_down(btn_x + 5, btn_y - 7, false);
+  check(wait_search(), "侧栏点击「全部替换」弹出确认菜单");
+  ws.key(enter);
+  check(read_file(a) == "VALUE one\nother\n" && read_file(b) == "second VALUE VALUE\n",
+        "侧栏「全部替换」替换所有文件中的匹配");
+
+  // 替换后侧栏自动刷新搜索；改磁盘内容再用替换框回车触发一次。
+  write_file(b, "second needle\n");
+  PositionPainter p1;
+  ws.draw(p1);
+  double q_x = -1;
+  double q_y = -1;
+  for (const auto& e : p1.entries) {
+    if (e.text == "needle") {
+      q_x = e.x;
+      q_y = e.baseline;
+    }
+  }
+  check(q_x > 0, "侧栏搜索框仍可定位");
+  if (q_x < 0) return;
+  ws.mouse_down(q_x + 2, q_y - 7, false);
+  ws.key(enter);
+  check(wait_search(), "侧栏重新搜索收到结果");
+  PositionPainter p2;
+  ws.draw(p2);
+  repl_x = -1;
+  repl_y = -1;
+  for (const auto& e : p2.entries) {
+    if (e.text == "VALUE") {
+      repl_x = e.x;
+      repl_y = e.baseline;
+    }
+  }
+  check(repl_x > 0, "替换输入框保留已输入的替换文本");
+  if (repl_x < 0) return;
+  ws.mouse_down(repl_x, repl_y - 7, false);
+  ui::KeyEvent select_all;
+  select_all.ctrl = true;
+  select_all.code = 'a';
+  ws.key(select_all);
+  ws.text("-OTHER");
+  ws.key(enter);
+  check(wait_search(), "替换框回车弹出确认菜单");
+  ws.key(enter);
+  check(read_file(b) == "second -OTHER\n", "替换框回车同样执行全局替换");
+}
+
 void test_global_replace_preserve_case(const fs::path& root) {
   const fs::path project = root / "replace-case";
   const fs::path target = project / "casing.cpp";
@@ -17787,6 +17882,7 @@ int main(int argc, char** argv) {
   test_scroll_recovery(temp.path);
   test_global_empty_replace(temp.path);
   test_search_excludes_settings(temp.path);
+  test_sidebar_search_replace(temp.path);
   test_global_replace_preserve_case(temp.path);
   test_find_bar_click_editor_and_replace_toggle(temp.path);
   test_global_replace_cancellation(temp.path);

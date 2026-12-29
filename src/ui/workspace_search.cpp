@@ -374,6 +374,28 @@ bool Workspace::poll_search() {
                {"取消", [] {}}});
     return true;
   }
+  if (completion.target == SearchTarget::SidebarReplace) {
+    if (completion.query != search_view_.query()) return false;
+    if (!completion.result.error.empty()) {
+      notify("正则错误：" + completion.result.error);
+      return true;
+    }
+    if (completion.result.hits.empty()) {
+      notify("没有可替换的匹配");
+      return true;
+    }
+    const std::vector<core::SearchHit> hits = completion.result.hits;
+    const std::string repl = sidebar_replace_text_;
+    const bool preserve_case = search_view_.options().preserve_case;
+    std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
+    if (completion.result.truncated) label += "（已达搜索上限）";
+    ctx_.open(editor_x_ + 40, menu_h() + 30,
+              {{label, [this, hits, repl, preserve_case] {
+                  apply_global_replace(hits, repl, preserve_case);
+                }},
+               {"取消", [] {}}});
+    return true;
+  }
   if (completion.target == SearchTarget::Sidebar) {
     // 用户在任务运行期间改了查询，旧结果不能覆盖新输入。
     if (completion.query != search_view_.query()) return false;
@@ -517,6 +539,18 @@ void Workspace::run_replace_in_files(const std::string& repl) {
 }
 
 
+void Workspace::replace_in_sidebar() {
+  const std::string query = search_view_.query();
+  if (query.empty()) {
+    notify("先输入要查找的内容");
+    return;
+  }
+  // 与搜索一样重新跑一遍后台搜索，避免拿过期/截断的旧结果直接改文件。
+  sidebar_replace_text_ = search_view_.replacement();
+  start_search(SearchTarget::SidebarReplace, query);
+}
+
+
 void Workspace::toggle_preserve_case() {
   search_view_.toggle_preserve_case();
   notify(search_view_.options().preserve_case ? "全局替换将保留每个命中的大小写"
@@ -583,6 +617,8 @@ void Workspace::apply_global_replace(const std::vector<core::SearchHit>& hits,
   if (failed > 0) message += "，" + std::to_string(failed) + " 个文件读取或保存失败";
   notify(message);
   lsp_dirty_ = true;
+  // 替换后旧结果的行号/文本已经过期，侧栏开着时刷新一次。
+  if (search_view_.visible() && !search_view_.query().empty()) run_sidebar_search();
 }
 
 

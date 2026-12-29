@@ -55,6 +55,9 @@ class SearchView {
                    std::string error = {});
   void set_searching(std::string note);
   void clear_results();
+  const std::string& replacement() const { return replace_.text; }
+  bool replace_field_focused() const { return focus_ && field_ == Field::Replace; }
+  Rect replace_button_rect() const;
 
   size_t hit_count() const { return hits_.size(); }
   const Hit& hit(size_t i) const { return hits_[i]; }
@@ -93,7 +96,7 @@ class SearchView {
     double scroll = 0;
   };
   /// 焦点在哪个输入框上；键盘、IME 光标定位、点击都按它分发。
-  enum class Field { Query, Include, Exclude };
+  enum class Field { Query, Replace, Include, Exclude };
 
   double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
   double input_h() const { return lh_ <= 21 ? kInputH : std::round(lh_ + 10.0); }
@@ -121,6 +124,7 @@ class SearchView {
   std::string error_;
   Rect area_;
   TextEdit query_;
+  TextEdit replace_;
   TextEdit files_in_;
   TextEdit files_out_;
   Field field_ = Field::Query;
@@ -136,6 +140,7 @@ class SearchView {
   int selected_ = -1;
   int hot_ = -1;
   int hot_option_ = -1;
+  bool hot_replace_ = false;
   uint64_t ui_rev_ = 0;
   double adv_ = 9;
   double adv_wide_ = 18;

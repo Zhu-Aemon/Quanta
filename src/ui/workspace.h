@@ -883,6 +883,8 @@ class Workspace {
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
   void run_replace_in_files(const std::string& repl);
+  /// 侧栏搜索结果里的「全部替换」：按当前查询重新搜索后确认并替换。
+  void replace_in_sidebar();
   void apply_global_replace(const std::vector<core::SearchHit>& hits, const std::string& repl,
                             bool preserve_case);
   /// 全局替换的大小写模式：侧栏搜索选项和「在文件中替换」共用。
@@ -917,7 +919,7 @@ class Workspace {
   /// 树内复制/剪切/粘贴：粘贴到焦点目录（或焦点文件的父目录）。
   void tree_copy(bool cut);
   void tree_paste();
-  enum class SearchTarget { Sidebar, Picker, Replace };
+  enum class SearchTarget { Sidebar, SidebarReplace, Picker, Replace };
   void start_search(SearchTarget target, const std::string& query);
   void search_worker();
   void run_project_search(const std::string& query);
@@ -1511,6 +1513,7 @@ class Workspace {
   int term_select_ = -1;  // 正在终端里拖选的终端下标
   std::string replace_query_;
   std::string replace_text_;
+  std::string sidebar_replace_text_;
   struct ReplaceBackup {
     std::string path;
     std::string before;

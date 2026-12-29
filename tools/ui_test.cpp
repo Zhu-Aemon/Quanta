@@ -1486,7 +1486,7 @@ void test_search_view_editing() {
   check(results.selected_hit() == 2, "搜索结果上下键移动选中项");
   results.key(key(ui::Key::Up));
   results.key(key(ui::Key::Down));
-  check(results.mouse_down(20, 200) == 2 && results.selected_hit() == 2,
+  check(results.mouse_down(20, 234) == 2 && results.selected_hit() == 2,
         "键盘选中项自动滚动且鼠标命中保持一致");
   results.set_focus(true);
   results.text("x");
@@ -1529,15 +1529,15 @@ void test_search_view_editing() {
   results.key(alt('w'));
   check(results.options().whole_word, "Alt+W 启用全词匹配");
   results.resize({0, 0, 240, 190});
-  check(results.mouse_down(105, 145) == -3 && !results.options().case_sensitive,
+  check(results.mouse_down(105, 179) == -3 && !results.options().case_sensitive,
         "搜索选项按钮与快捷键共用切换状态");
-  check(!results.options().preserve_case && results.mouse_down(210, 145) == -3 &&
+  check(!results.options().preserve_case && results.mouse_down(210, 179) == -3 &&
             results.options().preserve_case,
         "替换时的保留大小写有独立开关");
-  check(results.mouse_down(210, 145) == -3 && !results.options().preserve_case,
+  check(results.mouse_down(210, 179) == -3 && !results.options().preserve_case,
         "保留大小写开关可以再次关闭");
   painter.texts.clear();
-  results.mouse_move(105, 145);
+  results.mouse_move(105, 179);
   results.draw(painter, theme);
   check(has_text("区分大小写"), "选项按钮悬停显示文字说明而不是只有图标");
 
@@ -1547,18 +1547,24 @@ void test_search_view_editing() {
   filters.set_visible(true);
   filters.set_focus(true);
   filters.text("needle");
-  check(filters.mouse_down(20, 90) == -2, "点击「包含」过滤框取得焦点");
+  check(filters.mouse_down(20, 124) == -2, "点击「包含」过滤框取得焦点");
   filters.text("*.cpp");
   check(filters.query() == "needle" && filters.include_text() == "*.cpp" &&
             filters.take_options_changed(),
         "包含过滤框独立编辑并触发重搜");
-  filters.mouse_down(20, 118);
+  filters.mouse_down(20, 152);
   filters.text("build, *.min.js");
   check(filters.exclude_globs().size() == 2 && filters.exclude_globs()[1] == "*.min.js" &&
             filters.include_globs().size() == 1,
         "排除过滤框按逗号拆成多条 glob 且不影响包含框");
   check(filters.caret_view_rect(ime_x, ime_y, ime_h) && ime_y > 100,
         "焦点在排除框时 IME 候选窗跟着这个框走");
+  filters.take_options_changed();
+  check(filters.mouse_down(20, 90) == -2, "点击「替换为」输入框取得焦点");
+  filters.text("replacement");
+  check(filters.replacement() == "replacement" && !filters.take_options_changed(),
+        "编辑替换内容不触发重新搜索");
+  check(filters.mouse_down(170, 90) == -4, "点击「全部替换」按钮发出替换请求");
   results.key(alt('p'));
   check(results.options().preserve_case && results.take_options_changed(),
         "Alt+P 打开保留大小写并触发重搜");

@@ -54,6 +54,7 @@ SearchView::TextEdit& SearchView::edit(Field field) {
   switch (field) {
     case Field::Include: return files_in_;
     case Field::Exclude: return files_out_;
+    case Field::Replace: return replace_;
     case Field::Query: break;
   }
   return query_;
@@ -63,6 +64,7 @@ const SearchView::TextEdit& SearchView::edit(Field field) const {
   switch (field) {
     case Field::Include: return files_in_;
     case Field::Exclude: return files_out_;
+    case Field::Replace: return replace_;
     case Field::Query: break;
   }
   return query_;
@@ -93,7 +95,8 @@ void SearchView::move_cursor(TextEdit& e, size_t pos, bool selecting) {
 void SearchView::text(std::string_view s) {
   if (!focus_ || s.empty()) return;
   replace_selection(edit(field_), s);
-  if (field_ != Field::Query) options_changed_ = true;  // 过滤条件变了要重搜
+  // 只有过滤条件变化需要重搜；替换内容改了不用重新搜索。
+  if (field_ == Field::Include || field_ == Field::Exclude) options_changed_ = true;
   ++ui_rev_;
 }
 
@@ -195,7 +198,7 @@ bool SearchView::key(const KeyEvent& ev) {
         clipboard_->set(std::string_view(e.text).substr(begin, end - begin));
         if (code == 'x') {
           replace_selection(e, "");
-          if (field_ != Field::Query) options_changed_ = true;
+          if (field_ == Field::Include || field_ == Field::Exclude) options_changed_ = true;
         }
       }
       return true;
@@ -215,7 +218,7 @@ bool SearchView::key(const KeyEvent& ev) {
         }
         if (!clean.empty()) {
           replace_selection(e, clean);
-          if (field_ != Field::Query) options_changed_ = true;
+          if (field_ == Field::Include || field_ == Field::Exclude) options_changed_ = true;
         }
       }
       return true;
@@ -243,7 +246,8 @@ bool SearchView::key(const KeyEvent& ev) {
       TextEdit& e = edit(field_);
       const std::string before = e.text;
       if (!edit_key(e, ev)) return false;
-      if (field_ != Field::Query && e.text != before) options_changed_ = true;
+      if ((field_ == Field::Include || field_ == Field::Exclude) && e.text != before)
+        options_changed_ = true;
       return true;
     }
   }
@@ -314,15 +318,25 @@ Rect SearchView::field_rect(Field field) const {
   const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
                    input_h()};
   if (field == Field::Query) return query;
-  const Rect include{query.x, query.bottom() + 6, query.w, filter_h()};
+  const double btn_w = replace_button_rect().w;
+  const Rect replace{query.x, query.bottom() + 6,
+                     std::max(40.0, query.w - btn_w - 6), input_h()};
+  if (field == Field::Replace) return replace;
+  const Rect include{query.x, query.bottom() + 6 + input_h() + 6, query.w, filter_h()};
   if (field == Field::Include) return include;
   return Rect{query.x, include.bottom() + 4, query.w, filter_h()};
+}
+
+Rect SearchView::replace_button_rect() const {
+  const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
+                   input_h()};
+  return Rect{query.right() - 72.0, query.bottom() + 6, 72.0, input_h()};
 }
 
 Rect SearchView::input_rect() const { return field_rect(Field::Query); }
 
 bool SearchView::field_at(double x, double y, Field& out) const {
-  for (const Field field : {Field::Query, Field::Include, Field::Exclude}) {
+  for (const Field field : {Field::Query, Field::Replace, Field::Include, Field::Exclude}) {
     const Rect box = field_rect(field);
     if (x < box.x || x >= box.right() || y < box.y || y >= box.bottom()) continue;
     out = field;
@@ -410,6 +424,18 @@ void SearchView::draw(Painter& p, const Theme& t) {
   p.fill(Rect{area_.x, area_.y + hh - 1, area_.w, 1}, t.hairline);
 
   draw_field(p, t, Field::Query, "输入关键字后回车", false);
+  draw_field(p, t, Field::Replace, "替换为…（留空等于删除）", true);
+  {
+    const Rect rbtn = replace_button_rect();
+    const bool enabled = !query_.text.empty();
+    p.fill_rounded(rbtn, 6, enabled               ? ui_active_row(t)
+                            : hot_replace_        ? ui_hover(t)
+                                                  : t.elevated);
+    p.frame_rounded(rbtn, 6, enabled ? t.accent : t.border.with_alpha(0.75), 1);
+    const double lw = p.text_width("全部替换");
+    p.text(rbtn.x + std::max(2.0, (rbtn.w - lw) / 2), rbtn.y + (rbtn.h - lh) / 2 + asc,
+           "全部替换", enabled ? t.text_primary : t.text_secondary);
+  }
   draw_field(p, t, Field::Include, "包含：*.cpp, src/", true);
   draw_field(p, t, Field::Exclude, "排除：build, *.min.js", true);
 
@@ -552,6 +578,13 @@ int SearchView::mouse_down(double x, double y, bool shift) {
   if (!visible_) return -1;
   ++ui_rev_;
   dragging_ = false;
+  {
+    const Rect rbtn = replace_button_rect();
+    if (x >= rbtn.x && x < rbtn.right() && y >= rbtn.y && y < rbtn.bottom()) {
+      set_focus(true);
+      return -4;
+    }
+  }
   for (int i = 0; i < 4; ++i) {
     const Rect option = option_rect(i);
     if (x < option.x || x >= option.right() || y < option.y || y >= option.bottom()) continue;
@@ -588,10 +621,13 @@ void SearchView::mouse_move(double x, double y) {
   if (!visible_) return;
   const int prev_opt = hot_option_;
   const int prev_hot = hot_;
+  const bool prev_replace = hot_replace_;
   if (focus_ && dragging_) {
     move_cursor(edit(field_), offset_at(field_, x), true);
     ++ui_rev_;
   }
+  const Rect rbtn = replace_button_rect();
+  hot_replace_ = x >= rbtn.x && x < rbtn.right() && y >= rbtn.y && y < rbtn.bottom();
   hot_option_ = -1;
   for (int i = 0; i < 4; ++i) {
     const Rect opt = option_rect(i);
@@ -605,7 +641,7 @@ void SearchView::mouse_move(double x, double y) {
   if (x >= area_.x && x < area_.right() && y >= top && y < area_.bottom()) {
     hot_ = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
   }
-  if (hot_option_ != prev_opt || hot_ != prev_hot) ++ui_rev_;
+  if (hot_option_ != prev_opt || hot_ != prev_hot || hot_replace_ != prev_replace) ++ui_rev_;
 }
 
 void SearchView::mouse_up() { dragging_ = false; }
