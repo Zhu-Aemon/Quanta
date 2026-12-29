@@ -1673,7 +1673,30 @@ bool Workspace::poll_scm() {
     if (roots.empty()) roots.push_back(".");
     const std::string& main_root = roots[0];
     if (!is_remote() || scm_.visible()) {
-      const std::string gdir = ws_join(main_root, ".git");
+      std::string gdir = ws_join(main_root, ".git");
+      // .git 在 linked worktree / --separate-git-dir 下是文件，内容为 "gitdir: <路径>"；
+      // 这几种进行中的状态都放在它指向的 worktree gitdir 里。工作区根落在仓库子目录时
+      // 这里查不到 .git，退化为 Idle（不猜，避免误报操作条）。
+      const auto gs = ws_stat(gdir);
+      if (gs.exists && !gs.is_dir) {
+        std::string text;
+        if (ws_read_file(gdir, text)) {
+          const size_t eol = text.find('\n');
+          std::string line = text.substr(0, eol == std::string::npos ? text.size() : eol);
+          while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+          const std::string prefix = "gitdir:";
+          if (line.rfind(prefix, 0) == 0) {
+            std::string target = line.substr(prefix.size());
+            while (!target.empty() && (target.front() == ' ' || target.front() == '\t')) {
+              target.erase(0, 1);
+            }
+            const bool absolute =
+                !target.empty() && (target.front() == '/' || target.find(':') != std::string::npos);
+            if (!target.empty() && !absolute) target = ws_join(main_root, target);
+            if (!target.empty()) gdir = target;
+          }
+        }
+      }
       const auto has = [this, &gdir](const char* name) {
         return ws_stat(ws_join(gdir, name)).exists;
       };

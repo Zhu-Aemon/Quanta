@@ -756,12 +756,17 @@ void Scm::draw(Painter& p, const Theme& t) {
     const double oy = cy0 + ch;
     const double oh = lh_ + 14.0;
     p.fill(Rect{area_.x, oy, area_.w, oh}, t.syntax_error.with_alpha(0.10));
-    const char* title = op_title();
-    p.text(area_.x + 10.0, oy + (oh - lh_) / 2.0 + asc_, title, t.syntax_error);
     const double aw = p.text_width("中止") + 14.0;
     const double cw2 = p.text_width("继续") + 14.0;
     op_abort_rc_ = Rect{area_.right() - 8.0 - aw, oy + 4.0, aw, oh - 8.0};
     op_continue_rc_ = Rect{op_abort_rc_.x - 6.0 - cw2, oy + 4.0, cw2, oh - 8.0};
+    // 标题夹到按钮左侧为止：侧栏拖窄到最小宽度时不能压到「继续」按钮下面。
+    const double title_x = area_.x + 10.0;
+    const double title_w = std::max(0.0, op_continue_rc_.x - 6.0 - title_x);
+    p.save();
+    p.clip(Rect{title_x, oy, title_w, oh});
+    p.text(title_x, oy + (oh - lh_) / 2.0 + asc_, op_title(), t.syntax_error);
+    p.restore();
     p.fill_rounded(op_continue_rc_, 4.0, t.accent.with_alpha(hot_commit_act_ == 4 ? 0.30 : 0.18));
     p.text(op_continue_rc_.x + 7.0, op_continue_rc_.y + (op_continue_rc_.h - lh_) / 2.0 + asc_,
            "继续", t.accent);

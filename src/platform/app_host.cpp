@@ -33,9 +33,10 @@ void ensure_font_provider() {
   if (!ui::font_provider()) ui::set_font_provider(make_platform_font_provider());
 }
 
-/// 远端 agent 在另一台机器的 /bin/sh 里跑命令，本地前缀带不过去，要自己拼。
+/// 远端 agent 在另一台机器的 /bin/sh 里跑命令，本地前缀带不过去，要自己拼；
+/// 同样用 export 覆盖整组命令（链式命令的第二段也要拿到）。
 std::string with_git_environment(const std::string& cmd) {
-  return "GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 " + cmd;
+  return "export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0\n" + cmd;
 }
 
 struct RecentRemoteHost {
