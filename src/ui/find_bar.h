@@ -93,7 +93,7 @@ class FindBar {
 
   bool active_ = false;
   bool dragging_ = false;
-  int hot_ = 0;  // 悬停按钮提示：1 上一个 2 下一个 3 大小写 4 全词 5 正则 6 选区内 7 关闭 8 保留大小写 9 替换 10 全部替换
+  int hot_ = 0;  // 悬停按钮提示：1 上一个 2 下一个 3 大小写 4 全词 5 正则 6 选区内 7 关闭 8 保留大小写 9 替换 10 全部替换 11 展开/收起替换
   bool replace_mode_ = false;
   bool case_sensitive_ = false;
   bool whole_word_ = false;
@@ -119,6 +119,7 @@ class FindBar {
   std::vector<std::string> history_;
   int hist_ = -1;  // -1 表示不在翻历史
 
+  Rect area_;  // place() 记住可用区域：展开/收起替换行后按同一区域重排
   Rect box_;
   Rect field_a_;
   Rect field_b_;
@@ -128,6 +129,7 @@ class FindBar {
   Rect word_;
   Rect regex_btn_;
   Rect sel_btn_;
+  Rect toggle_;
   Rect preserve_;
   Rect repl_one_;
   Rect repl_all_;

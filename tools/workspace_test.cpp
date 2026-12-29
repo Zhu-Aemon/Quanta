@@ -933,6 +933,62 @@ void test_global_replace_preserve_case(const fs::path& root) {
   check(read_file(target) == "Value value VALUE\n", "本地替换全部也遵守保留大小写开关");
 }
 
+void test_find_bar_click_editor_and_replace_toggle(const fs::path& root) {
+  const fs::path f = root / "findbar-click.txt";
+  write_file(f, "alpha beta gamma\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_or_focus(f.string());
+  ui::KeyEvent find;
+  find.ctrl = true;
+  find.code = 'f';
+  ws.key(find);
+  ws.text("beta");
+  // 查找框开着时点编辑区：查找框自动收起，后续输入落到正文而不是继续进搜索框。
+  ws.mouse_down(700, 400, false);
+  ws.text("X");
+  save(ws);
+  check(read_file(f).find('X') != std::string::npos,
+        "查找框打开时点编辑区即可直接输入，不用先手动关掉搜索框");
+
+  const fs::path f2 = root / "findbar-toggle.txt";
+  write_file(f2, "foo foo\n");
+  ui::Workspace ws2(ui::Theme{});
+  ws2.set_metrics(8, 16, 20, 15);
+  ws2.resize(1280, 860);
+  ws2.open_or_focus(f2.string());
+  ws2.key(find);
+  ws2.text("foo");
+  PositionPainter p1;
+  ws2.draw(p1);
+  PositionPainter::Entry toggle{};
+  for (const auto& e : p1.entries)
+    if (e.text == "替换") toggle = e;
+  check(!toggle.text.empty(), "Ctrl+F 查找框提供「替换」展开按钮");
+  if (!toggle.text.empty()) ws2.mouse_down(toggle.x + 2, toggle.baseline - 6, false);
+  PositionPainter p2;
+  ws2.draw(p2);
+  bool saw_repl_all = false;
+  bool saw_repl_hint = false;
+  for (const auto& e : p2.entries) {
+    if (e.text == "全部替换") saw_repl_all = true;
+    if (e.text == "替换为") saw_repl_hint = true;
+  }
+  check(saw_repl_all && saw_repl_hint, "点「替换」按钮展开替换行（替换输入框与全部替换）");
+  ui::KeyEvent tab;
+  tab.key = ui::Key::Tab;
+  ws2.key(tab);
+  ws2.text("bar");
+  ui::KeyEvent repl_all;
+  repl_all.ctrl = true;
+  repl_all.alt = true;
+  repl_all.key = ui::Key::Enter;
+  ws2.key(repl_all);
+  save(ws2);
+  check(read_file(f2) == "bar bar\n", "查找框展开的替换行可直接完成全部替换");
+}
+
 void test_global_replace_cancellation(const fs::path& root) {
   const fs::path project = root / "replace-cancel";
   const fs::path latest = project / "latest.cpp";
@@ -17731,6 +17787,7 @@ int main(int argc, char** argv) {
   test_global_empty_replace(temp.path);
   test_search_excludes_settings(temp.path);
   test_global_replace_preserve_case(temp.path);
+  test_find_bar_click_editor_and_replace_toggle(temp.path);
   test_global_replace_cancellation(temp.path);
   test_global_replace_partial_failure(temp.path);
   test_local_regex_replace(temp.path);

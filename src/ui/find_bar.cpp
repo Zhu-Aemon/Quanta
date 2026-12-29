@@ -147,6 +147,7 @@ bool FindBar::caret_view_rect(double& x, double& y, double& h) const {
 }
 
 void FindBar::place(Rect area) {
+  area_ = area;
   const double rh = row_h();
   const double bw = bar_w();
   const double h = replace_mode_ ? kPad * 3 + rh * 2 : kPad * 2 + rh;
@@ -170,7 +171,10 @@ void FindBar::layout() {
   regex_btn_ = Rect{word_.x - kGap - btn - wide_extra, y, btn + wide_extra, btn};
   sel_btn_ = Rect{regex_btn_.x - kGap - btn - wide_extra, y, btn + wide_extra, btn};
 
-  field_a_ = Rect{x, y, std::max(40.0, sel_btn_.x - kGap - x), rh};
+  // 「替换」开关：Ctrl+F 打开后点它就能展开替换行，不必先知道 Ctrl+H。
+  const double toggle_w = std::max(btn + wide_extra, 2.0 * adv_wide_ + 14.0);
+  toggle_ = Rect{sel_btn_.x - kGap - toggle_w, y, toggle_w, btn};
+  field_a_ = Rect{x, y, std::max(40.0, toggle_.x - kGap - x), rh};
   field_b_ = Rect{0, 0, 0, 0};
   repl_one_ = Rect{0, 0, 0, 0};
   repl_all_ = Rect{0, 0, 0, 0};
@@ -254,6 +258,7 @@ void FindBar::draw(Painter& p, const Theme& t) {
   button(word_, "ab", whole_word_, 4);
   button(regex_btn_, ".*", regex_, 5);
   button(sel_btn_, "选", in_selection_, 6);
+  button(toggle_, replace_mode_ ? "收起" : "替换", replace_mode_, 11);
   button(close_, "×", false, 7);
   if (replace_mode_) {
     button(preserve_, "AB", preserve_case_, 8);
@@ -324,6 +329,10 @@ void FindBar::draw(Painter& p, const Theme& t) {
       case 10:
         target = repl_all_;
         tip = "全部替换";
+        break;
+      case 11:
+        target = toggle_;
+        tip = replace_mode_ ? "收起替换栏 (Ctrl+H)" : "展开替换栏 (Ctrl+H)";
         break;
       default: break;
     }
@@ -515,7 +524,11 @@ size_t FindBar::offset_at(size_t field, double x) const {
 
 FindAction FindBar::mouse_down(double x, double y, bool shift) {
   if (!active_) return FindAction::Nothing;
-  if (!inside(box_, x, y)) return FindAction::Close;  // 点浮层外面 = 关掉
+  if (!inside(box_, x, y)) {
+    // 点浮层外面（编辑器/侧栏）= 关掉，否则键位会继续被查找框吞掉，点完编辑区还打不了字。
+    close();
+    return FindAction::Close;
+  }
   dragging_ = false;
   if (inside(field_a_, x, y)) {
     focus_ = 0;
@@ -548,6 +561,12 @@ FindAction FindBar::mouse_down(double x, double y, bool shift) {
   if (inside(sel_btn_, x, y)) {
     in_selection_ = !in_selection_;
     return FindAction::ToggleInSelection;
+  }
+  if (inside(toggle_, x, y)) {
+    replace_mode_ = !replace_mode_;
+    if (!replace_mode_) focus_ = 0;
+    place(area_);
+    return FindAction::Nothing;
   }
   if (inside(word_, x, y)) {
     whole_word_ = !whole_word_;
@@ -583,6 +602,8 @@ void FindBar::mouse_move(double x, double y) {
     hot_ = 6;
   else if (inside(close_, x, y))
     hot_ = 7;
+  else if (inside(toggle_, x, y))
+    hot_ = 11;
   else if (replace_mode_ && inside(preserve_, x, y))
     hot_ = 8;
   else if (replace_mode_ && inside(repl_one_, x, y))
