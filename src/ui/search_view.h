@@ -64,8 +64,13 @@ class SearchView {
 
   size_t hit_count() const { return hits_.size(); }
   const Hit& hit(size_t i) const { return hits_[i]; }
+  const std::vector<Hit>& hits() const { return hits_; }
   int selected_hit() const { return selected_; }
   bool truncated() const { return truncated_; }
+  bool searching() const { return searching_; }
+  const std::string& error() const { return error_; }
+  /// 当前结果对应的查询串（set_searching/clear_results 后为空）。
+  const std::string& result_query() const { return result_query_; }
   const core::SearchOptions& options() const { return options_; }
   /// 侧栏搜索与「在文件中替换」共用同一份替换选项；菜单命令直接切这个开关。
   void toggle_preserve_case();
@@ -124,6 +129,7 @@ class SearchView {
 
   std::vector<Hit> hits_;
   std::string note_;
+  std::string result_query_;
   std::string error_;
   Rect area_;
   TextEdit query_;

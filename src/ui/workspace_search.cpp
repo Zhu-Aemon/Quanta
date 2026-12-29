@@ -141,9 +141,10 @@ std::string Workspace::root_for(const std::string& path) const {
 }
 
 
-std::vector<std::string> Workspace::search_excludes() const {
+std::vector<std::string> Workspace::search_excludes_for(
+    const std::vector<std::string>& roots) const {
   std::vector<std::string> globs;
-  for (const std::string& root : workspace_roots()) {
+  for (const std::string& root : roots) {
     std::string text;
     if (!ws_read_file(ws_join(root, ".vscode/settings.json"), text)) continue;
     std::string err;
@@ -235,9 +236,9 @@ void Workspace::start_search(SearchTarget target, const std::string& query) {
     if (tab.doc->dirty() && !tab.doc->path().empty())
       documents.push_back(core::SearchDocument{ws_abs(tab.doc->path()), tab.doc->text()});
   }
-  // 侧栏两个过滤框叠加在 settings.json 的排除规则之上：用户当场写的优先。
-  std::vector<std::string> excludes = search_excludes();
-  for (std::string& glob : search_view_.exclude_globs()) excludes.push_back(std::move(glob));
+  // 侧栏排除过滤框由 UI 线程读入；settings.json 的排除规则在后台搜索线程读取后叠加在前面，
+  // 避免远端工作区每次搜索都在 UI 线程做同步读文件 RPC。
+  std::vector<std::string> excludes = search_view_.exclude_globs();
   std::vector<std::string> includes = search_view_.include_globs();
   if (!search_thread_.joinable()) search_thread_ = std::thread(&Workspace::search_worker, this);
   {
@@ -263,9 +264,15 @@ void Workspace::search_worker() {
 
     const uint64_t generation = request.generation;
     const auto cancelled = [this, generation] { return search_generation_ != generation; };
+    if (cancelled()) {
+      lock.lock();
+      continue;
+    }
+    std::vector<std::string> excludes = search_excludes_for(request.roots);
+    for (const std::string& glob : request.excludes) excludes.push_back(glob);
     core::SearchResult result;
     if (is_remote() && remote_search) {
-      result = remote_search(request.roots, request.query, request.options, 200, request.excludes,
+      result = remote_search(request.roots, request.query, request.options, 200, excludes,
                              request.includes);
       if (!cancelled() && !request.documents.empty()) {
         std::vector<std::string> doc_paths;
@@ -295,7 +302,7 @@ void Workspace::search_worker() {
       }
     } else {
       std::vector<std::string> paths =
-          core::list_search_files(request.roots, 5000, cancelled, request.excludes,
+          core::list_search_files(request.roots, 5000, cancelled, excludes,
                                   request.includes);
       if (!cancelled()) {
         for (const core::SearchDocument& document : request.documents) {
@@ -339,6 +346,23 @@ void Workspace::run_sidebar_search() {
 }
 
 
+void Workspace::open_global_replace_confirm(const std::vector<core::SearchHit>& hits,
+                                            const std::string& repl, bool preserve_case,
+                                            bool truncated) {
+  if (hits.empty()) {
+    notify("没有可替换的匹配");
+    return;
+  }
+  std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
+  if (truncated) label += "（已达搜索上限）";
+  ctx_.open(editor_x_ + 40, menu_h() + 30,
+            {{label, [this, hits, repl, preserve_case] {
+                apply_global_replace(hits, repl, preserve_case);
+              }},
+             {"取消", [] {}}});
+}
+
+
 bool Workspace::poll_search() {
   SearchCompletion completion;
   {
@@ -357,53 +381,37 @@ bool Workspace::poll_search() {
       notify("正则错误：" + completion.result.error);
       return true;
     }
-    if (completion.result.hits.empty()) {
-      notify("没有可替换的匹配");
-      return true;
-    }
-    const std::vector<core::SearchHit> hits = completion.result.hits;
-    const std::string repl = replace_text_;
     // 确认框可能停留一会儿，替换语义按发起搜索时的选项定格。
-    const bool preserve_case = search_view_.options().preserve_case;
-    std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
-    if (completion.result.truncated) label += "（已达搜索上限）";
-    ctx_.open(editor_x_ + 40, menu_h() + 30,
-              {{label, [this, hits, repl, preserve_case] {
-                  apply_global_replace(hits, repl, preserve_case);
-                }},
-               {"取消", [] {}}});
-    return true;
-  }
-  if (completion.target == SearchTarget::SidebarReplace) {
-    if (completion.query != search_view_.query()) return false;
-    if (!completion.result.error.empty()) {
-      notify("正则错误：" + completion.result.error);
-      return true;
-    }
-    if (completion.result.hits.empty()) {
-      notify("没有可替换的匹配");
-      return true;
-    }
-    const std::vector<core::SearchHit> hits = completion.result.hits;
-    const std::string repl = sidebar_replace_text_;
-    const bool preserve_case = search_view_.options().preserve_case;
-    std::string label = "确认替换 " + std::to_string(hits.size()) + " 处";
-    if (completion.result.truncated) label += "（已达搜索上限）";
-    ctx_.open(editor_x_ + 40, menu_h() + 30,
-              {{label, [this, hits, repl, preserve_case] {
-                  apply_global_replace(hits, repl, preserve_case);
-                }},
-               {"取消", [] {}}});
+    open_global_replace_confirm(completion.result.hits, replace_text_,
+                                search_view_.options().preserve_case, completion.result.truncated);
     return true;
   }
   if (completion.target == SearchTarget::Sidebar) {
     // 用户在任务运行期间改了查询，旧结果不能覆盖新输入。
     if (completion.query != search_view_.query()) return false;
-    search_view_.set_results(std::move(completion.result.hits), completion.query,
-                             completion.result.truncated, completion.result.error);
-    if (pending_sidebar_select_ >= 0) {
+    const bool want_confirm = pending_sidebar_replace_confirm_ &&
+                              pending_sidebar_replace_gen_ == completion.generation;
+    if (pending_sidebar_replace_confirm_ && !want_confirm)
+      pending_sidebar_replace_confirm_ = false;  // 用户已发起新搜索，放弃挂起的确认
+    const bool truncated = completion.result.truncated;
+    const std::string error = completion.result.error;
+    search_view_.set_results(std::move(completion.result.hits), completion.query, truncated,
+                             error);
+    if (pending_sidebar_select_ >= 0 &&
+        pending_sidebar_select_gen_ == completion.generation) {
       search_view_.select_hit(pending_sidebar_select_);
-      pending_sidebar_select_ = -1;
+    }
+    pending_sidebar_select_ = -1;
+    if (want_confirm) {
+      pending_sidebar_replace_confirm_ = false;
+      if (!error.empty()) {
+        notify("正则错误：" + error);
+      } else if (search_view_.hit_count() == 0) {
+        notify("没有可替换的匹配");
+      } else {
+        open_global_replace_confirm(search_view_.hits(), sidebar_replace_text_,
+                                    search_view_.options().preserve_case, truncated);
+      }
     }
     return true;
   }
@@ -549,9 +557,26 @@ void Workspace::replace_in_sidebar() {
     notify("先输入要查找的内容");
     return;
   }
-  // 与搜索一样重新跑一遍后台搜索，避免拿过期/截断的旧结果直接改文件。
   sidebar_replace_text_ = search_view_.replacement();
-  start_search(SearchTarget::SidebarReplace, query);
+  // 当前结果已对应当前查询（非搜索中）时直接复用并立即弹确认，不重跑整次搜索；
+  // 命中仍会在 apply_global_replace 里逐条校验 matched，过期命中不会误改。
+  if (!search_view_.searching() && search_view_.result_query() == query) {
+    if (!search_view_.error().empty()) {
+      notify("正则错误：" + search_view_.error());
+      return;
+    }
+    if (search_view_.hit_count() == 0) {
+      notify("没有可替换的匹配");
+      return;
+    }
+    open_global_replace_confirm(search_view_.hits(), sidebar_replace_text_,
+                                search_view_.options().preserve_case, search_view_.truncated());
+    return;
+  }
+  // 搜索未完成，或查询刚改还未回车：挂起确认意图，等当前查询的结果回来再弹确认。
+  pending_sidebar_replace_confirm_ = true;
+  run_sidebar_search();
+  pending_sidebar_replace_gen_ = search_generation_.load();
 }
 
 
@@ -569,8 +594,10 @@ void Workspace::replace_one_in_sidebar() {
   const bool preserve_case = search_view_.options().preserve_case;
   apply_global_replace({hit}, repl, preserve_case, false, true);
   // 刷新结果后选中原位置的下一条；连续点「替换」即可跨文件逐个替换。
+  pending_sidebar_replace_confirm_ = false;
   pending_sidebar_select_ = index;
   run_sidebar_search();
+  pending_sidebar_select_gen_ = search_generation_.load();
 }
 
 

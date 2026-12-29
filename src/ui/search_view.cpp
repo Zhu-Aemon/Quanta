@@ -279,6 +279,7 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
                              std::string error) {
   hits_ = std::move(hits);
   note_ = std::move(note);
+  result_query_ = note_;
   error_ = std::move(error);
   searching_ = false;
   truncated_ = truncated;
@@ -292,6 +293,7 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
 void SearchView::set_searching(std::string note) {
   hits_.clear();
   note_ = std::move(note);
+  result_query_.clear();
   error_.clear();
   searching_ = true;
   truncated_ = false;
@@ -305,6 +307,7 @@ void SearchView::set_searching(std::string note) {
 void SearchView::clear_results() {
   hits_.clear();
   note_.clear();
+  result_query_.clear();
   error_.clear();
   searching_ = false;
   truncated_ = false;

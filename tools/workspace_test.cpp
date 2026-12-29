@@ -911,10 +911,10 @@ void test_sidebar_search_replace(const fs::path& root) {
   ws.mouse_down(repl_x + 2, repl_y - 7, false);
   ws.text("VALUE");
   ws.mouse_down(btn_x + 5, btn_y - 7, false);
-  check(wait_search(), "侧栏点击「全部替换」弹出确认菜单");
+  // 当前结果已就绪：直接复用并同步弹出确认菜单，不再重跑一次后台搜索。
   ws.key(enter);
   check(read_file(a) == "VALUE one\nother\n" && read_file(b) == "second VALUE VALUE\n",
-        "侧栏「全部替换」替换所有文件中的匹配");
+        "侧栏「全部替换」复用当前结果立即确认并替换所有匹配");
 
   // 替换后侧栏自动刷新搜索；改磁盘内容再用替换框回车触发一次。
   write_file(b, "second needle\n");
@@ -1009,7 +1009,6 @@ void test_sidebar_replace_filter_and_step(const fs::path& root) {
   ws.text("999999");
   check(find_text("全部替换", true, x, y), "全部替换按钮可见");
   ws.mouse_down(x + 5, y - 7, false);
-  check(wait_search(), "过滤后的全部替换收到确认");
   ws.key(enter);
   check(read_file(a) == "v = 999999\n" && read_file(b) == "v = 999999\n" &&
             read_file(c) == "v = 999999\n" && read_file(d) == "v = 123456\n",
@@ -1074,6 +1073,115 @@ void test_sidebar_replace_filter_and_step(const fs::path& root) {
             read_file(s_d) == "v = 123456\n",
         "逐个替换后自动选中下一条继续替换");
   check(wait_search2(), "下一条替换后结果刷新");
+}
+
+void test_sidebar_replace_pending_query(const fs::path& root) {
+  // 查询改了但未回车就点全部替换：必须按新查询重新搜索后替换，不能用旧结果误改。
+  const fs::path project = root / "sidebar-replace-pending";
+  const fs::path alpha = project / "alpha.py";
+  const fs::path beta = project / "beta.py";
+  write_file(alpha, "foo bar\n");
+  write_file(beta, "foo baz\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  const auto wait_search = [&ws] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  const auto find_text = [&](const std::string& needle, bool exact, double& x, double& y) {
+    PositionPainter p;
+    ws.draw(p);
+    for (const auto& e : p.entries) {
+      if (exact ? e.text == needle : e.text.find(needle) != std::string::npos) {
+        x = e.x;
+        y = e.baseline;
+        return true;
+      }
+    }
+    return false;
+  };
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  ws.key(search);
+  ws.text("foo");
+  ws.key(enter);
+  check(wait_search(), "待确认场景搜索收到结果");
+  double x = 0;
+  double y = 0;
+  check(find_text("foo", true, x, y), "定位侧栏查询框");
+  ws.mouse_down(x + 2, y - 7, false);
+  ui::KeyEvent select_all;
+  select_all.ctrl = true;
+  select_all.code = 'a';
+  ws.key(select_all);
+  ws.text("bar");  // 只改查询，不回车
+  check(find_text("替换为", false, x, y), "定位替换框（查询未回车）");
+  ws.mouse_down(x + 2, y - 7, false);
+  ws.text("zzz");
+  check(find_text("全部替换", true, x, y), "定位全部替换按钮（查询未回车）");
+  ws.mouse_down(x + 5, y - 7, false);
+  check(wait_search(), "查询未回车时点全部替换会等待新查询搜索结果");
+  ws.key(enter);
+  check(read_file(alpha) == "foo zzz\n" && read_file(beta) == "foo baz\n",
+        "查询未回车时全部替换按新查询而不是旧结果执行");
+}
+
+void test_sidebar_replace_while_searching(const fs::path& root) {
+  // 搜索还在进行时点全部替换：挂起确认，结果回来后自动弹确认并替换。
+  const fs::path project = root / "sidebar-replace-searching";
+  const fs::path gamma = project / "gamma.py";
+  write_file(gamma, "needle needle\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  const auto wait_search = [&ws] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  const auto find_text = [&](const std::string& needle, bool exact, double& x, double& y) {
+    PositionPainter p;
+    ws.draw(p);
+    for (const auto& e : p.entries) {
+      if (exact ? e.text == needle : e.text.find(needle) != std::string::npos) {
+        x = e.x;
+        y = e.baseline;
+        return true;
+      }
+    }
+    return false;
+  };
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  ws.key(search);
+  ws.text("needle");
+  ws.key(enter);  // 启动搜索后不等结果，立刻操作替换
+  double x = 0;
+  double y = 0;
+  check(find_text("替换为", false, x, y), "定位替换框（搜索中）");
+  ws.mouse_down(x + 2, y - 7, false);
+  ws.text("zzz");
+  check(find_text("全部替换", true, x, y), "定位全部替换按钮（搜索中）");
+  ws.mouse_down(x + 5, y - 7, false);
+  check(wait_search(), "搜索进行中点全部替换在结果回来后弹出确认");
+  ws.key(enter);
+  check(read_file(gamma) == "zzz zzz\n", "搜索进行中的全部替换挂起后正确完成");
 }
 
 void test_global_replace_preserve_case(const fs::path& root) {
@@ -18007,6 +18115,8 @@ int main(int argc, char** argv) {
   test_search_excludes_settings(temp.path);
   test_sidebar_search_replace(temp.path);
   test_sidebar_replace_filter_and_step(temp.path);
+  test_sidebar_replace_pending_query(temp.path);
+  test_sidebar_replace_while_searching(temp.path);
   test_global_replace_preserve_case(temp.path);
   test_find_bar_click_editor_and_replace_toggle(temp.path);
   test_global_replace_cancellation(temp.path);

@@ -1495,6 +1495,11 @@ void test_search_view_editing() {
   check(results.key(key(ui::Key::Up)) && results.selected_hit() == -1,
         "无搜索结果时方向键不会漏到后台编辑器");
   results.set_results(hits, "q");
+  check(!results.searching() && results.result_query() == "q" && results.hits().size() == 4,
+        "搜索结果记录对应查询串与完整结果列表");
+  results.set_searching("q");
+  check(results.searching() && results.result_query().empty(), "搜索开始时清空结果对应查询");
+  results.set_results(hits, "q");
   results.key(key(ui::Key::PageDown));
   results.key(key(ui::Key::PageDown));
   check(results.selected_hit() == 1, "搜索结果 PageDown 按可视行数移动");

@@ -955,13 +955,15 @@ class Workspace {
   /// Ctrl+Shift+H：在文件中替换（两段式输入：先搜索串，再替换串）
   void show_replace_in_files();
   void run_replace_in_files(const std::string& repl);
-  /// 侧栏搜索结果里的「全部替换」：按当前查询重新搜索后确认并替换。
+  /// 侧栏搜索结果里的「全部替换」：复用当前筛选结果立即确认；未就绪时等本次搜索完成再确认。
   void replace_in_sidebar();
   /// 侧栏搜索结果里的「替换」：替换当前选中的命中（无选中则第一条），随后选中下一条。
   void replace_one_in_sidebar();
   void apply_global_replace(const std::vector<core::SearchHit>& hits, const std::string& repl,
                             bool preserve_case, bool refresh_search = true,
                             bool keep_backups = false);
+  void open_global_replace_confirm(const std::vector<core::SearchHit>& hits,
+                                   const std::string& repl, bool preserve_case, bool truncated);
   /// 全局替换的大小写模式：侧栏搜索选项和「在文件中替换」共用。
   void toggle_preserve_case();
   void undo_global_replace();
@@ -994,15 +996,16 @@ class Workspace {
   /// 树内复制/剪切/粘贴：粘贴到焦点目录（或焦点文件的父目录）。
   void tree_copy(bool cut);
   void tree_paste();
-  enum class SearchTarget { Sidebar, SidebarReplace, Picker, Replace };
+  enum class SearchTarget { Sidebar, Picker, Replace };
   void start_search(SearchTarget target, const std::string& query);
   void search_worker();
   void run_project_search(const std::string& query);
   void run_sidebar_search();
   void open_search_hit(int index);
   std::vector<std::string> list_project_files() const;
-  /// 各根 .vscode/settings.json 里启用的 search.exclude / files.exclude 规则。
-  std::vector<std::string> search_excludes() const;
+  /// 指定工作区根下 .vscode/settings.json 里启用的 search.exclude / files.exclude 规则。
+  /// 在搜索后台线程调用，避免远端工作区在 UI 线程做同步读文件 RPC。
+  std::vector<std::string> search_excludes_for(const std::vector<std::string>& roots) const;
   /// 某文件属于哪个根（多根时取最长的匹配前缀）。
   std::string root_for(const std::string& path) const;
   void find_action(FindAction a);
@@ -1593,7 +1596,10 @@ class Workspace {
   std::string replace_query_;
   std::string replace_text_;
   std::string sidebar_replace_text_;
+  bool pending_sidebar_replace_confirm_ = false;
+  uint64_t pending_sidebar_replace_gen_ = 0;
   int pending_sidebar_select_ = -1;
+  uint64_t pending_sidebar_select_gen_ = 0;
   struct ReplaceBackup {
     std::string path;
     std::string before;
