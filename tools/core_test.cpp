@@ -315,6 +315,21 @@ void test_search_files(const fs::path& dir) {
   check(multi.hits[1].length == 6 && multi.hits[1].preview_col == 7 &&
             multi_regex.hits[1].length == 6 && multi_regex.hits[1].preview_col == 7,
         "普通与正则命中都保留高亮长度和预览列号");
+  std::vector<std::string> many_paths;
+  std::vector<core::SearchDocument> many_docs;
+  for (int i = 0; i < 20; ++i) {
+    const std::string path = "many_" + std::to_string(i) + ".cpp";
+    many_paths.push_back(path);
+    many_docs.push_back({path, "a target\nb target\n"});
+  }
+  const core::SearchResult many =
+      core::search_files(many_paths, "target", root_for, 200, 120, {}, many_docs);
+  bool many_ordered = many.hits.size() == 40;
+  for (size_t i = 0; many_ordered && i < many.hits.size(); ++i) {
+    if (many.hits[i].path != many_paths[i / 2] || many.hits[i].line != static_cast<int>(i % 2) + 1)
+      many_ordered = false;
+  }
+  check(many_ordered, "并行搜索按文件与行顺序合并结果");
   const core::SearchDocument empty_doc{"empty.cpp", "ab\n"};
   const core::SearchResult zero =
       core::search_files({empty_doc.path}, "x*", root_for, 200, 120, {}, {empty_doc}, regex);

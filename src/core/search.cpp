@@ -1,14 +1,15 @@
 #include "core/search.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <regex>
-#include <sstream>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -202,42 +203,56 @@ bool identifier_byte(unsigned char c) {
   return c >= 0x80 || std::isalnum(c) != 0 || c == '_';
 }
 
-size_t find_hit(const std::string& line, const std::string& query,
-                const SearchOptions& options, size_t from, size_t& match_length) {
-  if (options.case_sensitive && !options.whole_word) {
-    const size_t hit = line.find(query, from);
-    if (hit != std::string::npos) match_length = query.size();
-    return hit;
-  }
-  for (size_t at = from; at + query.size() <= line.size(); ++at) {
-    bool equal = true;
-    for (size_t i = 0; i < query.size(); ++i) {
-      unsigned char a = static_cast<unsigned char>(line[at + i]);
-      unsigned char b = static_cast<unsigned char>(query[i]);
-      // 与查找框一致：忽略大小写只折叠 ASCII，不破坏 UTF-8 字节序列。
-      if (!options.case_sensitive) {
-        a = static_cast<unsigned char>(std::tolower(a));
-        b = static_cast<unsigned char>(std::tolower(b));
+unsigned char ascii_lower(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + ('a' - 'A')) : c;
+}
+
+bool word_boundary_ok(std::string_view line, size_t at, size_t len) {
+  const bool left = at > 0 && identifier_byte(static_cast<unsigned char>(line[at - 1]));
+  const bool right = at + len < line.size() &&
+                     identifier_byte(static_cast<unsigned char>(line[at + len]));
+  return !left && !right;
+}
+
+size_t find_literal(std::string_view line, std::string_view query, std::string_view lower_query,
+                    bool case_sensitive, bool whole_word, size_t from, size_t& match_length) {
+  const size_t m = query.size();
+  if (m == 0 || from + m > line.size()) return std::string_view::npos;
+  if (case_sensitive) {
+    if (!whole_word) {
+      const size_t hit = line.find(query, from);
+      if (hit != std::string_view::npos) match_length = m;
+      return hit;
+    }
+    for (size_t at = from; at + m <= line.size();) {
+      const size_t hit = line.find(query, at);
+      if (hit == std::string_view::npos) return hit;
+      if (word_boundary_ok(line, hit, m)) {
+        match_length = m;
+        return hit;
       }
-      if (a != b) {
-        equal = false;
+      at = hit + 1;
+    }
+    return std::string_view::npos;
+  }
+  // 忽略大小写只折叠 ASCII，不破坏 UTF-8 字节序列；先比对首字节再展开，
+  // 命中稀疏时能省掉大部分内层循环。
+  const unsigned char first = static_cast<unsigned char>(lower_query[0]);
+  const size_t n = line.size();
+  for (size_t at = from; at + m <= n; ++at) {
+    if (ascii_lower(static_cast<unsigned char>(line[at])) != first) continue;
+    size_t i = 1;
+    for (; i < m; ++i) {
+      if (ascii_lower(static_cast<unsigned char>(line[at + i])) !=
+          static_cast<unsigned char>(lower_query[i]))
         break;
-      }
     }
-    if (!equal) continue;
-    if (!options.whole_word) {
-      match_length = query.size();
-      return at;
-    }
-    const bool left = at > 0 && identifier_byte(static_cast<unsigned char>(line[at - 1]));
-    const bool right = at + query.size() < line.size() &&
-                       identifier_byte(static_cast<unsigned char>(line[at + query.size()]));
-    if (!left && !right) {
-      match_length = query.size();
-      return at;
-    }
+    if (i != m) continue;
+    if (whole_word && !word_boundary_ok(line, at, m)) continue;
+    match_length = m;
+    return at;
   }
-  return std::string::npos;
+  return std::string_view::npos;
 }
 
 }  // namespace
@@ -357,104 +372,191 @@ SearchResult search_files(const std::vector<std::string>& paths, const std::stri
                           const SearchOptions& options) {
   SearchResult result;
   if (query.empty() || max_results == 0) return result;
-  std::optional<std::regex> pattern;
+  std::string expression;
+  auto flags = std::regex_constants::ECMAScript;
   if (options.regex) {
     result.error = regex_safety_error(query);
     if (!result.error.empty()) return result;
-    const std::string expression = options.whole_word ? "\\b(?:" + query + ")\\b" : query;
-    auto flags = std::regex_constants::ECMAScript;
+    expression = options.whole_word ? "\\b(?:" + query + ")\\b" : query;
     if (!options.case_sensitive) flags |= std::regex_constants::icase;
     try {
-      pattern.emplace(expression, flags);
+      std::regex probe(expression, flags);
+      (void)probe;
     } catch (const std::regex_error& error) {
       result.error = error.what();
       return result;
     }
   }
+  std::string lower_query;
+  if (!options.regex && !options.case_sensitive) {
+    lower_query = query;
+    for (char& ch : lower_query)
+      ch = static_cast<char>(ascii_lower(static_cast<unsigned char>(ch)));
+  }
   std::unordered_map<std::string, const SearchDocument*> memory_documents;
   for (const SearchDocument& document : documents) memory_documents[document.path] = &document;
-  result.hits.reserve(std::min(max_results, paths.size()));
-  for (const std::string& path : paths) {
-    if (cancelled && cancelled()) {
-      result.cancelled = true;
-      return result;
-    }
-    if (result.hits.size() >= max_results) break;
-    std::ifstream file;
-    std::istringstream memory;
-    std::istream* input = nullptr;
-    if (const auto document = memory_documents.find(path); document != memory_documents.end()) {
-      memory.str(document->second->text);
-      input = &memory;
-    } else {
-      // 长路径要走 io_path（\\?\），否则 Windows 上打不开。
-      file.open(io_path(path), std::ios::binary);
-      if (!file) continue;
-      char probe[1024];
-      file.read(probe, sizeof(probe));
-      if (std::memchr(probe, '\0', static_cast<size_t>(file.gcount())) != nullptr) continue;
-      file.clear();
-      file.seekg(0);
-      input = &file;
-    }
-    std::string line;
-    int row = 0;
-    while (std::getline(*input, line)) {
-      ++row;
-      if ((row & 63) == 0 && cancelled && cancelled()) {
-        result.cancelled = true;
-        return result;
-      }
-      size_t preview_end = std::min(preview_bytes, line.size());
-      // 预览按字节限量，但边界必须退回码点起点，不能向界面传半个 UTF-8 字符。
-      while (preview_end > 0 && preview_end < line.size() &&
-             (static_cast<unsigned char>(line[preview_end]) & 0xC0) == 0x80)
-        --preview_end;
-      std::string shown = line.substr(0, preview_end);
-      const size_t lead = shown.find_first_not_of(" \t");
-      if (lead != std::string::npos && lead > 0) shown.erase(0, lead);
-      std::error_code ec;
-      const std::string root = root_for ? root_for(path) : std::string();
-      std::string rel = root.empty()
-                            ? path
-                            : from_path(std::filesystem::relative(to_path(path), to_path(root), ec));
-      if (ec || rel.empty()) rel = path;
-      const size_t trimmed = lead == std::string::npos ? 0 : lead;
-      const auto push_hit = [&](size_t hit, size_t match_length, std::vector<std::string> groups) {
-        SearchHit item{path, rel, row, static_cast<int>(hit), shown, match_length,
-                       std::string::npos, line.substr(hit, match_length), std::move(groups)};
-        if (match_length > 0 && hit >= trimmed &&
-            hit + match_length <= trimmed + shown.size())
-          item.preview_col = hit - trimmed;
-        result.hits.push_back(std::move(item));
-      };
-      if (pattern) {
-        // 用 sregex_iterator 一次扫整行：避免子区间查找在 libc++ 上把 match_prev_avail 误当行首。
-        for (std::sregex_iterator it(line.cbegin(), line.cend(), *pattern), end;
-             it != end && result.hits.size() < max_results; ++it) {
-          const auto& match = *it;
-          std::vector<std::string> groups;
-          groups.reserve(match.size());
-          for (const auto& group : match) groups.push_back(group.str());
-          push_hit(static_cast<size_t>(match.position()), static_cast<size_t>(match.length()),
-                   std::move(groups));
+  // 相对路径按文件只算一次：以前每行都做一次 filesystem::relative，是主要热点之一。
+  std::vector<std::string> rels(paths.size());
+  for (size_t i = 0; i < paths.size(); ++i) {
+    if (root_for) {
+      const std::string root = root_for(paths[i]);
+      if (!root.empty()) {
+        std::error_code ec;
+        std::string rel =
+            from_path(std::filesystem::relative(to_path(paths[i]), to_path(root), ec));
+        if (!ec && !rel.empty()) {
+          rels[i] = std::move(rel);
+          continue;
         }
+      }
+    }
+    rels[i] = paths[i];
+  }
+
+  unsigned hw = std::thread::hardware_concurrency();
+  if (hw == 0) hw = 1;
+  const size_t workers =
+      std::min<size_t>({paths.size(), static_cast<size_t>(hw), static_cast<size_t>(8)});
+  std::vector<std::vector<SearchHit>> per_file(paths.size());
+  std::atomic<size_t> next_index{0};
+  std::atomic<bool> was_cancelled{false};
+  const auto is_cancelled = [&] {
+    if (was_cancelled.load(std::memory_order_relaxed)) return true;
+    if (cancelled && cancelled()) {
+      was_cancelled.store(true, std::memory_order_relaxed);
+      return true;
+    }
+    return false;
+  };
+  const auto worker = [&] {
+    std::optional<std::regex> pattern;
+    if (options.regex) {
+      try {
+        pattern.emplace(expression, flags);
+      } catch (const std::regex_error&) {
+        was_cancelled.store(true, std::memory_order_relaxed);
+        return;
+      }
+    }
+    std::string content;
+    for (;;) {
+      if (is_cancelled()) return;
+      const size_t index = next_index.fetch_add(1, std::memory_order_relaxed);
+      if (index >= paths.size()) return;
+      const std::string& path = paths[index];
+      std::vector<SearchHit>& out = per_file[index];
+      const char* data = nullptr;
+      size_t size = 0;
+      if (const auto it = memory_documents.find(path); it != memory_documents.end()) {
+        data = it->second->text.data();
+        size = it->second->text.size();
       } else {
-        size_t from = 0;
-        while (from <= line.size() && result.hits.size() < max_results) {
-          size_t match_length = 0;
-          const size_t hit = find_hit(line, query, options, from, match_length);
-          if (hit == std::string::npos) break;
-          push_hit(hit, match_length, {});
-          if (match_length == 0) {
-            if (hit >= line.size()) break;
-            from = hit + 1;
-          } else {
-            from = hit + match_length;
+        std::ifstream file(io_path(path), std::ios::binary);
+        if (!file) continue;
+        file.seekg(0, std::ios::end);
+        const std::streamoff length = file.tellg();
+        if (length <= 0) continue;
+        file.seekg(0, std::ios::beg);
+        content.resize(static_cast<size_t>(length));
+        if (!file.read(content.data(), static_cast<std::streamsize>(length))) {
+          const std::streamoff got = file.gcount();
+          content.resize(static_cast<size_t>(std::max<std::streamoff>(0, got)));
+        }
+        if (content.empty()) continue;
+        if (std::memchr(content.data(), '\0', std::min<size_t>(1024, content.size())) != nullptr)
+          continue;
+        data = content.data();
+        size = content.size();
+      }
+      if (size == 0) continue;
+      const std::string& rel = rels[index];
+      int row = 0;
+      size_t pos = 0;
+      while (pos < size) {
+        const char* nl = static_cast<const char*>(std::memchr(data + pos, '\n', size - pos));
+        const size_t line_end = nl ? static_cast<size_t>(nl - data) : size;
+        ++row;
+        if ((row & 63) == 0 && is_cancelled()) return;
+        const std::string_view line(data + pos, line_end - pos);
+        std::string shown;
+        size_t trimmed = 0;
+        bool preview_ready = false;
+        const auto prepare_preview = [&] {
+          if (preview_ready) return;
+          preview_ready = true;
+          size_t preview_end = std::min(preview_bytes, line.size());
+          // 预览按字节限量，但边界必须退回码点起点，不能向界面传半个 UTF-8 字符。
+          while (preview_end > 0 && preview_end < line.size() &&
+                 (static_cast<unsigned char>(line[preview_end]) & 0xC0) == 0x80)
+            --preview_end;
+          shown.assign(line.data(), preview_end);
+          const size_t lead = shown.find_first_not_of(" \t");
+          if (lead != std::string::npos && lead > 0) shown.erase(0, lead);
+          trimmed = lead == std::string::npos ? 0 : lead;
+        };
+        const auto push_hit = [&](size_t hit, size_t match_length, std::vector<std::string> groups) {
+          prepare_preview();
+          SearchHit item{path, rel, row, static_cast<int>(hit), shown, match_length,
+                         std::string::npos, std::string(line.substr(hit, match_length)),
+                         std::move(groups)};
+          if (match_length > 0 && hit >= trimmed && hit + match_length <= trimmed + shown.size())
+            item.preview_col = hit - trimmed;
+          out.push_back(std::move(item));
+        };
+        if (pattern) {
+          // 用 sregex_iterator 一次扫整行：避免子区间查找在 libc++ 上把 match_prev_avail 误当行首。
+          const char* begin = data + pos;
+          const char* end = data + line_end;
+          for (std::regex_iterator<const char*> it(begin, end, *pattern), finish;
+               it != finish && out.size() < max_results; ++it) {
+            const auto& match = *it;
+            std::vector<std::string> groups;
+            groups.reserve(match.size());
+            for (const auto& group : match) groups.push_back(group.str());
+            push_hit(static_cast<size_t>(match.position()), static_cast<size_t>(match.length()),
+                     std::move(groups));
+          }
+        } else {
+          size_t from = 0;
+          while (from <= line.size() && out.size() < max_results) {
+            size_t match_length = 0;
+            const size_t hit = find_literal(line, query, lower_query, options.case_sensitive,
+                                            options.whole_word, from, match_length);
+            if (hit == std::string_view::npos) break;
+            push_hit(hit, match_length, {});
+            if (match_length == 0) {
+              if (hit >= line.size()) break;
+              from = hit + 1;
+            } else {
+              from = hit + match_length;
+            }
           }
         }
+        if (line_end >= size) break;
+        pos = line_end + 1;
       }
     }
+  };
+  if (workers <= 1) {
+    worker();
+  } else {
+    std::vector<std::thread> pool;
+    pool.reserve(workers - 1);
+    for (size_t i = 0; i + 1 < workers; ++i) pool.emplace_back(worker);
+    worker();
+    for (std::thread& thread : pool) thread.join();
+  }
+  if (was_cancelled.load(std::memory_order_relaxed)) {
+    result.cancelled = true;
+    return result;
+  }
+  result.hits.reserve(std::min(max_results, paths.size()));
+  for (std::vector<SearchHit>& file_hits : per_file) {
+    for (SearchHit& hit : file_hits) {
+      if (result.hits.size() >= max_results) break;
+      result.hits.push_back(std::move(hit));
+    }
+    if (result.hits.size() >= max_results) break;
   }
   result.truncated = result.hits.size() >= max_results;
   return result;
