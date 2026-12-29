@@ -2,6 +2,12 @@
 
 本文件记录每次发布的简要变更说明。发版前必须在顶部新增当前 tag 的小节；Release 工作流会把对应小节发布到 GitHub Release 页面。
 
+## v0.9.34
+
+- **合并 PR #8（远端 SSH 异步化与稳定性）**：OpenSSH 远端进入 Ready 后后台预取目录与源码并零主线程 RPC 挂载；侧栏展开/刷新、远端文件对话框、打开远端文件、切换远端目录与状态栏探测全部异步化；恢复会话时大文件（>2 MiB）与媒体文件惰性占位、首次可见再下载；修复退出时远端 transport 悬空回调崩溃（macOS SIGSEGV）。
+- **合并 PR #7（Python LSP 多后端与终端虚拟环境）**：Python LSP 支持 auto/basedpyright/ty/pyright/ruff/pylsp 与自定义命令切换并新增独立设置分区、状态栏后端提示与命令入口；bash/zsh/fish/nushell/Windows/SSH 终端自动激活 `.venv`/`venv`/Conda；LSP 增量 didChange、`$/cancelRequest` 大响应快跳、解释器缓存与补全防抖，降低 SSH+ty 编辑卡顿。
+- 合并时解决 `remote_host.cpp`、`workspace_debug.cpp`、`workspace_test.cpp` 冲突：远端 Python 解释器缓存沿用后台异步探测结果随 `PythonBarRes` 回传，保留双方新增测试。
+
 ## v0.9.33
 
 - **全局搜索支持逐个替换**：侧栏替换框右侧新增「替换」按钮，替换当前选中的命中（未选中时替换第一条）；替换后刷新结果并自动选中下一条，可连续跨文件逐个替换；替换框回车改为逐个替换，Ctrl+Alt+Enter 与「全部替换」按钮仍执行全部替换（带确认菜单）。
