@@ -19453,6 +19453,35 @@ int main(int argc, char** argv) {
               rvfs.rpcs.load() == 0 && jedi_tr.starts == 0,
           "SSH + ty 输入停顿后合并为 1 次增量 didChange (<1.2KB) + 1 次补全，且全程 0 次 VFS RPC");
   }
+  // 回归：未挂载 Python LSP（仅 Jedi 辅助进程）时，连续 lsp_tick 周期性 close_lsp_document
+  // 不得抹掉 45ms 防抖补全计时器，到点后仍能触发 Jedi 补全请求。
+  {
+    const fs::path repo = temp.path / "py-jedi-debounce";
+    const fs::path py_file = repo / "main.py";
+    write_file(py_file, "value = [1, 2, 3]\nvalue.");
+    ScriptedTransport jedi_tr;
+    core::PythonCompleter jedi;
+    jedi.attach(&jedi_tr);
+    ui::Workspace ws_j(ui::Theme{});
+    ws_j.set_persist_enabled(false);
+    ws_j.set_metrics(8, 16, 20, 15);
+    ws_j.resize(1100, 700);
+    ws_j.set_python_completer(&jedi);
+    ws_j.open_folder(repo.string());
+    ws_j.open_path(py_file.string());
+    ui::KeyEvent end_key;
+    end_key.key = ui::Key::End;
+    end_key.ctrl = true;
+    ws_j.key(end_key);
+    ws_j.text("ap");
+    // 防抖到期前多次 lsp_tick() 不能清掉待触发的补全计时器。
+    ws_j.lsp_tick();
+    ws_j.lsp_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    ws_j.lsp_tick();
+    check(jedi_tr.starts == 1 && jedi_tr.outgoing.find("value.ap") != std::string::npos,
+          "无 LSP 时防抖到期前多次 lsp_tick 不抹掉补全计时器，到点正常触发 Jedi 补全");
+  }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

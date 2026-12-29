@@ -861,8 +861,16 @@ void Workspace::ipython_completion_tick() {
 
 
 void Workspace::reset_lsp_pending() {
-  comp_request_ms_ = 0;
-  comp_request_trigger_ = 0;
+  // Python 的 Jedi 补全辅助进程独立于 LSP：无 LSP 或 LSP 未运行时的周期性 close_lsp_document
+  // 不应抹掉待触发的补全防抖计时器。
+  const Tab* cur = active();
+  const bool py_jedi_independent =
+      cur && !cur->is_virtual() && cur->view->lang() == core::Lang::Python &&
+      python_completer_ && settings_.python_jedi_assist() && lsp_synced_path_.empty();
+  if (!py_jedi_independent) {
+    comp_request_ms_ = 0;
+    comp_request_trigger_ = 0;
+  }
   // Python 的 Jedi 补全辅助进程独立于 LSP：pylsp 启动失败/未运行不应取消它。
   if (py_comp_request_ < 0 && py_comp_path_.empty()) {
     if (comp_.pending && comp_.request >= 0 && !lsp_synced_path_.empty()) {
