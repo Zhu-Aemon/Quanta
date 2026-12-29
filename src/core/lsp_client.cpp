@@ -240,6 +240,7 @@ bool LspClient::start(const std::string& command, const std::string& root_dir,
   stop();
   root_dir_ = uri_root.empty() ? root_dir : uri_root;
   initialized_ = false;
+  incremental_sync_ = false;
   requests_.clear();
   docs_.clear();
   versions_.clear();
@@ -295,8 +296,18 @@ bool LspClient::start(const std::string& command, const std::string& root_dir,
 void LspClient::stop() {
   if (transport_) transport_->stop();
   initialized_ = false;
+  incremental_sync_ = false;
   queued_.clear();
   buffer_.clear();
+}
+
+void LspClient::cancel_request(int id) {
+  if (id <= 0) return;
+  const bool removed = requests_.erase(id) > 0;
+  if (!removed || !initialized_) return;
+  Json params = Json::object();
+  params.set("id", Json(id));
+  send_notification("$/cancelRequest", std::move(params));
 }
 
 void LspClient::post(const Json& message) {
@@ -350,12 +361,63 @@ void LspClient::did_change(const std::string& path, const std::string& text) {
     return;
   }
   if (it->second == text) return;
+  const std::string prev = std::move(it->second);
   it->second = text;
   const int version = ++versions_[path];
   Json td = text_document(path);
   td.set("version", Json(version));
   Json change = Json::object();
-  change.set("text", Json(text));
+  if (incremental_sync_) {
+    // 最小单区间增量同步：大文件在 SSH 下每改一字只发 ~120B 而不是整文几十~几百 KB。
+    const size_t min_len = std::min(prev.size(), text.size());
+    size_t pre = 0;
+    while (pre < min_len && prev[pre] == text[pre]) ++pre;
+    while (pre > 0 && pre < prev.size() &&
+           (static_cast<unsigned char>(prev[pre]) & 0xC0) == 0x80)
+      --pre;
+    if (pre > 0 && pre < prev.size() && prev[pre - 1] == '\r' && prev[pre] == '\n') --pre;
+    size_t suf = 0;
+    const size_t max_suf = min_len - pre;
+    while (suf < max_suf && prev[prev.size() - 1 - suf] == text[text.size() - 1 - suf]) ++suf;
+    while (suf > 0 && (static_cast<unsigned char>(prev[prev.size() - suf]) & 0xC0) == 0x80) --suf;
+    if (suf > 0 && prev.size() - suf > pre && prev[prev.size() - suf - 1] == '\r' &&
+        prev[prev.size() - suf] == '\n')
+      --suf;
+    auto advance_pos = [&](size_t from, size_t to, int& line, int& col) {
+      size_t i = from;
+      while (i < to) {
+        const unsigned char b = static_cast<unsigned char>(prev[i]);
+        if (b == '\n') {
+          ++line;
+          col = 0;
+          ++i;
+        } else if (b < 0x80) {
+          ++col;
+          ++i;
+        } else if ((b & 0xE0) == 0xC0) {
+          ++col;
+          i += std::min<size_t>(2, to - i);
+        } else if ((b & 0xF0) == 0xE0) {
+          ++col;
+          i += std::min<size_t>(3, to - i);
+        } else {
+          col += 2;  // 4 字节 UTF-8 码点在 LSP 中占 2 个 UTF-16 码元
+          i += std::min<size_t>(4, to - i);
+        }
+      }
+    };
+    int s_line = 0, s_col = 0;
+    advance_pos(0, pre, s_line, s_col);
+    int e_line = s_line, e_col = s_col;
+    advance_pos(pre, prev.size() - suf, e_line, e_col);
+    Json range = Json::object();
+    range.set("start", make_position({s_line, s_col}));
+    range.set("end", make_position({e_line, e_col}));
+    change.set("range", std::move(range));
+    change.set("text", Json(text.substr(pre, text.size() - pre - suf)));
+  } else {
+    change.set("text", Json(text));
+  }
   Json changes = Json::array();
   changes.push(std::move(change));
   Json params = Json::object();
@@ -550,37 +612,63 @@ void LspClient::pump() {
 void LspClient::drain() {
   constexpr size_t kMaxMessage = 64u * 1024u * 1024u;  // 单条消息上限，防止垃圾长度把缓冲撑爆
   constexpr size_t kMaxBuffer = 96u * 1024u * 1024u;
+  auto is_cancelled_large_response = [&](std::string_view body) -> bool {
+    // 已被取消/顶替的超大响应（如 ty 返回的 250KB 补全包）直接跳过 JSON 解析，避免卡主线程。
+    if (body.size() <= 4096) return false;
+    const std::string_view head = body.substr(0, std::min<size_t>(body.size(), 256));
+    if (head.find("\"method\"") != std::string_view::npos) return false;
+    if (head.find("\"result\"") == std::string_view::npos &&
+        head.find("\"error\"") == std::string_view::npos)
+      return false;
+    const size_t id_pos = head.find("\"id\"");
+    if (id_pos == std::string_view::npos) return false;
+    size_t p = head.find(':', id_pos + 4);
+    if (p == std::string_view::npos) return false;
+    ++p;
+    while (p < head.size() && (head[p] == ' ' || head[p] == '\t')) ++p;
+    if (p >= head.size() || head[p] < '0' || head[p] > '9') return false;
+    int id = 0;
+    while (p < head.size() && head[p] >= '0' && head[p] <= '9') {
+      if (id > 100000000) return false;
+      id = id * 10 + (head[p] - '0');
+      ++p;
+    }
+    return requests_.find(id) == requests_.end();
+  };
+  size_t cursor = 0;
   for (;;) {
+    const std::string_view rem(buffer_.data() + cursor, buffer_.size() - cursor);
     // 协议流前面混进日志（stderr 合并、第三方库写 stdout）时先丢到第一个帧头。
-    if (buffer_.rfind("Content-Length:", 0) != 0) {
-      const size_t at = buffer_.find("Content-Length:");
-      if (at == std::string::npos) {
-        if (buffer_.size() > 4096) buffer_.erase(0, buffer_.size() - 32);
-        return;  // 可能是半个头，等更多数据
+    if (rem.rfind("Content-Length:", 0) != 0) {
+      const size_t at = rem.find("Content-Length:");
+      if (at == std::string_view::npos) {
+        if (rem.size() > 4096) cursor = buffer_.size() - 32;
+        break;  // 可能是半个头，等更多数据
       }
       if (on_log && at > 0) on_log("丢弃协议流前的非帧数据 " + std::to_string(at) + " 字节");
-      buffer_.erase(0, at);
+      cursor += at;
+      continue;
     }
-    const size_t sep = buffer_.find("\r\n\r\n");
-    if (sep == std::string::npos) {
-      if (buffer_.size() > kMaxBuffer) {
-        buffer_.clear();
+    const size_t sep = rem.find("\r\n\r\n");
+    if (sep == std::string_view::npos) {
+      if (rem.size() > kMaxBuffer) {
+        cursor = buffer_.size();
         if (on_log) on_log("LSP 头部过长，丢弃缓冲区");
       }
-      return;
+      break;
     }
-    const std::string header = buffer_.substr(0, sep);
+    const std::string_view header = rem.substr(0, sep);
     const size_t pos = header.find("Content-Length:");
-    if (pos == std::string::npos) {
-      buffer_.erase(0, sep + 4);  // 头不对，丢一帧继续
+    if (pos == std::string_view::npos) {
+      cursor += sep + 4;  // 头不对，丢一帧继续
       continue;
     }
     // 头部可能不止 Content-Length 一行（pylsp 会带 Content-Type），只解析长度字段那一行。
     const size_t value_begin = pos + 15;
     const size_t value_end = header.find("\r\n", value_begin);
-    const std::string digits =
-        header.substr(value_begin, value_end == std::string::npos ? std::string::npos
-                                                                  : value_end - value_begin);
+    const std::string_view digits =
+        header.substr(value_begin, value_end == std::string_view::npos ? std::string_view::npos
+                                                                       : value_end - value_begin);
     size_t length = 0;
     bool valid = !digits.empty();
     for (const char ch : digits) {
@@ -597,22 +685,24 @@ void LspClient::drain() {
     }
     if (!valid || length > kMaxMessage) {
       if (on_log) on_log("LSP Content-Length 非法，丢弃当前帧头");
-      buffer_.erase(0, sep + 4);
+      cursor += sep + 4;
       continue;
     }
     const size_t body_start = sep + 4;
-    if (buffer_.size() < body_start + length) return;  // 等更多数据
-    const std::string body = buffer_.substr(body_start, length);
-    buffer_.erase(0, body_start + length);
+    if (rem.size() < body_start + length) break;  // 等更多数据
+    const std::string_view body_sv = rem.substr(body_start, length);
+    cursor += body_start + length;
+    if (is_cancelled_large_response(body_sv)) continue;
 
     std::string err;
-    const Json msg = Json::parse(body, &err);
+    const Json msg = Json::parse(std::string(body_sv), &err);
     if (!err.empty()) {
       if (on_log) on_log("LSP 消息解析失败: " + err);
       continue;
     }
     handle(msg);
   }
+  if (cursor > 0) buffer_.erase(0, cursor);
 }
 
 void LspClient::handle(const Json& msg) {
@@ -691,6 +781,17 @@ void LspClient::handle_response(int id, const Json& result) {
 
   if (kind == "initialize") {
     initialized_ = true;
+    incremental_sync_ = false;
+    if (const Json* caps = result.find("capabilities"); caps && caps->is_object()) {
+      if (const Json* sync = caps->find("textDocumentSync")) {
+        if (sync->is_number()) {
+          incremental_sync_ = static_cast<int>(sync->number()) == 2;
+        } else if (sync->is_object()) {
+          if (const Json* ch = sync->find("change"); ch && ch->is_number())
+            incremental_sync_ = static_cast<int>(ch->number()) == 2;
+        }
+      }
+    }
     Json init = Json::object();
     send_notification("initialized", std::move(init));
     auto pending = std::move(queued_);

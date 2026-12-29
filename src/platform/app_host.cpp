@@ -280,6 +280,16 @@ void open_port_forward_picker(ui::Workspace& ws, HostServices& svc) {
 
 void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
   ws.set_cpp_debugger(svc.local_cpp_dap_cmd, svc.local_warn_non_ascii_dap);
+  ws.tool_probe = [](const std::string& name, core::ToolProbeMode mode) {
+    if (mode == core::ToolProbeMode::ExistsInPath) {
+#ifdef _WIN32
+      return exec("where " + core::shell::quote(name)).code == 0;
+#else
+      return exec("command -v " + core::shell::quote(name)).code == 0;
+#endif
+    }
+    return exec(name + " --version").code == 0;
+  };
   ws.tool_checker = [](const std::string& name) { return exec(name + " --version").code == 0; };
   ws.ascii_alias_factory = [](const std::string& dir) { return ascii_alias_dir(dir); };
   ws.remove_tree = [](const std::string& path) { return remove_tree(path); };
@@ -372,7 +382,10 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
 
   // 远端调试由 agent 执行 gdb DAP；不能把命令改写成裸 "gdb"，否则会启动交互式 gdb 让断点全失效。
   ws.set_cpp_debugger("", false);
-  ws.tool_checker = [rs](const std::string& name) { return rs->tool_available(name); };
+  ws.tool_probe = [rs](const std::string& name, core::ToolProbeMode mode) {
+    return rs->tool_available(name, mode == core::ToolProbeMode::ExistsInPath);
+  };
+  ws.tool_checker = [rs](const std::string& name) { return rs->tool_available(name, false); };
   ws.ascii_alias_factory = nullptr;
   ws.remove_tree = [rvfs](const std::string& path) { return rvfs->remove_tree(path); };
   ws.copy_tree = [rvfs](const std::string& s, const std::string& d) {
@@ -1231,7 +1244,12 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       dirty = true;
     }
     if (ws.term_wants_start(i, dir)) {
-      sh.start(dir, ws.term_cols(i), ws.term_rows(i));
+      const std::string venv = ws.active_python_venv_dir();
+      if (!venv.empty()) {
+        sh.start_with_venv(dir, ws.term_cols(i), ws.term_rows(i), venv);
+      } else {
+        sh.start(dir, ws.term_cols(i), ws.term_rows(i));
+      }
       ws.term_set_running(i, sh.running());
       dirty = true;
     }

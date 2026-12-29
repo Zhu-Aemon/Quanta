@@ -4594,6 +4594,8 @@ void test_lsp_python_start_preflight(const fs::path& root) {
   const fs::path project = root / "lsp-py-preflight";
   const fs::path source = project / "main.py";
   write_file(source, "value = 1\n");
+  // 该组专测显式 pylsp 后端的预检与回退顺序。
+  write_file(project / ".quanta" / "settings.json", R"({"python_lsp":"pylsp"})");
 #ifdef _WIN32
   write_file(project / ".venv" / "Scripts" / "python.exe", "placeholder\n");
 #else
@@ -11100,6 +11102,8 @@ void test_real_missing_tool_diagnostics(const fs::path& root) {
     ui::Workspace workspace(ui::Theme{});
     workspace.set_metrics(8, 16, 20, 15);
     workspace.resize(1280, 860);
+    // 该段专测显式 pylsp 后端的真实回退提示，不走 auto。
+    write_file(project / ".quanta" / "settings.json", R"({"python_lsp":"pylsp"})");
     workspace.tool_checker = real_checker;
     workspace.set_lsp_servers(nullptr, &client);
     workspace.open_folder(project.string());
@@ -19633,6 +19637,180 @@ int main(int argc, char** argv) {
     svc_sd.shutdown();
     check(!svc_sd.lsp_py_remote_transport && svc_sd.shutdown_done,
           "HostServices::shutdown() 解绑远端 transport 且幂等安全（修复 macOS 退出 SIGSEGV）");
+  }
+  // 回归：多后端 Python LSP 选择、venv 探测与 active_python_venv_dir()。
+  {
+    const fs::path repo = temp.path / "py-multi-lsp";
+    const fs::path py_file = repo / "app.py";
+    write_file(py_file, "x = 1\n");
+#ifdef _WIN32
+    write_file(repo / "venv" / "Scripts" / "python.exe", "fake\n");
+    write_file(repo / "venv" / "pyvenv.cfg", "home = C:\\Python\n");
+#else
+    write_file(repo / "venv" / "bin" / "python", "fake\n");
+    write_file(repo / "venv" / "pyvenv.cfg", "home = /usr/bin\n");
+#endif
+    auto tr = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* scr = tr.get();
+    core::LspClient py;
+    py.attach(std::move(tr));
+    ui::Workspace ws_py(ui::Theme{});
+    ws_py.set_metrics(8, 16, 20, 15);
+    ws_py.resize(1280, 860);
+    ws_py.tool_checker = [](const std::string& probe) {
+      return probe == "basedpyright-langserver" || probe == "ty" || probe == "ruff";
+    };
+    ws_py.set_lsp_servers(nullptr, &py);
+    ws_py.open_folder(repo.string());
+    ws_py.open_path(py_file.string());
+    ws_py.lsp_tick();
+    check(scr->starts == 1 && scr->command == "basedpyright-langserver --stdio",
+          "Python LSP auto 模式优先启动 basedpyright-langserver --stdio");
+    check(ws_py.active_python_venv_dir().find("venv") != std::string::npos,
+          "工作区自动识别非点号 venv 目录并提供 active_python_venv_dir()");
+
+    // 切换为 ty 后立即重启并采用 ty server。
+    write_file(repo / ".quanta" / "settings.json", R"({"python_lsp":"ty"})");
+    ws_py.open_folder(repo.string());
+    ws_py.open_path(py_file.string());
+    ws_py.restart_python_lsp();
+    ws_py.lsp_tick();
+    check(scr->command == "ty server",
+          "Python LSP 切换为 ty 后启动 ty server");
+
+    // 切换为 ruff 后立即重启并采用 ruff server。
+    write_file(repo / ".quanta" / "settings.json", R"({"python_lsp":"ruff"})");
+    ws_py.open_folder(repo.string());
+    ws_py.open_path(py_file.string());
+    ws_py.restart_python_lsp();
+    ws_py.lsp_tick();
+    check(scr->command == "ruff server",
+          "Python LSP 切换为 ruff 后启动 ruff server");
+  }
+  // 回归：SSH + ty 连续打字时，按键路径 0 次同步远端 VFS RPC、合并防抖为单次增量 didChange + completion，
+  // 且 ty 运行时不额外拉起 Jedi 辅助进程。
+  {
+    struct CountingRemoteVfs final : core::Vfs {
+      std::atomic<int> rpcs{0};
+      std::string content;
+      bool is_remote() const override { return true; }
+      std::string target_label() const override { return "ssh://ty-test"; }
+      std::string home_dir() override { return "/home/u"; }
+      std::string normalize_path(const std::string& p, const std::string& base = "") override {
+        return core::posix_normalize(p, base);
+      }
+      std::string parent_path(const std::string& p) override { return core::posix_parent(p); }
+      std::string filename(const std::string& p) override { return core::posix_filename(p); }
+      std::string join_path(const std::string& a, const std::string& b) override {
+        return core::posix_join(a, b);
+      }
+      std::string relative_path(const std::string& full, const std::string& root) override {
+        return core::posix_relative(full, root);
+      }
+      bool same_path(const std::string& a, const std::string& b) override {
+        return core::posix_normalize(a) == core::posix_normalize(b);
+      }
+      bool path_inside(const std::string& child, const std::string& root) override {
+        return core::posix_path_inside(child, root);
+      }
+      std::string path_to_uri(const std::string& p) override { return core::posix_path_to_uri(p); }
+      std::string uri_to_path(const std::string& u) override { return core::posix_uri_to_path(u); }
+      core::FileStat stat(const std::string& p) override {
+        ++rpcs;
+        core::FileStat st;
+        if (p == "/home/u/proj") {
+          st.exists = true;
+          st.is_dir = true;
+        } else if (p == "/home/u/proj/app.py") {
+          st.exists = true;
+          st.is_regular = true;
+          st.size = content.size();
+        }
+        return st;
+      }
+      bool read_file(const std::string& p, std::string& out, std::string* = nullptr) override {
+        ++rpcs;
+        if (p == "/home/u/proj/app.py") {
+          out = content;
+          return true;
+        }
+        return false;
+      }
+      bool write_file_atomic(const std::string&, std::string_view,
+                             std::string* = nullptr) override {
+        return true;
+      }
+      bool mkdir_p(const std::string&) override { return true; }
+      bool remove_file(const std::string&) override { return true; }
+      bool remove_tree(const std::string&) override { return true; }
+      bool copy_tree(const std::string&, const std::string&) override { return true; }
+      bool rename_path(const std::string&, const std::string&) override { return true; }
+      std::vector<core::DirEntry> list_dir(const std::string&) override { return {}; }
+    };
+    CountingRemoteVfs rvfs;
+    rvfs.content = "import os\n" + std::string(30000, '#') + "\nx = 1\n";
+
+    ScriptedTransport lsp_tr;
+    core::LspClient py_lsp;
+    py_lsp.attach(&lsp_tr);
+
+    struct CountingJediTransport final : core::LspTransport {
+      int starts = 0;
+      bool start(const std::string&, const std::string&) override {
+        ++starts;
+        return false;
+      }
+      void write(std::string_view) override {}
+      std::string read_available() override { return {}; }
+      int fd() const override { return -1; }
+      bool alive() const override { return false; }
+      void stop() override {}
+    };
+    CountingJediTransport jedi_tr;
+    core::PythonCompleter jedi;
+    jedi.attach(&jedi_tr);
+    jedi.set_remote_mode(true);
+
+    ui::Workspace ws(ui::Theme{});
+    ws.set_persist_enabled(false);
+    ws.set_vfs(&rvfs);
+    ws.set_python_completer(&jedi);
+    ws.set_lsp_servers(nullptr, &py_lsp);
+    ws.tool_probe = [](const std::string& cmd, core::ToolProbeMode) { return cmd == "ty"; };
+    ws.resize(1100, 700);
+    ws.open_folder("/home/u/proj");
+    ws.open_path("/home/u/proj/app.py");
+    ws.lsp_tick();
+    const std::string init_resp =
+        R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"change":2,"openClose":true}}}})";
+    lsp_tr.incoming +=
+        "Content-Length: " + std::to_string(init_resp.size()) + "\r\n\r\n" + init_resp;
+    py_lsp.pump();
+    ws.lsp_tick();
+
+    // 连续输入 16 个标识符字符：期间 0 次同步 VFS RPC、0 次 Jedi 拉起、0 次同步 didChange/completion。
+    rvfs.rpcs = 0;
+    lsp_tr.outgoing.clear();
+    const std::string typed = "factor_signal_ab";
+    for (char ch : typed) ws.text(std::string_view(&ch, 1));
+    check(rvfs.rpcs.load() == 0, "SSH + ty 连续打字按键热路径 0 次同步 VFS stat/read_file RPC");
+    check(jedi_tr.starts == 0, "SSH + ty 运行时按键不再拉起竞争的 Jedi 辅助进程");
+    check(lsp_tr.outgoing.empty(), "SSH + ty 连续输入标识符期间防抖合并，不逐字发送 didChange/补全");
+
+    // 停顿超过 140ms 后只发送 1 次极小增量 didChange + 1 次 completion。
+    std::this_thread::sleep_for(std::chrono::milliseconds(160));
+    ws.lsp_tick();
+    size_t did_changes = 0;
+    for (size_t at = 0; (at = lsp_tr.outgoing.find("textDocument/didChange", at)) != std::string::npos;
+         at += 22)
+      ++did_changes;
+    size_t comp_reqs = 0;
+    for (size_t at = 0; (at = lsp_tr.outgoing.find("textDocument/completion", at)) != std::string::npos;
+         at += 23)
+      ++comp_reqs;
+    check(did_changes == 1 && comp_reqs == 1 && lsp_tr.outgoing.size() < 1200 &&
+              rvfs.rpcs.load() == 0 && jedi_tr.starts == 0,
+          "SSH + ty 输入停顿后合并为 1 次增量 didChange (<1.2KB) + 1 次补全，且全程 0 次 VFS RPC");
   }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);

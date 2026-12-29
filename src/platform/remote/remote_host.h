@@ -68,7 +68,8 @@ class RemoteSession : public std::enable_shared_from_this<RemoteSession> {
   std::unique_ptr<core::LspTransport> create_lsp_transport(bool is_dap);
 
   std::string exec(const std::string& cmd, int* exit_code = nullptr, int timeout_ms = 15000);
-  bool tool_available(const std::string& name);
+  /// 探测远端命令是否可用：exists_only 为 true 时仅查 PATH（如无 --version 的 langserver）。
+  bool tool_available(const std::string& name, bool exists_only = false);
   std::vector<core::PortInfo> list_ports();
   bool probe_disk(const std::vector<std::string>& dirs, const std::vector<std::string>& files,
                   std::map<std::string, std::vector<core::DirEntry>>& dirs_out,

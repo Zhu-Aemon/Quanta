@@ -3,8 +3,11 @@
 #include <windows.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
+
+#include "core/shell.h"
 
 namespace platform {
 namespace {
@@ -98,6 +101,16 @@ bool Shell::start(const std::string& dir, int cols, int rows) {
 }
 
 bool Shell::start(const std::string& dir, int cols, int rows, const std::string& command) {
+  return start_impl(dir, cols, rows, command, {});
+}
+
+bool Shell::start_with_venv(const std::string& dir, int cols, int rows,
+                            const std::string& venv_dir) {
+  return start_impl(dir, cols, rows, {}, venv_dir);
+}
+
+bool Shell::start_impl(const std::string& dir, int cols, int rows, const std::string& command,
+                       const std::string& venv_dir) {
   State& s = *state_;
   stop();
   if (!conpty().available()) return false;
@@ -142,10 +155,36 @@ bool Shell::start(const std::string& dir, int cols, int rows, const std::string&
   ::UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(hpc),
                               nullptr, nullptr);
 
-  const std::wstring shell_path = widen(default_shell());
+  const std::string shell_utf8 = default_shell();
+  const std::wstring shell_path = widen(shell_utf8);
   const std::wstring wcwd = widen(dir);
-  std::wstring cmdline =
-      command.empty() ? (L"\"" + shell_path + L"\"") : (L"\"" + shell_path + L"\" /c " + widen(command));
+  std::wstring cmdline;
+  if (!command.empty()) {
+    cmdline = L"\"" + shell_path + L"\" /c " + widen(command);
+  } else if (!venv_dir.empty()) {
+    const std::string scripts_dir = venv_dir + "\\Scripts";
+    const std::string bin_dir = venv_dir + "\\bin";
+    std::error_code dir_ec;
+    const std::string use_bin =
+        std::filesystem::is_directory(widen(scripts_dir), dir_ec) && !dir_ec ? scripts_dir : bin_dir;
+    const auto plan = core::shell::build_venv_launch_plan(
+        shell_utf8, venv_dir, use_bin, {}, [](const std::string& p) {
+          std::error_code ec;
+          return std::filesystem::is_regular_file(widen(p), ec) && !ec;
+        });
+    if (plan.windows_cmd_k) {
+      cmdline = L"\"" + shell_path + L"\" /k \"" + widen(plan.activate_script) + L"\"";
+    } else if (!plan.args.empty() && !(plan.args.size() == 1 && plan.args[0] == "-i")) {
+      cmdline = L"\"" + shell_path + L"\"";
+      for (const std::string& a : plan.args) {
+        cmdline += L" " + widen(core::shell::quote(a));
+      }
+    } else {
+      cmdline = L"\"" + shell_path + L"\"";
+    }
+  } else {
+    cmdline = L"\"" + shell_path + L"\"";
+  }
   // 空的标准句柄阻止子进程继承父进程控制台；输入输出只能走 ConPTY。
   si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
   si.StartupInfo.hStdInput = nullptr;

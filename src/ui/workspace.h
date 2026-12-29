@@ -23,6 +23,7 @@
 #include "core/git_model.h"
 #include "core/lsp_client.h"
 #include "core/python_complete.h"
+#include "core/python_env.h"
 #include "core/search.h"
 #include "core/launch_config.h"
 #include "core/vfs.h"
@@ -377,7 +378,17 @@ class Workspace {
   int repl_fd() const { return repl_ ? repl_->fd() : -1; }
   /// 语言服务器由平台层创建并注入（UI 层不碰进程）。可为空。
   void set_lsp_servers(core::LspClient* cpp, core::LspClient* python);
-  /// 注入项目解释器的 Jedi 补全辅助进程（Python 编辑器补全优先走它，失败回退 pylsp）。
+  /// 当前生效 Python 解释器所属虚拟环境根目录（系统解释器时返回空），供新建终端自动激活。
+  std::string active_python_venv_dir() const;
+  /// 按当前 settings_.python_lsp() 重启 Python 语言服务器并刷新状态提示。
+  void restart_python_lsp();
+  void pick_python_lsp();
+  void pick_python_interpreter();
+  void edit_python_lsp_command();
+  /// 统一同步 Python LSP 状态到单一事实源与设置面板。
+  void sync_python_lsp_status(std::string active_label, std::string active_command,
+                              std::string status_text);
+  /// 注入项目解释器的 Jedi 补全辅助进程（Python 编辑器补全优先走它，失败回退 LSP）。
   void set_python_completer(core::PythonCompleter* completer);
   /// 平台层提供的一次性命令执行器（用于 git）。
   void set_git_runner(std::function<std::string(const std::string&)> runner);
@@ -417,6 +428,8 @@ class Workspace {
   std::function<std::string(const std::string&)> pick_save_file;
   /// 用系统文件管理器打开某个目录（explorer 右键用）。
   std::function<void(const std::string&)> open_externally;
+  /// 工具探测：显式携带探测模式（PATH 存在性 vs `--version`），替代旧的字符串启发式。
+  std::function<bool(const std::string&, core::ToolProbeMode)> tool_probe;
   /// 探测外部工具是否可用（「工具 --version」）；由平台入口注入，ui 层不直接跑进程。
   std::function<bool(const std::string&)> tool_checker;
   /// 为非 ASCII 目录创建纯 ASCII 影子路径（Windows junction）；由平台入口注入。
@@ -1392,9 +1405,11 @@ class Workspace {
   bool cmake_bar_dirty_ = true;
   int hot_status_cmake_ = 0;
   std::string python_bar_text_;
+  std::string cached_python_interpreter_;
   std::string python_bar_stamp_;
   std::string python_bar_root_;
   bool python_bar_dirty_ = true;
+  std::string cached_python_launcher(const std::string& pyroot) const;
 
   ProcessHost* repl_ = nullptr;
   bool repl_ipython_ = false;  // 当前 REPL 是否跑在真实 IPython 上（决定 --simple-prompt / %run）
@@ -1511,6 +1526,8 @@ class Workspace {
   bool sig_box_ = false;     // 当前浮窗显示的是参数提示（跟着光标走）
   int sig_pending_ = -1;     // 正在等待的参数提示请求 id
   double sig_request_ms_ = 0;  // >0 表示到点就发一次参数提示请求
+  double comp_request_ms_ = 0;  // >0 表示到点触发防抖后的自动补全请求
+  char comp_request_trigger_ = 0;
   double sig_sent_ms_ = 0;
   double last_click_ms_ = 0;   // 双击判定
   int last_click_count_ = 0;   // 连击次数（3 次选整行）
@@ -1768,6 +1785,8 @@ class Workspace {
   Rect status_cmake_action_debug_rect_;
   Rect status_csv_toggle_rect_;
   Rect status_python_rect_;
+  Rect status_lsp_down_rect_;
+  core::PythonLspStatus py_lsp_status_;
   // 行级 diff 也不能卡住打开文件；pending 只由 UI 线程写，结果由互斥锁交接。
   std::thread git_diff_thread_;
   std::atomic<bool> git_diff_running_{false};

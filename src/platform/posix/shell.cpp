@@ -15,14 +15,89 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
+
+#include "core/shell.h"
 
 namespace platform {
 
 namespace {
+
+bool is_regular_file_safe(const std::string& p) {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(p, ec) && !ec;
+}
+
+bool is_dir_safe(const std::string& p) {
+  std::error_code ec;
+  return std::filesystem::is_directory(p, ec) && !ec;
+}
+
+/// 在 POSIX 临时目录下生成一个仅当前用户可写的 rc/zdotdir，让 bash/zsh 启动即静默激活 venv，
+/// 激活脚本加载完成后自删，不留垃圾文件也不在终端产生命令回显。
+std::string write_temp_file(const std::string& path, const std::string& content) {
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) return {};
+  out << content;
+  out.close();
+  return out ? path : std::string{};
+}
+
+std::string make_bash_venv_rc(const std::string& activate_sh) {
+  std::string tpl = "/tmp/quanta-bash-rc-XXXXXX";
+  const int fd = ::mkstemp(tpl.data());
+  if (fd < 0) return {};
+  ::close(fd);
+  std::string body =
+      "rm -f " + core::shell::posix_quote(tpl) + "\n"
+      "[ -f /etc/bash.bashrc ] && source /etc/bash.bashrc\n"
+      "[ -f \"$HOME/.bashrc\" ] && source \"$HOME/.bashrc\"\n"
+      "source " + core::shell::posix_quote(activate_sh) + "\n";
+  return write_temp_file(tpl, body);
+}
+
+std::string make_zsh_venv_zdotdir(const std::string& activate_sh) {
+  std::string tpl = "/tmp/quanta-zsh-venv-XXXXXX";
+  if (!::mkdtemp(tpl.data())) return {};
+  const char* prev_zdot = std::getenv("ZDOTDIR");
+  const std::string orig_dir = (prev_zdot && *prev_zdot)
+                                   ? std::string(prev_zdot)
+                                   : (std::getenv("HOME") ? std::string(std::getenv("HOME"))
+                                                          : std::string());
+  const std::string q_self = core::shell::posix_quote(tpl);
+  const std::string q_orig = core::shell::posix_quote(orig_dir);
+  std::string zshenv;
+  if (!orig_dir.empty()) {
+    zshenv += "ZDOTDIR=" + q_orig + "\n";
+    zshenv += "[ -f \"$ZDOTDIR/.zshenv\" ] && source \"$ZDOTDIR/.zshenv\"\n";
+  } else {
+    zshenv += "unset ZDOTDIR\n";
+  }
+  std::string zshrc;
+  if (!orig_dir.empty()) {
+    zshrc += "ZDOTDIR=" + q_orig + "\n";
+    zshrc += "[ -f \"$ZDOTDIR/.zshrc\" ] && source \"$ZDOTDIR/.zshrc\"\n";
+  } else {
+    zshrc += "unset ZDOTDIR\n";
+  }
+  zshrc += "rm -rf " + q_self + "\n";
+  zshrc += "source " + core::shell::posix_quote(activate_sh) + "\n";
+  if (write_temp_file(tpl + "/.zshenv", zshenv).empty() ||
+      write_temp_file(tpl + "/.zshrc", zshrc).empty()) {
+    std::error_code ec;
+    std::filesystem::remove_all(tpl, ec);
+    return {};
+  }
+  return tpl;
+}
 
 bool make_pipe_pair(int p[2], bool nonblock_write) {
   if (::pipe(p) != 0) {
@@ -108,6 +183,16 @@ bool Shell::start(const std::string& dir, int cols, int rows) {
 }
 
 bool Shell::start(const std::string& dir, int cols, int rows, const std::string& command) {
+  return start_impl(dir, cols, rows, command, {});
+}
+
+bool Shell::start_with_venv(const std::string& dir, int cols, int rows,
+                            const std::string& venv_dir) {
+  return start_impl(dir, cols, rows, {}, venv_dir);
+}
+
+bool Shell::start_impl(const std::string& dir, int cols, int rows, const std::string& command,
+                       const std::string& venv_dir) {
   State& s = *state_;
   stop();
   if (!make_pipe_pair(s.notify_pipe, true) || !make_pipe_pair(s.stop_pipe, true)) {
@@ -116,18 +201,65 @@ bool Shell::start(const std::string& dir, int cols, int rows, const std::string&
     return false;
   }
 
+  // 在 fork 前于父进程构建启动计划与临时 rc 文件，避免子进程做堆分配；失败时统一清理临时文件。
+  const char* parent_sh = std::getenv("SHELL");
+  const std::string sh_path = (parent_sh && *parent_sh) ? std::string(parent_sh) : "/bin/bash";
+  const char* cur_path = std::getenv("PATH");
+  const std::string bin_dir = venv_dir.empty() ? std::string{} : (venv_dir + "/bin");
+  core::shell::ShellLaunchPlan plan;
+  std::string temp_cleanup_path;
+  bool temp_is_dir = false;
+  if (command.empty() && !venv_dir.empty() && is_dir_safe(venv_dir)) {
+    plan = core::shell::build_venv_launch_plan(
+        sh_path, venv_dir, is_dir_safe(bin_dir) ? bin_dir : std::string{},
+        cur_path ? cur_path : "", [](const std::string& p) { return is_regular_file_safe(p); });
+    if (plan.temp_kind == core::shell::ShellTempKind::BashRc) {
+      const std::string rc = make_bash_venv_rc(plan.activate_script);
+      if (!rc.empty()) {
+        plan.args[1] = rc;
+        temp_cleanup_path = rc;
+      } else {
+        plan.args = {"-i"};
+      }
+    } else if (plan.temp_kind == core::shell::ShellTempKind::ZshZdotDir) {
+      const std::string zdot = make_zsh_venv_zdotdir(plan.activate_script);
+      if (!zdot.empty()) {
+        plan.env_set.emplace_back("ZDOTDIR", zdot);
+        temp_cleanup_path = zdot;
+        temp_is_dir = true;
+      }
+    }
+  } else {
+    plan.args = {"-i"};
+  }
+  auto cleanup_temp = [&] {
+    if (temp_cleanup_path.empty()) return;
+    std::error_code ec;
+    if (temp_is_dir)
+      std::filesystem::remove_all(temp_cleanup_path, ec);
+    else
+      std::filesystem::remove(temp_cleanup_path, ec);
+  };
+  std::vector<char*> argv;
+  if (command.empty()) {
+    argv.push_back(const_cast<char*>(sh_path.c_str()));
+    for (std::string& a : plan.args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+  }
+
   winsize ws{};
   ws.ws_col = static_cast<unsigned short>(std::max(2, cols));
   ws.ws_row = static_cast<unsigned short>(std::max(1, rows));
   int master = -1;
   const pid_t pid = forkpty(&master, nullptr, nullptr, &ws);
   if (pid < 0) {
+    cleanup_temp();
     close_pipe_pair(s.notify_pipe);
     close_pipe_pair(s.stop_pipe);
     return false;
   }
   if (pid == 0) {
-    // 子进程里只能用 async-signal-safe 的调用
+    // 子进程只消费父进程预建好的 argv / env，不做堆分配。
     if (!dir.empty() && chdir(dir.c_str()) != 0) _exit(127);
     // 必须覆盖：从桌面继承来的 TERM 可能为空或是 dumb，那样 ls/git 全都不上色
     setenv("TERM", "xterm-256color", 1);
@@ -137,9 +269,8 @@ bool Shell::start(const std::string& dir, int cols, int rows, const std::string&
       execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
       _exit(127);
     }
-    const char* sh = getenv("SHELL");
-    if (sh == nullptr || *sh == '\0') sh = "/bin/bash";
-    execl(sh, sh, "-i", static_cast<char*>(nullptr));
+    for (const auto& kv : plan.env_set) setenv(kv.first.c_str(), kv.second.c_str(), 1);
+    execv(sh_path.c_str(), argv.data());
     _exit(127);
   }
   s.fd = master;

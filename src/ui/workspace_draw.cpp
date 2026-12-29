@@ -1575,8 +1575,10 @@ void Workspace::draw_welcome(Painter& p) {
       const char* desc;
       int id;
     };
-    static constexpr GuideCard kGuides[] = {
-        {"\uf3f2", "C++ / Python 开发闭环", "内置 clangd / pylsp 补全、跳转与 F5 断点调试", 4},
+    static const std::string kLspGuideDesc =
+        "内置 clangd / " + core::python_lsp_auto_order_text(" / ") + " 与 F5 断点调试";
+    static const GuideCard kGuides[] = {
+        {"\uf3f2", "C++ / Python 开发闭环", kLspGuideDesc.c_str(), 4},
         {"\uf749", "OpenSSH 远程开发", "直连远端 Linux 工程，本地 120Hz 绘制不卡顿", 5},
         {"\uf5ea", "终端 · IPython · Git 图谱", "libghostty-vt 终端、交互式数据面板与 Rebased 提交图", 4},
     };
@@ -2422,6 +2424,7 @@ void Workspace::draw_status_bar(Painter& p) {
   status_cmake_action_debug_rect_ = Rect{};
   status_csv_toggle_rect_ = Rect{};
   status_python_rect_ = Rect{};
+  status_lsp_down_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
   const double status_y = work_bottom();
@@ -2704,8 +2707,18 @@ void Workspace::draw_lsp_status(Painter& p) {
     x += p.text_width(text) + 14;
   }
   if (down && x < max_x) {
-    const std::string name = client == lsp_py_ ? "pylsp" : "clangd";
-    p.text(x, baseline, name + " 未运行 · 命令面板可重启", theme_->syntax_type);
+    const std::string name =
+        client == lsp_py_ ? (py_lsp_status_.active_label.empty() ? "Python LSP"
+                                                                 : py_lsp_status_.active_label)
+                          : "clangd";
+    const std::string text = name + " 未运行 · 点击重启";
+    const double pad_x = 6.0;
+    const double draw_w = std::min(p.text_width(text) + pad_x * 2.0, std::max(0.0, max_x - x));
+    status_lsp_down_rect_ = Rect{x, status_y + 3.0, draw_w, std::max(0.0, st_h - 6.0)};
+    if (inside(status_lsp_down_rect_, last_x_, last_y_)) {
+      p.fill_rounded(status_lsp_down_rect_, 5.0, ui_hover(*theme_));
+    }
+    p.text(x + pad_x, baseline, text, theme_->syntax_type);
   }
   p.restore();
 }

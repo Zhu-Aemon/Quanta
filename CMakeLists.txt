@@ -94,6 +94,7 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/git_log_view.cpp
   src/ui/rebase_view.cpp
   src/ui/search_view.cpp
+  src/ui/python_lsp_settings.cpp
   src/ui/settings.cpp
   src/ui/outline.cpp
   src/ui/problems.cpp

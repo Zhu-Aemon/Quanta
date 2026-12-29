@@ -1,11 +1,14 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "core/json.h"
+#include "core/python_env.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
+#include "ui/python_lsp_settings.h"
 #include "ui/scroll_model.h"
 #include "ui/theme.h"
 #include "ui/themes/themes.h"
@@ -142,6 +145,32 @@ class Settings {
   /// 资源管理器里展开过的目录（跨会话记住）。
   const std::vector<std::string>& expanded() const { return expanded_; }
   void set_expanded(std::vector<std::string> v) { expanded_ = std::move(v); }
+  PythonLspSettingsSection& python_lsp_section() { return python_lsp_; }
+  const PythonLspSettingsSection& python_lsp_section() const { return python_lsp_; }
+  const std::string& python_lsp() const { return python_lsp_.backend_id(); }
+  void set_python_lsp(std::string id) {
+    if (python_lsp_.set_backend_id(std::move(id))) {
+      changed_ = true;
+      ++ui_rev_;
+    }
+  }
+  const std::string& python_lsp_command() const { return python_lsp_.custom_command(); }
+  void set_python_lsp_command(std::string cmd) {
+    if (python_lsp_.set_custom_command(std::move(cmd))) {
+      changed_ = true;
+      ++ui_rev_;
+    }
+  }
+  bool python_jedi_assist() const { return python_lsp_.jedi_assist(); }
+  void set_python_jedi_assist(bool on) {
+    if (python_lsp_.set_jedi_assist(on)) {
+      changed_ = true;
+      ++ui_rev_;
+    }
+  }
+  void set_python_lsp_status(std::string status) {
+    if (python_lsp_.set_status_text(std::move(status))) ++ui_rev_;
+  }
   /// 取走一次“有设置变了”的标记。
   bool take_changed() {
     const bool was = changed_;
@@ -150,7 +179,20 @@ class Settings {
   }
 
  private:
-  static constexpr int kItems = 16;
+  enum class ControlKind { ArrowCycle, SegmentedIndent, Stepper, Toggle };
+  struct SettingDesc {
+    const char* section;
+    const char* name;
+    const char* desc;
+    ControlKind kind;
+    bool Settings::*toggle_member;
+    const char* on_label;
+    const char* off_label;
+    bool accent_value;
+  };
+  static const SettingDesc* core_specs();
+  static constexpr int kCoreItems = 16;
+  static constexpr int kItems = kCoreItems + PythonLspSettingsSection::kItemCount;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
   Rect page_rect(double w, double h) const;
@@ -171,6 +213,7 @@ class Settings {
   Rect dec_boxes_[kItems]{};  // 仅用于 < 主题 > 与 - 字号 + 的减号命中区
   Rect inc_boxes_[kItems]{};  // 仅用于 < 主题 > 与 - 字号 + 的加号命中区
   Rect seg_boxes_[3]{};       // 缩进 2 / 4 / 8 分段胶囊
+  PythonLspSettingsSection python_lsp_;
   std::string theme_ = default_theme_name();
   bool numbers_ = true;
   int indent_ = 4;
