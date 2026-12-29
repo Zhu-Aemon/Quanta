@@ -166,6 +166,11 @@ class Workspace {
   void show_open_folder();
   /// 远端开发状态条与认证/连接回调（UI 层不直接碰 OpenSSH 进程）。
   void set_remote_status(std::string label, bool connected, bool reconnecting = false);
+  /// 实时显示 SSH 连接阶段（连接/上传 agent/握手），同时刷新状态栏与远程侧边栏。
+  void set_remote_progress(std::string progress);
+  /// 向底部输出面板追加一行远程连接日志，并自动展开面板（若尚未展开）。
+  void remote_log(const std::string& text);
+  void show_remote_log();
   std::function<void()> on_remote_action;
   std::function<void()> on_remote_panel_open;
   std::function<void()> on_async_wake;
@@ -1817,6 +1822,7 @@ class Workspace {
   bool cpp_dap_warn_non_ascii_ = true;
   core::Vfs* vfs_ = nullptr;
   std::string remote_label_;
+  std::string remote_progress_;
   bool remote_connected_ = false;
   bool remote_reconnecting_ = false;
   Rect status_remote_rect_;

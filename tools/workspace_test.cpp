@@ -17304,6 +17304,7 @@ void test_remote_ssh_and_agent_integration(const fs::path& root) {
     }
     check(sess->state() == platform::RemoteConnState::Ready && !sess->home_dir().empty(),
           "RemoteSession 完成 RemoteMux hello 握手进入 Ready 状态");
+    check(sess->progress() == "已连接", "RemoteSession::progress 在握手完成后显示已连接");
 
     core::Vfs& rvfs = sess->vfs();
     check(rvfs.is_remote(), "RemoteVfs 标记为远端");

@@ -524,6 +524,15 @@ struct ChildProc {
     return out;
   }
 
+  /// 只终止子进程，保留管道 fd 让读线程自然收到 EOF，避免跨线程关 fd 的竞争。
+  void terminate() {
+#ifdef _WIN32
+    if (process) ::TerminateProcess(process, 1);
+#else
+    if (pid > 0) ::kill(pid, SIGTERM);
+#endif
+  }
+
   void stop() {
 #ifdef _WIN32
     if (in_wr) {
@@ -1161,8 +1170,103 @@ struct RemoteSession::Impl {
     }
   }
 
+  static long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+
+  /// 更新当前连接阶段文案并可选设置看门狗超时，随后唤醒 UI。
+  void set_progress(const std::string& text, int timeout_sec = 0) {
+    {
+      std::lock_guard<std::mutex> lk(info_mu);
+      progress_text = text;
+      stage_timeout_sec = timeout_sec;
+      stage_deadline_ms = timeout_sec > 0 ? now_ms() + timeout_sec * 1000LL : 0;
+    }
+    wake();
+  }
+
+  void fail_with(const std::string& msg) {
+    std::string err_tail;
+    {
+      std::lock_guard<std::mutex> lk(err_mu);
+      err_tail = child.drain_stderr();
+    }
+    std::string summary;
+    std::string fallback;
+    size_t pos = 0;
+    while (pos < err_tail.size()) {
+      const size_t eol = err_tail.find_first_of("\r\n", pos);
+      std::string line =
+          err_tail.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+      pos = (eol == std::string::npos) ? err_tail.size() : eol + 1;
+      // 剥离 OpenSSH 主机指纹变更告警框的 @ 装饰边框，避免提示框满屏显示 @@@。
+      auto is_border = [](char c) { return c == '@' || c == ' ' || c == '\t' || c == '*'; };
+      while (!line.empty() && is_border(line.front())) line.erase(line.begin());
+      while (!line.empty() && is_border(line.back())) line.pop_back();
+      if (line.empty()) continue;
+      if (fallback.empty()) fallback = line;
+      if (line.find("WARNING:") != std::string::npos ||
+          line.find("Host key") != std::string::npos ||
+          line.find("Permission denied") != std::string::npos ||
+          line.find("Could not resolve") != std::string::npos ||
+          line.find("Connection") != std::string::npos ||
+          line.find("timed out") != std::string::npos ||
+          line.find("fatal:") != std::string::npos ||
+          line.find("error:") != std::string::npos) {
+        summary = line;
+        break;
+      }
+    }
+    if (summary.empty()) summary = fallback;
+    std::string full = msg;
+    if (!summary.empty()) full += "（" + summary + "）";
+    {
+      std::lock_guard<std::mutex> lk(info_mu);
+      const RemoteConnState prev = state.load(std::memory_order_acquire);
+      // 并发路径（读线程/看门狗/握手线程）可能重复报错，保留第一条真实原因。
+      if ((prev == RemoteConnState::Failed || prev == RemoteConnState::Disconnected) &&
+          !last_error.empty())
+        return;
+      last_error = full;
+      progress_text.clear();
+      stage_deadline_ms = 0;
+      stage_timeout_sec = 0;
+      state.store(prev == RemoteConnState::Ready ? RemoteConnState::Disconnected
+                                                 : RemoteConnState::Failed,
+                  std::memory_order_release);
+    }
+    fail_all_pending();
+    wake();
+  }
+
+  void watchdog_loop() {
+    while (!stop_flag.load(std::memory_order_acquire)) {
+      for (int i = 0; i < 10; ++i) {
+        if (stop_flag.load(std::memory_order_acquire)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      if (state.load(std::memory_order_acquire) != RemoteConnState::Connecting) continue;
+      std::string stage;
+      int timeout_sec = 0;
+      {
+        std::lock_guard<std::mutex> lk(info_mu);
+        if (stage_deadline_ms <= 0 || now_ms() <= stage_deadline_ms) continue;
+        if (askpass.pending()) continue;  // 用户正在输入口令/确认主机指纹，不计超时
+        stage = progress_text;
+        timeout_sec = stage_timeout_sec;
+      }
+      fail_with("连接超时：" + stage + " 超过 " + std::to_string(timeout_sec) +
+                " 秒无响应（请检查网络、认证或远端环境）");
+      child.terminate();
+      return;
+    }
+  }
+
   void shutdown() {
     stop_flag.store(true, std::memory_order_release);
+    if (watchdog_thread.joinable()) watchdog_thread.join();
     askpass.stop();
     {
       std::lock_guard<std::mutex> lk(fwd_mu);
@@ -1172,6 +1276,12 @@ struct RemoteSession::Impl {
     child.stop();
     fail_all_pending();
     if (reader_thread.joinable()) reader_thread.join();
+    {
+      std::lock_guard<std::mutex> lk(info_mu);
+      progress_text.clear();
+      stage_deadline_ms = 0;
+      stage_timeout_sec = 0;
+    }
     {
       std::lock_guard<std::mutex> lk(cb_mu);
       on_wake = nullptr;
@@ -1185,51 +1295,10 @@ struct RemoteSession::Impl {
     bool hello_sent = false;
     bool need_uploaded = false;
 
-    auto set_failed = [&](const std::string& msg) {
-      const std::string err_tail = child.drain_stderr();
-      std::string summary;
-      std::string fallback;
-      size_t pos = 0;
-      while (pos < err_tail.size()) {
-        const size_t eol = err_tail.find_first_of("\r\n", pos);
-        std::string line = err_tail.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
-        pos = (eol == std::string::npos) ? err_tail.size() : eol + 1;
-        // 剥离 OpenSSH 主机指纹变更告警框的 @ 装饰边框，避免提示框满屏显示 @@@。
-        auto is_border = [](char c) { return c == '@' || c == ' ' || c == '\t' || c == '*'; };
-        while (!line.empty() && is_border(line.front())) line.erase(line.begin());
-        while (!line.empty() && is_border(line.back())) line.pop_back();
-        if (line.empty()) continue;
-        if (fallback.empty()) fallback = line;
-        if (line.find("WARNING:") != std::string::npos ||
-            line.find("Host key") != std::string::npos ||
-            line.find("Permission denied") != std::string::npos ||
-            line.find("Could not resolve") != std::string::npos ||
-            line.find("Connection") != std::string::npos ||
-            line.find("timed out") != std::string::npos ||
-            line.find("fatal:") != std::string::npos ||
-            line.find("error:") != std::string::npos) {
-          summary = line;
-          break;
-        }
-      }
-      if (summary.empty()) summary = fallback;
-      std::string full = msg;
-      if (!summary.empty()) full += "（" + summary + "）";
-      {
-        std::lock_guard<std::mutex> lk(info_mu);
-        last_error = full;
-      }
-      const RemoteConnState prev = state.load(std::memory_order_acquire);
-      state.store(prev == RemoteConnState::Ready ? RemoteConnState::Disconnected
-                                                 : RemoteConnState::Failed,
-                  std::memory_order_release);
-      fail_all_pending();
-      wake();
-    };
-
     auto start_mux_handshake = [&]() {
       mux_started = true;
       hello_sent = true;
+      set_progress("远端 agent 已就绪，握手中…", 20);
       // 立即异步发送 hello 获取远端 home/arch，不阻塞 reader_thread 读取响应
       std::thread([this]() {
         core::Json req = core::Json::object();
@@ -1238,22 +1307,19 @@ struct RemoteSession::Impl {
         std::string raw;
         if (!call_rpc(req, {}, resp, raw, 10000) ||
             !(resp.find("ok") && resp.find("ok")->boolean())) {
-          if (state.load(std::memory_order_acquire) == RemoteConnState::Connecting) {
-            {
-              std::lock_guard<std::mutex> lk(info_mu);
-              if (last_error.empty()) last_error = "远端 quanta-agent 握手超时";
-            }
-            state.store(RemoteConnState::Failed, std::memory_order_release);
-            wake();
-          }
+          if (state.load(std::memory_order_acquire) == RemoteConnState::Connecting)
+            fail_with("远端 quanta-agent 握手超时");
           return;
         }
         {
           std::lock_guard<std::mutex> lk(info_mu);
           if (const core::Json* h = resp.find("home"); h && h->is_string()) home = h->str();
           if (const core::Json* a = resp.find("arch"); a && a->is_string()) arch = a->str();
+          progress_text = "已连接";
+          stage_deadline_ms = 0;
+          stage_timeout_sec = 0;
+          state.store(RemoteConnState::Ready, std::memory_order_release);
         }
-        state.store(RemoteConnState::Ready, std::memory_order_release);
         wake();
       }).detach();
     };
@@ -1265,7 +1331,7 @@ struct RemoteSession::Impl {
       const ssize_t n = child.read_stdout(buf, sizeof(buf));
       if (n <= 0) {
         if (!stop_flag.load(std::memory_order_acquire))
-          set_failed(mux_started ? "SSH 连接已断开" : "SSH 连接失败");
+          fail_with(mux_started ? "SSH 连接已断开" : "SSH 连接失败");
         return;
       }
       std::string_view chunk(buf, static_cast<size_t>(n));
@@ -1292,34 +1358,39 @@ struct RemoteSession::Impl {
             std::string tag, r_os, r_arch;
             iss >> tag >> r_os >> r_arch;
             if (r_os != "Linux") {
-              set_failed("当前仅支持 Linux 远端主机（检测到: " + r_os + "）");
+              fail_with("当前仅支持 Linux 远端主机（检测到: " + r_os + "）");
               return;
             }
             const std::string agent_path = find_agent_binary(self_exe, r_arch);
             if (agent_path.empty()) {
-              set_failed("未找到对应架构的 quanta-agent-linux-" + r_arch +
-                         "，请先构建或放到 ~/.cache/quanta/agents/");
+              fail_with("未找到对应架构的 quanta-agent-linux-" + r_arch +
+                        "，请先构建或放到 ~/.cache/quanta/agents/");
               return;
             }
             std::ifstream in(core::io_path(agent_path), std::ios::binary);
             if (!in) {
-              set_failed("打不开本地 agent 文件: " + agent_path);
+              fail_with("打不开本地 agent 文件: " + agent_path);
               return;
             }
             std::ostringstream ss;
             ss << in.rdbuf();
-            const std::string payload = base64_encode_lines(ss.str()) + "__Q_EOF__\n";
+            const std::string agent_bytes = ss.str();
+            set_progress("上传 quanta-agent（" +
+                             std::to_string((agent_bytes.size() + 1023) / 1024) + " KB）…",
+                         60);
+            const std::string payload = base64_encode_lines(agent_bytes) + "__Q_EOF__\n";
             if (!child.write_all(payload)) {
-              set_failed("向远端传输 quanta-agent 失败");
+              fail_with("向远端传输 quanta-agent 失败");
               return;
             }
+            set_progress("等待远端启动 quanta-agent…", 30);
           }
         }
         continue;
       }
 
       if (!decoder.feed(chunk, [this](const core::MuxFrame& f) { dispatch_frame(f); })) {
-        set_failed("远端帧协议校验失败，连接已断开");
+        fail_with("远端帧协议校验失败，连接已断开");
         return;
       }
       (void)hello_sent;
@@ -1417,10 +1488,14 @@ struct RemoteSession::Impl {
 #endif
 
   std::mutex info_mu;
+  std::mutex err_mu;
   std::string target_host;
   std::string home;
   std::string arch;
   std::string last_error;
+  std::string progress_text;
+  long long stage_deadline_ms = 0;  // steady_clock 毫秒；0 表示当前阶段不设超时
+  int stage_timeout_sec = 0;
   std::mutex tool_mu;
   std::unordered_map<std::string, bool> tool_cache;
 
@@ -1437,6 +1512,7 @@ struct RemoteSession::Impl {
   std::vector<ForwardEntry> forwards;
 
   std::thread reader_thread;
+  std::thread watchdog_thread;
 };
 
 std::shared_ptr<RemoteSession> RemoteSession::create() {
@@ -1467,6 +1543,9 @@ bool RemoteSession::start_connect(const std::string& target_host, const std::str
     d.home.clear();
     d.arch.clear();
     d.last_error.clear();
+    d.progress_text = "启动 OpenSSH…";
+    d.stage_deadline_ms = 0;
+    d.stage_timeout_sec = 0;
   }
   {
     std::lock_guard<std::mutex> lk(d.cb_mu);
@@ -1510,9 +1589,13 @@ bool RemoteSession::start_connect(const std::string& target_host, const std::str
     d.askpass.stop();
     std::lock_guard<std::mutex> lk(d.info_mu);
     d.last_error = "无法启动 OpenSSH (ssh)，请确认已安装 OpenSSH 客户端";
+    d.progress_text.clear();
+    d.stage_deadline_ms = 0;
     d.state.store(RemoteConnState::Failed, std::memory_order_release);
     return false;
   }
+  d.set_progress("等待 SSH 认证/远端响应…");
+  d.watchdog_thread = std::thread([impl = impl_]() { impl->watchdog_loop(); });
   d.reader_thread = std::thread([impl = impl_, self_exe_path]() {
     impl->reader_loop(true, self_exe_path);
   });
@@ -1531,6 +1614,9 @@ bool RemoteSession::start_command(const std::vector<std::string>& argv,
     d.home.clear();
     d.arch.clear();
     d.last_error.clear();
+    d.progress_text = "启动本地 agent…";
+    d.stage_deadline_ms = 0;
+    d.stage_timeout_sec = 0;
   }
   {
     std::lock_guard<std::mutex> lk(d.cb_mu);
@@ -1574,6 +1660,11 @@ std::string RemoteSession::remote_arch() const {
 std::string RemoteSession::last_error() const {
   std::lock_guard<std::mutex> lk(impl_->info_mu);
   return impl_->last_error;
+}
+
+std::string RemoteSession::progress() const {
+  std::lock_guard<std::mutex> lk(impl_->info_mu);
+  return impl_->progress_text;
 }
 
 SshAskpassServer& RemoteSession::askpass() { return impl_->askpass; }

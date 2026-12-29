@@ -724,7 +724,8 @@ void sync_remote_panel(ui::Workspace& ws, HostServices& svc) {
         svc.active_remote->target_host(), ws.root_dir(),
         svc.active_remote->state() == RemoteConnState::Ready, false);
   } else if (svc.pending_remote) {
-    ws.remote_panel().set_connection(svc.pending_remote->target_host(), "", false, true);
+    ws.remote_panel().set_connection(svc.pending_remote->target_host(), "", false, true,
+                                     svc.pending_remote->progress());
   } else {
     ws.remote_panel().set_connection("", "", false, false);
   }
@@ -756,19 +757,31 @@ void start_remote_connect(ui::Workspace& ws, HostServices& svc, std::string host
       !initial_folder.empty() ? RemoteOpenMode::DirectFolder : mode;
   std::shared_ptr<RemoteSession> session = RemoteSession::create();
   svc.pending_remote = session;
+  svc.pending_remote_progress.clear();
   ws.set_remote_status(host, false, true);
   sync_remote_panel(ws, svc);
   ws.notify("正在连接 SSH: " + host + "…");
+  ws.remote_log("[SSH] 正在连接 " + host + "…\n");
+  ws.show_remote_log();
   if (!session->start_connect(host, svc.self_exe_path, svc.on_remote_wake)) {
     const std::string err = session->last_error();
     svc.pending_remote.reset();
+    svc.pending_remote_progress.clear();
     if (svc.active_remote)
       ws.set_remote_status(svc.active_remote->target_host(),
                            svc.active_remote->state() == RemoteConnState::Ready, false);
     else
       ws.set_remote_status("", false, false);
     sync_remote_panel(ws, svc);
+    ws.remote_log("[SSH] 连接失败：" + (err.empty() ? std::string("启动 OpenSSH 失败") : err) +
+                  "\n");
     ws.notify(err.empty() ? "启动 OpenSSH 失败" : err);
+  } else {
+    const std::string stage = session->progress();
+    svc.pending_remote_progress = stage;
+    ws.set_remote_progress(stage);
+    ws.remote_log("[SSH] " + stage + "\n");
+    sync_remote_panel(ws, svc);
   }
 }
 
@@ -778,6 +791,7 @@ void switch_to_local(ui::Workspace& ws, HostServices& svc) {
     svc.pending_remote->disconnect();
     svc.pending_remote.reset();
   }
+  svc.pending_remote_progress.clear();
   if (svc.active_remote) {
     if (!ws.root_dir().empty()) save_recent_remote_host(svc.active_remote->target_host(), ws.root_dir());
     svc.active_remote->watch_stop();
@@ -924,6 +938,16 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
 
   if (svc.pending_remote) {
     pump_askpass(svc.pending_remote);
+    const std::string stage = svc.pending_remote->progress();
+    if (stage != svc.pending_remote_progress) {
+      svc.pending_remote_progress = stage;
+      ws.set_remote_progress(stage);
+      if (!stage.empty())
+        ws.remote_log("[SSH] " + svc.pending_remote->target_host() + " · " + stage + "\n");
+      sync_remote_panel(ws, svc);
+      dirty = true;
+      non_term_dirty = true;
+    }
     const RemoteConnState st = svc.pending_remote->state();
     if (st == RemoteConnState::Ready) {
       auto ready_sess = std::move(svc.pending_remote);
@@ -931,13 +955,22 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       const RemoteOpenMode mode = svc.pending_remote_mode;
       svc.pending_remote_folder.clear();
       svc.pending_remote_mode = RemoteOpenMode::SmartPicker;
+      svc.pending_remote_progress.clear();
+      const std::string host = ready_sess->target_host();
+      const std::string home = ready_sess->home_dir();
+      const std::string folder_label = folder.empty() ? home : folder;
       apply_remote_session(ws, svc, std::move(ready_sess), folder, mode);
+      // 切换工作区时 reset_for_remote_switch 会清空输出面板，因此成功行在切换后补写。
+      ws.remote_log("[SSH] 已连接 " + host +
+                    (folder_label.empty() ? std::string() : "（" + folder_label + "）") + "\n");
       dirty = true;
       non_term_dirty = true;
     } else if (st == RemoteConnState::Failed || st == RemoteConnState::Disconnected) {
       const std::string err = svc.pending_remote->last_error();
+      const std::string host = svc.pending_remote->target_host();
       svc.pending_remote->disconnect();
       svc.pending_remote.reset();
+      svc.pending_remote_progress.clear();
       svc.pending_remote_folder.clear();
       svc.pending_remote_mode = RemoteOpenMode::SmartPicker;
       if (svc.active_remote)
@@ -946,7 +979,10 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       else
         ws.set_remote_status("", false, false);
       sync_remote_panel(ws, svc);
-      ws.notify(err.empty() ? "SSH 连接失败" : err);
+      ws.set_remote_progress("");
+      const std::string msg = err.empty() ? "SSH 连接失败" : err;
+      ws.remote_log("[SSH] 连接 " + host + " 失败：" + msg + "\n");
+      ws.notify(msg);
       dirty = true;
       non_term_dirty = true;
     }
@@ -959,6 +995,7 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       svc.remote_disconnect_notified = true;
       ws.set_remote_status(svc.active_remote->target_host(), false, false);
       sync_remote_panel(ws, svc);
+      ws.remote_log("[SSH] 与 " + svc.active_remote->target_host() + " 的连接已断开\n");
       ws.notify("SSH 连接已断开，点击左下角 SSH 或远程侧边栏可重新连接");
       dirty = true;
       non_term_dirty = true;

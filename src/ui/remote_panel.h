@@ -48,7 +48,7 @@ class RemotePanel {
   void set_actions(Actions actions) { actions_ = std::move(actions); }
   const Actions& actions() const { return actions_; }
   void set_connection(std::string host, std::string current_folder, bool connected,
-                      bool reconnecting);
+                      bool reconnecting, std::string progress = {});
   void set_hosts(std::vector<HostItem> hosts);
   void set_forwards(std::vector<ForwardItem> forwards);
 
@@ -108,6 +108,7 @@ class RemotePanel {
   std::string current_folder_;
   bool connected_ = false;
   bool reconnecting_ = false;
+  std::string progress_;
   std::vector<HostItem> hosts_;
   std::vector<ForwardItem> forwards_;
   Actions actions_;

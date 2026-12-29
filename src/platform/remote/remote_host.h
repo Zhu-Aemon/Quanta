@@ -53,6 +53,8 @@ class RemoteSession : public std::enable_shared_from_this<RemoteSession> {
   std::string home_dir() const;
   std::string remote_arch() const;
   std::string last_error() const;
+  /// 当前连接阶段文案（连接/上传 agent/握手等，供界面实时显示）。
+  std::string progress() const;
 
   SshAskpassServer& askpass();
   int wake_fd() const;

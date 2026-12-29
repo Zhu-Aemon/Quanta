@@ -48,11 +48,12 @@ void RemotePanel::resize(Rect area) {
 }
 
 void RemotePanel::set_connection(std::string host, std::string current_folder, bool connected,
-                                 bool reconnecting) {
+                                 bool reconnecting, std::string progress) {
   connected_host_ = std::move(host);
   current_folder_ = std::move(current_folder);
   connected_ = connected;
   reconnecting_ = reconnecting;
+  progress_ = std::move(progress);
   ++ui_rev_;
 }
 
@@ -110,6 +111,7 @@ double RemotePanel::content_height() const {
       if (h.expanded) total += static_cast<double>(h.folders.size()) * rh;
     }
   }
+  if (reconnecting_ && !connected_) total += rh;  // 连接中状态行
   if (connected_) {
     total += rh + std::max(1.0, static_cast<double>(forwards_.size())) * rh;
   }
@@ -179,6 +181,21 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
   p.clip(body);
 
   double y = body.y + 8.0 - scroll_.pos * rh;
+
+  // 连接中状态行：实时展示 SSH 连接/上传/握手阶段，避免点击后界面毫无反馈。
+  if (reconnecting_ && !connected_) {
+    const Rect srow{body.x + 6.0, y, std::max(20.0, body.w - 12.0), rh};
+    if (srow.bottom() >= body.y && srow.y <= body.bottom()) {
+      p.fill_rounded(srow, 6.0, t.accent.with_alpha(0.12));
+      const double base = srow.y + (rh - lh_) / 2.0 + asc_;
+      p.text(srow.x + 10.0, base, "\uf5c3", t.accent);
+      std::string lbl = "连接中: " + connected_host_;
+      if (!progress_.empty()) lbl += " · " + progress_;
+      const double tx = srow.x + 34.0;
+      p.text(tx, base, clip_utf8_text(p, lbl, std::max(20.0, srow.right() - 10.0 - tx)), t.accent);
+    }
+    y += rh;
+  }
 
   // 1) SSH 主机列表（~/.ssh/config + 历史主机及各自记忆过的项目目录）
   {

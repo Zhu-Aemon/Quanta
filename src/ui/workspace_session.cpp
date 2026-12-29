@@ -134,7 +134,29 @@ void Workspace::set_remote_status(std::string label, bool connected, bool reconn
   remote_label_ = std::move(label);
   remote_connected_ = connected;
   remote_reconnecting_ = reconnecting;
+  if (!reconnecting) remote_progress_.clear();
   full_repaint_ = true;
+}
+
+void Workspace::set_remote_progress(std::string progress) {
+  if (remote_progress_ == progress) return;
+  remote_progress_ = std::move(progress);
+  full_repaint_ = true;
+}
+
+void Workspace::remote_log(const std::string& text) { panel_.append(text); }
+
+void Workspace::show_remote_log() {
+  if (panel_.visible()) return;
+  for (auto& tm : terms_) tm->set_visible(false);
+  if (term_focused()) set_focus(FocusArea::Editor);
+  else sync_term_focus();
+  debug_out_.set_visible(false);
+  problems_view_.set_visible(false);
+  ports_view_.set_visible(false);
+  panel_max_ = false;
+  panel_.set_visible(true);
+  layout_views();
 }
 
 void Workspace::open_remote_sidebar() {

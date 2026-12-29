@@ -41,6 +41,8 @@ class SshAskpassServer {
 
   bool poll_request(AskpassPrompt& out);
   void respond(uint64_t id, bool accepted, const std::string& secret);
+  /// 是否有等待用户输入的口令/确认提示（排队中或已弹出尚未响应）。
+  bool pending() const;
 
   struct State;
 

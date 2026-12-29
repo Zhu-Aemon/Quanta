@@ -73,6 +73,7 @@ struct HostServices {
   std::string local_cpp_dap_cmd;
   bool local_warn_non_ascii_dap = false;
   std::shared_ptr<RemoteSession> pending_remote;
+  std::string pending_remote_progress;
   std::string pending_remote_folder;
   RemoteOpenMode pending_remote_mode = RemoteOpenMode::SmartPicker;
   std::shared_ptr<RemoteSession> active_remote;

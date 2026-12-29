@@ -373,6 +373,11 @@ bool SshAskpassServer::poll_request(AskpassPrompt& out) {
   return true;
 }
 
+bool SshAskpassServer::pending() const {
+  std::lock_guard<std::mutex> lk(state_->mu);
+  return !state_->queue.empty() || !state_->waiting.empty();
+}
+
 void SshAskpassServer::respond(uint64_t id, bool accepted, const std::string& secret) {
   SockT cs = kInvalidSock;
   {

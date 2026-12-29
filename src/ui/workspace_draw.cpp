@@ -1148,6 +1148,7 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     h = rev_mix(h, csv_active() ? 1u : 0u);
     h = rev_mix(h, static_cast<uint64_t>(hot_status_cmake_));
     h = rev_mix_str(h, remote_label_);
+    h = rev_mix_str(h, remote_progress_);
     h = rev_mix(h, remote_connected_ ? 1u : 0u);
     h = rev_mix(h, remote_reconnecting_ ? 1u : 0u);
     h = rev_mix_str(h, scm_.branch());
@@ -2432,17 +2433,19 @@ void Workspace::draw_status_bar(Painter& p) {
     UiCompactScope compact(p);
     const double clh = p.compact_line_height();
     const double casc = p.compact_ascent();
-    const bool remote = is_remote();
+    const bool remote = is_remote() || remote_reconnecting_;
     std::string rlbl = "SSH";
     if (remote) {
-      if (remote_reconnecting_)
-        rlbl = "SSH 重连中…";
-      else if (!remote_connected_)
+      if (remote_reconnecting_) {
+        rlbl = remote_label_.empty() ? std::string("SSH 连接中…")
+                                     : ("SSH 连接中: " + remote_label_);
+        if (!remote_progress_.empty()) rlbl += " · " + remote_progress_;
+      } else if (!remote_connected_)
         rlbl = "SSH 已断开";
       else if (!remote_label_.empty())
         rlbl = "SSH: " + remote_label_;
     }
-    const double max_rw = std::min(220.0, w_ * 0.28);
+    const double max_rw = std::min(360.0, w_ * 0.42);
     const double rw = std::min(max_rw, 18.0 + p.text_width(rlbl));
     status_remote_rect_ = Rect{left_x, status_y + 3.0, rw, st_h - 6.0};
     const bool hot = inside(status_remote_rect_, last_x_, last_y_);
