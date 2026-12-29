@@ -41,14 +41,24 @@ void Scm::set_visible(bool v) {
   }
 }
 
-void Scm::set_status(std::string_view raw, bool in_merge, bool in_rebase) {
+void Scm::set_status(std::string_view raw, ScmOp op) {
   status_ = core::parse_git_status(raw);
-  in_merge_ = in_merge;
-  in_rebase_ = in_rebase;
+  op_ = op;
   rebuild_rows();
   scroll_.clamp(static_cast<int>(rows_.size()), std::max(1.0, list_rect().h / row_h()));
   hot_row_ = -1;
   ++ui_rev_;
+}
+
+const char* Scm::op_title() const {
+  switch (op_) {
+    case ScmOp::Merge: return "合并中";
+    case ScmOp::Rebase: return "变基中";
+    case ScmOp::CherryPick: return "拣选中";
+    case ScmOp::Revert: return "回退中";
+    case ScmOp::Idle: break;
+  }
+  return "";
 }
 
 bool Scm::optimistic_toggle_stage(const std::string& path, bool unstage) {
@@ -182,7 +192,7 @@ void Scm::rebuild_rows() {
 Rect Scm::list_rect() const {
   const double hh = header_h();
   const double ch = commit_area_h();
-  const double op_h = (in_merge_ || in_rebase_) ? lh_ + 14.0 : 0.0;
+  const double op_h = op_active() ? lh_ + 14.0 : 0.0;
   const double top = area_.y + hh + ch + op_h;
   const double h = std::max(0.0, area_.bottom() - kFooterH - top);
   return Rect{area_.x, top, area_.w, h};
@@ -742,11 +752,11 @@ void Scm::draw(Painter& p, const Theme& t) {
   p.fill(Rect{area_.x, cy0 + ch - 1, area_.w, 1}, t.hairline);
 
   // 3) 若正在 merge / rebase，显示继续 / 中止操作条
-  if (in_merge_ || in_rebase_) {
+  if (op_active()) {
     const double oy = cy0 + ch;
     const double oh = lh_ + 14.0;
     p.fill(Rect{area_.x, oy, area_.w, oh}, t.syntax_error.with_alpha(0.10));
-    const char* title = in_rebase_ ? "变基中" : "合并中";
+    const char* title = op_title();
     p.text(area_.x + 10.0, oy + (oh - lh_) / 2.0 + asc_, title, t.syntax_error);
     const double aw = p.text_width("中止") + 14.0;
     const double cw2 = p.text_width("继续") + 14.0;

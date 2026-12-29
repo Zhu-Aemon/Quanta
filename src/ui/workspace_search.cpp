@@ -1674,12 +1674,17 @@ bool Workspace::poll_scm() {
     const std::string& main_root = roots[0];
     if (!is_remote() || scm_.visible()) {
       const std::string gdir = ws_join(main_root, ".git");
-      scm_in_merge_ = ws_stat(ws_join(gdir, "MERGE_HEAD")).exists;
-      scm_in_rebase_ = ws_stat(ws_join(gdir, "rebase-merge")).exists ||
-                       ws_stat(ws_join(gdir, "rebase-apply")).exists;
+      const auto has = [this, &gdir](const char* name) {
+        return ws_stat(ws_join(gdir, name)).exists;
+      };
+      // 按优先级判：变基期间也可能留着冲突文件，先看 rebase；cherry-pick/revert 各只看自己的头。
+      if (has("rebase-merge") || has("rebase-apply")) scm_op_ = ScmOp::Rebase;
+      else if (has("MERGE_HEAD")) scm_op_ = ScmOp::Merge;
+      else if (has("CHERRY_PICK_HEAD")) scm_op_ = ScmOp::CherryPick;
+      else if (has("REVERT_HEAD")) scm_op_ = ScmOp::Revert;
+      else scm_op_ = ScmOp::Idle;
     } else {
-      scm_in_merge_ = false;
-      scm_in_rebase_ = false;
+      scm_op_ = ScmOp::Idle;
     }
     std::map<std::string, char> marks;
     static const std::string kSep = "\n@@ROOT\n";
@@ -1690,7 +1695,7 @@ bool Workspace::poll_scm() {
       const std::string porcelain =
           out.substr(pos, cut == std::string::npos ? std::string::npos : cut - pos);
       // 面板只显示第一个根的分支状态；文件徽标要把每个根都收一遍
-      if (idx == 0) scm_.set_status(porcelain, scm_in_merge_, scm_in_rebase_);
+      if (idx == 0) scm_.set_status(porcelain, scm_op_);
       const std::string& root = roots[std::min(idx, roots.size() - 1)];
       for (size_t p0 = 0; p0 < porcelain.size();) {
         const size_t eol = porcelain.find('\n', p0);

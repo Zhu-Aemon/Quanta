@@ -177,6 +177,10 @@ void Workspace::open_git_log() {
     } else if (action_id == 12) {
       prompt_.open("从 " + c.short_hash + " 创建新分支", "", [this, sha = c.hash](const std::string& b) {
         if (b.empty() || !git_run_) return;
+        if (const std::string problem = core::git_branch_name_problem(b); !problem.empty()) {
+          notify(problem);
+          return;
+        }
         const std::string r = root_dir_.empty() ? "." : root_dir_;
         const std::string out = git_run_("git -C " + shell_quote(r) + " checkout -b " +
                                          shell_quote(b) + " " + shell_quote(sha) + " 2>&1");
@@ -223,7 +227,7 @@ void Workspace::refresh_git_log() {
     const std::string scope = all_branches ? "--all " : "";
     const std::string log_raw = runner(
         "git -C " + qroot + " log " + scope +
-        "--date-order --max-count=500 --date=short "
+        "--date-order --max-count=500 --date=short --decorate=full "
         "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%s%x1f%b%x1e" +
         err_null);
     auto commits = core::parse_git_log(log_raw);
@@ -626,12 +630,27 @@ void Workspace::scm_conflict_op(bool cont) {
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string qroot = shell_quote(root);
   std::string out;
-  if (scm_in_rebase_) {
-    out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true rebase --continue 2>&1"
-                        : "git -C " + qroot + " rebase --abort 2>&1");
-  } else if (scm_in_merge_) {
-    out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true merge --continue 2>&1"
-                        : "git -C " + qroot + " merge --abort 2>&1");
+  // 继续都要提交，用 -c core.editor=true 免得弹编辑器把后台线程挂住。
+  switch (scm_op_) {
+    case ScmOp::Rebase:
+      out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true rebase --continue 2>&1"
+                          : "git -C " + qroot + " rebase --abort 2>&1");
+      break;
+    case ScmOp::Merge:
+      out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true merge --continue 2>&1"
+                          : "git -C " + qroot + " merge --abort 2>&1");
+      break;
+    case ScmOp::CherryPick:
+      out = git_run_(cont ? "git -C " + qroot +
+                                 " -c core.editor=true cherry-pick --continue 2>&1"
+                          : "git -C " + qroot + " cherry-pick --abort 2>&1");
+      break;
+    case ScmOp::Revert:
+      out = git_run_(cont ? "git -C " + qroot + " -c core.editor=true revert --continue 2>&1"
+                          : "git -C " + qroot + " revert --abort 2>&1");
+      break;
+    case ScmOp::Idle:
+      break;
   }
   notify(git_last_msg(out));
   scm_refresh();
@@ -660,6 +679,10 @@ void Workspace::show_branch_picker() {
   items.push_back({"＋ 新建分支…", "从当前 HEAD 创建并切换", [this] {
     prompt_.open("新分支名", "", [this](const std::string& name) {
       if (name.empty() || !git_run_) return;
+      if (const std::string problem = core::git_branch_name_problem(name); !problem.empty()) {
+        notify(problem);
+        return;
+      }
       const std::string out = git_run_("git -C " + shell_quote(root_dir_) + " checkout -b " +
                                        shell_quote(name) + " 2>&1");
       notify(out.empty() ? "已创建并切换到分支 " + name : git_last_msg(out));
@@ -723,6 +746,10 @@ void Workspace::git_branch_menu(const core::GitBranch& b) {
   acts.push_back({"从此分支新建分支…", "checkout -b", [this, qroot, b] {
     prompt_.open("新分支名", "", [this, qroot, b](const std::string& nb) {
       if (nb.empty() || !git_run_) return;
+      if (const std::string problem = core::git_branch_name_problem(nb); !problem.empty()) {
+        notify(problem);
+        return;
+      }
       const std::string out = git_run_("git -C " + qroot + " checkout -b " + shell_quote(nb) +
                                        " " + shell_quote(b.name) + " 2>&1");
       notify(git_last_msg(out));
@@ -734,6 +761,10 @@ void Workspace::git_branch_menu(const core::GitBranch& b) {
     acts.push_back({"重命名分支…", b.name, [this, qroot, b] {
       prompt_.open("新分支名", b.name, [this, qroot, b](const std::string& nb) {
         if (nb.empty() || nb == b.name || !git_run_) return;
+        if (const std::string problem = core::git_branch_name_problem(nb); !problem.empty()) {
+          notify(problem);
+          return;
+        }
         const std::string out = git_run_("git -C " + qroot + " branch -m " + shell_quote(b.name) +
                                          " " + shell_quote(nb) + " 2>&1");
         notify(git_last_msg(out));
@@ -812,6 +843,10 @@ void Workspace::git_commit_menu(double x, double y, const core::GitCommit& c) {
   items.push_back({"从此创建新分支…", [this, qroot, c] {
     prompt_.open("新分支名", "", [this, qroot, c](const std::string& b) {
       if (b.empty() || !git_run_) return;
+      if (const std::string problem = core::git_branch_name_problem(b); !problem.empty()) {
+        notify(problem);
+        return;
+      }
       const std::string out = git_run_("git -C " + qroot + " checkout -b " + shell_quote(b) +
                                        " " + shell_quote(c.hash) + " 2>&1");
       notify(git_last_msg(out));

@@ -15445,6 +15445,25 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
   host.kill();
 }
 
+void test_git_child_environment() {
+  // 后台 git 子进程必须继承 GIT_OPTIONAL_LOCKS=0 / GIT_TERMINAL_PROMPT=0：
+  // 前者避免刷新抢 index.lock，后者避免 fetch/push 在后台等密码挂死。
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  platform::HostServices svc;
+  platform::bind_workspace_host(ws, svc, "headless", "gdb", false);
+  const char* locs = std::getenv("GIT_OPTIONAL_LOCKS");
+  const char* prompt = std::getenv("GIT_TERMINAL_PROMPT");
+  check(locs && std::string(locs) == "0",
+        "git 子进程环境设置 GIT_OPTIONAL_LOCKS=0（后台刷新不抢 index.lock）");
+  check(prompt && std::string(prompt) == "0",
+        "git 子进程环境设置 GIT_TERMINAL_PROMPT=0（后台操作不等交互输入）");
+#ifndef _WIN32
+  const std::string child =
+      platform::exec("echo \"$GIT_OPTIONAL_LOCKS/$GIT_TERMINAL_PROMPT\"").out;
+  check(child.find("0/0") != std::string::npos, "git 子进程环境经 shell 传递给子进程");
+#endif
+}
+
 void test_rebased_git_workflow(const fs::path& root) {
   if (platform::exec("git --version").code != 0) {
     std::printf("SKIP 未安装 git，跳过 Rebased Git 集成回归\n");
@@ -15809,6 +15828,87 @@ void test_rebased_git_workflow(const fs::path& root) {
       std::any_of(pp_after_tab.entries.begin(), pp_after_tab.entries.end(),
                   [](const auto& e) { return e.text == "Q" && e.x < 288.0; });
   check(!leaked_to_scm, "点击 SCM 面板外（标签栏等）正确释放提交框焦点，后续按键不再串入提交框");
+
+  // 5) cherry-pick 冲突：SCM 操作条识别 CHERRY_PICK_HEAD，点「中止」把仓库带回干净状态
+  {
+    // 上一段 pull 失败用例把 runner 换成了 mock，这里恢复真实 git
+    ws.set_git_runner([](const std::string& cmd) { return platform::exec(cmd).out; });
+    check(git_sh("checkout main").code == 0, "切换到 main 准备 cherry-pick 冲突场景");
+    check(git_sh("checkout -b cp-source").code == 0, "创建 cp-source 分支");
+    write_file(repo / "app.cpp", "int v = 100;\nint k = 2;\n");
+    git_sh("add app.cpp");
+    git_sh("commit -m \"cp: rewrite v\"");
+    git_sh("checkout main");
+    write_file(repo / "app.cpp", "int v = 200;\nint k = 2;\n");
+    git_sh("add app.cpp");
+    git_sh("commit -m \"main: rewrite v\"");
+    check(git_sh("cherry-pick cp-source").code != 0, "布置 cherry-pick 冲突（git 回报非零）");
+
+    ws.toggle_scm();  // 关
+    ws.toggle_scm();  // 开，触发 scm_refresh()
+    PositionPainter::Entry abort_btn{};
+    bool saw_cp_title = false;
+    for (int i = 0; i < 2000; ++i) {
+      ws.poll_scm();
+      PositionPainter pp_cp;
+      ws.draw(pp_cp);
+      for (const auto& e : pp_cp.entries) {
+        if (e.x >= 288.0) continue;
+        if (e.text == "拣选中") saw_cp_title = true;
+        if (e.text == "中止") abort_btn = e;
+      }
+      if (saw_cp_title && !abort_btn.text.empty()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(saw_cp_title, "cherry-pick 冲突时 SCM 操作条显示拣选中");
+    check(!abort_btn.text.empty(), "cherry-pick 冲突时 SCM 操作条提供中止按钮");
+    if (!abort_btn.text.empty()) ws.mouse_down(abort_btn.x + 4, abort_btn.baseline - 4, false);
+    for (int i = 0; i < 2000; ++i) {
+      ws.poll_scm();
+      if (git_sh("rev-parse -q --verify CHERRY_PICK_HEAD").code != 0) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(git_sh("rev-parse -q --verify CHERRY_PICK_HEAD").code != 0 &&
+              git_sh("status --porcelain").out.find("app.cpp") == std::string::npos &&
+              read_file(repo / "app.cpp") == "int v = 200;\nint k = 2;\n",
+          "SCM 操作条「中止」执行 cherry-pick --abort 并恢复工作区");
+  }
+
+  // 6) 非法分支名在本地就被拦下：不新建分支，并提示原因
+  {
+    ui::KeyEvent enter_cb;
+    enter_cb.key = ui::Key::Enter;
+    const std::string before = git_sh("branch --list").out;
+    PositionPainter::Entry branch_entry{};
+    {
+      PositionPainter pp;
+      ws.draw(pp);
+      for (const auto& e : pp.entries) {
+        if (e.x < 288.0 && e.text == "main") {
+          branch_entry = e;
+          break;
+        }
+      }
+    }
+    check(!branch_entry.text.empty(), "SCM 分支条显示当前分支 main");
+    if (!branch_entry.text.empty()) {
+      ws.mouse_down(branch_entry.x + 4, branch_entry.baseline - 4, false);
+      PositionPainter pp_pick;
+      ws.draw(pp_pick);
+      ws.text("新建分支");
+      ws.key(enter_cb);
+      ws.text("bad..name");
+      ws.key(enter_cb);
+    }
+    check(git_sh("branch --list").out == before, "非法分支名 bad..name 不会创建任何分支");
+    PositionPainter pp_toast;
+    ws.draw(pp_toast);
+    const bool saw_problem = std::any_of(pp_toast.entries.begin(), pp_toast.entries.end(),
+                                         [](const auto& e) {
+                                           return e.text.find("分支名不能包含") != std::string::npos;
+                                         });
+    check(saw_problem, "非法分支名提示具体原因而不丢给 git 报错");
+  }
 }
 
 void test_x11_scroll_and_retained_invariants(const fs::path& root) {
@@ -17221,6 +17321,7 @@ int main(int argc, char** argv) {
   test_ipython_data_panel_ui(temp.path);
   test_ipython_bridge_launch_injection(temp.path);
   test_ipython_bridge_real_e2e(temp.path);
+  test_git_child_environment();
   test_rebased_git_workflow(temp.path);
   test_x11_scroll_and_retained_invariants(temp.path);
   test_remote_ssh_and_agent_integration(temp.path);

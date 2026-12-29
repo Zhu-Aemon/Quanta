@@ -2182,6 +2182,44 @@ void test_git_model() {
   const std::string patch = core::build_single_hunk_patch(hdr, hunks[0]);
   check(patch.find("+++ b/a.cpp\n@@ -1,2 +1,3 @@\n int a;\n+int b;\n") != std::string::npos,
         "单 Hunk 补丁生成格式完整");
+
+  // 5) --decorate=full：完整 ref 前缀直接决定身份，不再猜“首段像不像远端名”
+  const std::string full_raw =
+      "d1\x1f" "d1\x1f\x1f" "HEAD -> refs/heads/main, refs/remotes/origin/main, "
+      "refs/remotes/origin/HEAD, tag: refs/tags/v1.0, refs/heads/feature/x\x1f"
+      "Alice\x1f" "a@b\x1f" "2026-12-14\x1f" "1 hour ago\x1f" "full refs\x1f\x1e";
+  auto full = core::parse_git_log(full_raw);
+  check(full.size() == 1 && full[0].is_head && full[0].refs.size() == 4 &&
+            full[0].refs[0].name == "main" &&
+            full[0].refs[0].kind == core::GitRef::Kind::Head &&
+            full[0].refs[1].name == "origin/main" &&
+            full[0].refs[1].kind == core::GitRef::Kind::Remote &&
+            full[0].refs[2].name == "v1.0" && full[0].refs[2].kind == core::GitRef::Kind::Tag &&
+            full[0].refs[3].name == "feature/x" &&
+            full[0].refs[3].kind == core::GitRef::Kind::Local,
+        "--decorate=full 完整 ref 正确分类（过滤 origin/HEAD，feature/x 不被误判为远端）");
+
+  // 6) 分支名本地校验（照 git check-ref-format --branch）
+  check(core::git_branch_name_problem("feature/x-1").empty() &&
+            core::git_branch_name_problem("修复/中文名").empty() &&
+            core::git_branch_name_problem("release-1.2").empty(),
+        "合法分支名通过本地校验");
+  check(!core::git_branch_name_problem("").empty() &&
+            !core::git_branch_name_problem("  ").empty() &&
+            !core::git_branch_name_problem("-lead").empty() &&
+            !core::git_branch_name_problem("a..b").empty() &&
+            !core::git_branch_name_problem("a//b").empty() &&
+            !core::git_branch_name_problem("a@{b").empty() &&
+            !core::git_branch_name_problem("trail/").empty() &&
+            !core::git_branch_name_problem("tail.").empty() &&
+            !core::git_branch_name_problem(".hidden").empty() &&
+            !core::git_branch_name_problem("x/.y").empty() &&
+            !core::git_branch_name_problem("x.lock").empty() &&
+            !core::git_branch_name_problem("has space").empty() &&
+            !core::git_branch_name_problem("a~b").empty() &&
+            !core::git_branch_name_problem("@").empty() &&
+            !core::git_branch_name_problem("HEAD").empty(),
+        "非法分支名（空、- 开头、..、//、@{、尾 /、尾 .、点开头段、.lock、空格、~、@、HEAD）全部被拦下");
 }
 
 void test_vfs_and_posix_paths(const fs::path& root) {

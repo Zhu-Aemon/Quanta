@@ -44,30 +44,40 @@ std::vector<GitRef> parse_decorations(std::string_view dec, bool& is_head_out) {
       refs.push_back({"HEAD", GitRef::Kind::Head});
       continue;
     }
+    // `--decorate=full` 给的是完整 ref（HEAD -> refs/heads/main、tag: refs/tags/v1、
+    // refs/remotes/origin/main），前缀直接说明身份，不用靠“首段像不像远端名”猜。
     if (part.rfind("HEAD -> ", 0) == 0) {
       is_head_out = true;
-      refs.push_back({std::string(trim_sv(part.substr(8))), GitRef::Kind::Head});
+      std::string_view t = trim_sv(part.substr(8));
+      if (t.rfind("refs/heads/", 0) == 0) t.remove_prefix(11);
+      refs.push_back({std::string(t), GitRef::Kind::Head});
       continue;
     }
     if (part.rfind("tag: ", 0) == 0) {
-      refs.push_back({std::string(trim_sv(part.substr(5))), GitRef::Kind::Tag});
+      std::string_view t = trim_sv(part.substr(5));
+      if (t.rfind("refs/tags/", 0) == 0) t.remove_prefix(10);
+      refs.push_back({std::string(t), GitRef::Kind::Tag});
       continue;
     }
-    const bool remote = part.find('/') != std::string_view::npos &&
-                        part.rfind("origin/", 0) == 0;
-    if (remote) {
-      refs.push_back({std::string(part), GitRef::Kind::Remote});
-    } else {
-      // 其他远程如 upstream/main 也尽量按 '/' 与常见远端名区分，或者先看作 Remote/Local。
-      const size_t slash = part.find('/');
-      const bool looks_remote =
-          slash != std::string_view::npos && part.substr(0, slash) != "feat" &&
-          part.substr(0, slash) != "fix" && part.substr(0, slash) != "chore" &&
-          part.substr(0, slash) != "docs" && part.substr(0, slash) != "refactor" &&
-          part.substr(0, slash) != "release" && part.substr(0, slash) != "hotfix";
-      refs.push_back(
-          {std::string(part), looks_remote ? GitRef::Kind::Remote : GitRef::Kind::Local});
+    if (part.rfind("refs/heads/", 0) == 0) {
+      refs.push_back({std::string(part.substr(11)), GitRef::Kind::Local});
+      continue;
     }
+    if (part.rfind("refs/remotes/", 0) == 0) {
+      const std::string_view name = part.substr(13);
+      // origin/HEAD 是指向远端默认分支的符号引用，不单独挂胶囊。
+      if (name.size() >= 5 && name.compare(name.size() - 5, 5, "/HEAD") == 0) continue;
+      refs.push_back({std::string(name), GitRef::Kind::Remote});
+      continue;
+    }
+    if (part.rfind("refs/tags/", 0) == 0) {
+      refs.push_back({std::string(part.substr(10)), GitRef::Kind::Tag});
+      continue;
+    }
+    // 旧格式短名兜底（未带 --decorate=full）：只有 origin/ 能确认是远端；
+    // 猜首段会错判 feature/x 这类本地分支。
+    const bool remote = part.rfind("origin/", 0) == 0;
+    refs.push_back({std::string(part), remote ? GitRef::Kind::Remote : GitRef::Kind::Local});
   }
   return refs;
 }
@@ -110,6 +120,39 @@ bool is_porcelain_code(char c) {
 }
 
 }  // namespace
+
+std::string git_branch_name_problem(std::string_view name) {
+  // 照 git check-ref-format --branch 的规则在本地判，非法名不进 git 子进程。
+  while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.remove_prefix(1);
+  while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.remove_suffix(1);
+  if (name.empty()) return "请输入分支名";
+  if (name.front() == '-') return "分支名不能以 - 开头";
+  if (name == "@") return "分支名不能是 @";
+  if (name == "HEAD") return "分支名不能是 HEAD";
+  if (name.back() == '/') return "分支名不能以 / 结尾";
+  if (name.back() == '.') return "分支名不能以 . 结尾";
+  if (name.find("..") != std::string_view::npos) return "分支名不能包含 ..";
+  if (name.find("//") != std::string_view::npos) return "分支名不能包含连续的 /";
+  if (name.find("@{") != std::string_view::npos) return "分支名不能包含 @{";
+  for (char ch : name) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c < 0x20 || c == 0x7f) return "分支名不能包含控制字符";
+    if (c == ' ' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' ||
+        c == '\\')
+      return "分支名不能包含空格或 ~^:?*[\\ 等字符";
+  }
+  for (size_t pos = 0; pos <= name.size();) {
+    size_t slash = name.find('/', pos);
+    if (slash == std::string_view::npos) slash = name.size();
+    const std::string_view seg = name.substr(pos, slash - pos);
+    if (seg.empty()) return "分支名不能包含空的路径段";
+    if (seg.front() == '.') return "分支名每一段不能以 . 开头";
+    if (seg.size() >= 5 && seg.compare(seg.size() - 5, 5, ".lock") == 0)
+      return "分支名每一段不能以 .lock 结尾";
+    pos = slash + 1;
+  }
+  return {};
+}
 
 GitStatus parse_git_status(std::string_view raw) {
   GitStatus st;

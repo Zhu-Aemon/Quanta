@@ -124,6 +124,10 @@ std::vector<GitCommitFile> parse_git_commit_files(std::string_view raw);
 /// 解析 git for-each-ref 分支/标签列表（\x1f 分隔 HEAD/short/ref/upstream/track/date/subject）
 std::vector<GitBranch> parse_git_branches(std::string_view raw);
 
+/// 照 `git check-ref-format --branch` 的规则本地校验分支名；
+/// 空串表示可用，否则是给用户看的原因。
+std::string git_branch_name_problem(std::string_view name);
+
 /// 解析 git stash list --format=%gd%x1f%cr%x1f%gs
 std::vector<GitStash> parse_git_stashes(std::string_view raw);
 

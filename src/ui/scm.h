@@ -29,6 +29,9 @@ struct ScmEntry {
   }
 };
 
+/// 仓库里正在进行的 git 操作：决定 SCM 顶部操作条的标题，以及「继续/中止」跑哪条命令。
+enum class ScmOp { Idle, Merge, Rebase, CherryPick, Revert };
+
 /// 源代码管理视图：对标 Rebased / JetBrains Commit 工具窗（内联提交框 + 冲突/暂存/更改分组 + Diff/回滚）。
 class Scm {
  public:
@@ -60,8 +63,8 @@ class Scm {
   void set_visible(bool v);
   uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
-  /// 解析 `git status --porcelain=v1 -b` 输出，并可选传入当前是否处于 merge/rebase 中。
-  void set_status(std::string_view raw, bool in_merge = false, bool in_rebase = false);
+  /// 解析 `git status --porcelain=v1 -b` 输出，并传入当前进行到哪一步操作（merge/rebase/cherry-pick/revert）。
+  void set_status(std::string_view raw, ScmOp op = ScmOp::Idle);
   /// 乐观更新单文件或全部文件的暂存状态，让复选框点击在同一帧内生效，随后由后台 git status 对账。
   bool optimistic_toggle_stage(const std::string& path, bool unstage);
   bool optimistic_stage_all(bool stage_all);
@@ -147,6 +150,8 @@ class Scm {
   };
 
   void rebuild_rows();
+  bool op_active() const { return op_ != ScmOp::Idle; }
+  const char* op_title() const;
   double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
   double row_h() const { return lh_ + 8.0; }
   double branch_bar_h() const { return status_.branch.empty() ? 0.0 : std::max(24.0, lh_ + 4.0); }
@@ -161,8 +166,7 @@ class Scm {
 
   Actions actions_;
   core::GitStatus status_;
-  bool in_merge_ = false;
-  bool in_rebase_ = false;
+  ScmOp op_ = ScmOp::Idle;
   bool log_active_ = false;
   std::string message_;
   Rect area_;

@@ -1632,8 +1632,7 @@ class Workspace {
   uint64_t scm_generation_ = 0;
   uint64_t scm_result_generation_ = 0;
   bool scm_pending_ = false;  // 忙碌期间发生的工作区切换不能丢掉最后一次刷新。
-  bool scm_in_merge_ = false;
-  bool scm_in_rebase_ = false;
+  ScmOp scm_op_ = ScmOp::Idle;
 
   std::thread git_op_thread_;
   std::atomic<bool> git_op_running_{false};
