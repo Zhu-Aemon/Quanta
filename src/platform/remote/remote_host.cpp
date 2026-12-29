@@ -250,7 +250,8 @@ std::string build_bootstrap_sh(const std::string& ver) {
   // 远端不能留下 0 字节可执行文件，否则后续连接会一直 exec 空文件失败。
   return "sh -c 'arch=$(uname -m); dir=\"${XDG_CACHE_HOME:-$HOME/.cache}/quanta-agent/" + v +
          "-$arch\"; bin=\"$dir/quanta-agent\"; "
-         "if [ -s \"$bin\" ] && [ -x \"$bin\" ]; then printf \"__Q_READY__\\n\"; exec \"$bin\"; fi; "
+         "if [ -s \"$bin\" ] && [ -x \"$bin\" ] && \"$bin\" --probe >/dev/null 2>&1; then "
+         "printf \"__Q_READY__\\n\"; exec \"$bin\"; fi; "
          "printf \"__Q_NEED__ %s %s\\n\" \"$(uname -s)\" \"$arch\"; "
          "mkdir -p \"$dir\" || exit 1; tmp=\"$bin.tmp.$$\"; b64=\"$tmp.b64\"; ok=0; "
          "{ while IFS= read -r l; do case \"$l\" in __Q_EOF__) ok=1; break;; *) printf \"%s\\n\" \"$l\";; "

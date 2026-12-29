@@ -438,6 +438,9 @@ if(UNIX AND NOT APPLE)
       COMMENT "使用 zig 静态交叉编译 musl 版 quanta-agent (${QUANTA_AGENT_TRIPLE})")
     add_custom_target(quanta_agent ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/quanta-agent")
   else()
+    message(WARNING "未找到 zig：quanta-agent 将按本机 GLIBC 动态链接，"
+                    "上传到旧发行版服务器可能报 GLIBC_/GLIBCXX_ 版本不足；"
+                    "安装 zig 后可自动切换为 musl 静态构建。")
     add_executable(quanta_agent ${QUANTA_AGENT_SOURCES})
     set_target_properties(quanta_agent PROPERTIES OUTPUT_NAME quanta-agent)
     target_include_directories(quanta_agent PRIVATE src)
