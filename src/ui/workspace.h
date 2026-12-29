@@ -256,21 +256,45 @@ class Workspace {
   void close_ipython_panel();
   bool ipython_panel_visible() const { return ipython_panel_open_; }
   bool ipython_completion_active() const { return ipy_comp_active_; }
-  /// 专用 IPython 控制台的平台泵接口；shell id 与底部终端 terms_ 完全独立。
-  int ipython_shell_id() const { return ipython_shell_id_; }
-  bool ipython_wants_start(std::string& dir, std::string& command);
+  /// 右侧 IPython 多控制台：每个控制台有独立 shell/桥接目录/变量/图。
+  int ipython_console_count() const { return static_cast<int>(ipython_consoles_.size()); }
+  int active_ipython_index() const { return active_ipython_; }
+  void new_ipython_console();
+  void switch_ipython_console(int index);
+  void close_ipython_console(int index);
+  void rename_ipython_console(int index, const std::string& title);
+  const std::string& ipython_console_title(int index) const;
+  /// 平台泵接口（按控制台下标；不带下标的旧接口作用于当前活动控制台）：
+  int ipython_shell_id() const { return ipython_shell_id_at(active_ipython_); }
+  int ipython_shell_id_at(int index) const;
+  bool ipython_wants_start(std::string& dir, std::string& command) {
+    return ipython_wants_start_at(active_ipython_, dir, command);
+  }
   bool ipython_wants_start(std::string& dir) {
     std::string cmd;
     return ipython_wants_start(dir, cmd);
   }
-  void ipython_feed(std::string_view bytes);
-  bool ipython_take_input(std::string& out);
-  bool ipython_take_resize(int& cols, int& rows);
-  int ipython_cols() const;
-  int ipython_rows() const;
-  void ipython_set_running(bool v);
-  bool ipython_running() const;
-  bool ipython_wants_kill();
+  bool ipython_wants_start_at(int index, std::string& dir, std::string& command);
+  void ipython_feed(std::string_view bytes) { ipython_feed_at(active_ipython_, bytes); }
+  void ipython_feed_at(int index, std::string_view bytes);
+  bool ipython_take_input(std::string& out) {
+    return ipython_take_input_at(active_ipython_, out);
+  }
+  bool ipython_take_input_at(int index, std::string& out);
+  bool ipython_take_resize(int& cols, int& rows) {
+    return ipython_take_resize_at(active_ipython_, cols, rows);
+  }
+  bool ipython_take_resize_at(int index, int& cols, int& rows);
+  int ipython_cols() const { return ipython_cols_at(active_ipython_); }
+  int ipython_cols_at(int index) const;
+  int ipython_rows() const { return ipython_rows_at(active_ipython_); }
+  int ipython_rows_at(int index) const;
+  void ipython_set_running(bool v) { ipython_set_running_at(active_ipython_, v); }
+  void ipython_set_running_at(int index, bool v);
+  bool ipython_running() const { return ipython_running_at(active_ipython_); }
+  bool ipython_running_at(int index) const;
+  bool ipython_wants_kill() { return ipython_wants_kill_at(active_ipython_); }
+  bool ipython_wants_kill_at(int index);
   Rect ipython_dock_rect() const { return ipython_dock_rect_; }
   Rect ipython_data_rect() const { return data_dock_rect_; }
   Rect ipython_console_rect() const { return ipython_console_body_rect_; }
@@ -281,9 +305,15 @@ class Workspace {
   bool ipython_bridge_active() const { return !ipython_bridge_dir_.empty(); }
   /// 读取桥接快照（仅文件 mtime/size 变化时解析）；返回界面是否需要重绘。
   bool data_tick();
+  bool data_tick_impl();
+  void sync_plot_image();
+  void handle_data_plot_action(int action);
   const core::IpythonDataSnapshot& ipython_data_snapshot() const {
     return data_panel_.snapshot();
   }
+  /// 供测试/统计观察当前数据面板页签（变量/图）。
+  int ipython_data_page() const { return static_cast<int>(data_panel_.page()); }
+  int ipython_plot_index() const { return data_panel_.plot_index(); }
   /// 打开变量只读预览标签（同名复用）或 matplotlib 图预览标签。
   void open_data_variable(int index);
   void open_data_figure(int index);
@@ -572,6 +602,7 @@ class Workspace {
     ProblemsList,
     GitLogFilter,
     DebugConsole,
+    DataSearch,
   };
   enum class UiLayer {
     MenuBar,
@@ -1037,9 +1068,10 @@ class Workspace {
   struct ReplLaunch {
     std::string command;
     bool ipython = false;
+    std::string bridge_dir;
   };
   /// 项目解释器 -m IPython → PATH ipython/ipython3 → 项目解释器 -i，两套 REPL 共用。
-  ReplLaunch repl_launch_command(bool simple_prompt);
+  ReplLaunch repl_launch_command(bool simple_prompt, const std::string& bridge_override = {});
   /// 普通终端标签已退出时标记为下次打开重启（IPython 走右侧专用控制台）。
   void restart_terminal_if_dead(int idx);
   void draw_repl_input(Painter& p);
@@ -1048,8 +1080,25 @@ class Workspace {
   void start_ipython_console(bool clear_terminal);
   bool read_png_argb(const std::string& full_path, std::vector<unsigned char>& pixels, int& width,
                      int& height);
-  void handle_ipython_feed(std::string_view bytes);
-  std::string ipython_marker_buf_;
+  struct IpythonConsole {
+    std::string title;
+    int shell_id = 0;
+    std::unique_ptr<Terminal> term;
+    std::string bridge_override;
+    std::string bridge_dir;
+    std::string launch_command;
+    bool pending_start = false;
+    bool kill_requested = false;
+    bool ipython_mode = false;
+    std::string marker_buf;
+    std::set<std::string> inline_files;
+  };
+  IpythonConsole* ipy_at(int index);
+  const IpythonConsole* ipy_at(int index) const;
+  IpythonConsole* ipy_active() { return ipy_at(active_ipython_); }
+  const IpythonConsole* ipy_active() const { return ipy_at(active_ipython_); }
+  void ensure_ipy_console_terminal(IpythonConsole& console);
+  void sync_active_ipython();
   void queue_ipython_payload(const std::string& payload);
   void draw_ipython_dock(Painter& p);
   void schedule_ipython_completion(bool force = false);
@@ -1232,17 +1281,23 @@ class Workspace {
   SearchView search_view_;
   DebugPanel debug_panel_;
   DataPanel data_panel_;
-  // 右侧 IPython dock：上半 DataPanel，下半专用 Terminal；关闭只隐藏不杀进程。
-  std::unique_ptr<Terminal> ipython_term_;
-  int ipython_shell_id_ = 0;
+  // 右侧 IPython dock：上半 DataPanel，下半多控制台；关闭只隐藏不杀进程。
+  // ipython_term_ 指向当前活动控制台的 Terminal，不持有所有权。
+  Terminal* ipython_term_ = nullptr;
+  std::vector<std::unique_ptr<IpythonConsole>> ipython_consoles_;
+  int active_ipython_ = -1;
+  int ipython_title_seq_ = 0;
   bool ipython_panel_open_ = false;
   double ipython_panel_w_ = 380;
-  bool ipython_pending_ = false;
-  bool ipython_kill_ = false;
   bool ipython_drag_ = false;
   bool ipython_selecting_ = false;
   bool ipython_data_visible_ = true;
   int hot_ipython_btn_ = 0;
+  std::vector<Rect> ipy_tab_rects_;
+  std::vector<Rect> ipy_tab_close_rects_;
+  Rect ipy_new_btn_{};
+  int hot_ipy_tab_ = -1;
+  bool hot_ipy_new_ = false;
   bool ipy_comp_active_ = false;
   bool ipy_comp_pending_ = false;
   bool ipy_comp_waiting_ = false;
@@ -1416,10 +1471,9 @@ class Workspace {
 
   ProcessHost* repl_ = nullptr;
   bool repl_ipython_ = false;  // 当前 REPL 是否跑在真实 IPython 上（决定 --simple-prompt / %run）
-  std::string ipython_launch_command_;
+  // 当前活动控制台的桥接目录镜像（供数据面板轮询/补全/图打开使用）。
   std::string ipython_bridge_dir_;
-  // 已插入 IPython 终端的内嵌图（figures/fig_xxxx.png）：OSC 标记与快照轮询两条路径共用，避免重复插图。
-  std::set<std::string> ipython_inline_files_;
+  std::string plot_image_key_;
   std::string data_tick_dir_;  // 上次轮询的桥接目录，目录变化时丢弃旧快照
   std::string data_tick_content_;  // 上次读到的 snapshot 原文，用于内容级比对
   bool data_tick_content_valid_ = false;

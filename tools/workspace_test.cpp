@@ -13605,15 +13605,24 @@ void test_ipython_data_panel_scrolling() {
   };
   check(has_entry(painter, "v00") && !has_entry(painter, "v23"),
         "数据面板：列表超出可视高度时只绘制可见变量行");
-  const ui::DataPanelHit hit_main = panel.mouse_down(20, 60 + 13);
-  const ui::DataPanelHit hit_summary = panel.mouse_down(20, 86 + 13);
+  const auto entry_cy = [&](const PositionPainter& p, const std::string& text) {
+    for (const auto& e : p.entries) {
+      if (e.text == text) return e.baseline - p.ascent() + p.line_height() / 2;
+    }
+    return -1.0;
+  };
+  const double v00_y = entry_cy(painter, "v00");
+  const double v00_summary_y = entry_cy(painter, "value = 0");
+  check(v00_y > 0 && v00_summary_y > v00_y, "数据面板：变量名与摘要行均绘制");
+  const ui::DataPanelHit hit_main = panel.mouse_down(20, v00_y);
+  const ui::DataPanelHit hit_summary = panel.mouse_down(20, v00_summary_y);
   check(hit_main.kind == ui::DataPanelHit::Kind::Variable && hit_main.index == 0 &&
             hit_summary.kind == ui::DataPanelHit::Kind::Variable && hit_summary.index == 0,
         "数据面板：变量主行与摘要行点击都映射到同一变量");
   HoverPainter no_hover;
   panel.draw(no_hover, theme);
   check(hover_fill_count(no_hover) == 0, "数据面板：无悬停时不绘制行高亮");
-  panel.mouse_move(20, 60 + 13);
+  panel.mouse_move(20, v00_y);
   HoverPainter with_hover;
   panel.draw(with_hover, theme);
   check(hover_fill_count(with_hover) > 0, "数据面板：鼠标悬停变量行时绘制高亮");
@@ -13638,10 +13647,13 @@ void test_ipython_data_panel_scrolling() {
             has_entry(painter, "图 2  figures/fig_0002.png"),
         "数据面板：滚轮滚动列表后显示后续变量与图项");
 
-  panel.resize({0, 0, 240, 1400});
+  panel.resize({0, 0, 240, 1800});
   panel.clear();
   panel.set_snapshot(snap);
-  const double fig_row_y = 34 + (1 + 24 * 2 + 1) * 26 + 13;
+  PositionPainter tall;
+  panel.draw(tall, theme);
+  const double fig_row_y = entry_cy(tall, "图 1  figures/fig_0001.png");
+  check(fig_row_y > 0, "数据面板：高面板下列出图项");
   const ui::DataPanelHit fig_hit = panel.mouse_down(20, fig_row_y);
   check(fig_hit.kind == ui::DataPanelHit::Kind::Figure && fig_hit.index == 0,
         "数据面板：点击图项映射到对应图序号");
@@ -14138,6 +14150,311 @@ void test_ipython_data_panel_ui(const fs::path& root) {
     }
     fs::remove(keybindings, kbec);
   }
+}
+
+void test_ipython_spyder_panels(const fs::path& root) {
+  const fs::path project = root / "ipy-spyder-panels";
+  const fs::path script = project / "main.py";
+  write_file(script, "x = 1\n");
+  const auto make_png = [](const fs::path& path, double r, double g, double b) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 160, 100);
+    cairo_t* cr = cairo_create(surf);
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    const bool ok = cairo_surface_write_to_png(surf, path.string().c_str()) == CAIRO_STATUS_SUCCESS;
+    cairo_surface_destroy(surf);
+    return ok;
+  };
+
+  class RecordingClipboard : public ui::Clipboard {
+   public:
+    std::string value;
+    std::string image;
+    std::string get() override { return value; }
+    void set(std::string_view text) override { value = std::string(text); }
+    std::string get_image() override { return image; }
+    void set_image(std::string_view png) override { image = std::string(png); }
+  };
+
+  class ImageCountingPainter : public PositionPainter {
+   public:
+    void image(ui::Rect, const unsigned char*, int, int) override { ++images; }
+    int images = 0;
+  };
+
+  PositionPainter base;
+  RecordingClipboard clip;
+  ui::Workspace ws(ui::resolve_theme("Solarized Light"));
+  ws.set_metrics(base.advance(), 16.0, base.line_height(), base.ascent());
+  ws.resize(1280, 860);
+  ws.set_clipboard(&clip);
+  ws.tool_checker = [](const std::string& cmd) {
+    return cmd.find(" -m IPython") != std::string::npos;
+  };
+  ws.open_folder(core::from_path(project));
+  ws.open_path(core::from_path(script));
+
+  const auto shown = [&](std::string_view needle) {
+    PositionPainter p;
+    ws.draw(p);
+    return std::any_of(p.entries.begin(), p.entries.end(), [&](const auto& e) {
+      return e.text.find(needle) != std::string::npos;
+    });
+  };
+  const auto header_rect = [&]() {
+    const ui::Rect dock = ws.ipython_dock_rect();
+    const ui::Rect data = ws.ipython_data_rect();
+    const double top = data.empty() ? dock.y : data.bottom();
+    const double bottom = ws.ipython_console_rect().y;
+    return ui::Rect{dock.x, top, dock.w, std::max(0.0, bottom - top)};
+  };
+  const auto click_text = [&](const std::string& needle, bool exact, bool double_click, int which,
+                              const std::function<bool(double, double)>& where) {
+    PositionPainter p;
+    ws.draw(p);
+    std::vector<std::pair<double, double>> hits;
+    for (const auto& e : p.entries) {
+      const bool match = exact ? e.text == needle : e.text.find(needle) != std::string::npos;
+      if (!match) continue;
+      const double cy = e.baseline - p.ascent() + p.line_height() / 2;
+      if (where && !where(e.x + 2, cy)) continue;
+      hits.emplace_back(e.x + 2, cy);
+    }
+    if (which < 0 || which >= static_cast<int>(hits.size())) return false;
+    const auto hit = hits[static_cast<size_t>(which)];
+    ws.mouse_down(hit.first, hit.second, false, false, false, double_click);
+    ws.mouse_up(hit.first, hit.second);
+    return true;
+  };
+  const auto click_in_data = [&](const std::string& needle, bool exact, bool double_click = false,
+                                 int which = 0) {
+    const ui::Rect dr = ws.ipython_data_rect();
+    return click_text(needle, exact, double_click, which, [&](double x, double y) {
+      return !dr.empty() && x >= dr.x && x <= dr.right() && y >= dr.y && y <= dr.bottom();
+    });
+  };
+  const auto click_in_header = [&](const std::string& needle, bool exact,
+                                   bool double_click = false, int which = 0) {
+    return click_text(needle, exact, double_click, which, [&](double, double y) {
+      const ui::Rect hr = header_rect();
+      return !hr.empty() && y >= hr.y && y < hr.bottom();
+    });
+  };
+
+  ui::KeyEvent toggle;
+  toggle.ctrl = true;
+  toggle.shift = true;
+  toggle.code = 'x';
+  ws.key(toggle);
+  check(ws.ipython_panel_visible() && ws.ipython_console_count() == 1 &&
+            ws.ipython_console_title(0) == "IPython" && ws.ipython_shell_id_at(0) > 0 &&
+            ws.active_ipython_index() == 0,
+        "多控制台：打开面板创建默认 IPython 控制台");
+  std::string dir0;
+  std::string cmd0;
+  check(ws.ipython_wants_start_at(0, dir0, cmd0) &&
+            cmd0.find("QUANTA_BRIDGE_DIR=") != std::string::npos,
+        "多控制台：默认控制台请求启动并注入桥接目录");
+  ws.ipython_set_running_at(0, true);
+  std::string startup0;
+  ws.ipython_take_input_at(0, startup0);
+  const int sid0 = ws.ipython_shell_id_at(0);
+  const std::string base_bridge = core::ipython_bridge_dir(core::from_path(project));
+  check(ws.ipython_bridge_dir() == base_bridge, "多控制台：默认控制台沿用工作区桥接目录");
+
+  check(click_in_header("+", true), "多控制台：控制台栏有新建按钮");
+  check(ws.ipython_console_count() == 2 && ws.active_ipython_index() == 1 &&
+            ws.ipython_console_title(1) == "IPython 2",
+        "多控制台：点击 + 新建独立控制台并切到新标签");
+  const int sid1 = ws.ipython_shell_id_at(1);
+  std::string dir1;
+  std::string cmd1;
+  check(sid1 > 0 && sid1 != sid0 && ws.ipython_wants_start_at(1, dir1, cmd1) &&
+            cmd1.find("QUANTA_BRIDGE_DIR=") != std::string::npos,
+        "多控制台：每个控制台有独立 shell id 与启动命令");
+  const std::string bridge2 = ws.ipython_bridge_dir();
+  check(bridge2 == base_bridge + "/console_" + std::to_string(sid1) && bridge2 != base_bridge,
+        "多控制台：新控制台使用独立桥接/快照目录");
+  ws.ipython_set_running_at(1, true);
+  std::string startup1;
+  ws.ipython_take_input_at(1, startup1);
+
+  const fs::path b1 = core::to_path(base_bridge);
+  const fs::path b2 = core::to_path(bridge2);
+  std::error_code ec;
+  fs::create_directories(b1 / "figures", ec);
+  fs::create_directories(b2 / "figures", ec);
+  write_file(b1 / "snapshot.json",
+             R"J({"version":1,"vars":[{"name":"only_first","type":"int","summary":"first = 1"}],"figures":[],"error":""})J");
+  write_file(b2 / "snapshot.json",
+             R"J({"version":1,"vars":[{"name":"only_second","type":"int","summary":"second = 2"}],"figures":[],"error":""})J");
+  check(ws.data_tick() && shown("second = 2") && !shown("first = 1"),
+        "多控制台：变量面板显示当前控制台快照");
+  check(click_in_header("IPython", true), "多控制台：点击标签切换到第一个控制台");
+  check(ws.active_ipython_index() == 0 && ws.ipython_shell_id() == sid0 &&
+            ws.ipython_bridge_dir() == base_bridge,
+        "多控制台：标签切换恢复对应 shell 与桥接目录");
+  check(ws.data_tick() && shown("first = 1") && !shown("second = 2"),
+        "多控制台：切换控制台后变量面板刷新为该控制台快照");
+  check(click_in_header("IPython 2", true), "多控制台：切回第二个控制台");
+  check(ws.data_tick() && shown("second = 2") && !shown("first = 1"),
+        "多控制台：切回后显示第二个控制台快照");
+
+  check(click_in_header("IPython 2", true, true), "多控制台：双击标签重命名");
+  check(shown("重命名控制台"), "多控制台：双击标签弹出重命名输入框");
+  ws.text("因子分析");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ws.key(enter);
+  check(ws.ipython_console_title(1) == "因子分析" && shown("因子分析"),
+        "多控制台：重命名后标签显示新名称");
+
+  {
+    PositionPainter p;
+    ws.draw(p);
+    const ui::Rect hr = header_rect();
+    std::vector<std::pair<double, double>> closes;
+    for (const auto& e : p.entries) {
+      if (e.text != "×") continue;
+      const double cy = e.baseline - p.ascent() + p.line_height() / 2;
+      if (cy < hr.y || cy >= hr.bottom()) continue;
+      if (e.x + 2 > ws.ipython_dock_rect().x + ws.ipython_dock_rect().w * 0.6) continue;
+      closes.emplace_back(e.x + 2, cy);
+    }
+    std::sort(closes.begin(), closes.end());
+    check(closes.size() >= 2, "多控制台：每个标签带关闭按钮");
+    if (closes.size() >= 2) {
+      ws.mouse_down(closes[1].first, closes[1].second, false);
+      ws.mouse_up(closes[1].first, closes[1].second);
+    }
+  }
+  check(ws.ipython_console_count() == 1 && ws.active_ipython_index() == 0 &&
+            ws.ipython_console_title(0) == "IPython" && ws.ipython_shell_id() == sid0,
+        "多控制台：关闭标签后切换到剩余控制台");
+
+  {
+    PositionPainter p;
+    ws.draw(p);
+    const ui::Rect hr = header_rect();
+    std::pair<double, double> close{-1, -1};
+    for (const auto& e : p.entries) {
+      if (e.text != "×") continue;
+      const double cy = e.baseline - p.ascent() + p.line_height() / 2;
+      if (cy < hr.y || cy >= hr.bottom()) continue;
+      if (e.x + 2 > ws.ipython_dock_rect().x + ws.ipython_dock_rect().w * 0.6) continue;
+      close = {e.x + 2, cy};
+      break;
+    }
+    if (close.first >= 0) {
+      ws.mouse_down(close.first, close.second, false);
+      ws.mouse_up(close.first, close.second);
+    }
+  }
+  check(ws.ipython_console_count() == 0 && !ws.ipython_panel_visible() &&
+            ws.ipython_bridge_dir().empty(),
+        "多控制台：关闭最后一个控制台后收起面板");
+
+  ws.key(toggle);
+  check(ws.ipython_panel_visible() && ws.ipython_console_count() == 1 &&
+            ws.ipython_bridge_dir() == base_bridge,
+        "数据面板：重新打开面板创建新的默认控制台");
+  std::string dir_re;
+  std::string cmd_re;
+  check(ws.ipython_wants_start(dir_re, cmd_re), "数据面板：重开面板重新请求启动");
+  ws.ipython_set_running(true);
+
+  const fs::path fig1 = b1 / "figures" / "fig_0001.png";
+  const fs::path fig2 = b1 / "figures" / "fig_0002.png";
+  check(make_png(fig1, 0.2, 0.5, 0.8) && make_png(fig2, 0.8, 0.3, 0.2),
+        "Plots：生成两张测试图");
+  write_file(
+      b1 / "snapshot.json",
+      R"J({"version":1,"vars":[
+    {"name":"alpha","type":"int","shape":"","summary":"value = 42","preview":""},
+    {"name":"df","type":"DataFrame","shape":"(2, 2)","summary":"df summary","preview":"",
+     "table":{"columns":["a","b"],"index":["0","1"],"rows":[["1","中文"],["2","4"]],"truncated":false}},
+    {"name":"beta","type":"float","shape":"","summary":"beta = 3.5","preview":""}
+  ],"figures":[{"file":"figures/fig_0001.png"},{"file":"figures/fig_0002.png"}],"error":""})J");
+  check(ws.data_tick(), "数据面板：加载含表格与两张图的快照");
+  check(shown("变量 (3)") && shown("图 (2)") && shown("Name") && shown("Type") &&
+            shown("Size") && shown("alpha") && shown("df") && shown("beta") &&
+            shown("DataFrame") && shown("(2, 2)") && shown("value = 42") &&
+            shown("fig_0001.png"),
+        "数据面板：变量表列头与变量/图条目全部绘制");
+
+  check(click_in_data("过滤变量", false), "变量过滤：点击过滤框聚焦");
+  check(ws.focus_area() == ui::Workspace::FocusArea::DataSearch,
+        "变量过滤：点击后焦点进入过滤输入框");
+  ws.text("df");
+  check(shown("df") && shown("DataFrame") && !shown("alpha") && !shown("beta"),
+        "变量过滤：按名称/类型/值过滤变量列表");
+  {
+    ui::KeyEvent bs;
+    bs.key = ui::Key::Backspace;
+    ws.key(bs);
+    ws.key(bs);
+    ws.key(bs);
+  }
+  check(shown("alpha") && shown("beta"), "变量过滤：清空过滤后恢复全部变量");
+  ui::KeyEvent esc;
+  esc.key = ui::Key::Escape;
+  ws.key(esc);
+  check(ws.focus_area() != ui::Workspace::FocusArea::DataSearch,
+        "变量过滤：Esc 退出过滤输入框");
+
+  check(click_in_data("df", true), "变量浏览器：点击变量名打开预览标签");
+  check(shown("变量：df") && shown("类型：DataFrame") && shown("形状：(2, 2)") &&
+            shown("Index") && shown("中文") && shown("df  [DataFrame]"),
+        "变量浏览器：DataFrame 以结构化表格网格显示");
+
+  check(click_in_data("图 (2)", true), "Plots：点击「图」页签切换");
+  check(ws.ipython_data_page() == 1, "Plots：切换到图页");
+  check(shown("上张") && shown("下张") && shown("缩小") && shown("放大") && shown("适应") &&
+            shown("保存") && shown("全存") && shown("复制") && shown("清除") &&
+            shown("1/2") && shown("fig_0001.png") && shown("100%"),
+        "Plots：工具条、当前图信息与缩放百分比绘制");
+  {
+    ImageCountingPainter p;
+    ws.draw(p);
+    check(p.images >= 1, "Plots：图页预览绘制当前 PNG");
+  }
+  check(click_in_data("下张", true), "Plots：点击下一张");
+  check(ws.ipython_plot_index() == 1 && shown("2/2") && shown("fig_0002.png"),
+        "Plots：下一张切换并刷新图与信息");
+  check(click_in_data("上张", true) && ws.ipython_plot_index() == 0,
+        "Plots：上一张切回");
+  check(click_in_data("放大", true) && shown("125%"), "Plots：放大更新缩放百分比");
+  check(click_in_data("适应", true) && shown("100%"), "Plots：适应窗口恢复 100%");
+
+  const fs::path out_dir = root / "ipy-spyder-save";
+  fs::create_directories(out_dir, ec);
+  std::string asked_name;
+  ws.pick_save_file = [&](const std::string& name) {
+    asked_name = name;
+    return (out_dir / ("saved_" + name)).string();
+  };
+  check(click_in_data("保存", true) && asked_name == "fig_0001.png" &&
+            fs::exists(out_dir / "saved_fig_0001.png") &&
+            read_file(out_dir / "saved_fig_0001.png") == read_file(fig1),
+        "Plots：保存当前图写出 PNG 文件");
+
+  const fs::path all_dir = root / "ipy-spyder-save-all";
+  fs::create_directories(all_dir, ec);
+  ws.pick_folder = [&](const std::string&) { return all_dir.string(); };
+  check(click_in_data("全存", true) && fs::exists(all_dir / "fig_0001.png") &&
+            fs::exists(all_dir / "fig_0002.png") &&
+            read_file(all_dir / "fig_0002.png") == read_file(fig2),
+        "Plots：保存全部写出全部图");
+
+  check(click_in_data("复制", true) && !clip.image.empty() && clip.image == read_file(fig1),
+        "Plots：复制当前图 PNG 到剪贴板");
+  check(click_in_data("清除", true), "Plots：点击清除");
+  check(ws.ipython_data_snapshot().figures.empty() && !fs::exists(fig1) && !fs::exists(fig2) &&
+            shown("还没有图"),
+        "Plots：清除删除图文件并清空图集");
 }
 
 void test_ipython_dock_layout_and_focus(const fs::path& root) {
@@ -18292,6 +18609,7 @@ int main(int argc, char** argv) {
   test_ipython_dock_real_ipython_pty(temp.path);
   test_ipython_data_panel_scrolling();
   test_ipython_data_panel_ui(temp.path);
+  test_ipython_spyder_panels(temp.path);
   test_ipython_bridge_launch_injection(temp.path);
   test_ipython_bridge_real_e2e(temp.path);
   test_git_show_version_rules();

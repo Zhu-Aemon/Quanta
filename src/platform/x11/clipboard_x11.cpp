@@ -17,13 +17,23 @@ void ClipboardX11::bind(Display* dpy, Window win) {
 
 void ClipboardX11::set(std::string_view text) {
   content_.assign(text);
+  image_ = false;
+  XSetSelectionOwner(dpy_, clip_, win_, CurrentTime);
+  XFlush(dpy_);
+}
+
+void ClipboardX11::set_image(std::string_view png) {
+  if (!dpy_ || png.empty()) return;
+  content_.assign(png);
+  image_ = true;
   XSetSelectionOwner(dpy_, clip_, win_, CurrentTime);
   XFlush(dpy_);
 }
 
 std::string ClipboardX11::get() {
   if (!dpy_) return {};
-  if (XGetSelectionOwner(dpy_, clip_) == win_) return content_;  // 自己刚复制的，不必走一轮往返
+  // 自己刚复制的，不必走一轮往返；自己放进去的是图片时没有文本可给。
+  if (XGetSelectionOwner(dpy_, clip_) == win_) return image_ ? std::string() : content_;
   const Atom prop = XInternAtom(dpy_, "QUANTA_CLIP", False);
   XConvertSelection(dpy_, clip_, utf8_, prop, win_, CurrentTime);
   XFlush(dpy_);
@@ -53,7 +63,7 @@ std::string ClipboardX11::get() {
 
 std::string ClipboardX11::get_image() {
   if (!dpy_) return {};
-  if (XGetSelectionOwner(dpy_, clip_) == win_) return {};  // 自己放进来的只有文本
+  if (XGetSelectionOwner(dpy_, clip_) == win_) return image_ ? content_ : std::string();
   const Atom prop = XInternAtom(dpy_, "QUANTA_CLIP_IMG", False);
   XConvertSelection(dpy_, clip_, png_, prop, win_, CurrentTime);
   XFlush(dpy_);
@@ -94,11 +104,18 @@ void ClipboardX11::serve_request(XEvent& ev) {
   if (req.property == None) req.property = req.target;  // ICCCM 老请求方的写法
 
   if (req.target == targets_) {
-    Atom list[2] = {utf8_, XA_STRING};
+    Atom list[3] = {utf8_, XA_STRING, png_};
+    int count = image_ ? 0 : 2;
+    if (image_) list[count++] = png_;
     XChangeProperty(dpy_, req.requestor, req.property, XA_ATOM, 32, PropModeReplace,
-                    reinterpret_cast<unsigned char*>(list), 2);
+                    reinterpret_cast<unsigned char*>(list), count);
     reply.property = req.property;
-  } else if (req.target == utf8_ || req.target == XA_STRING) {
+  } else if (image_ && req.target == png_) {
+    XChangeProperty(dpy_, req.requestor, req.property, png_, 8, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(content_.data()),
+                    static_cast<int>(content_.size()));
+    reply.property = req.property;
+  } else if (!image_ && (req.target == utf8_ || req.target == XA_STRING)) {
     XChangeProperty(dpy_, req.requestor, req.property, req.target, 8, PropModeReplace,
                     reinterpret_cast<const unsigned char*>(content_.data()),
                     static_cast<int>(content_.size()));

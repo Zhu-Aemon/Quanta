@@ -1,7 +1,9 @@
 #pragma once
 
-#include <memory>
+#include <array>
+#include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/ipython_bridge.h"
@@ -14,7 +16,7 @@ namespace ui {
 
 /// 数据面板里一次点击命中的条目。
 struct DataPanelHit {
-  enum class Kind { Nothing, Variable, Figure };
+  enum class Kind { Nothing, Variable, Figure, PageTab, Filter, PlotAction };
   Kind kind = Kind::Nothing;
   int index = -1;
 
@@ -24,9 +26,12 @@ struct DataPanelHit {
   bool operator!=(const DataPanelHit& other) const { return !(*this == other); }
 };
 
-/// 侧边栏“IPython 数据”视图：只读列出变量摘要与 matplotlib 图。
+/// 右侧 IPython dock 上半：变量浏览器（表格 + 过滤 + 结构化查看）与 Plots 绘图面板。
 class DataPanel {
  public:
+  enum class Page { Variables, Figures };
+  enum class PlotAction { Prev = 0, Next, ZoomIn, ZoomOut, Fit, Save, SaveAll, Copy, Clear };
+
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area) { area_ = area; }
   bool visible() const { return visible_; }
@@ -43,6 +48,26 @@ class DataPanel {
   double scroll_pos() const { return scroll_.pos; }
   uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
 
+  /// 页签：变量 / 图。
+  void set_page(Page page);
+  Page page() const { return page_; }
+  /// 变量过滤输入框（名称/类型/值子串匹配，忽略大小写）。
+  const std::string& filter() const { return filter_; }
+  void set_filter_focus(bool v);
+  bool filter_focused() const { return filter_focused_; }
+  void filter_append(std::string_view text);
+  void filter_backspace();
+  bool filter_caret_rect(double& x, double& y, double& h) const;
+
+  /// Plots 面板状态。
+  int plot_index() const { return plot_index_; }
+  void plot_step(int delta);
+  void plot_zoom_step(int dir);
+  void plot_fit();
+  double plot_zoom() const { return plot_zoom_; }
+  void set_plot_image(std::vector<unsigned char> pixels, int width, int height, std::string key);
+  void clear_figures();
+
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
   void scroll(double rows);
@@ -52,22 +77,38 @@ class DataPanel {
   static constexpr double kHeaderH = 34;
 
  private:
-  double row_h() const { return lh_ + 6; }
+  struct Row {
+    enum class Kind { Error, VarHeader, Variable, FigureHeader, Figure, EmptyVars };
+    Kind kind = Kind::Error;
+    int index = -1;
+    bool second = false;
+  };
   double header_h() const { return lh_ <= 21 ? kHeaderH : std::round(lh_ + 16.0); }
+  double tabs_h() const { return 24.0; }
+  double filter_h() const { return 24.0; }
+  double colhead_h() const { return 20.0; }
+  double toolbar_h() const { return 24.0; }
+  double row_h() const { return lh_ + 6; }
   Rect body() const {
     const double hh = header_h();
     return Rect{area_.x, area_.y + hh, area_.w, area_.h - hh};
   }
-  int error_row() const { return snapshot_.error.empty() ? -1 : 0; }
-  int vars_header_row() const { return snapshot_.error.empty() ? 0 : 1; }
-  int vars_first_row() const { return vars_header_row() + 1; }
-  int figs_header_row() const {
-    return vars_first_row() + static_cast<int>(snapshot_.variables.size()) * 2;
-  }
-  int figs_first_row() const { return figs_header_row() + 1; }
-  int total_rows() const { return figs_first_row() + static_cast<int>(snapshot_.figures.size()); }
-  DataPanelHit hit_for_row(int row) const;
+  Rect tabs_area() const;
+  Rect tab_rect(int index) const;
+  Rect filter_rect() const;
+  Rect colhead_rect() const;
+  double list_top() const;
+  Rect plot_toolbar_area() const;
+  Rect plot_action_rect(int action) const;
+  Rect plot_info_rect() const;
+  Rect plot_area_rect() const;
+  double measure(std::string_view text) const;
+  bool matches_filter(const core::IpythonVariable& variable) const;
+  std::vector<int> filtered_vars() const;
+  std::vector<Row> build_rows() const;
+  int visible_results() const;
   DataPanelHit hit_at(double x, double y) const;
+  double plot_fit_scale() const;
 
   core::IpythonDataSnapshot snapshot_;
   Rect area_;
@@ -79,9 +120,18 @@ class DataPanel {
   double adv_wide_ = 18;
   double lh_ = 20;
   double asc_ = 15;
+  Page page_ = Page::Variables;
+  std::string filter_;
+  bool filter_focused_ = false;
+  int plot_index_ = 0;
+  double plot_zoom_ = 0.0;  // <= 0 表示适应面板
+  std::vector<unsigned char> plot_pixels_;
+  int plot_w_ = 0;
+  int plot_h_ = 0;
+  std::string plot_key_;
 };
 
-/// 只读变量预览标签页：头部元信息 + 等宽表格文本，支持纵向滚动。
+/// 只读变量预览标签页：头部元信息 + 等宽表格文本/结构化网格，支持纵向与横向滚动。
 class DataPreviewTabContent final : public TabContent {
  public:
   explicit DataPreviewTabContent(const core::IpythonVariable& variable);
@@ -112,15 +162,28 @@ class DataPreviewTabContent final : public TabContent {
     int kind = 0;  // 0 标题/正文、1 元信息、2 表格预览
   };
   double row_h() const { return lh_ + 4; }
+  int total_rows() const;
   double visible_rows() const;
   void scroll_by_rows(double rows);
+  double measure(std::string_view text) const;
+  double table_total_width() const;
+  double index_col_width() const;
+  std::vector<double> table_col_widths() const;
+  void clamp_scroll_x();
 
   std::string key_;
   std::string title_;
   std::vector<Line> lines_;
-  uint64_t ui_rev_ = 0;
+  bool has_table_ = false;
+  bool table_truncated_ = false;
+  std::vector<std::string> table_columns_;
+  std::vector<std::string> table_index_;
+  std::vector<std::vector<std::string>> table_rows_;
+  int meta_lines_ = 0;
+  double scroll_x_ = 0.0;
+  Rect pane_;
   ScrollModel scroll_;
-  Rect pane_{};
+  uint64_t ui_rev_ = 0;
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;

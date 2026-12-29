@@ -25,6 +25,16 @@ void ClipboardMacOS::set(std::string_view text) {
   }
 }
 
+void ClipboardMacOS::set_image(std::string_view png) {
+  if (png.empty()) return;
+  @autoreleasepool {
+    NSPasteboard* pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    NSData* data = [NSData dataWithBytes:png.data() length:png.size()];
+    if (data) [pb setData:data forType:NSPasteboardTypePNG];
+  }
+}
+
 std::string ClipboardMacOS::get_image() {
   @autoreleasepool {
     NSPasteboard* pb = [NSPasteboard generalPasteboard];

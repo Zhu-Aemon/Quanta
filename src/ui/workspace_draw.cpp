@@ -361,6 +361,39 @@ void Workspace::layout_views() {
     ipython_restart_btn_ = Rect{bx, by, text_w, bh};
     bx -= 2.0 + text_w;
     ipython_data_toggle_btn_ = Rect{bx, by, text_w, bh};
+    ipy_tab_rects_.clear();
+    ipy_tab_close_rects_.clear();
+    ipy_new_btn_ = Rect{};
+    if (!ipython_consoles_.empty()) {
+      const double left = ipython_console_header_rect_.x + 6.0;
+      const double right_limit =
+          !ipython_data_toggle_btn_.empty() ? ipython_data_toggle_btn_.x - 4.0
+                                            : ipython_console_header_rect_.right() - 4.0;
+      const double new_w = 22.0;
+      const double avail = std::max(0.0, right_limit - left - new_w - 4.0);
+      const int n = static_cast<int>(ipython_consoles_.size());
+      std::vector<double> widths(static_cast<size_t>(n), 0.0);
+      double total = 0.0;
+      for (int i = 0; i < n; ++i) {
+        const std::string& title = ipython_consoles_[static_cast<size_t>(i)]->title;
+        widths[static_cast<size_t>(i)] =
+            std::max(50.0, static_cast<double>(title.size()) * adv_ + 26.0);
+        total += widths[static_cast<size_t>(i)] + 2.0;
+      }
+      if (total > avail && avail > 0.0) {
+        const double each = std::max(36.0, avail / n);
+        for (int i = 0; i < n; ++i) widths[static_cast<size_t>(i)] = each;
+      }
+      double tx = left;
+      for (int i = 0; i < n; ++i) {
+        double w = widths[static_cast<size_t>(i)];
+        if (avail > 0.0 && tx + w > left + avail) w = std::max(0.0, left + avail - tx);
+        ipy_tab_rects_.push_back(Rect{tx, by, w, bh});
+        ipy_tab_close_rects_.push_back(w > 26.0 ? Rect{tx + w - 14.0, by, 14.0, bh} : Rect{});
+        tx += w + 2.0;
+      }
+      ipy_new_btn_ = Rect{std::min(tx, right_limit - new_w), by, new_w, bh};
+    }
     if (!data_dock_rect_.empty()) {
       const double data_hh =
           lh_ <= 21 ? DataPanel::kHeaderH : std::round(lh_ + 16.0);
@@ -381,16 +414,21 @@ void Workspace::layout_views() {
     ipython_restart_btn_ = Rect{};
     ipython_clear_btn_ = Rect{};
     ipython_close_btn_ = Rect{};
+    ipy_tab_rects_.clear();
+    ipy_tab_close_rects_.clear();
+    ipy_new_btn_ = Rect{};
   }
   data_panel_.set_visible(!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
                           ipython_data_visible_);
-  if (ipython_term_) {
-    ipython_term_->set_show_header(false);
-    ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
-    const bool term_show =
-        !zen_ && ipython_panel_open_ && !ipython_console_body_rect_.empty();
-    ipython_term_->set_visible(term_show);
-    if (term_show) ipython_term_->resize(ipython_console_body_rect_);
+  for (auto& console : ipython_consoles_) {
+    if (!console->term) continue;
+    console->term->set_show_header(false);
+    console->term->set_metrics(adv_, adv_wide_, lh_, asc_);
+    const bool term_show = !zen_ && ipython_panel_open_ &&
+                           !ipython_console_body_rect_.empty() &&
+                           console.get() == ipy_active();
+    console->term->set_visible(term_show);
+    if (term_show) console->term->resize(ipython_console_body_rect_);
   }
   double panel_h =
       (zen_ || panel_right_)
@@ -633,8 +671,35 @@ void Workspace::draw_ipython_dock(Painter& p) {
     p.fill(hdr, t.sidebar);
     p.fill(Rect{hdr.x, hdr.bottom() - 1, hdr.w, 1}, t.border);
     UiFontScope ui_font(p);
-    p.text(hdr.x + 12, hdr.y + (hdr.h - p.line_height()) / 2 + p.ascent(), "IPython",
-           t.text_primary);
+    // 多控制台标签（当前高亮；右侧 × 关闭，双击重命名）。
+    for (size_t i = 0; i < ipy_tab_rects_.size() && i < ipython_consoles_.size(); ++i) {
+      const Rect& tr = ipy_tab_rects_[i];
+      if (tr.w <= 0) continue;
+      const bool active_tab = static_cast<int>(i) == active_ipython_;
+      const bool hot_tab = hot_ipy_tab_ == static_cast<int>(i);
+      if (active_tab)
+        p.fill_rounded(tr, 4, ui_active_row(t));
+      else if (hot_tab)
+        p.fill_rounded(tr, 4, ui_hover(t));
+      const double ty = tr.y + (tr.h - p.line_height()) / 2 + p.ascent();
+      p.save();
+      p.clip(Rect{tr.x + 4, tr.y, std::max(0.0, tr.w - 20), tr.h});
+      p.text(tr.x + 7, ty, ipython_consoles_[i]->title,
+             active_tab ? t.text_primary : t.text_secondary);
+      p.restore();
+      if (i < ipy_tab_close_rects_.size() && !ipy_tab_close_rects_[i].empty()) {
+        const Rect& cr = ipy_tab_close_rects_[i];
+        p.text(cr.x + (cr.w - p.text_width("×")) / 2, ty, "×",
+               hot_tab ? t.text_primary : t.text_tertiary);
+      }
+    }
+    if (!ipy_new_btn_.empty()) {
+      const Rect& nb = ipy_new_btn_;
+      if (hot_ipy_new_) p.fill_rounded(nb, 4, ui_hover(t));
+      const double pw = p.text_width("+");
+      p.text(nb.x + (nb.w - pw) / 2, nb.y + (nb.h - p.line_height()) / 2 + p.ascent(), "+",
+             hot_ipy_new_ ? t.text_primary : t.text_secondary);
+    }
     const auto draw_btn = [&](const Rect& r, int id, std::string_view label,
                             bool active = false) {
       if (r.empty()) return;

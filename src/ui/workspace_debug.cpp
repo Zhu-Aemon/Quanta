@@ -409,7 +409,8 @@ void Workspace::activate_bottom(int which) {
 }
 
 
-Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
+Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt,
+                                                    const std::string& bridge_override) {
   const std::string python = python_launcher(root_dir_, vfs_);
   std::string bin;
   bool ipython = false;
@@ -440,14 +441,13 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
   const std::string ipydir = is_remote()
                                  ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/ipython")
                                  : core::cache_dir() + "/ipython";
-  ipython_bridge_dir_.clear();
+  std::string bridge_dir;
   // 纯 Python -i 回退没有 IPython 启动脚本可加载，不安装桥接也不留 bridge 目录给 UI 空等。
   if (ipython) {
-    std::string bridge_dir;
     std::string bridge_error;
-    if (core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error, &vfs_ref())) {
-      ipython_bridge_dir_ = bridge_dir;
-    } else {
+    if (!core::install_ipython_bridge(root_dir_, ipydir, bridge_dir, &bridge_error, &vfs_ref(),
+                                      bridge_override)) {
+      bridge_dir.clear();
       const std::string message = "IPython 数据桥接安装失败：" + bridge_error;
       std::fprintf(stderr, "%s\n", message.c_str());
       notify(message);
@@ -456,8 +456,8 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
   std::string env = python_utf8_env(is_remote()) +
                     core::shell::target_env_prefix(is_remote(), "IPYTHONDIR", ipydir);
   if (ipython) {
-    if (!ipython_bridge_dir_.empty())
-      env += core::shell::target_env_prefix(is_remote(), "QUANTA_BRIDGE_DIR", ipython_bridge_dir_);
+    if (!bridge_dir.empty())
+      env += core::shell::target_env_prefix(is_remote(), "QUANTA_BRIDGE_DIR", bridge_dir);
     const std::string mpldir =
         is_remote() ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/matplotlib")
                     : core::cache_dir() + "/matplotlib";
@@ -473,7 +473,7 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
     // IPYTHONDIR/profile_default/startup 的自动发现，保证 Agg/图捕获/变量快照一定生效。
     bin += " --ipython-dir=" +
            core::shell::target_quote(is_remote(), ipydir);
-    if (!ipython_bridge_dir_.empty()) {
+    if (!bridge_dir.empty()) {
       bin += " --InteractiveShellApp.exec_files=" +
              core::shell::target_quote(
                  is_remote(), ipydir + "/profile_default/startup/00_quanta_bridge.py");
@@ -489,47 +489,209 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt) {
                              : " --no-banner --no-confirm-exit";
   }
   // 让 IPython 退出时 shell 也一起退出，平台层才能用 running() 可靠检测控制台已结束。
-  return ReplLaunch{core::shell::exec_or_exit(env, bin), ipython};
+  return ReplLaunch{core::shell::exec_or_exit(env, bin), ipython, bridge_dir};
 }
 
 
-void Workspace::ensure_ipython_terminal() {
-  if (!ipython_term_) {
-    ipython_term_ = std::make_unique<Terminal>();
-    ipython_term_->set_clipboard(clipboard_);
-    ipython_term_->set_show_header(false);
-    ipython_term_->set_suppress_row_resize(true);
-    ipython_term_->set_metrics(adv_, adv_wide_, lh_, asc_);
+void Workspace::ensure_ipy_console_terminal(IpythonConsole& console) {
+  if (!console.term) {
+    console.term = std::make_unique<Terminal>();
+    console.term->set_clipboard(clipboard_);
+    console.term->set_show_header(false);
+    console.term->set_suppress_row_resize(true);
+    console.term->set_metrics(adv_, adv_wide_, lh_, asc_);
   }
-  if (ipython_shell_id_ <= 0) ipython_shell_id_ = term_next_id_++;
+  if (console.shell_id <= 0) console.shell_id = term_next_id_++;
+}
+
+Workspace::IpythonConsole* Workspace::ipy_at(int index) {
+  if (index < 0 || index >= static_cast<int>(ipython_consoles_.size())) return nullptr;
+  return ipython_consoles_[static_cast<size_t>(index)].get();
+}
+
+const Workspace::IpythonConsole* Workspace::ipy_at(int index) const {
+  if (index < 0 || index >= static_cast<int>(ipython_consoles_.size())) return nullptr;
+  return ipython_consoles_[static_cast<size_t>(index)].get();
+}
+
+void Workspace::sync_active_ipython() {
+  IpythonConsole* console = ipy_active();
+  ipython_term_ = console ? console->term.get() : nullptr;
+  ipython_bridge_dir_ = console ? console->bridge_dir : std::string();
+  repl_ipython_ = console ? console->ipython_mode : false;
+}
+
+void Workspace::ensure_ipython_terminal() {
+  if (ipython_consoles_.empty()) {
+    auto console = std::make_unique<IpythonConsole>();
+    if (ipython_title_seq_ <= 0) ipython_title_seq_ = 1;
+    console->title = "IPython";
+    ensure_ipy_console_terminal(*console);
+    ipython_consoles_.push_back(std::move(console));
+    active_ipython_ = 0;
+    sync_active_ipython();
+  } else if (!ipy_active()) {
+    active_ipython_ = 0;
+    sync_active_ipython();
+  }
+  for (auto& console : ipython_consoles_) ensure_ipy_console_terminal(*console);
   layout_views();
+}
+
+
+void Workspace::new_ipython_console() {
+  if (panel_right_) panel_right_ = false;
+  if (sidebar_right_) sidebar_right_ = false;
+  ipython_panel_open_ = true;
+  auto console = std::make_unique<IpythonConsole>();
+  ++ipython_title_seq_;
+  console->title = "IPython " + std::to_string(ipython_title_seq_);
+  ensure_ipy_console_terminal(*console);
+  // 第一个控制台沿用工作区默认桥接目录（兼容既有数据面板路径）；其余控制台各用独立子目录。
+  const std::string base =
+      core::ipython_bridge_dir(root_dir_.empty() ? "." : root_dir_, &vfs_ref());
+  console->bridge_override = base + "/console_" + std::to_string(console->shell_id);
+  ipython_consoles_.push_back(std::move(console));
+  active_ipython_ = static_cast<int>(ipython_consoles_.size()) - 1;
+  ++ipy_comp_seq_;
+  close_ipython_completion();
+  ipython_selecting_ = false;
+  sync_active_ipython();
+  data_tick_dir_.clear();
+  data_panel_.clear();
+  data_tick_content_.clear();
+  data_tick_content_valid_ = false;
+  data_tick_oversize_ = false;
+  start_ipython_console(true);
+  set_focus(FocusArea::Ipython);
+  full_repaint_ = true;
+  layout_views();
+}
+
+
+void Workspace::switch_ipython_console(int index) {
+  if (index < 0 || index >= static_cast<int>(ipython_consoles_.size()) ||
+      index == active_ipython_)
+    return;
+  ++ipy_comp_seq_;
+  close_ipython_completion();
+  ipython_selecting_ = false;
+  active_ipython_ = index;
+  sync_active_ipython();
+  data_tick_dir_.clear();
+  ++data_poll_gen_;
+  data_poll_needed_ = true;
+  data_poll_next_ms_ = 0.0;
+  data_tick_content_.clear();
+  data_tick_content_valid_ = false;
+  data_tick_oversize_ = false;
+  data_panel_.clear();
+  full_repaint_ = true;
+  layout_views();
+}
+
+
+void Workspace::close_ipython_console(int index) {
+  if (index < 0 || index >= static_cast<int>(ipython_consoles_.size())) return;
+  IpythonConsole& closing = *ipython_consoles_[static_cast<size_t>(index)];
+  if (closing.term) {
+    std::string discarded;
+    closing.term->take_input(discarded);
+    closing.term->clear();
+    closing.term->set_running(false);
+    closing.term->set_visible(false);
+  }
+  ipython_consoles_.erase(ipython_consoles_.begin() + index);
+  ++ipy_comp_seq_;
+  close_ipython_completion();
+  ipython_selecting_ = false;
+  if (ipython_consoles_.empty()) {
+    active_ipython_ = -1;
+    sync_active_ipython();
+    data_tick_dir_.clear();
+    ++data_poll_gen_;
+    data_poll_needed_ = true;
+    data_panel_.clear();
+    data_tick_content_.clear();
+    data_tick_content_valid_ = false;
+    data_tick_oversize_ = false;
+    if (ipython_panel_open_)
+      close_ipython_panel();
+    else
+      layout_views();
+  } else {
+    if (active_ipython_ < 0 || active_ipython_ >= static_cast<int>(ipython_consoles_.size()))
+      active_ipython_ = 0;
+    else if (index < active_ipython_)
+      --active_ipython_;
+    else if (index == active_ipython_)
+      active_ipython_ =
+          std::min(active_ipython_, static_cast<int>(ipython_consoles_.size()) - 1);
+    sync_active_ipython();
+    data_tick_dir_.clear();
+    ++data_poll_gen_;
+    data_poll_needed_ = true;
+    data_poll_next_ms_ = 0.0;
+    data_tick_content_.clear();
+    data_tick_content_valid_ = false;
+    data_tick_oversize_ = false;
+    data_panel_.clear();
+    full_repaint_ = true;
+    layout_views();
+  }
+}
+
+
+void Workspace::rename_ipython_console(int index, const std::string& title) {
+  IpythonConsole* console = ipy_at(index);
+  if (!console) return;
+  const size_t first = title.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return;
+  const size_t last = title.find_last_not_of(" \t\r\n");
+  console->title = title.substr(first, last - first + 1);
+  full_repaint_ = true;
+  layout_views();
+}
+
+
+const std::string& Workspace::ipython_console_title(int index) const {
+  static const std::string empty;
+  const IpythonConsole* console = ipy_at(index);
+  return console ? console->title : empty;
 }
 
 
 void Workspace::start_ipython_console(bool clear_terminal) {
   ensure_ipython_terminal();
+  IpythonConsole* console = ipy_active();
+  if (!console || !console->term) return;
   if (clear_terminal) {
     // 旧 shell 没读走的输入/旧 payload 必须先丢掉，避免喂给重启后的新 shell。
     std::string discarded;
-    ipython_term_->take_input(discarded);
-    ipython_term_->clear();
-    ipython_inline_files_.clear();
+    console->term->take_input(discarded);
+    console->term->clear();
+    console->inline_files.clear();
   }
-  const ReplLaunch launch = repl_launch_command(false);
-  repl_ipython_ = launch.ipython;
+  console->term->set_metrics(adv_, adv_wide_, lh_, asc_);
+  const ReplLaunch launch = repl_launch_command(false, console->bridge_override);
+  console->ipython_mode = launch.ipython;
+  console->bridge_dir = launch.bridge_dir;
+  console->marker_buf.clear();
+  sync_active_ipython();
   // 重启会清掉桥接目录里的旧快照，界面上的旧变量和图不能继续留着。
   ++data_poll_gen_;
   data_poll_needed_ = true;
   data_panel_.clear();
+  data_tick_dir_.clear();
   data_tick_content_.clear();
   data_tick_content_valid_ = false;
   data_tick_oversize_ = false;
-  ipython_term_->feed("\x1b]0;IPython\x07");
+  console->term->feed("\x1b]0;" + console->title + "\x07");
   // 启动命令走 IShell::start(..., command) 直接以 /bin/sh -c 启动，避免交互式 shell 把整行命令与提示符回显两次。
-  ipython_launch_command_ = launch.command;
-  ipython_term_->set_running(false);
-  ipython_kill_ = true;  // 平台层先停掉可能仍在跑的旧 shell，再启动新会话
-  ipython_pending_ = true;
+  console->launch_command = launch.command;
+  console->term->set_running(false);
+  console->kill_requested = true;  // 平台层先停掉可能仍在跑的旧 shell，再启动新会话
+  console->pending_start = true;
   ipython_selecting_ = false;
   full_repaint_ = true;
   layout_views();
@@ -543,7 +705,7 @@ void Workspace::open_ipython_panel(bool focus_console) {
   ipython_panel_open_ = true;
   ensure_ipython_terminal();
   layout_views();
-  if (!ipython_term_->running()) start_ipython_console(true);
+  if (!ipython_term_ || !ipython_term_->running()) start_ipython_console(true);
   if (focus_console) {
     set_focus(FocusArea::Ipython);
   } else if (focus_area_ == FocusArea::Ipython) {
@@ -580,7 +742,8 @@ void Workspace::close_ipython_panel() {
   close_ipython_completion();
   ipython_panel_open_ = false;
   ipython_selecting_ = false;
-  if (ipython_term_) ipython_term_->set_visible(false);
+  for (auto& console : ipython_consoles_)
+    if (console->term) console->term->set_visible(false);
   if (ipython_focused()) set_focus(FocusArea::Editor);
   full_repaint_ = true;
   layout_views();
@@ -614,37 +777,44 @@ void Workspace::toggle_ipython_data_panel() {
 }
 
 
-bool Workspace::ipython_wants_start(std::string& dir, std::string& command) {
-  if (!ipython_pending_) return false;
-  ipython_pending_ = false;
+int Workspace::ipython_shell_id_at(int index) const {
+  const IpythonConsole* console = ipy_at(index);
+  return console ? console->shell_id : 0;
+}
+
+bool Workspace::ipython_wants_start_at(int index, std::string& dir, std::string& command) {
+  IpythonConsole* console = ipy_at(index);
+  if (!console || !console->pending_start) return false;
+  console->pending_start = false;
   dir = root_dir_.empty() ? "." : root_dir_;
-  command = std::move(ipython_launch_command_);
-  ipython_launch_command_.clear();
+  command = std::move(console->launch_command);
+  console->launch_command.clear();
   return true;
 }
 
-
-void Workspace::ipython_feed(std::string_view bytes) {
-  if (!ipython_term_) return;
-  std::string data = ipython_marker_buf_;
-  ipython_marker_buf_.clear();
+void Workspace::ipython_feed_at(int index, std::string_view bytes) {
+  IpythonConsole* console = ipy_at(index);
+  if (!console || !console->term) return;
+  Terminal& term = *console->term;
+  std::string data = console->marker_buf;
+  console->marker_buf.clear();
   data.append(bytes.data(), bytes.size());
   const std::string osc_prefix = "\x1b]7777;quanta-image;";
   const std::string plain_prefix = "@@QUANTA_IMAGE@@";
   auto feed_raw = [&](size_t from, size_t count) {
-    if (count > 0) ipython_term_->feed(std::string_view(data).substr(from, count));
+    if (count > 0) term.feed(std::string_view(data).substr(from, count));
   };
   auto add_image = [&](const std::string& file, int want_w, int want_h) {
-    if (ipython_bridge_dir_.empty() || want_w <= 0 || want_h <= 0) return;
-    if (ipython_inline_files_.count(file)) return;
+    if (console->bridge_dir.empty() || want_w <= 0 || want_h <= 0) return;
+    if (console->inline_files.count(file)) return;
     std::vector<unsigned char> pixels;
     int iw = 0, ih = 0;
-    const std::string full = vfs_ref().join_path(ipython_bridge_dir_, file);
+    const std::string full = vfs_ref().join_path(console->bridge_dir, file);
     if (read_png_argb(full, pixels, iw, ih)) {
-      ipython_term_->add_inline_image(file, std::move(pixels), iw, ih);
-      ipython_inline_files_.insert(file);
+      term.add_inline_image(file, std::move(pixels), iw, ih);
+      console->inline_files.insert(file);
       // 桥接的 post_run_cell 等这个确认后才返回，让 IPython 在图片下方起新提示符。
-      ws_write_file(vfs_ref().join_path(ipython_bridge_dir_, "inline_ack.txt"), file);
+      ws_write_file(vfs_ref().join_path(console->bridge_dir, "inline_ack.txt"), file);
       full_repaint_ = true;
     }
   };
@@ -665,14 +835,14 @@ void Workspace::ipython_feed(std::string_view bytes) {
         }
       }
       feed_raw(pos, data.size() - pos - keep);
-      if (keep > 0) ipython_marker_buf_ = data.substr(data.size() - keep);
+      if (keep > 0) console->marker_buf = data.substr(data.size() - keep);
       break;
     }
     feed_raw(pos, start - pos);
     if (start == osc) {
       const size_t bel = data.find('\x07', start + osc_prefix.size());
       if (bel == std::string::npos) {
-        ipython_marker_buf_ = data.substr(start);
+        console->marker_buf = data.substr(start);
         break;
       }
       const std::string payload = data.substr(start + osc_prefix.size(), bel - start - osc_prefix.size());
@@ -693,7 +863,7 @@ void Workspace::ipython_feed(std::string_view bytes) {
         pos = data.size();
         break;
       }
-      ipython_marker_buf_ = data.substr(start);
+      console->marker_buf = data.substr(start);
       break;
     }
     std::string payload =
@@ -711,42 +881,52 @@ void Workspace::ipython_feed(std::string_view bytes) {
     pos = eol + 1;
   }
   data_poll_needed_ = true;
-  if (ipython_panel_open_ && !zen_ && !ipython_console_body_rect_.empty())
+  if (index == active_ipython_ && ipython_panel_open_ && !zen_ &&
+      !ipython_console_body_rect_.empty())
     mark_region(kRegIpython);
   std::string clip;
-  if (clipboard_ && ipython_term_->take_clipboard_write(clip)) clipboard_->set(clip);
+  if (clipboard_ && term.take_clipboard_write(clip)) clipboard_->set(clip);
 }
 
 
-bool Workspace::ipython_take_input(std::string& out) {
-  return ipython_term_ && ipython_term_->take_input(out);
+
+bool Workspace::ipython_take_input_at(int index, std::string& out) {
+  IpythonConsole* console = ipy_at(index);
+  return console && console->term && console->term->take_input(out);
 }
 
-
-bool Workspace::ipython_take_resize(int& cols, int& rows) {
-  return ipython_term_ && ipython_term_->take_resize(cols, rows);
+bool Workspace::ipython_take_resize_at(int index, int& cols, int& rows) {
+  IpythonConsole* console = ipy_at(index);
+  return console && console->term && console->term->take_resize(cols, rows);
 }
 
-
-int Workspace::ipython_cols() const { return ipython_term_ ? ipython_term_->cols() : 80; }
-
-
-int Workspace::ipython_rows() const { return ipython_term_ ? ipython_term_->rows() : 24; }
-
-
-void Workspace::ipython_set_running(bool v) {
-  if (!ipython_term_) return;
-  ipython_term_->set_running(v);
-  full_repaint_ = true;
+int Workspace::ipython_cols_at(int index) const {
+  const IpythonConsole* console = ipy_at(index);
+  return console && console->term ? console->term->cols() : 80;
 }
 
+int Workspace::ipython_rows_at(int index) const {
+  const IpythonConsole* console = ipy_at(index);
+  return console && console->term ? console->term->rows() : 24;
+}
 
-bool Workspace::ipython_running() const { return ipython_term_ && ipython_term_->running(); }
+void Workspace::ipython_set_running_at(int index, bool v) {
+  IpythonConsole* console = ipy_at(index);
+  if (!console || !console->term) return;
+  console->term->set_running(v);
+  if (index == active_ipython_) full_repaint_ = true;
+}
 
+bool Workspace::ipython_running_at(int index) const {
+  const IpythonConsole* console = ipy_at(index);
+  return console && console->term && console->term->running();
+}
 
-bool Workspace::ipython_wants_kill() {
-  const bool want = ipython_kill_;
-  ipython_kill_ = false;
+bool Workspace::ipython_wants_kill_at(int index) {
+  IpythonConsole* console = ipy_at(index);
+  if (!console) return false;
+  const bool want = console->kill_requested;
+  console->kill_requested = false;
   return want;
 }
 

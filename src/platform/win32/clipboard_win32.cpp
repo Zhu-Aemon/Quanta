@@ -83,6 +83,82 @@ void ClipboardWin32::set(std::string_view text) {
   ::CloseClipboard();
 }
 
+void ClipboardWin32::set_image(std::string_view png) {
+  if (png.empty()) return;
+  struct PngBuf {
+    const unsigned char* data;
+    size_t size;
+    size_t pos;
+  };
+  auto read_fn = +[](void* closure, unsigned char* out, unsigned int length) -> cairo_status_t {
+    PngBuf* buf = static_cast<PngBuf*>(closure);
+    if (buf->pos >= buf->size) return CAIRO_STATUS_READ_ERROR;
+    const size_t left = buf->size - buf->pos;
+    const size_t n = length < left ? length : left;
+    std::memcpy(out, buf->data + buf->pos, n);
+    buf->pos += n;
+    return n == length ? CAIRO_STATUS_SUCCESS : CAIRO_STATUS_READ_ERROR;
+  };
+  PngBuf buf{reinterpret_cast<const unsigned char*>(png.data()), png.size(), 0};
+  cairo_surface_t* surface = cairo_image_surface_create_from_png_stream(read_fn, &buf);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return;
+  }
+  const int w = cairo_image_surface_get_width(surface);
+  const int h = cairo_image_surface_get_height(surface);
+  const int stride = cairo_image_surface_get_stride(surface);
+  const unsigned char* src = cairo_image_surface_get_data(surface);
+  if (w <= 0 || h <= 0 || !src || stride != w * 4) {
+    cairo_surface_destroy(surface);
+    return;
+  }
+  // cairo ARGB32 小端字节序与 CF_DIB 32bpp BI_RGB 一致（BGRA），DIB 行序自下而上。
+  const size_t row_bytes = static_cast<size_t>(w) * 4;
+  const size_t img_bytes = row_bytes * static_cast<size_t>(h);
+  if (!::OpenClipboard(nullptr)) {
+    cairo_surface_destroy(surface);
+    return;
+  }
+  ::EmptyClipboard();
+  const SIZE_T dib_bytes = sizeof(BITMAPINFOHEADER) + img_bytes;
+  if (HANDLE mem = ::GlobalAlloc(GMEM_MOVEABLE, dib_bytes)) {
+    if (auto* base = static_cast<unsigned char*>(::GlobalLock(mem))) {
+      BITMAPINFOHEADER header{};
+      header.biSize = sizeof(BITMAPINFOHEADER);
+      header.biWidth = w;
+      header.biHeight = h;
+      header.biPlanes = 1;
+      header.biBitCount = 32;
+      header.biCompression = BI_RGB;
+      header.biSizeImage = static_cast<DWORD>(img_bytes);
+      std::memcpy(base, &header, sizeof(header));
+      unsigned char* dst = base + sizeof(header);
+      for (int y = 0; y < h; ++y)
+        std::memcpy(dst + static_cast<size_t>(h - 1 - y) * row_bytes,
+                    src + static_cast<size_t>(y) * row_bytes, row_bytes);
+      ::GlobalUnlock(mem);
+      if (::SetClipboardData(CF_DIB, mem) == nullptr) ::GlobalFree(mem);
+    } else {
+      ::GlobalFree(mem);
+    }
+  }
+  const UINT png_format = ::RegisterClipboardFormatW(L"PNG");
+  if (png_format != 0) {
+    if (HANDLE mem = ::GlobalAlloc(GMEM_MOVEABLE, png.size())) {
+      if (void* dst = ::GlobalLock(mem)) {
+        std::memcpy(dst, png.data(), png.size());
+        ::GlobalUnlock(mem);
+        if (::SetClipboardData(png_format, mem) == nullptr) ::GlobalFree(mem);
+      } else {
+        ::GlobalFree(mem);
+      }
+    }
+  }
+  ::CloseClipboard();
+  cairo_surface_destroy(surface);
+}
+
 /// 图片走 CF_DIB；转成 PNG 才能复用 UI 层「PNG 落盘再插图」那条路。
 std::string ClipboardWin32::get_image() {
   if (!::IsClipboardFormatAvailable(CF_DIB)) return {};

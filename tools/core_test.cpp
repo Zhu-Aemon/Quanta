@@ -2422,6 +2422,46 @@ void test_ipython_bridge_data(const fs::path& dir) {
   }
 }
 
+void test_ipython_bridge_table() {
+  {
+    const std::string json =
+        R"J({"version":1,"vars":[{"name":"df","type":"DataFrame","shape":"(2, 2)","summary":"df","preview":"","table":{"columns":["a","b"],"index":["0","1"],"rows":[["1","中文"],["2","4"]],"truncated":true}}],"figures":[],"error":""})J";
+    std::string err;
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(json, &err);
+    check(snap.valid && err.empty() && snap.variables.size() == 1, "快照表格：解析成功");
+    if (!snap.variables.empty()) {
+      const core::IpythonVariable& v = snap.variables[0];
+      check(v.has_table && v.table_truncated && v.table_columns.size() == 2 &&
+                v.table_index.size() == 2 && v.table_rows.size() == 2 &&
+                v.table_rows[0][1] == "中文" && v.table_rows[1][0] == "2",
+            "快照表格：读取 columns/index/rows/truncated");
+    }
+  }
+  {
+    std::string err;
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(
+        R"J({"version":1,"vars":[{"name":"x","type":"int","summary":"1"}],"figures":[],"error":""})J",
+        &err);
+    check(snap.valid && !snap.variables.empty() && !snap.variables[0].has_table,
+          "快照表格：无 table 字段时保持兼容");
+  }
+  {
+    const auto bad = [](const std::string& body) {
+      const std::string json =
+          R"({"version":1,"vars":[{"name":"df","type":"DataFrame",)" + body +
+          R"(}],"figures":[],"error":""})";
+      return core::parse_ipython_data_snapshot(json, nullptr);
+    };
+    check(!bad(R"("table":{"columns":["a"],"rows":[["1"],["2"]],"index":["0"]})").valid,
+          "快照表格：index 长度不匹配时拒绝");
+    check(!bad(R"("table":{"columns":["a"],"rows":[[1]]})").valid,
+          "快照表格：非字符串单元格时拒绝");
+    check(!bad(R"("table":"bad")").valid, "快照表格：table 非对象时拒绝");
+    check(!bad(R"("table":{"columns":["a"],"rows":[["1"]],"truncated":"no"})").valid,
+          "快照表格：truncated 非布尔时拒绝");
+  }
+}
+
 void test_ipython_bridge_install(const fs::path& dir) {
   const fs::path cache = dir / "cache";
   const char* old_xdg = std::getenv("XDG_CACHE_HOME");
@@ -2486,6 +2526,16 @@ void test_ipython_bridge_install(const fs::path& dir) {
                                                 bad_out, &bad_err);
   check(!bad && bad_out.empty() && !bad_err.empty(),
         "install_ipython_bridge 在 IPYTHONDIR 不可创建时失败并返回错误");
+  {
+    const std::string custom = bridge + "/console_2";
+    std::string custom_out;
+    std::string custom_err;
+    const bool ok_custom = core::install_ipython_bridge(
+        workspace_utf8, core::from_path(ipython_dir), custom_out, &custom_err, nullptr, custom);
+    check(ok_custom && custom_out == custom &&
+              fs::is_directory(core::to_path(custom) / "figures"),
+          "install_ipython_bridge 支持自定义桥目录（多控制台）");
+  }
 
   set_env("XDG_CACHE_HOME", saved_xdg);
   set_env("LOCALAPPDATA", saved_local);
@@ -3143,6 +3193,7 @@ int main() {
   test_vfs_and_posix_paths(temp.path);
   test_remote_mux_framing();
   test_ipython_bridge_data(temp.path);
+  test_ipython_bridge_table();
   test_ipython_bridge_install(temp.path);
   test_launch_config_load_resolve(temp.path);
   test_cmake_discovery_and_build_plan(temp.path);

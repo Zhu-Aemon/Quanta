@@ -17,6 +17,7 @@ class ClipboardX11 : public ui::Clipboard {
   std::string get() override;
   void set(std::string_view text) override;
   std::string get_image() override;
+  void set_image(std::string_view png) override;
   void serve_request(XEvent& ev);
 
  private:
@@ -27,6 +28,7 @@ class ClipboardX11 : public ui::Clipboard {
   Atom targets_ = 0;
   Atom png_ = 0;
   std::string content_;
+  bool image_ = false;
 };
 
 }  // namespace platform

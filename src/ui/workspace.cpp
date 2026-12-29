@@ -764,7 +764,7 @@ void Workspace::key(const KeyEvent& raw_ev) {
   if (!overlay_input && active_focus_ && active_focus_->focus_visible() &&
       (focus_area_ == FocusArea::SearchView || focus_area_ == FocusArea::ProblemsFilter ||
        focus_area_ == FocusArea::ScmCommit || focus_area_ == FocusArea::ProblemsList ||
-       focus_area_ == FocusArea::DebugConsole)) {
+       focus_area_ == FocusArea::DebugConsole || focus_area_ == FocusArea::DataSearch)) {
     if (active_focus_->handle_key(ev)) return;
   }
   last_edit_ = std::chrono::steady_clock::now();
@@ -1748,6 +1748,31 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       close_ipython_completion();
     if (!ipython_console_header_rect_.empty() &&
         inside(ipython_console_header_rect_, x, y)) {
+      for (size_t i = 0; i < ipy_tab_rects_.size(); ++i) {
+        if (!inside(ipy_tab_rects_[i], x, y)) continue;
+        if (i < ipy_tab_close_rects_.size() && !ipy_tab_close_rects_[i].empty() &&
+            inside(ipy_tab_close_rects_[i], x, y)) {
+          set_focus(FocusArea::Ipython);
+          close_ipython_console(static_cast<int>(i));
+        } else if (double_click) {
+          set_focus(FocusArea::Ipython);
+          const int idx = static_cast<int>(i);
+          prompt_.open("重命名控制台", ipython_console_title(idx),
+                       [this, idx](const std::string& name) {
+                         rename_ipython_console(idx, name);
+                       });
+        } else {
+          set_focus(FocusArea::Ipython);
+          switch_ipython_console(static_cast<int>(i));
+        }
+        lsp_dirty_ = true;
+        return;
+      }
+      if (!ipy_new_btn_.empty() && inside(ipy_new_btn_, x, y)) {
+        new_ipython_console();
+        lsp_dirty_ = true;
+        return;
+      }
       if (inside(ipython_data_toggle_btn_, x, y)) {
         set_focus(FocusArea::Ipython);
         toggle_ipython_data_panel();
@@ -1773,9 +1798,25 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       }
       const DataPanelHit hit = data_panel_.mouse_down(x, y);
       if (hit.kind == DataPanelHit::Kind::Variable) {
+        set_focus(FocusArea::Ipython);
         open_data_variable(hit.index);
       } else if (hit.kind == DataPanelHit::Kind::Figure) {
+        set_focus(FocusArea::Ipython);
         open_data_figure(hit.index);
+      } else if (hit.kind == DataPanelHit::Kind::PageTab) {
+        set_focus(FocusArea::Ipython);
+        data_panel_.set_page(hit.index == 1 ? DataPanel::Page::Figures
+                                            : DataPanel::Page::Variables);
+        plot_image_key_.clear();
+        sync_plot_image();
+        full_repaint_ = true;
+      } else if (hit.kind == DataPanelHit::Kind::Filter) {
+        set_focus(FocusArea::DataSearch);
+        data_panel_.set_filter_focus(true);
+        full_repaint_ = true;
+      } else if (hit.kind == DataPanelHit::Kind::PlotAction) {
+        set_focus(FocusArea::Ipython);
+        handle_data_plot_action(hit.index);
       } else {
         set_focus(FocusArea::Ipython);
       }
@@ -2649,17 +2690,34 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   hot_ipython_btn_ = 0;
-  if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty()) {
-    if (inside(ipython_data_toggle_btn_, x, y))
-      hot_ipython_btn_ = 4;
-    else if (inside(ipython_restart_btn_, x, y))
-      hot_ipython_btn_ = 1;
-    else if (inside(ipython_clear_btn_, x, y))
-      hot_ipython_btn_ = 2;
-    else if (inside(ipython_close_btn_, x, y))
-      hot_ipython_btn_ = 3;
-    else if (!ipython_data_close_btn_.empty() && inside(ipython_data_close_btn_, x, y))
-      hot_ipython_btn_ = 5;
+  {
+    const int prev_hot_tab = hot_ipy_tab_;
+    const bool prev_hot_new = hot_ipy_new_;
+    hot_ipy_tab_ = -1;
+    hot_ipy_new_ = false;
+    if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty()) {
+      if (inside(ipython_data_toggle_btn_, x, y))
+        hot_ipython_btn_ = 4;
+      else if (inside(ipython_restart_btn_, x, y))
+        hot_ipython_btn_ = 1;
+      else if (inside(ipython_clear_btn_, x, y))
+        hot_ipython_btn_ = 2;
+      else if (inside(ipython_close_btn_, x, y))
+        hot_ipython_btn_ = 3;
+      else if (!ipython_data_close_btn_.empty() && inside(ipython_data_close_btn_, x, y))
+        hot_ipython_btn_ = 5;
+      if (hot_ipython_btn_ == 0) {
+        for (size_t i = 0; i < ipy_tab_rects_.size(); ++i) {
+          if (inside(ipy_tab_rects_[i], x, y)) {
+            hot_ipy_tab_ = static_cast<int>(i);
+            break;
+          }
+        }
+        if (hot_ipy_tab_ < 0 && !ipy_new_btn_.empty() && inside(ipy_new_btn_, x, y))
+          hot_ipy_new_ = true;
+      }
+    }
+    if (hot_ipy_tab_ != prev_hot_tab || hot_ipy_new_ != prev_hot_new) full_repaint_ = true;
   }
   hot_debug_toolbar_ = -1;
   for (const auto& [rect, id] : debug_toolbar_hits_)
@@ -3409,6 +3467,8 @@ void Workspace::clear_panel_hover() {
   hot_bottom_hit_ = -1;
   hot_term_row_ = -1;
   hot_ipython_btn_ = 0;
+  hot_ipy_tab_ = -1;
+  hot_ipy_new_ = false;
   hot_debug_toolbar_ = -1;
   if (ipython_term_) ipython_term_->mouse_move(-1, -1);
 }
@@ -3586,6 +3646,44 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
             return true;
           },
           [this, caret_from](int& x, int& y, int& h) { return caret_from(scm_, x, y, h); });
+      break;
+    case FocusArea::DataSearch:
+      focus_targets_[idx] = std::make_unique<FnFocusTarget>(
+          [this] {
+            return data_panel_.visible() && data_panel_.page() == DataPanel::Page::Variables &&
+                   data_panel_.filter_focused();
+          },
+          [this] { data_panel_.set_filter_focus(false); },
+          [this](const KeyEvent& ev) {
+            if (ev.key == Key::Escape) {
+              data_panel_.set_filter_focus(false);
+              set_focus(FocusArea::Ipython);
+              return true;
+            }
+            if (ev.key == Key::Enter) {
+              data_panel_.set_filter_focus(false);
+              set_focus(FocusArea::Ipython);
+              return true;
+            }
+            if (ev.key == Key::Backspace) {
+              data_panel_.filter_backspace();
+              return true;
+            }
+            if (ev.ctrl || ev.alt || ev.super) return false;
+            return true;  // 其余按键不泄漏到后台编辑器
+          },
+          [this](std::string_view s) {
+            data_panel_.filter_append(s);
+            return true;
+          },
+          [this](int& x, int& y, int& h) {
+            double cx = 0, cy = 0, ch = 0;
+            if (!data_panel_.filter_caret_rect(cx, cy, ch)) return false;
+            x = static_cast<int>(std::lround(cx));
+            y = static_cast<int>(std::lround(cy));
+            h = static_cast<int>(std::lround(ch));
+            return true;
+          });
       break;
     case FocusArea::Terminal:
       focus_targets_[idx] = std::make_unique<FnFocusTarget>(
@@ -3806,6 +3904,7 @@ void Workspace::set_focus(FocusArea target) {
   // 若有绕过 set_focus 直接聚焦的遗留状态，切换时兜底同步一次清理。
   if (target != FocusArea::ScmCommit) scm_.clear_focus();
   if (target != FocusArea::SearchView) search_view_.set_focus(false);
+  if (target != FocusArea::DataSearch) data_panel_.set_filter_focus(false);
   if (target != FocusArea::ProblemsFilter && target != FocusArea::ProblemsList) {
     problems_view_.clear_focus();
   }

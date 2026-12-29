@@ -26,6 +26,8 @@ constexpr size_t kMaxSummaryBytes = 4096;
 constexpr size_t kMaxPreviewBytes = 65536;
 constexpr size_t kMaxErrorBytes = 2048;
 constexpr size_t kMaxFigurePathBytes = 512;
+constexpr size_t kMaxTableColumns = 64;
+constexpr size_t kMaxTableRows = 500;
 
 /// 按 UTF-8 边界截断：别把多字节字符切成非法序列。
 std::string truncate_utf8(const std::string& text, size_t max_bytes) {
@@ -110,7 +112,8 @@ std::string ipython_bridge_dir(const std::string& workspace_root, Vfs* vfs) {
 }
 
 bool install_ipython_bridge(const std::string& workspace_root, const std::string& ipython_dir,
-                            std::string& bridge_dir_out, std::string* error, Vfs* vfs) {
+                            std::string& bridge_dir_out, std::string* error, Vfs* vfs,
+                            const std::string& bridge_dir_override) {
   bridge_dir_out.clear();
   if (error) error->clear();
   const auto fail = [&](const std::string& message) {
@@ -120,7 +123,8 @@ bool install_ipython_bridge(const std::string& workspace_root, const std::string
   if (ipython_dir.empty()) return fail("IPYTHONDIR 为空");
 
   Vfs& v = vfs ? *vfs : local_vfs();
-  const std::string bridge_dir = ipython_bridge_dir(workspace_root, &v);
+  const std::string bridge_dir =
+      bridge_dir_override.empty() ? ipython_bridge_dir(workspace_root, &v) : bridge_dir_override;
   const std::string figures_dir = v.join_path(bridge_dir, "figures");
   if (!v.mkdir_p(bridge_dir)) return fail("无法创建桥接目录 " + bridge_dir);
   if (!v.mkdir_p(figures_dir)) return fail("无法创建图缓存目录 " + figures_dir);
@@ -207,6 +211,48 @@ IpythonDataSnapshot parse_ipython_data_snapshot(const std::string& json_text, st
     if (!read_string_field(item, "preview", false, kMaxPreviewBytes, variable.preview,
                            field_error))
       return fail(field_error);
+    const Json* table = item.find("table");
+    if (table && !table->is_null()) {
+      if (!table->is_object()) return fail("变量 table 必须是对象");
+      const Json* cols = table->find("columns");
+      if (!cols || !cols->is_array()) return fail("table.columns 必须是数组");
+      if (cols->size() > kMaxTableColumns) return fail("table 列数超过上限");
+      for (const Json& col : *cols->array_items()) {
+        if (!col.is_string()) return fail("table.columns 项必须是字符串");
+        variable.table_columns.push_back(col.str());
+      }
+      const Json* rows = table->find("rows");
+      if (!rows || !rows->is_array()) return fail("table.rows 必须是数组");
+      if (rows->size() > kMaxTableRows) return fail("table 行数超过上限");
+      for (const Json& row : *rows->array_items()) {
+        if (!row.is_array()) return fail("table.rows 项必须是数组");
+        if (row.size() != variable.table_columns.size())
+          return fail("table.rows 每行列数必须与 columns 一致");
+        std::vector<std::string> cells;
+        cells.reserve(row.size());
+        for (const Json& cell : *row.array_items()) {
+          if (!cell.is_string()) return fail("table 单元格必须是字符串");
+          cells.push_back(cell.str());
+        }
+        variable.table_rows.push_back(std::move(cells));
+      }
+      const Json* index = table->find("index");
+      if (index && !index->is_null()) {
+        if (!index->is_array()) return fail("table.index 必须是数组");
+        if (index->size() != variable.table_rows.size())
+          return fail("table.index 长度必须与 rows 一致");
+        for (const Json& label : *index->array_items()) {
+          if (!label.is_string()) return fail("table.index 项必须是字符串");
+          variable.table_index.push_back(label.str());
+        }
+      }
+      const Json* truncated = table->find("truncated");
+      if (truncated) {
+        if (!truncated->is_bool()) return fail("table.truncated 必须是布尔值");
+        variable.table_truncated = truncated->boolean();
+      }
+      variable.has_table = true;
+    }
     snapshot.variables.push_back(std::move(variable));
   }
 
@@ -366,12 +412,88 @@ def install(ip):
             pass
         return ""
 
+    def table_cell(value):
+        try:
+            out = str(value)
+        except BaseException:
+            return ""
+        if len(out) > 24:
+            out = out[:24]
+        return out
+
+    def table_of(value):
+        # DataFrame / Series / 1D/2D ndarray → 结构化表格（行列字符串），供 UI 表格视图。
+        # 只在变量本身来自 pandas/numpy 时才 import，避免普通 Python 会话首次执行被拖慢。
+        try:
+            root = (type(value).__module__ or "").split(".")[0]
+        except BaseException:
+            root = ""
+        if root == "pandas":
+            try:
+                import pandas as _q_pd
+            except BaseException:
+                return None
+            try:
+                if isinstance(value, _q_pd.DataFrame):
+                    max_r, max_c = 60, 16
+                    columns = list(value.columns)[:max_c]
+                    rows_n = min(len(value), max_r)
+                    truncated = len(value) > max_r or len(value.columns) > max_c
+                    frame = value.iloc[:rows_n, :len(columns)].to_numpy(dtype=object)
+                    rows = [[table_cell(frame[r, c]) for c in range(len(columns))]
+                            for r in range(rows_n)]
+                    index = [table_cell(value.index[r]) for r in range(rows_n)]
+                    return {"columns": [table_cell(c) for c in columns], "index": index,
+                            "rows": rows, "truncated": truncated}
+                if isinstance(value, _q_pd.Series):
+                    max_r = 60
+                    rows_n = min(len(value), max_r)
+                    truncated = len(value) > max_r
+                    values = value.iloc[:rows_n].to_numpy(dtype=object)
+                    rows = [[table_cell(values[r])] for r in range(rows_n)]
+                    index = [table_cell(value.index[r]) for r in range(rows_n)]
+                    label = table_cell(value.name) if value.name is not None else "value"
+                    return {"columns": [label or "value"], "index": index, "rows": rows,
+                            "truncated": truncated}
+            except BaseException:
+                return None
+            return None
+        if root == "numpy":
+            try:
+                import numpy as _q_np
+            except BaseException:
+                return None
+            try:
+                if isinstance(value, _q_np.ndarray):
+                    max_r, max_c = 60, 16
+                    if value.ndim == 1:
+                        rows_n = min(len(value), max_r)
+                        truncated = len(value) > max_r
+                        rows = [[table_cell(value[r])] for r in range(rows_n)]
+                        index = [str(r) for r in range(rows_n)]
+                        return {"columns": ["value"], "index": index, "rows": rows,
+                                "truncated": truncated}
+                    if value.ndim == 2:
+                        rows_n = min(value.shape[0], max_r)
+                        cols_n = min(value.shape[1], max_c)
+                        truncated = value.shape[0] > max_r or value.shape[1] > max_c
+                        rows = [[table_cell(value[r, c]) for c in range(cols_n)]
+                                for r in range(rows_n)]
+                        index = [str(r) for r in range(rows_n)]
+                        return {"columns": [str(c) for c in range(cols_n)], "index": index,
+                                "rows": rows, "truncated": truncated}
+            except BaseException:
+                return None
+            return None
+        return None
+
     def collect_vars(user_ns):
         try:
             names = sorted(key for key in list(user_ns.keys()) if isinstance(key, str))
         except BaseException:
             return []
         variables = []
+        table_budget = 160 * 1024
         for name in names:
             if len(variables) >= max_vars:
                 break
@@ -399,13 +521,24 @@ def install(ip):
                 summary = text(raw_summary, 200)
             except BaseException:
                 summary = ""
-            variables.append({
+            entry = {
                 "name": text(name, 128),
                 "type": type_name,
                 "shape": shape_of(value),
                 "summary": summary,
                 "preview": preview_of(value),
-            })
+            }
+            if table_budget > 0:
+                table = table_of(value)
+                if table:
+                    try:
+                        tsize = len(_q_json.dumps(table, ensure_ascii=False).encode("utf-8"))
+                    except BaseException:
+                        tsize = table_budget + 1
+                    if 0 < tsize <= table_budget:
+                        table_budget -= tsize
+                        entry["table"] = table
+            variables.append(entry)
         return variables
 
     # 强制非交互 Agg 后端并锁死后端切换/plt.show()/Figure.show()：图由 Quanta 终端内嵌显示，
@@ -560,12 +693,37 @@ def install(ip):
 
     def fit_payload(payload):
         originals = [item.get("preview", "") for item in payload["vars"]]
+        tables = [item.pop("table", None) for item in payload["vars"]]
         for item in payload["vars"]:
             item["preview"] = ""
         while payload["vars"] and dump_size(payload) > max_json:
             payload["vars"].pop()
             originals.pop()
+            tables.pop()
         remaining = max_json - dump_size(payload)
+        # 先装结构化的表格（没有表格时行为与旧版一致），再按剩余预算恢复预览文本。
+        table_remaining = max(0, remaining - 24 * 1024)
+        for index, item in enumerate(payload["vars"]):
+            table = tables[index] if index < len(tables) else None
+            if not table or table_remaining <= 0:
+                continue
+            try:
+                encoded = len(_q_json.dumps(table, ensure_ascii=False).encode("utf-8"))
+            except BaseException:
+                continue
+            while table.get("rows") and encoded > table_remaining:
+                table["rows"] = table["rows"][:-1]
+                if table.get("index"):
+                    table["index"] = table["index"][:-1]
+                table["truncated"] = True
+                try:
+                    encoded = len(_q_json.dumps(table, ensure_ascii=False).encode("utf-8"))
+                except BaseException:
+                    break
+            if table.get("rows") and encoded <= table_remaining:
+                item["table"] = table
+                table_remaining -= encoded
+                remaining -= encoded
         for index, item in enumerate(payload["vars"]):
             raw = originals[index]
             if not raw or remaining <= 0:

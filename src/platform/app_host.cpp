@@ -1215,7 +1215,13 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   if (ws.poll_git_marks()) dirty = true;
 
   const int tabs = ws.term_tab_count();
-  const int ipy_id = ws.ipython_shell_id();
+  const int ipy_count = ws.ipython_console_count();
+  std::vector<int> ipy_ids;
+  ipy_ids.reserve(static_cast<size_t>(std::max(0, ipy_count)));
+  for (int i = 0; i < ipy_count; ++i) {
+    const int id = ws.ipython_shell_id_at(i);
+    if (id > 0) ipy_ids.push_back(id);
+  }
   for (auto it = svc.shells.begin(); it != svc.shells.end();) {
     bool alive = false;
     for (int i = 0; i < tabs; ++i) {
@@ -1224,7 +1230,11 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
         break;
       }
     }
-    if (ipy_id > 0 && it->first == ipy_id) alive = true;
+    for (int id : ipy_ids)
+      if (it->first == id) {
+        alive = true;
+        break;
+      }
     if (!alive) {
       it->second->stop();
       it = svc.shells.erase(it);
@@ -1274,39 +1284,41 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
       dirty = true;
     }
   }
-  // 右侧 IPython 控制台：独立 shell id，与底部终端共用同一套 PTY 泵。
-  if (ipy_id > 0) {
+  // 右侧 IPython 多控制台：每个控制台独立 shell id，与底部终端共用同一套 PTY 泵。
+  for (int ipy_idx = 0; ipy_idx < ipy_count; ++ipy_idx) {
+    const int ipy_id = ws.ipython_shell_id_at(ipy_idx);
+    if (ipy_id <= 0) continue;
     std::unique_ptr<IShell>& slot = svc.shells[ipy_id];
     if (!slot) slot = svc.shell_factory ? svc.shell_factory() : std::make_unique<Shell>();
     IShell& sh = *slot;
     std::string dir;
     std::string ipy_cmd;
-    if (ws.ipython_wants_kill() && sh.running()) {
+    if (ws.ipython_wants_kill_at(ipy_idx) && sh.running()) {
       sh.stop();
-      ws.ipython_set_running(false);
+      ws.ipython_set_running_at(ipy_idx, false);
       dirty = true;
     }
-    if (ws.ipython_wants_start(dir, ipy_cmd)) {
-      sh.start(dir, ws.ipython_cols(), ws.ipython_rows(), ipy_cmd);
-      ws.ipython_set_running(sh.running());
+    if (ws.ipython_wants_start_at(ipy_idx, dir, ipy_cmd)) {
+      sh.start(dir, ws.ipython_cols_at(ipy_idx), ws.ipython_rows_at(ipy_idx), ipy_cmd);
+      ws.ipython_set_running_at(ipy_idx, sh.running());
       dirty = true;
     }
     if (sh.running()) {
       int cols = 0, rows = 0;
-      if (ws.ipython_take_resize(cols, rows)) sh.resize(cols, rows);
+      if (ws.ipython_take_resize_at(ipy_idx, cols, rows)) sh.resize(cols, rows);
       const std::string out = sh.read();
       if (!out.empty()) {
-        ws.ipython_feed(out);
+        ws.ipython_feed_at(ipy_idx, out);
         if (ws.ipython_panel_visible()) dirty = true;
       }
       std::string in;
-      if (ws.ipython_take_input(in)) sh.write(in);
+      if (ws.ipython_take_input_at(ipy_idx, in)) sh.write(in);
       if (!sh.running()) {
-        ws.ipython_set_running(false);
+        ws.ipython_set_running_at(ipy_idx, false);
         dirty = true;
       }
-    } else if (ws.ipython_running()) {
-      ws.ipython_set_running(false);
+    } else if (ws.ipython_running_at(ipy_idx)) {
+      ws.ipython_set_running_at(ipy_idx, false);
       dirty = true;
     }
   }

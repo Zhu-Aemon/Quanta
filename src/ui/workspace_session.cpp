@@ -1911,6 +1911,155 @@ void Workspace::toggle_data_panel() {
 
 
 bool Workspace::data_tick() {
+  const bool changed = data_tick_impl();
+  sync_plot_image();
+  return changed;
+}
+
+void Workspace::sync_plot_image() {
+  const auto& figs = data_panel_.snapshot().figures;
+  const int idx = data_panel_.plot_index();
+  std::string key;
+  std::string full;
+  if (idx >= 0 && idx < static_cast<int>(figs.size()) && !ipython_bridge_dir_.empty()) {
+    key = ipython_bridge_dir_ + "|" + figs[static_cast<size_t>(idx)].file;
+    full = vfs_ref().join_path(ipython_bridge_dir_, figs[static_cast<size_t>(idx)].file);
+  }
+  if (key == plot_image_key_) return;
+  plot_image_key_ = key;
+  std::vector<unsigned char> pixels;
+  int w = 0;
+  int h = 0;
+  if (!full.empty() && read_png_argb(full, pixels, w, h)) {
+    data_panel_.set_plot_image(std::move(pixels), w, h, key);
+  } else {
+    data_panel_.set_plot_image({}, 0, 0, key);
+  }
+  full_repaint_ = true;
+}
+
+void Workspace::handle_data_plot_action(int action) {
+  const DataPanel::PlotAction act = static_cast<DataPanel::PlotAction>(action);
+  const auto& figs = data_panel_.snapshot().figures;
+  switch (act) {
+    case DataPanel::PlotAction::Prev:
+      data_panel_.plot_step(-1);
+      sync_plot_image();
+      break;
+    case DataPanel::PlotAction::Next:
+      data_panel_.plot_step(1);
+      sync_plot_image();
+      break;
+    case DataPanel::PlotAction::ZoomIn:
+      data_panel_.plot_zoom_step(1);
+      break;
+    case DataPanel::PlotAction::ZoomOut:
+      data_panel_.plot_zoom_step(-1);
+      break;
+    case DataPanel::PlotAction::Fit:
+      data_panel_.plot_fit();
+      break;
+    case DataPanel::PlotAction::Save: {
+      if (figs.empty() || ipython_bridge_dir_.empty()) {
+        notify("没有可保存的图");
+        break;
+      }
+      if (!pick_save_file) {
+        notify("无法保存图：缺少保存对话框");
+        break;
+      }
+      const int idx = std::clamp(data_panel_.plot_index(), 0,
+                                 static_cast<int>(figs.size()) - 1);
+      const std::string rel = figs[static_cast<size_t>(idx)].file;
+      const std::string full = vfs_ref().join_path(ipython_bridge_dir_, rel);
+      const std::string target = pick_save_file(ws_filename(rel));
+      if (target.empty()) break;
+      std::string bytes;
+      if (!vfs_ref().read_file(full, bytes, nullptr)) {
+        notify("读取图片失败");
+        break;
+      }
+      std::string err;
+      if (!vfs_ref().write_file_atomic(target, bytes, &err)) {
+        notify("保存图片失败" + (err.empty() ? std::string() : "：" + err));
+        break;
+      }
+      notify("已保存图片：" + target);
+      break;
+    }
+    case DataPanel::PlotAction::SaveAll: {
+      if (figs.empty() || ipython_bridge_dir_.empty()) {
+        notify("没有可保存的图");
+        break;
+      }
+      if (!pick_folder) {
+        notify("无法保存全部图：缺少目录对话框");
+        break;
+      }
+      const std::string dir = pick_folder(root_dir_.empty() ? std::string() : root_dir_);
+      if (dir.empty()) break;
+      int saved = 0;
+      int failed = 0;
+      for (const core::IpythonFigure& fig : figs) {
+        std::string bytes;
+        const std::string full = vfs_ref().join_path(ipython_bridge_dir_, fig.file);
+        if (!vfs_ref().read_file(full, bytes, nullptr)) {
+          ++failed;
+          continue;
+        }
+        const std::string target = vfs_ref().join_path(dir, ws_filename(fig.file));
+        if (!vfs_ref().write_file_atomic(target, bytes, nullptr)) {
+          ++failed;
+          continue;
+        }
+        ++saved;
+      }
+      notify("已保存 " + std::to_string(saved) + " 张图" +
+             (failed > 0 ? "，" + std::to_string(failed) + " 张失败" : ""));
+      break;
+    }
+    case DataPanel::PlotAction::Copy: {
+      if (figs.empty() || ipython_bridge_dir_.empty()) {
+        notify("没有可复制的图");
+        break;
+      }
+      if (!clipboard_) {
+        notify("没有可用的剪贴板");
+        break;
+      }
+      const int idx = std::clamp(data_panel_.plot_index(), 0,
+                                 static_cast<int>(figs.size()) - 1);
+      std::string bytes;
+      if (!vfs_ref().read_file(
+              vfs_ref().join_path(ipython_bridge_dir_, figs[static_cast<size_t>(idx)].file),
+              bytes, nullptr) ||
+          bytes.empty()) {
+        notify("读取图片失败");
+        break;
+      }
+      clipboard_->set_image(bytes);
+      notify("已复制当前图到剪贴板");
+      break;
+    }
+    case DataPanel::PlotAction::Clear: {
+      if (data_panel_.snapshot().figures.empty()) break;
+      if (!ipython_bridge_dir_.empty()) {
+        const std::string fig_dir = vfs_ref().join_path(ipython_bridge_dir_, "figures");
+        for (const core::DirEntry& entry : vfs_ref().list_dir(fig_dir)) {
+          if (entry.dir) continue;
+          vfs_ref().remove_file(vfs_ref().join_path(fig_dir, entry.name));
+        }
+      }
+      plot_image_key_.clear();
+      data_panel_.clear_figures();
+      break;
+    }
+  }
+  full_repaint_ = true;
+  layout_views();
+}
+
+bool Workspace::data_tick_impl() {
   constexpr std::uintmax_t kMaxSnapshotBytes = 512 * 1024;
   const auto set_oversize = [&]() {
     if (data_tick_oversize_) return false;
@@ -1975,16 +2124,18 @@ bool Workspace::data_tick() {
     // - Windows 本地（--simple-prompt）由桥接先打印 12 行不可见 marker 占位行，这里按 marker 叠画；
     // - Linux/macOS 的 OSC 标记路径会提前插图并写入同一份 set，这里自动跳过；
     // - 远端/其他情况由这里插入终端行并等桥接 ACK 后再放行提示符。
-    if (ipython_term_) {
+    IpythonConsole* active_console = ipy_active();
+    if (active_console && active_console->term) {
+      Terminal& term = *active_console->term;
       std::string ack_last;
       for (const core::IpythonFigure& figure : data_panel_.snapshot().figures) {
-        if (ipython_inline_files_.count(figure.file)) continue;
+        if (active_console->inline_files.count(figure.file)) continue;
         const std::string full = vfs_ref().join_path(data_tick_dir_, figure.file);
         std::vector<unsigned char> pixels;
         int iw = 0;
         int ih = 0;
         if (!read_png_argb(full, pixels, iw, ih)) continue;
-        const size_t before = ipython_term_->inline_image_count();
+        const size_t before = term.inline_image_count();
 #ifdef _WIN32
         if (!is_remote()) {
           std::string base = figure.file;
@@ -1995,16 +2146,15 @@ bool Workspace::data_tick() {
           const std::string marker = "__QIMG_" + base + "__";
           // 只有桥接真的打印过占位行（或测试里终端已有该 marker）才登记，避免快照轮询
           // 抢先占掉文件名导致后续真正的 OSC 标记/占位行被跳过。
-          if (!ipython_term_->has_text_marker(marker)) continue;
-          ipython_term_->add_inline_image_preprinted(figure.file, std::move(pixels), iw, ih, 12,
-                                                      marker);
+          if (!term.has_text_marker(marker)) continue;
+          term.add_inline_image_preprinted(figure.file, std::move(pixels), iw, ih, 12, marker);
         } else
 #endif
         {
-          ipython_term_->add_inline_image(figure.file, std::move(pixels), iw, ih);
+          term.add_inline_image(figure.file, std::move(pixels), iw, ih);
         }
-        if (ipython_term_->inline_image_count() > before) {
-          ipython_inline_files_.insert(figure.file);
+        if (term.inline_image_count() > before) {
+          active_console->inline_files.insert(figure.file);
           ack_last = figure.file;
         }
       }
@@ -3053,11 +3203,25 @@ void Workspace::apply_open_folder_prefetched_impl(const std::string& path,
   session_split_h_ = false;
   session_focus_right_ = false;
   recovery_sig_ = static_cast<size_t>(-1);
-  // 旧工作区的 IPython 桥接快照不能带到新项目；下一次启动 REPL 会重新安装新桥。
-  if (!ipython_bridge_dir_.empty()) {
-    vfs_ref().remove_file(vfs_ref().join_path(ipython_bridge_dir_, "snapshot.json"));
-    ipython_bridge_dir_.clear();
+  // 旧工作区的 IPython 桥接快照与所有控制台不能带到新项目；下一次打开面板会重新建控制台。
+  for (auto& console : ipython_consoles_) {
+    if (!console->bridge_dir.empty())
+      vfs_ref().remove_file(vfs_ref().join_path(console->bridge_dir, "snapshot.json"));
+    if (console->term) {
+      std::string discarded;
+      console->term->take_input(discarded);
+      console->term->clear();
+      console->term->set_running(false);
+      console->term->set_visible(false);
+    }
   }
+  ipython_consoles_.clear();
+  active_ipython_ = -1;
+  ipython_term_ = nullptr;
+  ipython_bridge_dir_.clear();
+  repl_ipython_ = false;
+  ++ipy_comp_seq_;
+  close_ipython_completion();
   ++data_poll_gen_;
   if (data_poll_thread_.joinable()) data_poll_thread_.join();
   if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
@@ -3066,23 +3230,12 @@ void Workspace::apply_open_folder_prefetched_impl(const std::string& path,
   data_poll_needed_ = true;
   ipy_comp_async_ready_ = false;
   ipy_comp_async_running_ = false;
-  ipython_launch_command_.clear();
   data_panel_.clear();
   data_tick_dir_.clear();
   data_tick_content_.clear();
   data_tick_content_valid_ = false;
   data_tick_oversize_ = false;
-  // 旧工作区的专用 IPython 控制台会话与 shell 不能串到新项目：停 shell、清屏、换新 id。
-  if (ipython_term_) {
-    std::string discarded;
-    ipython_term_->take_input(discarded);
-    ipython_term_->clear();
-    ipython_term_->set_running(false);
-  }
   if (ipython_focused()) set_focus(FocusArea::Editor);
-  ipython_shell_id_ = 0;
-  ipython_pending_ = false;
-  ipython_kill_ = false;
   ipython_selecting_ = false;
   // 切换工作区文件夹后，隐藏状态的旧终端槽位重置到新工作区，避免复用旧启动目录。
   for (size_t i = 0; i < terms_.size(); ++i) {

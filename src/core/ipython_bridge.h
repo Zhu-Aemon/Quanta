@@ -14,6 +14,12 @@ struct IpythonVariable {
   std::string shape;
   std::string summary;
   std::string preview;
+  /// DataFrame/Series/ndarray 的结构化表格（旧快照没有该字段时 has_table=false）。
+  bool has_table = false;
+  bool table_truncated = false;
+  std::vector<std::string> table_columns;
+  std::vector<std::string> table_index;
+  std::vector<std::vector<std::string>> table_rows;
 };
 
 /// 相对桥目录的图片路径，例如 "figures/fig_0001.png"。
@@ -32,9 +38,11 @@ struct IpythonDataSnapshot {
 std::string ipython_bridge_dir(const std::string& workspace_root, Vfs* vfs = nullptr);
 
 /// 写入 IPython 启动脚本并清空上一会话的快照/旧图。失败返回 false 并填 error。
+/// bridge_dir_override 非空时使用该目录（多控制台各自的桥接目录），否则按工作区派生。
 bool install_ipython_bridge(const std::string& workspace_root, const std::string& ipython_dir,
                             std::string& bridge_dir_out, std::string* error = nullptr,
-                            Vfs* vfs = nullptr);
+                            Vfs* vfs = nullptr,
+                            const std::string& bridge_dir_override = {});
 
 /// 解析 snapshot.json；畸形 JSON、字段类型错误或超限返回 valid=false + error。
 IpythonDataSnapshot parse_ipython_data_snapshot(const std::string& json_text,

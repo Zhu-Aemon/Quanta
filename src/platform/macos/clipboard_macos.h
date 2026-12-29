@@ -13,6 +13,7 @@ class ClipboardMacOS : public ui::Clipboard {
   std::string get() override;
   void set(std::string_view text) override;
   std::string get_image() override;
+  void set_image(std::string_view png) override;
 };
 
 }  // namespace platform
