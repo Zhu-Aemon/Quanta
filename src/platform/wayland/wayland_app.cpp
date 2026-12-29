@@ -265,9 +265,11 @@ struct WlApp {
   xkb_mod_index_t mod_shift = XKB_MOD_INVALID;
   xkb_mod_index_t mod_ctrl = XKB_MOD_INVALID;
   xkb_mod_index_t mod_alt = XKB_MOD_INVALID;
+  xkb_mod_index_t mod_super = XKB_MOD_INVALID;
   bool shift_down = false;
   bool ctrl_down = false;
   bool alt_down = false;
+  bool super_down = false;
   uint32_t last_key_serial = 0;
 
   // 按键自动重复（由 compositor 的 repeat_info 控制）。
@@ -967,6 +969,8 @@ unsigned fcitx_state_from_app(const WlApp& app) {
   if (app.shift_down) s |= 1u;
   if (app.ctrl_down) s |= 4u;
   if (app.alt_down) s |= 8u;
+  // fcitx5 的全局触发键（默认 Super+Space）靠 Mod4Mask 识别，与 X11 ev.xkey.state 一致。
+  if (app.super_down) s |= 64u;
   return s;
 }
 
@@ -988,6 +992,7 @@ void dispatch_key_code(WlApp& app, uint32_t wl_key, bool pressed, uint32_t time)
   out.ctrl = app.ctrl_down;
   out.shift = app.shift_down;
   out.alt = app.alt_down;
+  out.super = app.super_down;
   if (out.code == 0 && out.key == ui::Key::Unknown && out.ctrl && n == 1 &&
       static_cast<unsigned char>(utf8[0]) >= 1 && static_cast<unsigned char>(utf8[0]) <= 26) {
     out.code = static_cast<char>('a' + static_cast<unsigned char>(utf8[0]) - 1);
@@ -1034,6 +1039,7 @@ void kb_keymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t s
     app->mod_shift = xkb_keymap_mod_get_index(app->xkb_map, XKB_MOD_NAME_SHIFT);
     app->mod_ctrl = xkb_keymap_mod_get_index(app->xkb_map, XKB_MOD_NAME_CTRL);
     app->mod_alt = xkb_keymap_mod_get_index(app->xkb_map, XKB_MOD_NAME_ALT);
+    app->mod_super = xkb_keymap_mod_get_index(app->xkb_map, XKB_MOD_NAME_LOGO);
   }
 }
 
@@ -1077,6 +1083,8 @@ void kb_modifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32
       xkb_state_mod_index_is_active(app->xkb_st, app->mod_ctrl, XKB_STATE_MODS_EFFECTIVE) == 1;
   app->alt_down =
       xkb_state_mod_index_is_active(app->xkb_st, app->mod_alt, XKB_STATE_MODS_EFFECTIVE) == 1;
+  app->super_down =
+      xkb_state_mod_index_is_active(app->xkb_st, app->mod_super, XKB_STATE_MODS_EFFECTIVE) == 1;
   if (app->ws) app->ws->set_nav_mod(app->ctrl_down);
 }
 
