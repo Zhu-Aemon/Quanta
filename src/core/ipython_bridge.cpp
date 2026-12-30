@@ -548,12 +548,14 @@ def install(ip):
             variables.append(entry)
         return variables
 
-    # 后端策略：有可用 GUI 后端（TkAgg/QtAgg 等）时允许 plt.show()/Figure.show() 弹原生窗口，
-    # 关窗后 IPython 继续；未调用 .show() 的图仍由 post_run_cell 捕获内嵌并进右侧图页。
-    # 无显示环境、缺少 GUI 工具包或 Windows 本地（ConPTY 下弹窗会卡住 IPython）时回退
-    # 非交互 Agg，show 变为空操作并统一内嵌显示。
-    show_state = [False]
+    # 绘图方式由 Quanta 设置注入：inline 强制 Agg 并拦截 show，所有图统一在终端内嵌；
+    # popup 选可用的 GUI 后端并开启 interactive 模式，df.plot() 等未写 show 的图也会
+    # 直接出原生窗口。无 GUI 环境回退 inline，保证图仍可查看。
+    plot_mode = _q_os.environ.get("QUANTA_IPYTHON_PLOT_MODE", "inline").strip().lower()
+    if plot_mode not in ("inline", "popup"):
+        plot_mode = "inline"
     gui_backend = ""
+    popup_ready = [False]
     try:
         import matplotlib as _q_mpl
         _q_mpl_use = _q_mpl.use
@@ -561,35 +563,32 @@ def install(ip):
         def _q_mpl_noop(*args, **kwargs):
             return None
 
-        candidates = []
-        if _q_sys.platform == "darwin":
-            candidates = ["MacOSX", "TkAgg", "QtAgg", "Qt5Agg"]
-        elif _q_os.name != "nt" and (
-                _q_os.environ.get("DISPLAY") or _q_os.environ.get("WAYLAND_DISPLAY")):
-            candidates = ["TkAgg", "QtAgg", "Qt5Agg"]
-        for candidate in candidates:
-            try:
-                _q_mpl_use(candidate, force=True)
-                import matplotlib.pyplot as _q_cand_plt
-                backend = str(_q_cand_plt.get_backend() or "").lower()
-                if not backend or backend == "agg":
+        if plot_mode == "popup":
+            candidates = []
+            if _q_sys.platform == "darwin":
+                candidates = ["MacOSX", "TkAgg", "QtAgg", "Qt5Agg"]
+            elif _q_os.name == "nt" or (
+                    _q_os.environ.get("DISPLAY") or _q_os.environ.get("WAYLAND_DISPLAY")):
+                candidates = ["TkAgg", "QtAgg", "Qt5Agg", "WXAgg"]
+            for candidate in candidates:
+                try:
+                    _q_mpl_use(candidate, force=True)
+                    import matplotlib.pyplot as _q_cand_plt
+                    backend = str(_q_cand_plt.get_backend() or "").lower()
+                    if (not backend or backend == "agg" or
+                            backend.startswith("module://matplotlib_inline")):
+                        continue
+                    # 工具包能 import 不代表能连上显示：建一张图验证，失败就换下一个候选。
+                    _probe_fig = _q_cand_plt.figure()
+                    _q_cand_plt.close(_probe_fig)
+                    gui_backend = backend
+                    break
+                except BaseException:
                     continue
-                # 工具包能 import 不代表能连上显示：建一张隐藏图验证，失败就换下一个候选。
-                _probe_fig = _q_cand_plt.figure()
-                _q_cand_plt.close(_probe_fig)
-                gui_backend = backend
-                break
-            except BaseException:
-                continue
-        if not gui_backend:
+        if plot_mode == "popup" and gui_backend:
+            import matplotlib.pyplot as _q_plt
             try:
-                _q_mpl_use("Agg", force=True)
-            except BaseException:
-                pass
-        import matplotlib.pyplot as _q_plt
-        if gui_backend:
-            try:
-                _q_plt.ioff()
+                _q_plt.ion()
             except BaseException:
                 pass
             _q_real_plt_show = _q_plt.show
@@ -597,54 +596,40 @@ def install(ip):
             def _q_backend_is_gui():
                 try:
                     b = str(_q_plt.get_backend() or "").lower()
-                    return bool(b) and b != "agg"
+                    return bool(b) and b != "agg" and not b.startswith("module://matplotlib_inline")
                 except BaseException:
                     return False
 
-            def _q_plt_show(*args, **kwargs):
+            def _q_popup_plt_show(*args, **kwargs):
                 if _q_backend_is_gui():
-                    show_state[0] = True
-                    # 弹窗显示前先把当前打开的图保存进图集（不关闭，窗口仍能正常显示）：
-                    # 用户点窗口关闭后 pyplot 可能已移除 figure，post_run_cell 就抓不到了。
+                    # 关窗后 pyplot 会移除 figure，必须赶在 show 前把图留进图集。
                     try:
                         capture_figures([], False, close_figs=False)
                     except BaseException:
                         pass
-                    # 首次弹窗时 Tk/Qt 可能等 Expose 才刷新；先显式 draw 一次，确保窗口一出现就有图。
                     try:
-                        _q_pyplot = _q_sys.modules.get("matplotlib.pyplot")
-                        if _q_pyplot is not None:
-                            for _num in list(_q_pyplot.get_fignums()):
-                                try:
-                                    _q_pyplot.figure(_num).canvas.draw()
-                                except BaseException:
-                                    pass
+                        for _num in list(_q_plt.get_fignums()):
+                            try:
+                                _q_plt.figure(_num).canvas.draw()
+                            except BaseException:
+                                pass
                     except BaseException:
                         pass
+                    # interactive 模式下 show() 默认不阻塞；显式 show 仍按“关窗后继续”处理。
+                    if not args and "block" not in kwargs:
+                        kwargs["block"] = True
                 return _q_real_plt_show(*args, **kwargs)
 
-            _q_plt.show = _q_plt_show
+            _q_plt.show = _q_popup_plt_show
+            popup_ready[0] = True
+        if not popup_ready[0]:
+            plot_mode = "inline"
             try:
-                import matplotlib.figure as _q_mpl_fig
-                _q_real_fig_show = _q_mpl_fig.Figure.show
-
-                def _q_fig_show(self, *args, **kwargs):
-                    if _q_backend_is_gui():
-                        show_state[0] = True
-                        try:
-                            self.canvas.draw()
-                        except BaseException:
-                            pass
-                    return _q_real_fig_show(self, *args, **kwargs)
-
-                _q_mpl_fig.Figure.show = _q_fig_show
+                _q_mpl_use("Agg", force=True)
             except BaseException:
                 pass
-            try:
-                _q_plt.pause = _q_mpl_noop
-            except BaseException:
-                pass
-        else:
+            import matplotlib.pyplot as _q_plt
+
             def _q_force_agg(*args, **kwargs):
                 try:
                     return _q_mpl_use("Agg", force=True)
@@ -768,6 +753,8 @@ def install(ip):
                     continue
                 if fig is None:
                     continue
+                if not inline_ok and getattr(fig, "_quanta_popup_saved", False):
+                    continue
                 seq = next_seq
                 path = _q_os.path.join(fig_dir, "fig_%04d.png" % seq)
                 saved = False
@@ -779,6 +766,10 @@ def install(ip):
                         emit_inline_marker("figures/fig_%04d.png" % seq, path)
                     else:
                         non_inline_figs.add("fig_%04d.png" % seq)
+                        try:
+                            setattr(fig, "_quanta_popup_saved", True)
+                        except BaseException:
+                            pass
                 except BaseException as exc:
                     errors.append("保存图失败: " + text(exc, 200))
                     if not saved:
@@ -860,7 +851,16 @@ def install(ip):
         try:
             with _q_open(tmp_path, "w", encoding="utf-8") as handle:
                 handle.write(body)
-            _q_replace(tmp_path, snap_path)
+            # Windows 上 snapshot 正被 UI 轮询读取时 os.replace 会短暂报拒绝访问；
+            # 重试而不是丢掉这一轮变量/图快照。
+            for _try in range(40):
+                try:
+                    _q_replace(tmp_path, snap_path)
+                    break
+                except OSError:
+                    if _try >= 39:
+                        raise
+                    _q_time.sleep(0.005)
         except BaseException:
             try:
                 if _q_exists(tmp_path):
@@ -875,26 +875,20 @@ def install(ip):
     def refresh(*args, **kwargs):
         try:
             errors = []
-            shown = bool(show_state[0])
-            show_state[0] = False
+            popup_active = False
+            if popup_ready[0]:
+                try:
+                    popup_active = _q_backend_is_gui()
+                except BaseException:
+                    popup_active = False
             try:
                 user_ns = ip.user_ns
             except BaseException:
                 user_ns = {}
             variables = collect_vars(user_ns)
-            if shown:
-                # .show() 在弹窗前已保存进图集：这里只收尾关闭残留 figure，不再重复保存。
-                try:
-                    _q_pyplot = _q_sys.modules.get("matplotlib.pyplot")
-                    if _q_pyplot is not None:
-                        for _num in list(_q_pyplot.get_fignums()):
-                            try:
-                                _q_pyplot.close(_num)
-                            except BaseException:
-                                pass
-                except BaseException:
-                    pass
-                figures = figures_payload()
+            if popup_active:
+                # interactive 模式已把窗口显示出来；这里只记录图集并留窗，不关闭也不重复 show。
+                figures = capture_figures(errors, False, close_figs=False)
             else:
                 figures = capture_figures(errors, True)
             payload = {
@@ -910,7 +904,8 @@ def install(ip):
                 # 下一个提示符）：这样 prompt_toolkit 的光标起点在图下方，继续输入不会错位。
                 # 无 UI 的桥接测试/面板关闭时最多等 0.3 秒，然后照常返回提示符。
                 figures_now = payload.get("figures") or []
-                if figures_now and not shown and _q_os.environ.get("QUANTA_INLINE_ACK") == "1":
+                if (figures_now and not popup_active and
+                        _q_os.environ.get("QUANTA_INLINE_ACK") == "1"):
                     target = figures_now[-1].get("file", "")
                     ack_path = _q_os.path.join(bridge, "inline_ack.txt")
                     deadline = _q_time.time() + 0.3

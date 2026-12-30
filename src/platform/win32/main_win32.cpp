@@ -765,8 +765,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     return platform::pick_file_dialog(app.hwnd, true, suggested);
   };
   app.ws->open_externally = [](const std::string& dir) {
-    // 独立进程 + 不阻塞编辑器
-    ::ShellExecuteW(nullptr, L"open", to_wide(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    // 目录的 "open" 关联依赖 Explorer 已运行且 Shell 路由可用。直接从受限/非桌面上
+    // 下文启动时会返回 access denied，显式拉起 explorer.exe 更稳（仍不阻塞编辑器）。
+    const std::wstring wide_dir = to_wide(dir);
+    std::wstring explorer_args = L"\"" + wide_dir + L"\"";
+    const auto result = reinterpret_cast<INT_PTR>(::ShellExecuteW(
+        nullptr, L"open", L"explorer.exe", explorer_args.c_str(), nullptr, SW_SHOWNORMAL));
+    if (result <= 32) {
+      ::ShellExecuteW(nullptr, L"open", wide_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
   };
 
   platform::open_initial_workspace(*app.ws, cli.files);

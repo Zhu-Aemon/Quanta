@@ -93,6 +93,8 @@ const Settings::SettingDesc* Settings::core_specs() {
        ControlKind::Toggle, &Settings::tab_wrap_, "开", "关", false},
       {nullptr, "界面缩放", "原生矢量缩放界面、图标与边框（自动读 Xft.dpi 与 GDK_SCALE）",
        ControlKind::ArrowCycle, nullptr, nullptr, nullptr, false},
+      {"IPython", "绘图方式", "内嵌：所有图都画在 IPython 控制台内；弹窗：每张图单独打开窗口。重启 IPython 后生效",
+       ControlKind::ArrowCycle, nullptr, nullptr, nullptr, false},
   };
   return kSpecs;
 }
@@ -117,6 +119,8 @@ std::string Settings::value_text(int index) const {
     case 15:
       if (ui_scale_ <= 0.0) return "自动";
       return std::to_string(static_cast<int>(std::lround(ui_scale_ * 100.0))) + "%";
+    case 16:
+      return ipython_plot_mode_ == "popup" ? "弹窗" : "内嵌";
     default: return {};
   }
 }
@@ -213,6 +217,9 @@ void Settings::cycle(int index, int dir) {
       ui_scale_ = kScales[cur];
       break;
     }
+    case 16:
+      ipython_plot_mode_ = ipython_plot_mode_ == "inline" ? "popup" : "inline";
+      break;
     default: return;
   }
   changed_ = true;
@@ -618,6 +625,11 @@ void Settings::load(const core::Json& j) {
   if (const core::Json* v = j.find("ui_scale")) {
     set_ui_scale(parse_ui_scale(*v));
   }
+  if (const core::Json* v = j.find("ipython_plot_mode")) {
+    if (v->is_string()) {
+      ipython_plot_mode_ = v->str() == "popup" ? "popup" : "inline";
+    }
+  }
   python_lsp_.load(j);
   if (const core::Json* v = j.find("sidebar_width")) {
     if (v->is_number()) sidebar_w_ = v->number();
@@ -651,6 +663,7 @@ core::Json Settings::save() const {
     j.set("ui_scale", core::Json(ui_scale_));
   else
     j.set("ui_scale", core::Json("auto"));
+  j.set("ipython_plot_mode", core::Json(ipython_plot_mode_));
   python_lsp_.save(j);
   j.set("sidebar_width", core::Json(sidebar_w_));
   core::Json dirs = core::Json::array();

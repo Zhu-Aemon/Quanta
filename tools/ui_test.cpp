@@ -19,6 +19,7 @@
 #include "ui/file_dialog.h"
 #include "ui/find_bar.h"
 #include "ui/git_log_view.h"
+#include "ui/image_browser.h"
 #include "ui/md_preview.h"
 #include "ui/menu_bar.h"
 #include "ui/outline.h"
@@ -1619,6 +1620,20 @@ void test_settings_editor_display_toggles() {
             !spaces->boolean(),
         "设置保存缩进参考线/空白字符开关");
 
+  check(settings.ipython_plot_mode() == "inline", "默认 IPython 绘图模式为内嵌");
+  {
+    core::Json plot_mode = core::Json::object();
+    plot_mode.set("ipython_plot_mode", core::Json("popup"));
+    settings.load(plot_mode);
+    const core::Json* saved_mode = settings.save().find("ipython_plot_mode");
+    check(settings.ipython_plot_mode() == "popup" && saved_mode && saved_mode->is_string() &&
+              saved_mode->str() == "popup",
+          "设置加载并保存 IPython 绘图模式 popup");
+    plot_mode.set("ipython_plot_mode", core::Json("invalid-mode"));
+    settings.load(plot_mode);
+    check(settings.ipython_plot_mode() == "inline", "IPython 绘图模式非法值回退 inline");
+  }
+
   // 窄面板下长说明自动换行而不撞上右侧开关；后 5 项开关各自反映自身布尔状态（不误读 smooth_scroll_）。
   settings.open();
   RecordingPainter narrow;
@@ -1747,6 +1762,109 @@ void test_settings_editor_display_toggles() {
   check(gm && gm->is_string() && gm->str() == "aliased" &&
             settings.resolved_glyph_mode() == ui::GlyphRasterMode::Aliased,
         "glyph_mode=aliased 正确解析并持久化");
+}
+
+void test_image_browser_gallery() {
+  std::vector<ui::ImageBrowserItem> items;
+  for (int i = 0; i < 20; ++i) {
+    ui::ImageBrowserItem item;
+    item.name = "img" + std::to_string(i) + ".png";
+    item.path = "/gallery/" + item.name;
+    item.relative_path = "images/" + item.name;
+    item.source_width = 640;
+    item.source_height = 480;
+    item.thumbnail.assign(16, 255);
+    item.thumb_width = 2;
+    item.thumb_height = 2;
+    item.decodable = true;
+    items.push_back(std::move(item));
+  }
+  std::string opened;
+  ui::ImageBrowserTabContent browser(
+      "image-browser:/gallery", "gallery", std::move(items), false,
+      [&](const std::string& path) { opened = path; });
+  browser.set_metrics(8.0, 16.0, 20.0, 15.0);
+  browser.place({0, 0, 800, 600});
+  const ui::Theme theme = ui::resolve_theme("Quanta Light");
+  RecordingPainter p;
+  browser.draw(p, theme, {0, 0, 800, 600}, false);
+  auto has_text = [&](std::string_view needle) {
+    return std::any_of(
+        p.texts.begin(), p.texts.end(),
+        [&](const std::string& text) { return text.find(needle) != std::string::npos; });
+  };
+  check(browser.kind() == ui::TabKind::ImageBrowser && browser.title() == "图片浏览" &&
+            browser.key() == "image-browser:/gallery",
+        "图片浏览：标签类型、标题与 key 正确");
+  check(has_text("20 张图片") && has_text("img0.png") && has_text("gallery"),
+        "图片浏览：绘制图片数、缩略图文件名与范围");
+
+  auto click_control = [&](const std::string& label) {
+    for (size_t i = 0; i < p.texts.size(); ++i) {
+      if (p.texts[i] != label) continue;
+      const double x = p.text_xs[i] + 2.0;
+      const double y = p.text_ys[i] - p.ascent() + p.line_height() / 2.0;
+      browser.mouse_move(static_cast<int>(x), static_cast<int>(y));
+      browser.mouse_down(static_cast<int>(x), static_cast<int>(y), false, false, false);
+      return true;
+    }
+    return false;
+  };
+  const double zoom_before = browser.thumbnail_zoom();
+  check(zoom_before == 1.0 && click_control("+") && browser.thumbnail_zoom() > zoom_before,
+        "图片浏览：点击 + 放大缩略图");
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  browser.draw(p, theme, {0, 0, 800, 600}, false);
+  check(has_text("115%"), "图片浏览：缩放百分比随按钮更新");
+  check(click_control("-") && std::abs(browser.thumbnail_zoom() - zoom_before) < 0.001,
+        "图片浏览：点击 - 缩小缩略图");
+  ui::KeyEvent plus_key;
+  plus_key.text = "+";
+  browser.key(plus_key);
+  check(browser.thumbnail_zoom() > zoom_before, "图片浏览：按 + 放大缩略图");
+  const double zoom_after_plus = browser.thumbnail_zoom();
+  browser.scroll(1.0, false, true, 400, 300);
+  check(std::abs(browser.thumbnail_zoom() - zoom_after_plus) < 0.001,
+        "图片浏览：Ctrl+滚轮不改变缩略图缩放（留给全局界面缩放）");
+  browser.set_thumbnail_zoom(1.0);
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  browser.draw(p, theme, {0, 0, 800, 600}, false);
+
+  browser.scroll(3.0, false, false, 400, 300);
+  check(browser.scroll_pos() > 0.0, "图片浏览：滚轮可滚动画廊网格");
+  p.texts.clear();
+  p.text_xs.clear();
+  p.text_ys.clear();
+  browser.draw(p, theme, {0, 0, 800, 600}, false);
+  int entry = -1;
+  for (size_t i = 0; i < p.texts.size(); ++i) {
+    if (p.texts[i].rfind("img", 0) == 0 && p.texts[i].find(".png") != std::string::npos &&
+        p.text_ys[i] > 100.0 && p.text_ys[i] < 580.0) {
+      entry = static_cast<int>(i);
+      break;
+    }
+  }
+  check(entry >= 0, "图片浏览：滚动后仍有可见的缩略图项");
+  if (entry >= 0) {
+    const double x = p.text_xs[static_cast<size_t>(entry)] + 4.0;
+    const double y = p.text_ys[static_cast<size_t>(entry)] - p.ascent() +
+                     p.line_height() / 2.0;
+    browser.mouse_move(static_cast<int>(x), static_cast<int>(y));
+    check(browser.hover_cursor(0, 0) == 4, "图片浏览：悬停缩略图显示可点击手型");
+    browser.mouse_down(static_cast<int>(x), static_cast<int>(y), false, false, false);
+    check(!opened.empty() && opened.find(p.texts[static_cast<size_t>(entry)]) !=
+                                 std::string::npos,
+          "图片浏览：点击滚动后的缩略图打开对应图片");
+  }
+  browser.scroll(100.0, false, false, 400, 300);
+  p.texts.clear();
+  browser.draw(p, theme, {0, 0, 800, 600}, false);
+  check(has_text("img19.png") && !has_text("img0.png"),
+        "图片浏览：滚动到底部显示最后一行缩略图");
 }
 
 void test_lsp_folding_ranges_override_indent() {
@@ -4974,6 +5092,7 @@ int main() {
   test_editor_word_delete_cjk();
   test_block_selection_cjk_visual_columns();
   test_settings_editor_display_toggles();
+  test_image_browser_gallery();
   test_lsp_folding_ranges_override_indent();
   test_incremental_highlight_matches_full();
   test_zero_length_first_match_still_highlights();

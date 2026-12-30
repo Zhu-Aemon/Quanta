@@ -110,6 +110,15 @@ class Settings {
   /// 界面缩放倍率：0.0 表示自动（Linux 读 Xft.dpi/GDK_SCALE），> 0 为显式倍率（1.0~3.0）。
   double ui_scale() const { return ui_scale_; }
   void set_ui_scale(double scale);
+  /// IPython 绘图方式："inline"（全部内嵌）或 "popup"（全部原生弹窗）。
+  const std::string& ipython_plot_mode() const { return ipython_plot_mode_; }
+  void set_ipython_plot_mode(std::string mode) {
+    if (mode != "inline" && mode != "popup") mode = "inline";
+    if (ipython_plot_mode_ == mode) return;
+    ipython_plot_mode_ = mode;
+    changed_ = true;
+    ++ui_rev_;
+  }
   bool trim_trailing_whitespace() const { return trim_trailing_; }
   bool insert_final_newline() const { return insert_final_newline_; }
   bool format_on_save() const { return format_on_save_; }
@@ -191,7 +200,7 @@ class Settings {
     bool accent_value;
   };
   static const SettingDesc* core_specs();
-  static constexpr int kCoreItems = 16;
+  static constexpr int kCoreItems = 17;
   static constexpr int kItems = kCoreItems + PythonLspSettingsSection::kItemCount;
   std::string value_text(int index) const;
   void cycle(int index, int dir);
@@ -232,6 +241,7 @@ class Settings {
   std::string glyph_mode_ = "auto";
   GlyphRasterMode default_glyph_mode_ = GlyphRasterMode::Default;
   double ui_scale_ = 0.0;
+  std::string ipython_plot_mode_ = "inline";
   std::vector<std::string> expanded_;
   double sidebar_w_ = 240;
   int index_ = 0;

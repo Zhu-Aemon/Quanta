@@ -16,6 +16,7 @@
 #include "core/launch_config.h"
 #include "core/time.h"
 #include "core/version.h"
+#include "ui/image_browser.h"
 #include "ui/themes/themes.h"
 
 #include <cairo.h>
@@ -98,6 +99,76 @@ cairo_status_t read_png_mem(void* closure, unsigned char* out, unsigned int leng
   std::memcpy(out, reader->data + reader->offset, length);
   reader->offset += length;
   return CAIRO_STATUS_SUCCESS;
+}
+
+bool decode_image_argb_bytes(const std::string& path, const std::string& bytes,
+                             std::vector<unsigned char>& pixels, int& width, int& height) {
+  if (bytes.empty()) return false;
+  const std::string ext = lower_ext(path);
+  if (ext == ".jpg" || ext == ".jpeg" || ext == ".webp") {
+    return ext == ".webp" ? decode_webp_bytes(bytes, pixels, width, height)
+                          : decode_jpeg_bytes(bytes, pixels, width, height);
+  }
+  if (ext != ".png") return false;
+  PngMemReader reader{reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), 0};
+  cairo_surface_t* surface = cairo_image_surface_create_from_png_stream(read_png_mem, &reader);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return false;
+  }
+  const int iw = cairo_image_surface_get_width(surface);
+  const int ih = cairo_image_surface_get_height(surface);
+  const int stride = cairo_image_surface_get_stride(surface);
+  const unsigned char* data = cairo_image_surface_get_data(surface);
+  if (iw <= 0 || ih <= 0 || !data || stride != iw * 4) {
+    cairo_surface_destroy(surface);
+    return false;
+  }
+  pixels.assign(data, data + static_cast<size_t>(stride) * static_cast<size_t>(ih));
+  width = iw;
+  height = ih;
+  cairo_surface_destroy(surface);
+  return true;
+}
+
+void make_thumbnail_argb(const std::vector<unsigned char>& src, int sw, int sh, int max_w,
+                         int max_h, std::vector<unsigned char>& out, int& dw, int& dh) {
+  out.clear();
+  dw = dh = 0;
+  if (src.empty() || sw <= 0 || sh <= 0) return;
+  const double scale =
+      std::min({1.0, static_cast<double>(max_w) / sw, static_cast<double>(max_h) / sh});
+  dw = std::max(1, static_cast<int>(std::lround(sw * scale)));
+  dh = std::max(1, static_cast<int>(std::lround(sh * scale)));
+  if (dw == sw && dh == sh) {
+    out = src;
+    return;
+  }
+  out.assign(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4, 0);
+  for (int y = 0; y < dh; ++y) {
+    const int y0 = std::min(sh - 1, y * sh / dh);
+    const int y1 = std::max(y0 + 1, std::min(sh, (y + 1) * sh / dh));
+    for (int x = 0; x < dw; ++x) {
+      const int x0 = std::min(sw - 1, x * sw / dw);
+      const int x1 = std::max(x0 + 1, std::min(sw, (x + 1) * sw / dw));
+      unsigned long long sum[4] = {0, 0, 0, 0};
+      unsigned long long count = 0;
+      for (int sy = y0; sy < y1; ++sy) {
+        const unsigned char* row4 = src.data() +
+                                    (static_cast<size_t>(sy) * static_cast<size_t>(sw) + x0) * 4;
+        for (int sx = x0; sx < x1; ++sx) {
+          const unsigned char* px = row4 + static_cast<size_t>(sx - x0) * 4;
+          sum[0] += px[0];
+          sum[1] += px[1];
+          sum[2] += px[2];
+          sum[3] += px[3];
+          ++count;
+        }
+      }
+      unsigned char* dst = out.data() + (static_cast<size_t>(y) * dw + x) * 4;
+      for (int c = 0; c < 4; ++c) dst[c] = static_cast<unsigned char>(sum[c] / count);
+    }
+  }
 }
 
 }  // namespace
@@ -2481,6 +2552,81 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
   std::string bytes;
   if (!ws_read_file(path, bytes) || bytes.empty()) return;
   load_image_preview_bytes(t, path, bytes);
+}
+
+void Workspace::open_image_browser(const std::string& folder) {
+  const std::string base =
+      folder.empty() ? (root_dir_.empty() ? ws_abs(".") : root_dir_) : folder;
+  const std::string scope = ws_abs(base);
+  if (scope.empty()) return;
+
+  constexpr size_t kMaxImages = 400;
+  constexpr uint64_t kMaxImageBytes = 64ull * 1024ull * 1024ull;
+  std::vector<std::string> paths;
+  std::vector<std::string> pending{scope};
+  bool truncated = false;
+  bool stop = false;
+  core::Vfs& v = vfs_ref();
+  const auto skip_dir = [](const std::string& name) {
+    return name == "node_modules" || name == "__pycache__" || name == ".git" ||
+           name == ".svn" || name == ".hg" || name == ".cache" || name == "venv" ||
+           name == ".venv";
+  };
+  while (!pending.empty() && !stop) {
+    const std::string dir = std::move(pending.back());
+    pending.pop_back();
+    for (const core::DirEntry& entry : v.list_dir(dir)) {
+      if (entry.dir) {
+        if (!skip_dir(entry.name)) pending.push_back(v.join_path(dir, entry.name));
+        continue;
+      }
+      const std::string ext = lower_ext(entry.name);
+      if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp") continue;
+      if (paths.size() >= kMaxImages) {
+        truncated = true;
+        stop = true;
+        break;
+      }
+      paths.push_back(v.join_path(dir, entry.name));
+    }
+  }
+  std::sort(paths.begin(), paths.end());
+
+  std::vector<ImageBrowserItem> items;
+  items.reserve(paths.size());
+  for (const std::string& path : paths) {
+    ImageBrowserItem item;
+    item.path = path;
+    item.name = ws_filename(path);
+    item.relative_path = ws_rel(path, scope);
+    const core::FileStat st = v.stat(path);
+    if (st.exists && st.is_regular && st.size <= kMaxImageBytes) {
+      std::string bytes;
+      std::vector<unsigned char> pixels;
+      int iw = 0;
+      int ih = 0;
+      if (v.read_file(path, bytes, nullptr) &&
+          decode_image_argb_bytes(path, bytes, pixels, iw, ih)) {
+        item.source_width = iw;
+        item.source_height = ih;
+        make_thumbnail_argb(pixels, iw, ih, 320, 240, item.thumbnail, item.thumb_width,
+                            item.thumb_height);
+        item.decodable = !item.thumbnail.empty();
+      }
+    }
+    items.push_back(std::move(item));
+  }
+
+  const std::string rel_scope =
+      ws_rel(scope, root_dir_.empty() ? scope : root_dir_);
+  std::string scope_label = rel_scope.empty() ? ws_filename(scope) : rel_scope;
+  if (scope_label.empty()) scope_label = scope;
+  add_tab(core::Document{}, false);
+  tabs_.back().content = make_image_browser_tab_content(
+      "image-browser:" + scope, std::move(scope_label), std::move(items), truncated,
+      [this](const std::string& path) { open_or_focus_ui(path, false); });
+  set_focus(FocusArea::Editor);
+  layout_views();
 }
 
 

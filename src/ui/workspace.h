@@ -126,6 +126,8 @@ class Workspace {
   /// 交互式打开文件：远端 SSH 模式下在后台线程拉取 stat/内容，零主线程阻塞。
   void open_or_focus_ui(const std::string& path, bool preview = false);
   void compare_files(const std::string& left, const std::string& right);
+  /// 递归扫描文件夹中的图片并在新标签页显示缩略图网格。
+  void open_image_browser(const std::string& folder);
   void new_blank();
   /// 把目录设为工作区根：扫描文件树、加载该目录的 .quanta/settings.json
   void open_folder(const std::string& path);
@@ -1325,6 +1327,7 @@ class Workspace {
   Rect ipython_console_body_rect_{};
   Rect ipython_data_toggle_btn_{};
   Rect ipython_data_close_btn_{};
+  Rect ipython_plot_mode_btn_{};
   Rect ipython_restart_btn_{};
   Rect ipython_clear_btn_{};
   Rect ipython_close_btn_{};

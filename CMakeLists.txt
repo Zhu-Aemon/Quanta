@@ -102,6 +102,7 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/remote_panel.cpp
   src/ui/debug_panel.cpp
   src/ui/data_panel.cpp
+  src/ui/image_browser.cpp
   src/ui/diff_view.cpp
   src/ui/snippets.cpp
   src/ui/emmet.cpp

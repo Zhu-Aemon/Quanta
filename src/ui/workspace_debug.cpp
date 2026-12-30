@@ -462,7 +462,10 @@ Workspace::ReplLaunch Workspace::repl_launch_command(bool simple_prompt,
         is_remote() ? vfs_ref().join_path(vfs_ref().home_dir(), ".cache/quanta/matplotlib")
                     : core::cache_dir() + "/matplotlib";
     env += core::shell::target_env_prefix(is_remote(), "MPLCONFIGDIR", mpldir);
-    env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
+    const bool popup_plots = settings_.ipython_plot_mode() == "popup";
+    if (!popup_plots) env += core::shell::target_env_prefix(is_remote(), "MPLBACKEND", "Agg");
+    env += core::shell::target_env_prefix(
+        is_remote(), "QUANTA_IPYTHON_PLOT_MODE", popup_plots ? "popup" : "inline");
 #ifndef _WIN32
     // 非 Windows 通过 ACK 等 Quanta 行内插图完成后再放行下一个提示符。
     env += core::shell::target_env_prefix(is_remote(), "QUANTA_INLINE_ACK", "1");

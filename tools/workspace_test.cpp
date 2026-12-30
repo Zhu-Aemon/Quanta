@@ -6228,6 +6228,47 @@ void test_tree_multi_delete_via_context_menu(const fs::path& root) {
         "Ctrl 多选的两个文件都被删除，未选中的保持不动");
 }
 
+void test_tree_compare_selected_files(const fs::path& root) {
+  const fs::path dir = root / "tree-compare";
+  write_file(dir / "left.txt", "int value = 1;\n");
+  write_file(dir / "right.txt", "int value = 2;\n");
+  write_file(dir / "other.txt", "int value = 3;\n");
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(dir.string());
+  const auto tree_row = [&](const std::string& name) {
+    PositionPainter p;
+    ws.draw(p);
+    for (const auto& e : p.entries)
+      if (e.x < 288.0 && e.text == name) return e;
+    return PositionPainter::Entry{};
+  };
+  const auto left = tree_row("left.txt");
+  const auto right = tree_row("right.txt");
+  check(!left.text.empty() && !right.text.empty(), "文件对比：文件树列出两个待比较文件");
+  if (left.text.empty() || right.text.empty()) return;
+  ws.mouse_down(left.x + 1, left.baseline - 6, false);
+  ws.mouse_down(right.x + 1, right.baseline - 6, false, false, true);
+  ws.right_click(right.x + 1, right.baseline - 6);
+  PositionPainter menu;
+  ws.draw(menu);
+  PositionPainter::Entry compare{};
+  for (const auto& e : menu.entries) {
+    if (e.text == "比较所选两个文件") {
+      compare = e;
+      break;
+    }
+  }
+  check(!compare.text.empty(), "文件对比：Ctrl 选中两个文件后右键菜单提供比较");
+  if (compare.text.empty()) return;
+  ws.mouse_down(compare.x + 2, compare.baseline - menu.ascent() + menu.line_height() / 2,
+                false);
+  ws.mouse_up(compare.x + 2, compare.baseline - menu.ascent() + menu.line_height() / 2);
+  check(ws.title().find("left.txt ↔ right.txt") != std::string::npos,
+        "文件对比：点击菜单后打开两个文件的Git式并排对比");
+}
+
 void test_disk_reload_safety(const fs::path& root) {
   const fs::path clean = root / "disk-clean.txt";
   write_file(clean, "before\n");
@@ -13364,6 +13405,111 @@ void test_image_tab_preview_layout(const fs::path& root) {
         "图片标签页 Ctrl+= 放大且 Ctrl+0 重置适应视口，不改编辑器字号");
 }
 
+void test_image_browser(const fs::path& root) {
+  const fs::path project = root / "image-browser-project";
+  const fs::path images = project / "images";
+  const fs::path nested = images / "nested";
+  fs::create_directories(nested);
+  const auto make_png = [](const fs::path& path, int width, int height, double r, double g,
+                           double b) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    cairo_t* cr = cairo_create(surface);
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    const bool ok =
+        cairo_surface_write_to_png(surface, path.string().c_str()) == CAIRO_STATUS_SUCCESS;
+    cairo_surface_destroy(surface);
+    return ok;
+  };
+  const fs::path alpha = images / "alpha.png";
+  const fs::path beta = nested / "beta.png";
+  check(make_png(alpha, 320, 200, 0.8, 0.2, 0.2) &&
+            make_png(beta, 240, 360, 0.2, 0.4, 0.8),
+        "图片浏览：生成两级目录测试图片");
+  write_file(project / "demo.py", "print('image browser')\n");
+  write_file(images / "notes.txt", "not an image\n");
+
+  class ImageRecordingPainter : public PositionPainter {
+   public:
+    void image(ui::Rect dst, const unsigned char*, int, int) override {
+      image_rects.push_back(dst);
+      ++image_count;
+    }
+    int image_count = 0;
+    std::vector<ui::Rect> image_rects;
+  };
+
+  ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  ws.open_path((project / "demo.py").string());
+
+  PositionPainter before;
+  ws.draw(before);
+  PositionPainter::Entry tree_entry;
+  for (const auto& e : before.entries) {
+    if (e.text == "demo.py" && e.x < 300.0 && e.baseline > 90.0) {
+      tree_entry = e;
+      break;
+    }
+  }
+  check(!tree_entry.text.empty(), "图片浏览：文件树显示可右键的文件");
+  if (tree_entry.text.empty()) return;
+  ws.right_click(tree_entry.x + 3.0,
+                 tree_entry.baseline - before.ascent() + before.line_height() / 2.0);
+  PositionPainter menu;
+  ws.draw(menu);
+  PositionPainter::Entry browse_item;
+  for (const auto& e : menu.entries) {
+    if (e.text == "图片浏览") {
+      browse_item = e;
+      break;
+    }
+  }
+  check(!browse_item.text.empty(), "图片浏览：文件树右键菜单提供「图片浏览」");
+  if (browse_item.text.empty()) return;
+  ws.mouse_down(browse_item.x + 3.0,
+                browse_item.baseline - menu.ascent() + menu.line_height() / 2.0, false);
+  ws.mouse_up(browse_item.x + 3.0,
+              browse_item.baseline - menu.ascent() + menu.line_height() / 2.0);
+  check(ws.title().find("图片浏览") != std::string::npos,
+        "图片浏览：点击文件树右键项打开图片浏览标签");
+
+  ImageRecordingPainter gallery;
+  ws.draw(gallery);
+  bool saw_alpha = false;
+  bool saw_beta = false;
+  bool saw_count = false;
+  for (const auto& e : gallery.entries) {
+    if (e.text == "alpha.png") saw_alpha = true;
+    if (e.text == "beta.png") saw_beta = true;
+    if (e.text.find("2 张图片") != std::string::npos) saw_count = true;
+  }
+  check(saw_alpha && saw_beta && saw_count && gallery.image_count >= 2,
+        "图片浏览：一次显示多层文件夹中的缩略图与文件数");
+  if (!saw_alpha) return;
+
+  PositionPainter::Entry first_thumb;
+  for (const auto& e : gallery.entries) {
+    if (e.text == "alpha.png" && e.x > 300.0) {
+      first_thumb = e;
+      break;
+    }
+  }
+  if (first_thumb.text.empty()) {
+    check(false, "图片浏览：缩略图标签在浏览区内可见");
+    return;
+  }
+  ws.mouse_down(first_thumb.x + 4.0,
+                first_thumb.baseline - gallery.ascent() + gallery.line_height() / 2.0, false);
+  ws.mouse_up(first_thumb.x + 4.0,
+              first_thumb.baseline - gallery.ascent() + gallery.line_height() / 2.0);
+  check(ws.title().find("alpha.png") != std::string::npos,
+        "图片浏览：点击缩略图打开并放大原图");
+}
+
 void test_editor_scroll_copy_pixel_equivalence() {
   core::Document doc = core::Document::blank();
   std::string body;
@@ -15801,6 +15947,102 @@ void test_ipython_bridge_launch_injection(const fs::path& root) {
   }
 }
 
+void test_ipython_plot_mode_setting(const fs::path& root) {
+  const fs::path inline_project = root / "ipython-plot-mode-inline";
+  write_file(inline_project / "demo.py", "x = 1\n");
+  ui::Workspace ws_inline(ui::Theme{});
+  ws_inline.set_metrics(8, 16, 20, 15);
+  ws_inline.resize(1280, 860);
+  ws_inline.tool_checker = [](const std::string& cmd) {
+    return cmd.find(" -m IPython") != std::string::npos;
+  };
+  ws_inline.open_folder(core::from_path(inline_project));
+  ws_inline.open_path(core::from_path(inline_project / "demo.py"));
+  ws_inline.toggle_repl();
+  std::string dir_inline;
+  std::string launch_inline;
+  check(ws_inline.ipython_wants_start(dir_inline, launch_inline),
+        "IPython 绘图模式：默认 inline 可启动控制台");
+  check(ws_inline.settings().ipython_plot_mode() == "inline" &&
+            launch_inline.find(core::shell::env_prefix("QUANTA_IPYTHON_PLOT_MODE", "inline")) !=
+                std::string::npos &&
+            launch_inline.find(core::shell::env_prefix("MPLBACKEND", "Agg")) !=
+                std::string::npos,
+        "IPython 绘图模式：默认 inline 启动传入 inline 模式与 Agg 后端");
+  ws_inline.ipython_set_running(true);
+  {
+    PositionPainter painter;
+    ws_inline.draw(painter);
+    bool saw_label = false;
+    bool saw_inline = false;
+    double combo_x = 0.0;
+    double combo_y = 0.0;
+    for (const auto& e : painter.entries) {
+      if (e.text == "绘图") saw_label = true;
+      if (e.text == "内嵌") {
+        saw_inline = true;
+        combo_x = e.x + 4.0;
+        combo_y = e.baseline - painter.ascent() + painter.line_height() / 2.0;
+      }
+    }
+    check(saw_label && saw_inline, "IPython 绘图模式：面板顶部显示 绘图 下拉框");
+    if (saw_inline) {
+      ws_inline.mouse_down(combo_x, combo_y, false);
+      ws_inline.mouse_up(combo_x, combo_y);
+      PositionPainter menu;
+      ws_inline.draw(menu);
+      PositionPainter::Entry popup_opt{};
+      for (const auto& e : menu.entries) {
+        if (e.text == "弹窗") {
+          popup_opt = e;
+          break;
+        }
+      }
+      check(!popup_opt.text.empty(), "IPython 绘图模式：下拉框列出 内嵌/弹窗 选项");
+      if (popup_opt.text.empty()) return;
+      ws_inline.mouse_down(popup_opt.x + 4.0,
+                           popup_opt.baseline - menu.ascent() + menu.line_height() / 2.0,
+                           false);
+      ws_inline.mouse_up(popup_opt.x + 4.0,
+                         popup_opt.baseline - menu.ascent() + menu.line_height() / 2.0);
+      check(ws_inline.settings().ipython_plot_mode() == "popup",
+            "IPython 绘图模式：下拉选择弹窗立即切换设置并重启控制台");
+      std::string dir_after;
+      std::string launch_after;
+      check(ws_inline.ipython_wants_start(dir_after, launch_after) &&
+                launch_after.find(core::shell::env_prefix("QUANTA_IPYTHON_PLOT_MODE", "popup")) !=
+                    std::string::npos &&
+                launch_after.find("MPLBACKEND=") == std::string::npos,
+            "IPython 绘图模式：下拉选择弹窗后自动重启并传入 popup 后端配置");
+    }
+  }
+
+  const fs::path popup_project = root / "ipython-plot-mode-popup";
+  write_file(popup_project / "demo.py", "x = 1\n");
+  write_file(popup_project / ".quanta" / "settings.json",
+             R"({"ipython_plot_mode":"popup"})");
+  ui::Workspace ws_popup(ui::Theme{});
+  ws_popup.set_metrics(8, 16, 20, 15);
+  ws_popup.resize(1280, 860);
+  ws_popup.tool_checker = [](const std::string& cmd) {
+    return cmd.find(" -m IPython") != std::string::npos;
+  };
+  ws_popup.open_folder(core::from_path(popup_project));
+  ws_popup.open_path(core::from_path(popup_project / "demo.py"));
+  check(ws_popup.settings().ipython_plot_mode() == "popup",
+        "IPython 绘图模式：项目设置可加载 popup 模式");
+  ws_popup.toggle_repl();
+  std::string dir_popup;
+  std::string launch_popup;
+  check(ws_popup.ipython_wants_start(dir_popup, launch_popup),
+        "IPython 绘图模式：popup 模式可启动控制台");
+  check(launch_popup.find(core::shell::env_prefix("QUANTA_IPYTHON_PLOT_MODE", "popup")) !=
+            std::string::npos &&
+            launch_popup.find("MPLBACKEND=") == std::string::npos,
+        "IPython 绘图模式：popup 启动传入 popup 模式且不锁 MPLBACKEND=Agg");
+  ws_popup.ipython_set_running(true);
+}
+
 void test_ipython_bridge_real_e2e(const fs::path& root) {
   const auto normalize_python = [](const std::string& value) {
     if (value.find('/') == std::string::npos && value.find('\\') == std::string::npos) return value;
@@ -15856,6 +16098,7 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
       core::shell::env_prefix("PYTHONIOENCODING", "utf-8") +
       core::shell::env_prefix("IPYTHONDIR", ipydir) +
       core::shell::env_prefix("QUANTA_BRIDGE_DIR", bridge_dir) +
+      core::shell::env_prefix("QUANTA_IPYTHON_PLOT_MODE", "inline") +
       core::shell::env_prefix("MPLBACKEND", "Agg") +
       core::shell::env_prefix("MPLCONFIGDIR", mpl_dir);
 
@@ -15873,7 +16116,7 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
              " --simple-prompt --no-banner --no-confirm-exit");
 
   std::string output;
-  const auto overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  auto overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
   const auto poll_child = [&] {
     output += host.take_output();
     host.poll();
@@ -16126,82 +16369,31 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
               fs::exists(core::to_path(bridge_dir + "/figures/fig_0012.png")),
           "真实 IPython 桥接：保留最近 10 张图并删除更早文件");
 
-    // 模拟 Windows 上切 GUI 后端后 df.plot() 的场景：桥接必须锁回 Agg 并立即返回提示符。
+    // inline 模式下即使用户代码试图切 GUI 后端，也必须锁回 Agg 并立即返回提示符。
     if (have_pandas) {
       host.write("import matplotlib, matplotlib.pyplot as plt\n"
                  "matplotlib.use('TkAgg')\n"
                  "print('MPL_BACKEND', matplotlib.get_backend())\n"
                  "df.plot()\n"
                  "print('AFTER_DFPLOT')\n");
-      const auto backend_locked_or_gui = [&] {
+      const auto agg_backend = [&] {
         const std::string_view out = output;
-        for (const char* name :
-             {"MPL_BACKEND Agg", "MPL_BACKEND agg", "MPL_BACKEND TkAgg", "MPL_BACKEND tkagg",
-              "MPL_BACKEND QtAgg", "MPL_BACKEND Qt5Agg"}) {
+        for (const char* name : {"MPL_BACKEND Agg", "MPL_BACKEND agg"}) {
           if (out.find(name) != std::string_view::npos) return true;
         }
         return false;
       };
       if (!wait_snapshot([&](const auto& snap) {
-            return backend_locked_or_gui() && output.find("AFTER_DFPLOT") != std::string::npos &&
+            return agg_backend() && output.find("AFTER_DFPLOT") != std::string::npos &&
                    snap.figures.size() == 10 && fig_seq(snap.figures.back().file) == 13;
           })) {
         dump_failure("真实 IPython 桥接：df.plot() 非阻塞并返回提示符");
         return;
       }
-      check(backend_locked_or_gui() && output.find("AFTER_DFPLOT") != std::string::npos,
-            "真实 IPython 桥接：df.plot() 非阻塞返回提示符（无 GUI 回退 Agg，有 GUI 保持原生后端）");
+      check(agg_backend() && output.find("AFTER_DFPLOT") != std::string::npos,
+            "真实 IPython 桥接：inline 模式 df.plot() 锁回 Agg 并立即返回提示符");
     } else {
       std::printf("SKIP 所选解释器无法 import pandas，跳过 df.plot() 非阻塞回归\n");
-    }
-    // 有 TkAgg 时 .show() 应真实弹原生窗口并阻塞到关窗后返回（用 after 定时关闭模拟关窗）。
-    {
-      const size_t backend_before = output.size();
-      host.write("import matplotlib, matplotlib.pyplot as plt\n"
-                 "matplotlib.use('TkAgg')\n"
-                 "print('SHOW_BACKEND', matplotlib.get_backend())\n");
-      wait_snapshot([&](const auto&) {
-        return output.find("SHOW_BACKEND ", backend_before) != std::string::npos;
-      });
-      std::string cur_backend;
-      const size_t bp = output.find("SHOW_BACKEND ", backend_before);
-      if (bp != std::string::npos) {
-        const size_t be = output.find_first_of("\r\n", bp + 13);
-        cur_backend = output.substr(bp + 13, be == std::string::npos ? std::string::npos : be - bp - 13);
-        while (!cur_backend.empty() && (cur_backend.back() == ' ' || cur_backend.back() == '\r'))
-          cur_backend.pop_back();
-      }
-      if (cur_backend == "TkAgg" || cur_backend == "tkagg") {
-        const int prev_seq =
-            last_snap.figures.empty() ? 0 : fig_seq(last_snap.figures.back().file);
-        const size_t show_before = output.size();
-        // 与用户脚本一致：画图与 plt.show() 必须在同一单元里，否则 post_run_cell 会先捕获并关闭图。
-        host.write("import time as _qt, matplotlib.pyplot as plt; "
-                   "fig = plt.figure(); plt.plot([1,2],[3,4]); "
-                   "fig.canvas.manager.window.after(250, fig.canvas.manager.destroy); "
-                   "_qt0 = _qt.time(); plt.show(); "
-                   "print('SHOW_BLOCKED', round(_qt.time() - _qt0, 2))\n");
-        const bool show_ok = wait_snapshot([&](const auto& snap) {
-          return output.find("SHOW_BLOCKED", show_before) != std::string::npos &&
-                 !snap.figures.empty() && fig_seq(snap.figures.back().file) == prev_seq + 1 &&
-                 !snap.figures.back().inline_ok;
-        });
-        double waited = 0.0;
-        {
-          const size_t pos = output.find("SHOW_BLOCKED ", show_before);
-          if (pos != std::string::npos) waited = std::strtod(output.c_str() + pos + 13, nullptr);
-        }
-        const std::string marker = last_snap.figures.empty()
-                                       ? std::string()
-                                       : "quanta-image;" + last_snap.figures.back().file;
-        check(show_ok && waited >= 0.15 && waited < 5.0 &&
-                  fs::exists(core::to_path(bridge_dir + "/" + last_snap.figures.back().file)) &&
-                  !last_snap.figures.back().inline_ok &&
-                  (marker.empty() || output.find(marker) == std::string::npos),
-              "真实 IPython 桥接：plt.show() 弹原生窗口阻塞到关窗后继续，只进图集不重复内嵌控制台");
-      } else {
-        std::printf("SKIP 当前后端 %s 非 TkAgg，跳过真实弹窗阻塞验证\n", cur_backend.c_str());
-      }
     }
   } else {
     std::printf(
@@ -16267,6 +16459,113 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
   poll_child();
   check(!host.running(), "真实 IPython 桥接：exit() 后进程正常退出");
   host.kill();
+
+  // popup 模式在真实 IPython 中验证：显式 show 与 df.plot() 都出独立窗口，
+  // 图只进图集并标记 inline=false，控制台不再内嵌。
+  {
+    std::string retry_error;
+    if (!core::install_ipython_bridge(project_utf8, ipydir, bridge_dir, &retry_error)) {
+      std::printf("FAIL 真实 IPython 弹窗模式：重装桥接失败: %s\n", retry_error.c_str());
+      ++g_failed;
+      return;
+    }
+    const std::string popup_env =
+        core::shell::env_prefix("PYTHONIOENCODING", "utf-8") +
+        core::shell::env_prefix("IPYTHONDIR", ipydir) +
+        core::shell::env_prefix("QUANTA_BRIDGE_DIR", bridge_dir) +
+        core::shell::env_prefix("QUANTA_IPYTHON_PLOT_MODE", "popup") +
+        core::shell::env_prefix("MPLCONFIGDIR", mpl_dir);
+    host.start(popup_env + ipy_prefix +
+               " --ipython-dir=" + core::shell::quote(ipydir) +
+               " --InteractiveShellApp.exec_files=" + core::shell::quote(bridge_script) +
+               " --simple-prompt --no-banner --no-confirm-exit");
+    output.clear();
+    last_snap = {};
+    overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    host.write("import matplotlib; print('POPUP_BACKEND', matplotlib.get_backend())\n");
+    if (!wait_snapshot([&](const auto&) {
+          return output.find("POPUP_BACKEND ") != std::string::npos;
+        })) {
+      dump_failure("真实 IPython 弹窗模式：启动并选择 GUI 后端");
+      return;
+    }
+    std::string popup_backend;
+    {
+      const size_t at = output.find("POPUP_BACKEND ");
+      const size_t end = output.find_first_of("\r\n", at + 14);
+      popup_backend = output.substr(at + 14, end == std::string::npos ? std::string::npos
+                                                                        : end - at - 14);
+      while (!popup_backend.empty() && (popup_backend.back() == ' ' ||
+                                        popup_backend.back() == '\r'))
+        popup_backend.pop_back();
+    }
+    if (popup_backend != "TkAgg" && popup_backend != "tkagg") {
+      std::printf("SKIP 当前弹窗后端 %s 非 TkAgg，跳过真实弹窗回归\n", popup_backend.c_str());
+      return;
+    }
+    const size_t show_before = output.size();
+    host.write(
+        "import matplotlib.pyplot as plt, time; fig = plt.figure(); "
+        "plt.plot([1,2],[3,4]); "
+        "fig.canvas.manager.window.after(350, lambda w=fig.canvas.manager.window: "
+        "w.tk.call(w.protocol('WM_DELETE_WINDOW'))); "
+        "t = time.time(); plt.show(); "
+        "print('POPUP_SHOW_RETURNED', round(time.time()-t,2))\n");
+    const bool show_ok = wait_snapshot([&](const auto& snap) {
+      return output.find("POPUP_SHOW_RETURNED", show_before) != std::string::npos &&
+             snap.figures.size() == 1 && fig_seq(snap.figures.back().file) == 1 &&
+             !snap.figures.back().inline_ok;
+    });
+    double waited = 0.0;
+    if (const size_t at = output.find("POPUP_SHOW_RETURNED", show_before);
+        at != std::string::npos)
+      waited = std::strtod(output.c_str() + at + 20, nullptr);
+    const std::string show_delta = output.substr(show_before);
+    check(show_ok && waited >= 0.15 && waited < 5.0 &&
+              show_delta.find("quanta-image;") == std::string::npos &&
+              show_delta.find("__QIMG_") == std::string::npos,
+          "真实 IPython 弹窗模式：plt.show() 弹窗并阻塞到关窗，不进控制台内嵌");
+    if (!show_ok) return;
+
+    if (have_pandas) {
+      const size_t df_before = output.size();
+      host.write(
+          "import pandas as pd, matplotlib.pyplot as plt; "
+          "pdf = pd.DataFrame({'a':[1,2,3],'b':[4,5,6]}); pdf.plot(); "
+          "print('POPUP_DFPLOT', bool(plt.get_fignums()), "
+          "plt.gcf().canvas.manager.window.winfo_viewable())\n");
+      const bool df_ok = wait_snapshot([&](const auto& snap) {
+        return output.find("POPUP_DFPLOT", df_before) != std::string::npos &&
+               snap.figures.size() == 2 && fig_seq(snap.figures.back().file) == 2 &&
+               !snap.figures.back().inline_ok;
+      });
+      const std::string df_delta = output.substr(df_before);
+      check(df_ok && df_delta.find("POPUP_DFPLOT True 1") != std::string::npos &&
+                df_delta.find("quanta-image;") == std::string::npos &&
+                df_delta.find("__QIMG_") == std::string::npos,
+            "真实 IPython 弹窗模式：df.plot() 不调用 show 也弹原生窗口且不内嵌");
+      if (!df_ok) return;
+      host.write("plt.close('all'); print('POPUP_CLOSED')\n");
+      if (!wait_snapshot([&](const auto&) {
+            return output.find("POPUP_CLOSED", df_before) != std::string::npos;
+          })) {
+        dump_failure("真实 IPython 弹窗模式：关闭图形窗口");
+        return;
+      }
+    } else {
+      std::printf("SKIP 所选解释器无法 import pandas，跳过弹窗模式 df.plot() 回归\n");
+    }
+    host.write("exit()\n");
+    const auto popup_exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (host.running() && std::chrono::steady_clock::now() < popup_exit_deadline) {
+      poll_child();
+      if (!host.running()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    poll_child();
+    check(!host.running(), "真实 IPython 弹窗模式：exit() 后进程正常退出");
+    host.kill();
+  }
 }
 
 void test_git_show_version_rules() {
@@ -18653,6 +18952,8 @@ int main(int argc, char** argv) {
   test_terminal_trackpad_horizontal_drift_ignored();
   test_terminal_macos_cmd_and_arrow_keys();
   test_image_tab_preview_layout(temp.path);
+  test_image_browser(temp.path);
+  test_tree_compare_selected_files(temp.path);
   test_editor_scroll_copy_pixel_equivalence();
   test_retained_editor_scroll(temp.path);
   test_markdown_link_open_and_image_status_click(temp.path);
@@ -18665,6 +18966,7 @@ int main(int argc, char** argv) {
   test_ipython_data_panel_ui(temp.path);
   test_ipython_spyder_panels(temp.path);
   test_ipython_bridge_launch_injection(temp.path);
+  test_ipython_plot_mode_setting(temp.path);
   test_ipython_bridge_real_e2e(temp.path);
   test_git_show_version_rules();
   test_git_command_prefix();

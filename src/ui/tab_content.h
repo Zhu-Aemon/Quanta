@@ -26,7 +26,7 @@ class ImageTabContent;
 class RebaseView;
 class Settings;
 
-enum class TabKind { Editor, Image, Settings, Diff, GitLog, Rebase, DataPreview };
+enum class TabKind { Editor, Image, Settings, Diff, GitLog, Rebase, DataPreview, ImageBrowser };
 
 /// 标签页主内容区的统一多态协议：
 /// Workspace 的绘制、标签栏标题/图标、面包屑、分屏、滚轮、键鼠输入与焦点管理都经此接口分发，

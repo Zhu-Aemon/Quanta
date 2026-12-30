@@ -623,6 +623,7 @@ void Workspace::right_click(double x, double y) {
     const std::string root = root_dir_.empty() ? "." : root_dir_;
     ctx_.open(x, y, {{"新建文件", [this, root] { prompt_new(root, false); }},
                      {"新建文件夹", [this, root] { prompt_new(root, true); }},
+                     {"图片浏览", [this] { open_image_browser(root_dir_); }},
                      {"刷新", [this] {
                         refresh_remote_sidebar_async();
                         scm_refresh();
@@ -640,6 +641,7 @@ void Workspace::right_click(double x, double y) {
   }
   items.push_back({"新建文件", [this, dir] { prompt_new(dir, false); }});
   items.push_back({"新建文件夹", [this, dir] { prompt_new(dir, true); }});
+  items.push_back({"图片浏览", [this, dir] { open_image_browser(dir); }});
   items.push_back({"", {}, true});
   if (!is_dir) {
     items.push_back({"打开文件", [this, path] { open_or_focus_ui(path, false); }, false, "Enter"});
@@ -679,6 +681,13 @@ void Workspace::right_click(double x, double y) {
   // Ctrl 多选后右键其中一个：删除要作用于整个选区，不能只删右键命中的那一个。
   const std::vector<std::string> sel = sidebar_.selection();
   if (sel.size() > 1 && sidebar_.is_selected(path)) {
+    if (sel.size() == 2 && !ws_stat(sel[0]).is_dir && !ws_stat(sel[1]).is_dir) {
+      const std::string left = sel[0];
+      const std::string right = sel[1];
+      items.push_back({"比较所选两个文件", [this, left, right] {
+                         compare_files(left, right);
+                       }});
+    }
     items.push_back({"删除 " + std::to_string(sel.size()) + " 个项目",
                      [this, sel, x, y] { confirm_delete_many(sel, x, y); }, false, "Delete"});
   } else {
@@ -1791,6 +1800,26 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
     if (!data_dock_rect_.empty() && inside(data_dock_rect_, x, y) && data_panel_.visible()) {
+      if (inside(ipython_plot_mode_btn_, x, y)) {
+        set_focus(FocusArea::Ipython);
+        const std::string current = settings_.ipython_plot_mode();
+        const auto choose_mode = [this](const std::string& want) {
+          if (settings_.ipython_plot_mode() == want) return;
+          settings_.set_ipython_plot_mode(want);
+          apply_settings();
+          if (ipy_active()) restart_ipython();
+          notify(want == "popup" ? "IPython 绘图：弹窗模式（已重启当前控制台）"
+                                 : "IPython 绘图：内嵌模式（已重启当前控制台）");
+        };
+        std::vector<ContextMenu::Item> options;
+        options.push_back({"内嵌", [choose_mode] { choose_mode("inline"); }, false,
+                           current == "inline" ? "当前" : ""});
+        options.push_back({"弹窗", [choose_mode] { choose_mode("popup"); }, false,
+                           current == "popup" ? "当前" : ""});
+        ctx_.open(ipython_plot_mode_btn_.x, ipython_plot_mode_btn_.bottom() + 2.0,
+                  std::move(options));
+        return;
+      }
       if (inside(ipython_data_close_btn_, x, y)) {
         set_focus(FocusArea::Ipython);
         toggle_ipython_data_panel();
@@ -2706,6 +2735,8 @@ void Workspace::mouse_move(double x, double y) {
         hot_ipython_btn_ = 3;
       else if (!ipython_data_close_btn_.empty() && inside(ipython_data_close_btn_, x, y))
         hot_ipython_btn_ = 5;
+      else if (inside(ipython_plot_mode_btn_, x, y))
+        hot_ipython_btn_ = 6;
       if (hot_ipython_btn_ == 0) {
         for (size_t i = 0; i < ipy_tab_rects_.size(); ++i) {
           if (inside(ipy_tab_rects_[i], x, y)) {

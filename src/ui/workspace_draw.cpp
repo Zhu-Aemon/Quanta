@@ -401,8 +401,15 @@ void Workspace::layout_views() {
       ipython_data_close_btn_ =
           Rect{data_dock_rect_.right() - cb - 4.0,
                data_dock_rect_.y + std::max(0.0, (data_hh - cb) * 0.5), cb, cb};
+      const double mode_w = std::max(72.0, adv_wide_ * 2.0 + 38.0);
+      const double mode_y = data_dock_rect_.y + std::max(0.0, (data_hh - cb) * 0.5);
+      const double plot_label_w = adv_wide_ * 2.0 + 8.0;
+      const double mode_x =
+          ipython_data_close_btn_.x - 6.0 - plot_label_w - mode_w;
+      ipython_plot_mode_btn_ = Rect{mode_x + plot_label_w, mode_y, mode_w, cb};
     } else {
       ipython_data_close_btn_ = Rect{};
+      ipython_plot_mode_btn_ = Rect{};
     }
   } else {
     data_dock_rect_ = Rect{};
@@ -411,6 +418,7 @@ void Workspace::layout_views() {
     ipython_console_body_rect_ = Rect{};
     ipython_data_toggle_btn_ = Rect{};
     ipython_data_close_btn_ = Rect{};
+    ipython_plot_mode_btn_ = Rect{};
     ipython_restart_btn_ = Rect{};
     ipython_clear_btn_ = Rect{};
     ipython_close_btn_ = Rect{};
@@ -654,6 +662,24 @@ void Workspace::draw_ipython_dock(Painter& p) {
   const Theme& t = *theme_;
   p.fill(ipython_dock_rect_, t.panel);
   data_panel_.draw(p, t);
+  if (!ipython_plot_mode_btn_.empty()) {
+    UiFontScope ui_font(p);
+    const std::string mode = settings_.ipython_plot_mode();
+    const std::string plot_label = "绘图";
+    p.text(ipython_plot_mode_btn_.x - p.text_width(plot_label) - 7.0,
+           ipython_plot_mode_btn_.y +
+               (ipython_plot_mode_btn_.h - p.line_height()) * 0.5 + p.ascent(),
+           plot_label, t.text_secondary);
+    const Rect& combo = ipython_plot_mode_btn_;
+    const bool hot = hot_ipython_btn_ == 6;
+    p.fill_rounded(combo, 4.0, hot ? ui_hover(t) : t.elevated);
+    p.frame_rounded(combo, 4.0, t.hairline, 1.0);
+    const double base = combo.y + (combo.h - p.line_height()) * 0.5 + p.ascent();
+    p.text(combo.x + 8.0, base, mode == "popup" ? "弹窗" : "内嵌",
+           hot ? t.text_primary : t.text_secondary);
+    const std::string arrow = "▾";
+    p.text(combo.right() - p.text_width(arrow) - 7.0, base, arrow, t.text_tertiary);
+  }
   if (!ipython_data_close_btn_.empty()) {
     UiFontScope ui_font(p);
     const Rect& cb = ipython_data_close_btn_;
