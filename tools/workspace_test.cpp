@@ -21390,5 +21390,11 @@ int main(int argc, char** argv) {
   }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
-  return g_failed == 0 ? 0 : 1;
+  const int rc = g_failed == 0 ? 0 : 1;
+  {
+    std::error_code ec;
+    fs::remove_all(temp.path, ec);
+  }
+  platform::finalize_pdf_process_exit(rc);
+  return rc;
 }

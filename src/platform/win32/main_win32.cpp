@@ -24,6 +24,7 @@
 #include "core/shell.h"
 #include "core/version.h"
 #include "platform/app_host.h"
+#include "platform/pdf.h"
 #include "platform/encoding.h"
 #include "platform/exec.h"
 #include "platform/path_alias.h"
@@ -714,9 +715,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
 
   const ui::Theme& theme = ui::resolve_theme(cli.theme_name);
   profile("参数与主题");
-  if (!cli.png_out.empty())
-    return platform::render_headless_png(theme, cli.files, cli.png_out, kDefaultW, kDefaultH,
-                                         kFontPx);
+  if (!cli.png_out.empty()) {
+    const int rc =
+        platform::render_headless_png(theme, cli.files, cli.png_out, kDefaultW, kDefaultH, kFontPx);
+    platform::finalize_pdf_process_exit(rc);
+    return rc;
+  }
 
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "");
@@ -921,5 +925,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   app.svc.shutdown();
   teardown_device(app);
   if (app.title_font) ::DeleteObject(app.title_font);
+  platform::finalize_pdf_process_exit(0);
   return 0;
 }

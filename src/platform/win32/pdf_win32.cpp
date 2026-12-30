@@ -12,7 +12,9 @@
 #include <winstring.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -73,6 +75,10 @@ struct IAsyncOpPdfDoc : public IInspectable {
   virtual HRESULT STDMETHODCALLTYPE GetResults(IPdfDocumentAbi**) = 0;
 };
 
+struct IClosableAbi : public IInspectable {
+  virtual HRESULT STDMETHODCALLTYPE Close() = 0;
+};
+
 struct IPdfDocumentStaticsAbi : public IInspectable {
   virtual HRESULT STDMETHODCALLTYPE LoadFromFileAsync(IInspectable*, IAsyncOpPdfDoc**) = 0;
   virtual HRESULT STDMETHODCALLTYPE LoadFromFileWithPasswordAsync(
@@ -93,6 +99,20 @@ const GUID kIidPdfDocumentStatics = {
     0x433a0b5f, 0xc007, 0x4788, {0x90, 0xf2, 0x08, 0x14, 0x3d, 0x92, 0x25, 0x99}};
 const GUID kIidPdfPageRenderOptions = {
     0x3c98056f, 0xb7cf, 0x4c29, {0x9a, 0x04, 0x52, 0xd9, 0x02, 0x67, 0xf4, 0x25}};
+const GUID kIidClosable = {
+    0x30d5a829, 0x7fa4, 0x4026, {0x83, 0xbb, 0xd7, 0x5b, 0xae, 0x4e, 0xa9, 0x9e}};
+
+std::atomic<bool> g_winrt_pdf_used{false};
+
+void close_closable(IUnknown* obj) {
+  if (!obj) return;
+  void* raw = nullptr;
+  if (SUCCEEDED(obj->QueryInterface(kIidClosable, &raw)) && raw) {
+    IClosableAbi* cl = static_cast<IClosableAbi*>(raw);
+    cl->Close();
+    cl->Release();
+  }
+}
 
 template <typename T>
 class ComPtr {
@@ -288,6 +308,7 @@ class WinPdfDocument final : public core::PdfDocument {
     const wchar_t* cname = L"Windows.Data.Pdf.PdfDocument";
     HSTRING cls = nullptr;
     if (FAILED(::WindowsCreateString(cname, static_cast<UINT32>(wcslen(cname)), &cls))) return;
+    g_winrt_pdf_used.store(true, std::memory_order_relaxed);
     void* raw_statics = nullptr;
     const HRESULT fhr = ::RoGetActivationFactory(cls, kIidPdfDocumentStatics, &raw_statics);
     ::WindowsDeleteString(cls);
@@ -327,6 +348,7 @@ class WinPdfDocument final : public core::PdfDocument {
         sizes_[static_cast<size_t>(i)] = {w_pt > 1.0 ? w_pt : 612.0,
                                           h_pt > 1.0 ? h_pt : 792.0};
       }
+      close_closable(page.get());
     }
   }
 
@@ -424,6 +446,8 @@ class WinPdfDocument final : public core::PdfDocument {
     }
     out_w = static_cast<int>(fw);
     out_h = static_cast<int>(fh);
+    close_closable(out_ras.get());
+    close_closable(page.get());
     return true;
   }
 
@@ -443,6 +467,12 @@ core::PdfLoader make_platform_pdf_loader() {
     if (!doc->valid()) return nullptr;
     return doc;
   };
+}
+
+void finalize_pdf_process_exit(int exit_code) {
+  if (!g_winrt_pdf_used.load(std::memory_order_relaxed)) return;
+  std::fflush(nullptr);
+  ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(exit_code));
 }
 
 }  // namespace platform

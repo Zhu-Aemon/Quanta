@@ -207,4 +207,6 @@ core::PdfLoader make_platform_pdf_loader() {
   };
 }
 
+void finalize_pdf_process_exit(int) {}
+
 }  // namespace platform
