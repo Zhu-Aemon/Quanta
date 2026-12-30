@@ -2545,23 +2545,45 @@ void test_terminal_inline_image_adaptive() {
   check(p1.images.size() == 1 && aspect_ok(p1.images[0]) && p1.images[0].w <= 368.5,
         "终端内嵌图：按控制台宽度等比绘制");
   const ui::Rect r1 = p1.images[0];
+  // 仅上下调整高度（宽度不变）：图片尺寸不能跟着缩放，只按视口裁剪。
+  term.resize({0, 0, 380, 240});
+  ImgPainter p_height;
+  term.draw(p_height, theme);
+  check(p_height.images.size() == 1 && aspect_ok(p_height.images[0]) &&
+            std::abs(p_height.images[0].w - r1.w) < 0.5 &&
+            std::abs(p_height.images[0].h - r1.h) < 0.5,
+        "终端内嵌图：上下调整面板高度不改变图片尺寸");
+  // 上下滚动：图片随文本滚动并裁剪，尺寸不变。
+  term.key(key(ui::Key::PageUp, false, true));
+  ImgPainter p_scrolled;
+  term.draw(p_scrolled, theme);
+  check(p_scrolled.images.size() == 1 && aspect_ok(p_scrolled.images[0]) &&
+            std::abs(p_scrolled.images[0].w - r1.w) < 0.5 &&
+            std::abs(p_scrolled.images[0].h - r1.h) < 0.5,
+        "终端内嵌图：上下滚动不改变图片尺寸");
+  term.key(key(ui::Key::PageDown, false, true));
+  term.resize({0, 0, 380, 460});
+  // 宽度变化：图片按面板宽度等比缩放。
   term.resize({0, 0, 260, 300});
   ImgPainter p2;
   term.draw(p2, theme);
-  check(p2.images.size() == 1 && aspect_ok(p2.images[0]) && p2.images[0].w <= 248.5 &&
-            p2.images[0].h <= 300.5,
-        "终端内嵌图：面板缩窄/变矮后等比适配可见区域");
+  check(p2.images.size() == 1 && aspect_ok(p2.images[0]) && p2.images[0].w <= 228.5 &&
+            std::abs(p2.images[0].w - 228.0) < 1.0,
+        "终端内嵌图：面板变窄后按宽度等比缩小");
   term.resize({0, 0, 520, 500});
   ImgPainter p3;
   term.draw(p3, theme);
   check(p3.images.size() == 1 && aspect_ok(p3.images[0]) && p3.images[0].w <= 508.5 &&
             p3.images[0].w >= r1.w - 0.5,
         "终端内嵌图：面板变宽后保持比例并随宽度放大");
+  // 又窄又矮：图片按宽度确定尺寸，不因可见高度变小而再次缩小。
   term.resize({0, 0, 260, 200});
   ImgPainter p4;
   term.draw(p4, theme);
-  check(p4.images.size() == 1 && aspect_ok(p4.images[0]) && p4.images[0].h <= 200.5,
-        "终端内嵌图：窗口变矮内容滚动后仍等比显示");
+  check(p4.images.size() == 1 && aspect_ok(p4.images[0]) &&
+            std::abs(p4.images[0].w - 228.0) < 1.0 &&
+            std::abs(p4.images[0].h - 114.0) < 1.0,
+        "终端内嵌图：面板变矮不额外缩放图片，仅裁剪超出视口部分");
 }
 
 void test_terminal_trim_preserves_view_state() {

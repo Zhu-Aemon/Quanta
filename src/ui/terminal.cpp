@@ -1339,20 +1339,17 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
       if (top_row >= static_cast<int>(vt_.rows()) || top_row + image.rows <= 0) continue;
       const double block_y = y0 + top_row * lh_;
       const double block_h = image.rows * lh_;
-      const double vis_top = std::max(block_y, clip.y);
-      const double vis_bottom = std::min(block_y + block_h, clip.bottom());
-      if (vis_bottom <= vis_top) continue;
-      const double vis_h = vis_bottom - vis_top;
       const double avail_w = std::max(1.0, area_.w - kPadX * 2.0);
-      // 始终等比适配：宽度随控制台/面板变化自适应；窗口变矮时按当前可见区域缩放，
-      // 保证整张图完整可见，不再拉伸变形或截断消失。
+      // 图片尺寸只取决于当前控制台宽度和固定占位块（行数）：随面板宽度等比适配，
+      // 但上下滚动/调整高度时不缩放，超出视口的部分像文本一样被裁剪。
       const double scale = std::min(avail_w / std::max(1, image.width),
-                                    vis_h / std::max(1, image.height));
+                                    block_h / std::max(1, image.height));
       const double full_w = image.width * scale;
       const double full_h = image.height * scale;
       const double dst_x = area_.x + (area_.w - full_w) * 0.5;
-      const double dst_y = vis_top + (vis_h - full_h) * 0.5;
+      const double dst_y = block_y + (block_h - full_h) * 0.5;
       const Rect dst{dst_x, dst_y, full_w, full_h};
+      if (dst.bottom() < clip.y || dst.y > clip.bottom()) continue;
       p.fill(Rect{area_.x, block_y, area_.w, block_h}, t.panel);
       p.image(dst, image.pixels.data(), image.width, image.height);
     }
