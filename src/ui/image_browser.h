@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ui/painter.h"
@@ -35,6 +37,16 @@ class ImageBrowserTabContent final : public TabContent {
 
   /// 后台扫描完成后替换条目 / 结束加载态。
   void set_items(std::vector<ImageBrowserItem> items, bool truncated, bool loading);
+  /// 高清缩略图请求：高倍缩放或 HiDPI 下当前小缩略图不够清晰时由绘制产生，交给后台重解码。
+  struct ThumbnailRequest {
+    std::string path;
+    int width = 0;
+    int height = 0;
+  };
+  std::vector<ThumbnailRequest> take_thumbnail_requests();
+  /// 后台按请求尺寸重解码完成的高清缩略图（空像素表示失败，避免重复请求）。
+  void set_item_thumbnail(const std::string& path, std::vector<unsigned char> pixels, int width,
+                          int height);
   bool loading() const { return loading_; }
   ImageBrowserTabContent* as_image_browser() override { return this; }
   const ImageBrowserTabContent* as_image_browser() const override { return this; }
@@ -71,7 +83,15 @@ class ImageBrowserTabContent final : public TabContent {
   void zoom_step(int steps);
 
  private:
+  struct HiThumb {
+    std::vector<unsigned char> pixels;
+    int width = 0;
+    int height = 0;
+    uint64_t last_used = 0;
+  };
   void relayout(double width);
+  void put_hi_thumb(const std::string& path, std::vector<unsigned char>&& pixels, int width,
+                    int height);
   int item_at(double x, double y) const;
   void select(int index, bool open);
   void scroll_to_item(int index);
@@ -92,6 +112,12 @@ class ImageBrowserTabContent final : public TabContent {
   bool truncated_ = false;
   bool loading_ = false;
   OpenCallback on_open_;
+  std::unordered_map<std::string, HiThumb> hi_thumbs_;
+  std::unordered_map<std::string, int> thumb_requested_;
+  std::vector<ThumbnailRequest> thumb_requests_;
+  size_t hi_thumb_bytes_ = 0;
+  uint64_t hi_tick_ = 0;
+  static constexpr size_t kMaxHiThumbBytes = 32ull * 1024ull * 1024ull;
   Rect pane_;
   ScrollModel scroll_;
   int hover_ = -1;

@@ -1937,8 +1937,12 @@ void test_image_browser_gallery() {
 
   // 高倍缩放（225% → 300%）缩略图应继续放大，不再被卡片/缩略图高度上限卡住。
   struct ThumbPainter : public RecordingPainter {
-    void image(ui::Rect dst, const unsigned char*, int, int) override { rects.push_back(dst); }
+    void image(ui::Rect dst, const unsigned char*, int sw, int sh) override {
+      rects.push_back(dst);
+      srcs.emplace_back(sw, sh);
+    }
     std::vector<ui::Rect> rects;
+    std::vector<std::pair<int, int>> srcs;
   };
   const auto max_thumb_w = [&](double zoom) {
     browser.set_thumbnail_zoom(zoom);
@@ -1952,6 +1956,27 @@ void test_image_browser_gallery() {
   const double thumb_300 = max_thumb_w(3.0);
   check(thumb_225 > 200.0 && thumb_300 > thumb_225 * 1.2,
         "图片浏览：225%→300% 缩略图继续等比放大而非停在上限");
+
+  // 高清缩略图按需请求：高倍缩放时生成更大分辨率请求，替换后以高清源尺寸绘制且不重复请求。
+  browser.set_thumbnail_zoom(3.0);
+  ThumbPainter before_hi;
+  browser.draw(before_hi, theme, {0, 0, 800, 600}, false);
+  const auto hi_requests = browser.take_thumbnail_requests();
+  check(!hi_requests.empty() && hi_requests[0].width > 200 && hi_requests[0].height > 100,
+        "图片浏览：高倍缩放时生成高清缩略图请求");
+  if (!hi_requests.empty()) {
+    const auto req = hi_requests[0];
+    std::vector<unsigned char> hi(static_cast<size_t>(req.width) * req.height * 4, 0xdd);
+    browser.set_item_thumbnail(req.path, std::move(hi), req.width, req.height);
+    ThumbPainter after_hi;
+    browser.draw(after_hi, theme, {0, 0, 800, 600}, false);
+    bool used_hi = false;
+    for (const auto& src : after_hi.srcs)
+      if (src.first == req.width && src.second == req.height) used_hi = true;
+    check(used_hi, "图片浏览：高清缩略图替换后以更高分辨率绘制");
+    check(browser.take_thumbnail_requests().empty(),
+          "图片浏览：已有足够分辨率后不重复发起缩略图请求");
+  }
 }
 
 void test_lsp_folding_ranges_override_indent() {

@@ -13522,12 +13522,14 @@ void test_image_browser(const fs::path& root) {
 
   class ImageRecordingPainter : public PositionPainter {
    public:
-    void image(ui::Rect dst, const unsigned char*, int, int) override {
+    void image(ui::Rect dst, const unsigned char*, int sw, int sh) override {
       image_rects.push_back(dst);
+      source_sizes.emplace_back(sw, sh);
       ++image_count;
     }
     int image_count = 0;
     std::vector<ui::Rect> image_rects;
+    std::vector<std::pair<int, int>> source_sizes;
   };
 
   ui::Workspace ws(ui::resolve_theme("Quanta Light"));
@@ -13596,6 +13598,41 @@ void test_image_browser(const fs::path& root) {
   check(saw_alpha && saw_beta && saw_count && gallery.image_count >= 2,
         "图片浏览：一次显示多层文件夹中的缩略图与文件数");
   if (!saw_alpha) return;
+  int base_thumb_w = 0;
+  for (const auto& src : gallery.source_sizes) base_thumb_w = std::max(base_thumb_w, src.first);
+
+  // 高倍缩放后：绘制阶段发起高清缩略图请求 → 后台线程解码 → tick 替换为更高分辨率绘制。
+  {
+    PositionPainter::Entry zoom_in;
+    for (const auto& e : gallery.entries) {
+      if (e.text == "+" && e.baseline > 90.0) {
+        zoom_in = e;
+        break;
+      }
+    }
+    check(!zoom_in.text.empty(), "图片浏览：可见 + 缩放按钮");
+    if (!zoom_in.text.empty()) {
+      const double zx = zoom_in.x + 2.0;
+      const double zy = zoom_in.baseline - gallery.ascent() + gallery.line_height() / 2.0;
+      for (int i = 0; i < 14; ++i) {
+        ws.mouse_down(zx, zy, false);
+        ws.mouse_up(zx, zy);
+      }
+      bool sharp_ok = false;
+      for (int i = 0; i < 1500 && !sharp_ok; ++i) {
+        ws.image_browser_tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ImageRecordingPainter check;
+        ws.draw(check);
+        for (const auto& src : check.source_sizes) {
+          if (src.first > base_thumb_w * 5 / 4) sharp_ok = true;
+        }
+      }
+      check(sharp_ok, "图片浏览：高倍缩放后后台解码高清缩略图并替换绘制");
+    }
+  }
+  ImageRecordingPainter gallery_after_zoom;
+  ws.draw(gallery_after_zoom);
 
   // 同目录再次打开应复用已有标签，不重复创建。
   const int tabs_before_reopen = ws.tab_count();
@@ -13619,8 +13656,7 @@ void test_image_browser(const fs::path& root) {
   check(ws.tab_count() == tabs_before_reopen && ws.title().find("图片浏览") != std::string::npos,
         "图片浏览：同目录重复打开复用已有标签");
 
-  ImageRecordingPainter gallery_again;
-  ws.draw(gallery_again);
+  ImageRecordingPainter& gallery_again = gallery_after_zoom;
   PositionPainter::Entry first_thumb;
   for (const auto& e : gallery_again.entries) {
     if (e.text == "alpha.png" && e.x > 300.0) {

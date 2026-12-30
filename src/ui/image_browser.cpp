@@ -53,8 +53,62 @@ void ImageBrowserTabContent::set_items(std::vector<ImageBrowserItem> items, bool
   selected_ = -1;
   hover_ = -1;
   scroll_.reset(0);
+  hi_thumbs_.clear();
+  thumb_requested_.clear();
+  thumb_requests_.clear();
+  hi_thumb_bytes_ = 0;
   ++ui_rev_;
   if (!pane_.empty()) relayout(pane_.w);
+}
+
+std::vector<ImageBrowserTabContent::ThumbnailRequest>
+ImageBrowserTabContent::take_thumbnail_requests() {
+  std::vector<ThumbnailRequest> out;
+  out.swap(thumb_requests_);
+  return out;
+}
+
+void ImageBrowserTabContent::put_hi_thumb(const std::string& path,
+                                          std::vector<unsigned char>&& pixels, int width,
+                                          int height) {
+  if (pixels.empty() || width <= 0 || height <= 0) return;
+  const size_t bytes = pixels.size();
+  if (bytes > kMaxHiThumbBytes) return;
+  auto old = hi_thumbs_.find(path);
+  if (old != hi_thumbs_.end()) {
+    // 并发解码乱序返回时，不拿更小的旧结果覆盖已经拿到的更大结果。
+    if (old->second.width >= width && old->second.height >= height) return;
+    hi_thumb_bytes_ -= old->second.pixels.size();
+    hi_thumbs_.erase(old);
+  }
+  while (hi_thumb_bytes_ + bytes > kMaxHiThumbBytes && !hi_thumbs_.empty()) {
+    auto victim = hi_thumbs_.begin();
+    for (auto it = hi_thumbs_.begin(); it != hi_thumbs_.end(); ++it)
+      if (it->second.last_used < victim->second.last_used) victim = it;
+    thumb_requested_.erase(victim->first);
+    hi_thumb_bytes_ -= victim->second.pixels.size();
+    hi_thumbs_.erase(victim);
+  }
+  if (hi_thumb_bytes_ + bytes > kMaxHiThumbBytes) return;
+  HiThumb hi;
+  hi.pixels = std::move(pixels);
+  hi.width = width;
+  hi.height = height;
+  hi.last_used = ++hi_tick_;
+  hi_thumbs_.emplace(path, std::move(hi));
+  hi_thumb_bytes_ += bytes;
+  ++ui_rev_;
+}
+
+void ImageBrowserTabContent::set_item_thumbnail(const std::string& path,
+                                                std::vector<unsigned char> pixels, int width,
+                                                int height) {
+  if (pixels.empty() || width <= 0 || height <= 0) {
+    // 解码失败：记住已请求目标宽度，避免同一张坏图在每次重绘时反复入队。
+    thumb_requested_[path] = 1 << 30;
+    return;
+  }
+  put_hi_thumb(path, std::move(pixels), width, height);
 }
 
 void ImageBrowserTabContent::set_metrics(double advance, double advance_wide, double line_height,
@@ -88,6 +142,9 @@ void ImageBrowserTabContent::set_thumbnail_zoom(double zoom) {
   const double clamped = std::clamp(zoom, 0.5, 3.0);
   if (std::abs(clamped - zoom_) < 1e-4) return;
   zoom_ = clamped;
+  // 缩放变化后旧尺寸的排队请求已过期，清掉让绘制按新尺寸重新按需发起。
+  thumb_requests_.clear();
+  thumb_requested_.clear();
   ++ui_rev_;
   if (!pane_.empty()) relayout(pane_.w);
 }
@@ -238,18 +295,49 @@ void ImageBrowserTabContent::draw(Painter& p, const Theme& t, const Rect& pane, 
 
         const Rect thumb{card.x + 8.0, card.y + 8.0, card.w - 16.0, thumb_h_};
         p.fill_rounded(thumb, 6.0, t.window);
-        if (item.decodable && !item.thumbnail.empty() && item.thumb_width > 0 &&
-            item.thumb_height > 0) {
+        const std::vector<unsigned char>* thumb_px = &item.thumbnail;
+        int thumb_w = item.thumb_width;
+        int thumb_h = item.thumb_height;
+        if (item.decodable) {
+          auto hi = hi_thumbs_.find(item.path);
+          if (hi != hi_thumbs_.end()) {
+            hi->second.last_used = ++hi_tick_;
+            thumb_px = &hi->second.pixels;
+            thumb_w = hi->second.width;
+            thumb_h = hi->second.height;
+          }
+          // 按图片当前实际显示尺寸（含 DPR）判断当前缩略图像素是否足够；
+          // 不够时请求后台从原图按需重解码更高分辨率。
+          const double dpr = std::max(1.0, p.pixel_scale());
+          if (thumb_w > 0 && thumb_h > 0 && item.source_width > 0 && item.source_height > 0) {
+            const double fit = std::min(thumb.w / static_cast<double>(thumb_w),
+                                        thumb.h / static_cast<double>(thumb_h));
+            const int need_w = std::max(1, static_cast<int>(std::ceil(thumb_w * fit * dpr)));
+            const int need_h = std::max(1, static_cast<int>(std::ceil(thumb_h * fit * dpr)));
+            if (need_w > thumb_w || need_h > thumb_h) {
+              const int target_w = std::min(need_w, item.source_width);
+              const int target_h = std::min(need_h, item.source_height);
+              if (target_w > thumb_w || target_h > thumb_h) {
+                auto req = thumb_requested_.find(item.path);
+                if (req == thumb_requested_.end() || req->second < target_w) {
+                  thumb_requested_[item.path] = target_w;
+                  thumb_requests_.push_back({item.path, target_w, target_h});
+                }
+              }
+            }
+          }
+        }
+        if (item.decodable && thumb_px && !thumb_px->empty() && thumb_w > 0 && thumb_h > 0) {
           const double scale =
-              std::min(thumb.w / static_cast<double>(item.thumb_width),
-                       thumb.h / static_cast<double>(item.thumb_height));
-          const double dw = std::max(1.0, item.thumb_width * scale);
-          const double dh = std::max(1.0, item.thumb_height * scale);
+              std::min(thumb.w / static_cast<double>(thumb_w),
+                       thumb.h / static_cast<double>(thumb_h));
+          const double dw = std::max(1.0, thumb_w * scale);
+          const double dh = std::max(1.0, thumb_h * scale);
           const Rect dst{thumb.x + (thumb.w - dw) * 0.5, thumb.y + (thumb.h - dh) * 0.5, dw,
                          dh};
           p.save();
           p.clip(thumb);
-          p.image(dst, item.thumbnail.data(), item.thumb_width, item.thumb_height);
+          p.image(dst, thumb_px->data(), thumb_w, thumb_h);
           p.restore();
         } else {
           const std::string no_preview = "无法预览";

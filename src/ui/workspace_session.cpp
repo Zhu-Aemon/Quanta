@@ -251,10 +251,20 @@ void scan_image_browser_folder(core::Vfs& v, const std::string& scope,
 }  // namespace
 
 struct Workspace::ImageBrowserJob {
+  enum class Kind { Scan, Thumbs };
+  Kind kind = Kind::Scan;
   std::string key;
   std::string scope_label;
   std::vector<ImageBrowserItem> items;
   bool truncated = false;
+  struct ThumbResult {
+    std::string path;
+    std::vector<unsigned char> pixels;
+    int width = 0;
+    int height = 0;
+  };
+  std::vector<ImageBrowserTabContent::ThumbnailRequest> thumb_requests;
+  std::vector<ThumbResult> thumb_results;
   std::atomic<bool> done{false};
   std::atomic<bool> cancel{false};
   std::thread thread;
@@ -2704,6 +2714,40 @@ void Workspace::start_image_browser_job(const std::string& scope, const std::str
 }
 
 bool Workspace::image_browser_tick() {
+  // 收集绘制阶段产生的高清缩略图请求，按标签分批交给后台解码。
+  for (Tab& t : tabs_) {
+    if (!t.content || t.content->kind() != TabKind::ImageBrowser) continue;
+    ImageBrowserTabContent* browser = t.content->as_image_browser();
+    if (!browser) continue;
+    auto requests = browser->take_thumbnail_requests();
+    if (requests.empty()) continue;
+    auto job = std::make_shared<ImageBrowserJob>();
+    job->kind = ImageBrowserJob::Kind::Thumbs;
+    job->key = t.content->key();
+    job->thumb_requests = std::move(requests);
+    ImageBrowserJob* raw = job.get();
+    core::Vfs* vfs = &vfs_ref();
+    raw->thread = std::thread([this, raw, vfs]() {
+      for (const auto& req : raw->thumb_requests) {
+        if (raw->cancel.load()) break;
+        ImageBrowserJob::ThumbResult result;
+        result.path = req.path;
+        std::string bytes;
+        std::vector<unsigned char> pixels;
+        int iw = 0;
+        int ih = 0;
+        if (vfs->read_file(req.path, bytes, nullptr) &&
+            decode_image_argb_bytes(req.path, bytes, pixels, iw, ih)) {
+          make_thumbnail_argb(pixels, iw, ih, req.width, req.height, result.pixels,
+                              result.width, result.height);
+        }
+        raw->thumb_results.push_back(std::move(result));
+      }
+      raw->done.store(true, std::memory_order_release);
+      if (on_async_wake) on_async_wake();
+    });
+    image_browser_jobs_.push_back(std::move(job));
+  }
   if (image_browser_jobs_.empty()) return false;
   bool changed = false;
   for (size_t i = 0; i < image_browser_jobs_.size();) {
@@ -2719,8 +2763,17 @@ bool Workspace::image_browser_tick() {
         if (!t.content || t.content->kind() != TabKind::ImageBrowser) continue;
         if (t.content->key() != job.key) continue;
         if (ImageBrowserTabContent* browser = t.content->as_image_browser()) {
-          browser->set_items(std::move(job.items), job.truncated, false);
-          applied = true;
+          if (job.kind == ImageBrowserJob::Kind::Scan) {
+            browser->set_items(std::move(job.items), job.truncated, false);
+            applied = true;
+          } else {
+            for (auto& result : job.thumb_results) {
+              const bool has_pixels = !result.pixels.empty();
+              if (has_pixels) applied = true;
+              browser->set_item_thumbnail(result.path, std::move(result.pixels), result.width,
+                                          result.height);
+            }
+          }
         }
         break;
       }
