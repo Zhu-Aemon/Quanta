@@ -134,21 +134,72 @@ class ComPtr {
 
 template <typename Fn>
 void run_in_mta(Fn&& fn) {
-  const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const HRESULT hr = ::RoInitialize(RO_INIT_MULTITHREADED);
   if (hr == S_OK || hr == S_FALSE) {
     fn();
-    ::CoUninitialize();
+    ::RoUninitialize();
     return;
   }
   // 调用线程已处于 STA（RPC_E_CHANGED_MODE）：切到 MTA 线程执行，避免 WinRT 异步等待卡死 STA。
   if (hr == RPC_E_CHANGED_MODE) {
     std::thread([&] {
-      const HRESULT whr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      const HRESULT whr = ::RoInitialize(RO_INIT_MULTITHREADED);
       if (whr == S_OK || whr == S_FALSE) {
         fn();
-        ::CoUninitialize();
+        ::RoUninitialize();
       }
     }).join();
+  }
+}
+
+std::mutex& mta_ref_mutex() {
+  static std::mutex mu;
+  return mu;
+}
+
+int& mta_ref_count() {
+  static int count = 0;
+  return count;
+}
+
+CO_MTA_USAGE_COOKIE& mta_cookie() {
+  static CO_MTA_USAGE_COOKIE cookie = nullptr;
+  return cookie;
+}
+
+// 仅在存在活跃 WinPdfDocument 时保持进程级 MTA 存活；最后一个文档析构时归还
+// CoDecrementMTAUsage，避免泄漏 MTA 句柄导致 combase/Windows.Data.Pdf 在 ExitProcess 阶段崩溃。
+void acquire_mta_ref() {
+  std::lock_guard<std::mutex> lk(mta_ref_mutex());
+  if (++mta_ref_count() == 1) {
+    CO_MTA_USAGE_COOKIE cookie = nullptr;
+    if (SUCCEEDED(::CoIncrementMTAUsage(&cookie))) {
+      mta_cookie() = cookie;
+    }
+  }
+}
+
+void release_mta_ref() {
+  CO_MTA_USAGE_COOKIE to_release = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(mta_ref_mutex());
+    if (mta_ref_count() > 0 && --mta_ref_count() == 0) {
+      to_release = mta_cookie();
+      mta_cookie() = nullptr;
+    }
+  }
+  if (to_release) {
+    ::CoDecrementMTAUsage(to_release);
+  }
+}
+
+void close_winrt_async(IUnknown* async_obj) {
+  if (!async_obj) return;
+  void* raw_info = nullptr;
+  if (SUCCEEDED(async_obj->QueryInterface(__uuidof(IAsyncInfo), &raw_info)) && raw_info) {
+    ComPtr<IAsyncInfo> info;
+    info.attach(static_cast<IAsyncInfo*>(raw_info));
+    info->Close();
   }
 }
 
@@ -172,15 +223,20 @@ class WinPdfDocument final : public core::PdfDocument {
  public:
   explicit WinPdfDocument(const std::string& bytes) {
     if (bytes.empty()) return;
+    acquire_mta_ref();
+    mta_held_ = true;
     run_in_mta([&] { init_in_mta(bytes); });
   }
 
   ~WinPdfDocument() override {
-    std::lock_guard<std::mutex> lk(mu_);
-    run_in_mta([&] {
-      doc_.reset();
-      ras_.reset();
-    });
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      run_in_mta([&] {
+        doc_.reset();
+        ras_.reset();
+      });
+    }
+    if (mta_held_) release_mta_ref();
   }
 
   WinPdfDocument(const WinPdfDocument&) = delete;
@@ -209,13 +265,6 @@ class WinPdfDocument final : public core::PdfDocument {
 
  private:
   void init_in_mta(const std::string& bytes) {
-    // 进程级保持 MTA 存活，避免 WinRT/COM 内部线程池在提前降引用时被破坏。
-    static std::once_flag mta_once;
-    std::call_once(mta_once, [] {
-      CO_MTA_USAGE_COOKIE cookie = nullptr;
-      ::CoIncrementMTAUsage(&cookie);
-    });
-
     HGLOBAL hg = ::GlobalAlloc(GMEM_MOVEABLE, bytes.size());
     if (!hg) return;
     if (void* mem = ::GlobalLock(hg)) {
@@ -248,8 +297,12 @@ class WinPdfDocument final : public core::PdfDocument {
 
     ComPtr<IAsyncOpPdfDoc> op;
     if (FAILED(statics->LoadFromStreamAsync(ras_.get(), op.put())) || !op) return;
-    if (!wait_winrt_async(op.get())) return;
-    if (FAILED(op->GetResults(doc_.put())) || !doc_) return;
+    const bool done = wait_winrt_async(op.get());
+    if (done) {
+      op->GetResults(doc_.put());
+    }
+    close_winrt_async(op.get());
+    if (!done || !doc_) return;
 
     boolean protected_pdf = FALSE;
     if (SUCCEEDED(doc_->get_IsPasswordProtected(&protected_pdf)) && protected_pdf) {
@@ -324,7 +377,10 @@ class WinPdfDocument final : public core::PdfDocument {
         !act) {
       return false;
     }
-    if (!wait_winrt_async(act.get())) return false;
+    const bool done = wait_winrt_async(act.get());
+    const HRESULT rhr = done ? act->GetResults() : E_FAIL;
+    close_winrt_async(act.get());
+    if (!done || FAILED(rhr)) return false;
 
     ComPtr<IStream> out_istm;
     if (FAILED(::CreateStreamOverRandomAccessStream(out_ras.get(), IID_PPV_ARGS(out_istm.put()))) ||
@@ -373,6 +429,7 @@ class WinPdfDocument final : public core::PdfDocument {
 
   ComPtr<IRandomAccessStream> ras_;
   ComPtr<IPdfDocumentAbi> doc_;
+  bool mta_held_ = false;
   int page_count_ = 0;
   std::vector<core::PdfPageSize> sizes_;
   mutable std::mutex mu_;
