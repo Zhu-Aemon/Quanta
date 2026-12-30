@@ -1689,7 +1689,8 @@ void test_settings_editor_display_toggles() {
     core::Json plot_mode = core::Json::object();
     plot_mode.set("ipython_plot_mode", core::Json("popup"));
     settings.load(plot_mode);
-    const core::Json* saved_mode = settings.save().find("ipython_plot_mode");
+    const core::Json saved_mode_json = settings.save();
+    const core::Json* saved_mode = saved_mode_json.find("ipython_plot_mode");
     check(settings.ipython_plot_mode() == "popup" && saved_mode && saved_mode->is_string() &&
               saved_mode->str() == "popup",
           "设置加载并保存 IPython 绘图模式 popup");
@@ -1747,7 +1748,8 @@ void test_settings_editor_display_toggles() {
   core::Json jtw = core::Json::object();
   jtw.set("tab_wrap", core::Json(true));
   settings.load(jtw);
-  check(settings.tab_wrap() && settings.save().find("tab_wrap")->boolean(),
+  const core::Json saved_tab_wrap = settings.save();
+  check(settings.tab_wrap() && saved_tab_wrap.find("tab_wrap")->boolean(),
         "设置加载与保存 tab_wrap 开关");
 
   check(settings.ui_scale() == 0.0, "默认界面缩放为自动（0.0）");
@@ -1758,12 +1760,14 @@ void test_settings_editor_display_toggles() {
     check(std::abs(settings.ui_scale() - 1.5) < 1e-4, "设置加载百分比字符串 150% 解析为 1.5");
     jsc.set("ui_scale", core::Json(2.0));
     settings.load(jsc);
+    const core::Json saved_scale_2x = settings.save();
     check(std::abs(settings.ui_scale() - 2.0) < 1e-4 &&
-              std::abs(settings.save().find("ui_scale")->number() - 2.0) < 1e-4,
+              std::abs(saved_scale_2x.find("ui_scale")->number() - 2.0) < 1e-4,
           "设置加载与保存数值倍率 2.0");
     jsc.set("ui_scale", core::Json("auto"));
     settings.load(jsc);
-    check(settings.ui_scale() == 0.0 && settings.save().find("ui_scale")->str() == "auto",
+    const core::Json saved_scale_auto = settings.save();
+    check(settings.ui_scale() == 0.0 && saved_scale_auto.find("ui_scale")->str() == "auto",
           "设置加载与保存 auto 回退为 0.0");
   }
 
