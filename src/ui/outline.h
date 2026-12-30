@@ -44,6 +44,12 @@ class Outline {
   void draw(Painter& p, const Theme& t);
   void mouse_move(double x, double y);
   void scroll(double rows);
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   /// 返回被点中的条目行号（0 基），没点到返回 -1。
   int mouse_down(double x, double y);
 

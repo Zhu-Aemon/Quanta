@@ -226,7 +226,9 @@ void DiffView::set_word_wrap(bool on) {
   if (wrap_ == on) return;
   clear_selection();
   clear_nav_link();
-  const int cur_row = static_cast<int>(std::floor(vscroll_.pos));
+  const double cur_pos = vscroll_.draw_pos();
+  const int cur_row = static_cast<int>(std::floor(cur_pos));
+  const double cur_frac = std::clamp(cur_pos - static_cast<double>(cur_row), 0.0, 0.999);
   const int anchor_row =
       wrap_ ? (cur_row >= 0 && cur_row < static_cast<int>(wrapped_.size()) ? wrapped_[cur_row].row
                                                                           : 0)
@@ -234,14 +236,15 @@ void DiffView::set_word_wrap(bool on) {
   wrap_ = on;
   wrap_dirty_ = true;
   if (wrap_) {
-    scroll_x_ = 0;
+    hscroll_.reset(0.0);
     pending_anchor_row_ = anchor_row;
     pending_anchor_seg_ = 0;
+    pending_anchor_frac_ = cur_frac;
   } else {
     pending_anchor_row_ = -1;
     pending_anchor_seg_ = 0;
-    vscroll_.pos = static_cast<double>(anchor_row);
-    ++vscroll_.rev;
+    pending_anchor_frac_ = 0.0;
+    vscroll_.reset(static_cast<double>(anchor_row) + cur_frac);
   }
   clamp_scroll();
   layout_.valid = false;
@@ -264,9 +267,9 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   hover_known_ = false;
   hover_ever_ = false;
   build(old_text, new_text, lang_a, lang_b);
-  vscroll_.pos = 0;
-  ++vscroll_.rev;
-  scroll_x_ = 0;
+  vscroll_.reset(0);
+  hscroll_.reset(0);
+  invalidate_scroll_blit();
   hot_close_ = false;
   split_drag_ = false;
   hscroll_drag_ = false;
@@ -298,7 +301,7 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   pending_anchor_seg_ = 0;
   const int vis = rows_visible();
   if (!wrap_ && first_diff_row_ >= 0 && first_diff_row_ >= vis - 2) {
-    vscroll_.pos = static_cast<double>(std::max(0, first_diff_row_ - 3));
+    vscroll_.reset(static_cast<double>(std::max(0, first_diff_row_ - 3)));
     clamp_scroll();
   }
 }
@@ -422,18 +425,20 @@ void DiffView::rebuild_wrap(double left_w, double right_w) {
     pending_jump_diff_ = false;
     const int vis = rows_visible();
     if (jump_visual >= 0 && jump_visual >= vis - 2)
-      vscroll_.pos = static_cast<double>(std::max(0, jump_visual - 3));
+      vscroll_.reset(static_cast<double>(std::max(0, jump_visual - 3)));
   } else if (pending_anchor_row_ >= 0) {
     if (anchor_visual >= 0) {
       int segs = 1;
       for (size_t k = static_cast<size_t>(anchor_visual) + 1;
            k < wrapped_.size() && wrapped_[k].row == pending_anchor_row_; ++k)
         ++segs;
-      vscroll_.pos =
-          static_cast<double>(anchor_visual + std::min(pending_anchor_seg_, segs - 1));
+      vscroll_.reset(
+          static_cast<double>(anchor_visual + std::min(pending_anchor_seg_, segs - 1)) +
+          pending_anchor_frac_);
     }
     pending_anchor_row_ = -1;
     pending_anchor_seg_ = 0;
+    pending_anchor_frac_ = 0.0;
   }
   clamp_scroll();
 }
@@ -525,8 +530,7 @@ void DiffView::search_focus_current() {
   const int count = total_rows();
   const int vis = rows_visible();
   const double max_pos = ScrollModel::max_scroll(count, vis);
-  vscroll_.pos = std::clamp(static_cast<double>(target_row) - vis / 3.0, 0.0, max_pos);
-  ++vscroll_.rev;
+  vscroll_.reset(std::clamp(static_cast<double>(target_row) - vis / 3.0, 0.0, max_pos));
   if (!wrap_ && layout_.valid) {
     const std::string& text = side_row_text(hit.row, hit.side);
     const double x0 = slice_advance(text, 0, std::min(hit.off, text.size()), adv_, adv_wide_);
@@ -534,9 +538,10 @@ void DiffView::search_focus_current() {
                                     std::min(text.size(), hit.off + hit.len), adv_, adv_wide_);
     const double w = std::max(adv_ * 0.6, x1 - x0);
     const double code_w = std::max(adv_ * 4.0, layout_.code_w);
-    if (x0 < scroll_x_) scroll_x_ = x0;
-    if (x0 + w > scroll_x_ + code_w) scroll_x_ = x0 + w - code_w;
-    scroll_x_ = std::clamp(scroll_x_, 0.0, std::max(0.0, max_scroll_x_));
+    double target_x = hscroll_.pos;
+    if (x0 < target_x) target_x = x0;
+    if (x0 + w > target_x + code_w) target_x = x0 + w - code_w;
+    hscroll_.reset(std::clamp(target_x, 0.0, std::max(0.0, max_scroll_x_)));
   }
   clamp_scroll();
   ++ui_rev_;
@@ -756,7 +761,7 @@ bool DiffView::nav_target_at(double x, double y, NavTarget& target, int& out_row
   TextPos pos;
   if (!hit_text(x, y, SelSide::NoSide, side, pos)) return false;
   const Rect& pane = side == SelSide::Left ? layout_.left_pane : layout_.right_pane;
-  const double origin_x = pane.x + layout_.gutter_w + kCodePad - (wrap_ ? 0.0 : scroll_x_);
+  const double origin_x = pane.x + layout_.gutter_w + kCodePad - (wrap_ ? 0.0 : hscroll_.draw_pos());
   if (x < origin_x || x >= area_.right() - kDiffMapW - kDiffMapMargin) return false;
   const std::string& row_text = side_row_text(pos.row, side);
   if (pos.off >= row_text.size() || !ident_char(row_text[pos.off])) return false;
@@ -847,7 +852,7 @@ bool DiffView::hit_text(double x, double y, SelSide side_hint, SelSide& out_side
   }
   const Rect& pane = side == SelSide::Left ? layout_.left_pane : layout_.right_pane;
   const double origin_x =
-      pane.x + layout_.gutter_w + kCodePad - (wrap_ ? 0.0 : scroll_x_);
+      pane.x + layout_.gutter_w + kCodePad - (wrap_ ? 0.0 : hscroll_.draw_pos());
   const double local = x - origin_x;
   const size_t begin = wrap_ ? std::min(off, text.size()) : 0;
   const size_t end = wrap_ ? std::min(off + len, text.size()) : text.size();
@@ -903,15 +908,16 @@ bool DiffView::on_divider(double x, double y) const {
 
 void DiffView::clamp_scroll() {
   vscroll_.clamp(total_rows(), rows_visible());
-  scroll_x_ = wrap_ ? 0.0 : std::clamp(scroll_x_, 0.0, std::max(0.0, max_scroll_x_));
+  if (wrap_) hscroll_.reset(0.0);
+  else hscroll_.clamp_range(std::max(0.0, max_scroll_x_));
 }
 
 void DiffView::scroll(double rows, bool horizontal) {
   if (horizontal) {
-    if (!wrap_) scroll_x_ += rows * adv_ * 4.0;
+    if (!wrap_) hscroll_.wheel_by_px(rows, std::max(1.0, adv_ * 4.0), std::max(0.0, max_scroll_x_));
     clamp_scroll();
   } else {
-    vscroll_.scroll_by(rows, total_rows(), rows_visible());
+    vscroll_.wheel_by_rows(rows, lh_, lh_, total_rows(), rows_visible());
   }
 }
 
@@ -925,16 +931,15 @@ void DiffView::drag_scrollbar_to(double y) {
   const double thumb_h = scrollbar_thumb_h(layout_.body_h, vis, count);
   const double travel = std::max(1.0, layout_.body_h - thumb_h);
   const double frac = std::clamp((y - scroll_grab_ - layout_.top) / travel, 0.0, 1.0);
-  vscroll_.pos = frac * max_pos;
+  vscroll_.reset(frac * max_pos);
   clamp_scroll();
-  ++vscroll_.rev;
 }
 
 void DiffView::drag_hscroll_to(double x) {
   if (hbar_track_.w <= 0 || max_scroll_x_ <= 0) return;
   const double usable = std::max(1.0, hbar_track_.w - hbar_thumb_.w);
   const double frac = std::clamp((x - hscroll_grab_ - hbar_track_.x) / usable, 0.0, 1.0);
-  scroll_x_ = frac * max_scroll_x_;
+  hscroll_.reset(frac * max_scroll_x_);
   clamp_scroll();
 }
 
@@ -949,14 +954,16 @@ void DiffView::drag_divider_to(double x) {
   split_frac_ = frac;
   if (wrap_) {
     wrap_dirty_ = true;
-    // 折行宽度随分栏变化，重排前记下当前顶部源行及其折行段号，避免拖中轴时内容上下跳。
-    const int cur = static_cast<int>(std::floor(vscroll_.pos));
+    // 折行宽度随分栏变化，重排前记下当前可见顶部源行、折行段号与行内小数偏移，避免拖中轴时内容上下跳。
+    const double cur_pos = vscroll_.draw_pos();
+    const int cur = static_cast<int>(std::floor(cur_pos));
     if (cur >= 0 && cur < static_cast<int>(wrapped_.size())) {
       const int row = wrapped_[static_cast<size_t>(cur)].row;
       int seg = 0;
       for (int k = cur - 1; k >= 0 && wrapped_[static_cast<size_t>(k)].row == row; --k) ++seg;
       pending_anchor_row_ = row;
       pending_anchor_seg_ = seg;
+      pending_anchor_frac_ = std::clamp(cur_pos - static_cast<double>(cur), 0.0, 0.999);
     }
   }
   layout_.valid = false;
@@ -1018,9 +1025,8 @@ bool DiffView::mouse_down(double x, double y, bool ctrl) {
       bool jumped = false;
       for (const MapBlock& b : map_blocks_) {
         if (inside(b.box, x, y)) {
-          vscroll_.pos = static_cast<double>(std::max(0, b.row - 2));
+          vscroll_.reset(static_cast<double>(std::max(0, b.row - 2)));
           clamp_scroll();
-          ++vscroll_.rev;
           jumped = true;
           break;
         }
@@ -1081,9 +1087,9 @@ bool DiffView::mouse_move_changed(double x, double y) {
     return ui_rev_ != prev_rev;
   }
   if (hscroll_drag_) {
-    const double prev_x = scroll_x_;
+    const uint64_t prev_rev = hscroll_.rev;
     drag_hscroll_to(x);
-    return std::abs(scroll_x_ - prev_x) > 1e-9;
+    return hscroll_.rev != prev_rev;
   }
   if (selecting_ && sel_side_ != SelSide::NoSide) {
     const uint64_t prev_rev = ui_rev_;
@@ -1110,8 +1116,9 @@ bool DiffView::mouse_move_changed(double x, double y) {
     if (body_h > 0 && y >= top) {
       const int vis = rows_visible();
       const int count = total_rows();
-      const int first = vscroll_.first_row(count);
-      const int row_i = first + static_cast<int>(std::floor((y - top + vscroll_.frac_y(lh_)) / lh_));
+      const int first = vscroll_.draw_first_row(count);
+      const int row_i =
+          first + static_cast<int>(std::floor((y - top + vscroll_.draw_frac_y(lh_)) / lh_));
       (void)vis;
       if (row_i >= 0 && row_i < count) {
         const int real = wrap_ && row_i < static_cast<int>(wrapped_.size())
@@ -1176,18 +1183,73 @@ bool DiffView::key(const KeyEvent& ev) {
     return true;
   }
   if (ev.key == Key::Home) {
-    scroll_x_ = 0;
+    hscroll_.smooth_to_range(0.0, std::max(0.0, max_scroll_x_), 0.15, 1.5);
     return true;
   }
   return true;  // 差异视图只读，吞掉其余按键
 }
 
-void DiffView::draw(Painter& p, const Theme& t) {
-  if (!visible_) return;
-  layout_.valid = false;
-  map_blocks_.clear();
-  p.fill(area_, t.window);
-  if (show_title_) p.frame(area_, t.hairline, 1);
+void DiffView::draw(Painter& p, const Theme& t, bool allow_scroll_blit) {
+  if (!visible_) {
+    invalidate_scroll_blit();
+    return;
+  }
+  const double dpr = std::max(1.0, p.pixel_scale());
+  const double th = title_height();
+  const double edge = show_title_ ? 1.0 : 0.0;
+  const double mid = divider_x();
+  const double left_w = std::max(0.0, mid - (area_.x + edge));
+  const double top = area_.y + th;
+  const double hbar_h = wrap_ ? 0.0 : kHScrollH;
+  const double body_h = std::max(0.0, area_.bottom() - top - edge - hbar_h);
+  const double inner_x = area_.x + edge;
+  const double inner_w = std::max(0.0, area_.w - edge * 2.0);
+  const Rect left_pane{inner_x, top, left_w, body_h};
+  const Rect right_pane{mid + 1, top,
+                        std::max(0.0, area_.right() - edge - (mid + 1)), body_h};
+  const int digits = std::max(3, static_cast<int>(std::to_string(max_line_).size()));
+  const double gutter_w =
+      std::max(46.0, p.text_width(std::string(static_cast<size_t>(digits), '8')) + 22.0);
+  const double code_pad = kCodePad;
+  const double map_reserve = kDiffMapW + kDiffMapMargin + 4.0;
+  const double left_code_w = std::max(0.0, left_pane.w - gutter_w - 2.0);
+  const double right_code_w =
+      std::max(0.0, right_pane.right() - map_reserve - (right_pane.x + gutter_w + 1.0));
+  const double code_w =
+      std::max(adv_ * 4.0, std::min(left_code_w, right_code_w) - code_pad);
+  if (wrap_) {
+    // 折行宽度按各自栏宽算：拖窄一边不应把另一边也挤窄。
+    rebuild_wrap(std::max(adv_ * 4.0, left_code_w - code_pad),
+                 std::max(adv_ * 4.0, right_code_w - code_pad));
+  }
+  max_scroll_x_ = wrap_ ? 0.0 : std::max(0.0, max_line_w_ - code_w + 20.0);
+  if (hscroll_.pos > max_scroll_x_) hscroll_.clamp_range(max_scroll_x_);
+
+  const int vis = rows_visible();
+  const int count = total_rows();
+  const double pad_top = std::max(1.0, (lh_ - asc_) * 0.5);
+  const Rect map_bar_rect{area_.right() - kDiffMapW - kDiffMapMargin, top,
+                          kDiffMapW + kDiffMapMargin, body_h};
+  const double scroll_box_w = std::max(0.0, map_bar_rect.x - inner_x);
+  const Rect scroll_box{inner_x, top, scroll_box_w, body_h};
+  const bool state_unchanged =
+      cached_ui_rev_ == ui_rev_ && cached_area_.x == area_.x && cached_area_.y == area_.y &&
+      cached_area_.w == area_.w && cached_area_.h == area_.h && cached_dpr_ == dpr &&
+      cached_wrap_ == wrap_ && cached_count_ == count &&
+      std::abs(cached_split_frac_ - split_frac_) < 1e-6 &&
+      cached_scroll_x_px_ == hscroll_.draw_px(dpr) && cached_hot_hunk_ == hot_hunk_btn_ &&
+      cached_hover_hunk_ == hover_hunk_row_ && cached_hot_close_ == hot_close_;
+
+  // 与 EditorView 共用 ScrollViewport::begin_scroll_blit_frame 同一份像素搬运与脏条带算法。
+  const BlitFrame bf = begin_scroll_blit_frame(p, allow_scroll_blit, state_unchanged, scroll_box,
+                                               top, top, body_h, count, double(vis), lh_, false);
+  if (bf.mode == BlitFrame::Mode::Skip) return;
+  const bool blit_mode = (bf.mode == BlitFrame::Mode::Blit);
+  const int first = bf.first;
+  const int end = bf.end;
+  const double frac_y = bf.frac_y;
+  const double scroll_x_px = bf.scroll_x_px;
+  const Rect dirty_strip = bf.dirty_strip;
 
   const bool light = is_light_theme(t);
   const Color add_bg = light ? Color::hex(0x2EA043, 0.11) : Color::hex(0x2EA043, 0.15);
@@ -1198,105 +1260,80 @@ void DiffView::draw(Painter& p, const Theme& t) {
   const Color del_bar = light ? Color::hex(0xCF222E) : Color::hex(0xF85149);
   const Color empty_bg = light ? Color::hex(0x8C959F, 0.08) : Color::hex(0x000000, 0.18);
 
-  // 标题条：增删彩色统计、操作按钮与关闭按钮（Hosted 在标签内时不重复绘制标题文字）。
-  hunk_hits_.clear();
-  const double th = title_height();
-  const double edge = show_title_ ? 1.0 : 0.0;
-  const double mid = divider_x();
-  const double left_w = std::max(0.0, mid - (area_.x + edge));
-  p.fill({area_.x, area_.y, area_.w, th}, t.panel);
-  p.fill({area_.x, area_.y + th - 1, area_.w, 1}, t.hairline);
-  if (!show_title_) p.fill({mid, area_.y + 4, 1, th - 8}, t.hairline);
-  close_box_ = Rect{area_.right() - 28, area_.y + 4, 20, th - 8};
-  if (hot_close_) p.fill_rounded(close_box_, 4, ui_hover(t));
-  {
-    UiFontScope ui_font(p);
-    const double title_base = area_.y + (th - lh_) / 2 + asc_;
-    const double close_w = p.text_width("×");
-    p.text(close_box_.x + (close_box_.w - close_w) / 2, title_base, "×", t.text_secondary);
+  if (!blit_mode) {
+    p.fill(area_, t.window);
+    if (show_title_) p.frame(area_, t.hairline, 1);
 
-    const std::string add_stat = "+" + std::to_string(added_);
-    const std::string del_stat = "-" + std::to_string(removed_);
-    const double del_w = p.text_width(del_stat);
-    const double add_w = p.text_width(add_stat);
-    const double del_x = close_box_.x - 10.0 - del_w;
-    const double add_x = del_x - 8.0 - add_w;
-    p.text(add_x, title_base, add_stat, add_bar);
-    p.text(del_x, title_base, del_stat, del_bar);
-    double left_limit = add_x - 12.0;
+    // 标题条：增删彩色统计、操作按钮与关闭按钮（Hosted 在标签内时不重复绘制标题文字）。
+    hunk_hits_.clear();
+    p.fill({area_.x, area_.y, area_.w, th}, t.panel);
+    p.fill({area_.x, area_.y + th - 1, area_.w, 1}, t.hairline);
+    if (!show_title_) p.fill({mid, area_.y + 4, 1, th - 8}, t.hairline);
+    close_box_ = Rect{area_.right() - 28, area_.y + 4, 20, th - 8};
+    if (hot_close_) p.fill_rounded(close_box_, 4, ui_hover(t));
+    {
+      UiFontScope ui_font(p);
+      const double title_base = area_.y + (th - lh_) / 2 + asc_;
+      const double close_w = p.text_width("×");
+      p.text(close_box_.x + (close_box_.w - close_w) / 2, title_base, "×", t.text_secondary);
 
-    if (hunk_actions_) {
-      const double bh = std::max(18.0, th - 8.0);
-      const double by = area_.y + (th - bh) / 2.0;
-      const char* open_lbl = "打开文件";
-      const double ow = p.text_width(open_lbl) + 14.0;
-      left_limit -= ow;
-      Rect ob{left_limit, by, ow, bh};
-      const int oi = static_cast<int>(hunk_hits_.size());
-      hunk_hits_.push_back({ob, -1, 4});
-      p.fill_rounded(ob, 4, hot_hunk_btn_ == oi ? ui_hover(t) : t.window);
-      p.frame_rounded(ob, 4, t.border, 1.0);
-      p.text(ob.x + 7.0, title_base, open_lbl, t.text_secondary);
-      left_limit -= 6.0;
+      const std::string add_stat = "+" + std::to_string(added_);
+      const std::string del_stat = "-" + std::to_string(removed_);
+      const double del_w = p.text_width(del_stat);
+      const double add_w = p.text_width(add_stat);
+      const double del_x = close_box_.x - 10.0 - del_w;
+      const double add_x = del_x - 8.0 - add_w;
+      p.text(add_x, title_base, add_stat, add_bar);
+      p.text(del_x, title_base, del_stat, del_bar);
+      double left_limit = add_x - 12.0;
 
-      const char* st_lbl = hunk_actions_->staged ? "取消暂存文件" : "暂存文件";
-      const double sw = p.text_width(st_lbl) + 14.0;
-      left_limit -= sw;
-      Rect sb{left_limit, by, sw, bh};
-      const int si = static_cast<int>(hunk_hits_.size());
-      hunk_hits_.push_back({sb, -1, 3});
-      p.fill_rounded(sb, 4, t.accent.with_alpha(hot_hunk_btn_ == si ? 0.28 : 0.16));
-      p.frame_rounded(sb, 4, t.accent.with_alpha(0.55), 1.0);
-      p.text(sb.x + 7.0, title_base, st_lbl, t.accent);
-      left_limit -= 10.0;
-    }
+      if (hunk_actions_) {
+        const double bh = std::max(18.0, th - 8.0);
+        const double by = area_.y + (th - bh) / 2.0;
+        const char* open_lbl = "打开文件";
+        const double ow = p.text_width(open_lbl) + 14.0;
+        left_limit -= ow;
+        Rect ob{left_limit, by, ow, bh};
+        const int oi = static_cast<int>(hunk_hits_.size());
+        hunk_hits_.push_back({ob, -1, 4});
+        p.fill_rounded(ob, 4, hot_hunk_btn_ == oi ? ui_hover(t) : t.window);
+        p.frame_rounded(ob, 4, t.border, 1.0);
+        p.text(ob.x + 7.0, title_base, open_lbl, t.text_secondary);
+        left_limit -= 6.0;
 
-    if (show_title_) {
-      text_fit(p, area_.x + 12, left_limit, title_base, title_, t.text_primary);
-    } else {
-      text_fit(p, area_.x + 12, mid - 8, title_base, "修改前", t.text_tertiary);
-      text_fit(p, mid + 12, left_limit, title_base, "修改后", t.text_tertiary);
+        const char* st_lbl = hunk_actions_->staged ? "取消暂存文件" : "暂存文件";
+        const double sw = p.text_width(st_lbl) + 14.0;
+        left_limit -= sw;
+        Rect sb{left_limit, by, sw, bh};
+        const int si = static_cast<int>(hunk_hits_.size());
+        hunk_hits_.push_back({sb, -1, 3});
+        p.fill_rounded(sb, 4, t.accent.with_alpha(hot_hunk_btn_ == si ? 0.28 : 0.16));
+        p.frame_rounded(sb, 4, t.accent.with_alpha(0.55), 1.0);
+        p.text(sb.x + 7.0, title_base, st_lbl, t.accent);
+        left_limit -= 10.0;
+      }
+
+      if (show_title_) {
+        text_fit(p, area_.x + 12, left_limit, title_base, title_, t.text_primary);
+      } else {
+        text_fit(p, area_.x + 12, mid - 8, title_base, "修改前", t.text_tertiary);
+        text_fit(p, mid + 12, left_limit, title_base, "修改后", t.text_tertiary);
+      }
     }
   }
 
-  const double top = area_.y + th;
-  const double hbar_h = wrap_ ? 0.0 : kHScrollH;
-  const double body_h =
-      std::max(0.0, area_.bottom() - top - (show_title_ ? 1.0 : 0.0) - hbar_h);
-  if (body_h <= 0 || area_.w <= 4) return;
-
-  p.save();
-  p.clip({area_.x + edge, top, area_.w - edge * 2.0, body_h});
-
-  const Rect left_pane{area_.x + edge, top, left_w, body_h};
-  const Rect right_pane{mid + 1, top,
-                        std::max(0.0, area_.right() - edge - (mid + 1)), body_h};
-
-  const int digits = std::max(3, static_cast<int>(std::to_string(max_line_).size()));
-  const double gutter_w =
-      std::max(46.0, p.text_width(std::string(static_cast<size_t>(digits), '8')) + 22.0);
-  const double code_pad = kCodePad;
-  const double map_reserve = kDiffMapW + kDiffMapMargin + 4.0;
-  const double left_code_w = std::max(0.0, left_pane.w - gutter_w - 2.0);
-  const double right_code_w =
-      std::max(0.0, right_pane.right() - map_reserve - (right_pane.x + gutter_w + 1.0));
-  // 右侧留出 diff code map 与滚动条空间，开启折行时文本绝不压到标记条底下。
-  const double code_w =
-      std::max(adv_ * 4.0, std::min(left_code_w, right_code_w) - code_pad);
-  if (wrap_) {
-    // 折行宽度按各自栏宽算：拖窄一边不应把另一边也挤窄。
-    rebuild_wrap(std::max(adv_ * 4.0, left_code_w - code_pad),
-                 std::max(adv_ * 4.0, right_code_w - code_pad));
+  if (body_h <= 0 || area_.w <= 4) {
+    layout_.valid = false;
+    invalidate_scroll_blit();
+    return;
   }
 
-  const int vis = rows_visible();
-  const int count = total_rows();
-  const int first = vscroll_.first_row(count);
-  const double frac_y = vscroll_.frac_y(lh_);
-  const int end = vscroll_.end_row(count, vis);
-  const double pad_top = std::max(1.0, (lh_ - asc_) * 0.5);
   layout_ = LayoutCache{left_pane, right_pane, top, body_h, gutter_w, code_w, frac_y,
                         first, count, vis, true};
+
+  p.save();
+  p.clip(blit_mode ? dirty_strip : Rect{inner_x, top, inner_w, body_h});
+  if (blit_mode) p.fill(dirty_strip, t.window);
 
   // 第一遍画 Rebased/VS Code 风格增删底色、3px 左侧竖条、空行占位与行号。
   for (int i = first; i < end; ++i) {
@@ -1338,8 +1375,6 @@ void DiffView::draw(Painter& p, const Theme& t) {
       }
     }
   }
-  max_scroll_x_ = wrap_ ? 0.0 : std::max(0.0, max_line_w_ - code_w + 20.0);
-  if (scroll_x_ > max_scroll_x_) scroll_x_ = max_scroll_x_;
 
   const auto draw_search_row = [&](int row_i, SelSide side, double y, double origin_x,
                                    size_t off, size_t len, const std::string& text) {
@@ -1403,7 +1438,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
         len = rp->text_a.size();
       }
       if (rp->a < 0 || len == 0) continue;
-      const double origin_x = left_pane.x + gutter_w + code_pad - scroll_x_;
+      const double origin_x = left_pane.x + gutter_w + code_pad - scroll_x_px;
       if (rp->kind == Kind::Change && rp->diff_a_len > 0) {
         const size_t s0 = std::max(off, rp->diff_a_off);
         const size_t s1 = std::min(off + len, rp->diff_a_off + rp->diff_a_len);
@@ -1467,7 +1502,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
         len = rp->text_b.size();
       }
       if (rp->b < 0 || len == 0) continue;
-      const double origin_x = right_pane.x + gutter_w + code_pad - scroll_x_;
+      const double origin_x = right_pane.x + gutter_w + code_pad - scroll_x_px;
       if (rp->kind == Kind::Change && rp->diff_b_len > 0) {
         const size_t s0 = std::max(off, rp->diff_b_off);
         const size_t s1 = std::min(off + len, rp->diff_b_off + rp->diff_b_len);
@@ -1547,16 +1582,21 @@ void DiffView::draw(Painter& p, const Theme& t) {
     }
   }
 
-  // 右侧 diff code map：连续红绿块标出所有改动区间（短块设最小高度，长文件里的 3 行改动也一眼可见），
-  // 半透明框标出当前视口；点色块跳到该改动行，拖轨道按比例滚动。
-  if (count > 0 && body_h > 24) {
+  p.restore();
+
+  // 右侧 diff code map：连续红绿块标出所有改动区间，半透明框标出当前视口（用 draw_ratio 跟随弹簧）。
+  const bool has_map = count > 0 && body_h > 24;
+  map_blocks_.clear();
+  if (has_map) {
+    if (blit_mode) p.fill(map_bar_rect, t.window);
     const double map_x = area_.right() - kDiffMapW - kDiffMapMargin;
     const Rect track{map_x, top, kDiffMapW, body_h};
     p.fill_rounded(track, 3.0, t.text_tertiary.with_alpha(0.10));
     const bool scrollable = count > vis;
+    const double thumb_h = scrollable ? scrollbar_thumb_h(body_h, vis, count) : 0.0;
+    const double thumb_y =
+        scrollable ? (top + (body_h - thumb_h) * vscroll_.draw_ratio(count, vis)) : top;
     if (scrollable) {
-      const double thumb_h = scrollbar_thumb_h(body_h, vis, count);
-      const double thumb_y = top + (body_h - thumb_h) * vscroll_.ratio(count, vis);
       p.fill_rounded(Rect{map_x + 0.5, thumb_y, kDiffMapW - 1.0, thumb_h}, 3.0,
                      t.accent.with_alpha(0.18));
     }
@@ -1597,34 +1637,45 @@ void DiffView::draw(Painter& p, const Theme& t) {
       map_blocks_.push_back({Rect{bx, y, bw, h}, start});
     }
     if (scrollable) {
-      const double thumb_h = scrollbar_thumb_h(body_h, vis, count);
-      const double thumb_y = top + (body_h - thumb_h) * vscroll_.ratio(count, vis);
       p.frame_rounded(Rect{map_x + 0.5, thumb_y, kDiffMapW - 1.0, thumb_h}, 3.0,
                       t.accent.with_alpha(0.85), 1.0);
     }
   }
 
-  p.restore();
-
-  // 底部横向滚动条（换行模式下不存在横向溢出，不显示）。
-  hbar_track_ = Rect{};
-  hbar_thumb_ = Rect{};
-  if (!wrap_ && hbar_h > 0) {
-    const double track_x = area_.x + edge + 4.0;
-    const double track_w = std::max(0.0, area_.w - edge * 2.0 - 8.0);
-    const double track_y = top + body_h + (hbar_h - 6.0) / 2.0;
-    hbar_track_ = Rect{track_x, track_y, track_w, 6.0};
-    const double content_w = code_w + max_scroll_x_;
-    double thumb_w = track_w;
-    if (max_scroll_x_ > 0 && content_w > 0)
-      thumb_w = std::clamp(track_w * code_w / content_w, std::min(28.0, track_w), track_w);
-    const double frac =
-        max_scroll_x_ > 0 ? std::clamp(scroll_x_ / max_scroll_x_, 0.0, 1.0) : 0.0;
-    hbar_thumb_ = Rect{track_x + (track_w - thumb_w) * frac, track_y, thumb_w, 6.0};
-    p.fill_rounded(hbar_track_, 3.0, t.text_tertiary.with_alpha(0.10));
-    p.fill_rounded(hbar_thumb_, 3.0,
-                   t.text_tertiary.with_alpha(max_scroll_x_ > 0 ? 0.55 : 0.25));
+  // 底部横向滚动条（换行模式下不存在横向溢出，不显示；垂直 scroll_blit 帧无需重绘底条）。
+  if (!blit_mode) {
+    hbar_track_ = Rect{};
+    hbar_thumb_ = Rect{};
+    if (!wrap_ && hbar_h > 0) {
+      const double track_x = area_.x + edge + 4.0;
+      const double track_w = std::max(0.0, area_.w - edge * 2.0 - 8.0);
+      const double track_y = top + body_h + (hbar_h - 6.0) / 2.0;
+      hbar_track_ = Rect{track_x, track_y, track_w, 6.0};
+      const double content_w = code_w + max_scroll_x_;
+      double thumb_w = track_w;
+      if (max_scroll_x_ > 0 && content_w > 0)
+        thumb_w = std::clamp(track_w * code_w / content_w, std::min(28.0, track_w), track_w);
+      const double frac =
+          max_scroll_x_ > 0 ? std::clamp(scroll_x_px / max_scroll_x_, 0.0, 1.0) : 0.0;
+      hbar_thumb_ = Rect{track_x + (track_w - thumb_w) * frac, track_y, thumb_w, 6.0};
+      p.fill_rounded(hbar_track_, 3.0, t.text_tertiary.with_alpha(0.10));
+      p.fill_rounded(hbar_thumb_, 3.0,
+                     t.text_tertiary.with_alpha(max_scroll_x_ > 0 ? 0.55 : 0.25));
+    }
   }
+
+  cached_scroll_x_px_ = scroll_x_px;
+  cached_split_frac_ = split_frac_;
+  cached_ui_rev_ = ui_rev_;
+  cached_area_ = area_;
+  cached_dpr_ = dpr;
+  cached_wrap_ = wrap_;
+  cached_count_ = count;
+  cached_hot_hunk_ = hot_hunk_btn_;
+  cached_hover_hunk_ = hover_hunk_row_;
+  cached_hot_close_ = hot_close_;
+
+  finish_scroll_blit_frame(bf, area_, map_bar_rect, has_map);
 }
 
 }  // namespace ui

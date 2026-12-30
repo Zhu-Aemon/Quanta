@@ -1848,7 +1848,6 @@ bool Workspace::poll_scm() {
     }
     sidebar_.set_marks(std::move(marks));
     if (did_mutate) refresh_git_marks();
-    lsp_dirty_ = true;
     updated = true;
   }
   if (scm_pending_) scm_refresh();

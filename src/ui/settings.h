@@ -20,9 +20,8 @@ class Settings {
  public:
   void open() {
     if (!active_) {
-      scroll_.pos = 0;
+      scroll_.reset(0);
       hot_ = -1;
-      ++scroll_.rev;
       ++ui_rev_;
     }
     active_ = true;
@@ -37,6 +36,12 @@ class Settings {
   double scroll_pos() const { return scroll_.pos; }
   uint64_t content_revision() const { return ui_rev_; }
   uint64_t scroll_revision() const { return scroll_.rev; }
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
 
   void key(const KeyEvent& ev);
   void draw(Painter& p, const Theme& t, double w, double h);
@@ -213,6 +218,7 @@ class Settings {
   double max_scroll_ = 0;
   double last_body_h_ = 400.0;
   double last_total_h_ = 0.0;
+  double last_lh_ = 20.0;
   ScrollModel scroll_;
   bool scroll_drag_ = false;
   Rect body_box_{};

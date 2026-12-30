@@ -56,7 +56,7 @@ void DiffPeek::set_metrics(double advance, double advance_wide, double line_heig
 
 void DiffPeek::rebuild_lines() {
   lines_.clear();
-  scroll_.pos = 0.0;
+  scroll_.reset(0.0);
   if (hunk_index_ < 0 || hunk_index_ >= static_cast<int>(hunks_.size())) return;
   const core::GitDiffHunk& h = hunks_[static_cast<size_t>(hunk_index_)];
   int o = h.old_start;

@@ -407,7 +407,7 @@ void Problems::mouse_move(double x, double y) {
 void Problems::scroll(double rows) {
   if (!visible_) return;
   const double vis_rows = std::max(1.0, (area_.h - header_h_ - filter_h_) / lh_);
-  scroll_.scroll_by(rows, static_cast<int>(shown_.size()), vis_rows);
+  scroll_.wheel_by_rows(rows, lh_, lh_, static_cast<int>(shown_.size()), vis_rows);
 }
 
 int Problems::mouse_down(double x, double y) {
@@ -451,6 +451,7 @@ void Problems::draw(Painter& p, const Theme& t) {
   const double vis_rows = std::max(1.0, (area_.h - header_h_ - filter_h_) / lh_);
   const int n_shown = static_cast<int>(shown_.size());
   scroll_.clamp(n_shown, vis_rows);
+  scroll_.step_frame();
   const int first = scroll_.first_row(n_shown);
   const int end = scroll_.end_row(n_shown, vis_rows);
   const double frac_y = scroll_.frac_y(lh_);

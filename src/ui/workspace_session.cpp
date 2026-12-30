@@ -1294,15 +1294,27 @@ void Workspace::apply_settings_now() {
     else if (on_zoom) on_zoom();
   }
   if (tab_wrap_changed) layout_views();
+  const bool smooth = settings_.smooth_scroll();
+  sidebar_.set_smooth_scroll(smooth);
+  search_view_.set_smooth_scroll(smooth);
+  scm_.set_smooth_scroll(smooth);
+  outline_.set_smooth_scroll(smooth);
+  debug_panel_.set_smooth_scroll(smooth);
+  remote_panel_.set_smooth_scroll(smooth);
+  problems_view_.set_smooth_scroll(smooth);
+  ports_view_.set_smooth_scroll(smooth);
+  data_panel_.set_smooth_scroll(smooth);
+  settings_.set_smooth_scroll(smooth);
   for (Tab& t : tabs_) {
     t.view->set_show_numbers(settings_.line_numbers());
     t.view->set_status_visible(false);
     t.view->set_indent_width(settings_.indent());
     t.view->set_use_tabs(settings_.use_tabs());
     t.view->set_word_wrap(settings_.wrap());
-    t.view->set_smooth_scroll(settings_.smooth_scroll());
+    t.view->set_smooth_scroll(smooth);
     t.view->set_minimap(minimap_on_);
     t.view->set_folds(folds_on_ && t.doc->line_count() <= kFoldLineLimit);
+    if (t.content) t.content->set_smooth_scroll(smooth);
     if (t.content && t.content->supports_word_wrap()) t.content->set_word_wrap(settings_.wrap());
   }
   lsp_dirty_ = true;
@@ -3805,13 +3817,37 @@ bool Workspace::animating() const {
     const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
     if (st.content && st.content->animating()) return true;
   }
+  if (sidebar_open_ && !zen_) {
+    if (side_tab_ == SideTab::Explorer && sidebar_.animating()) return true;
+    if (side_tab_ == SideTab::Search && search_view_.animating()) return true;
+    if (side_tab_ == SideTab::Scm && scm_.animating()) return true;
+    if (side_tab_ == SideTab::Outline && outline_.animating()) return true;
+    if (side_tab_ == SideTab::Debug && debug_panel_.animating()) return true;
+    if (side_tab_ == SideTab::Remote && remote_panel_.animating()) return true;
+  }
+  if (problems_view_.visible() && problems_view_.animating()) return true;
+  if (ports_view_.visible() && ports_view_.animating()) return true;
+  if (ipython_panel_open_ && ipython_data_visible_ && data_panel_.animating()) return true;
   return false;
 }
 
 void Workspace::set_anim_dt_ms(double dt_ms) {
-  if (Tab* t = active()) t->view->set_anim_dt_ms(dt_ms);
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size()))
-    tabs_[static_cast<size_t>(split_tab_)].view->set_anim_dt_ms(dt_ms);
+  if (Tab* t = active(); t && t->content) t->content->set_anim_dt_ms(dt_ms);
+  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
+    Tab& st = tabs_[static_cast<size_t>(split_tab_)];
+    if (st.content) st.content->set_anim_dt_ms(dt_ms);
+  }
+  if (sidebar_open_ && !zen_) {
+    if (side_tab_ == SideTab::Explorer) sidebar_.set_anim_dt_ms(dt_ms);
+    if (side_tab_ == SideTab::Search) search_view_.set_anim_dt_ms(dt_ms);
+    if (side_tab_ == SideTab::Scm) scm_.set_anim_dt_ms(dt_ms);
+    if (side_tab_ == SideTab::Outline) outline_.set_anim_dt_ms(dt_ms);
+    if (side_tab_ == SideTab::Debug) debug_panel_.set_anim_dt_ms(dt_ms);
+    if (side_tab_ == SideTab::Remote) remote_panel_.set_anim_dt_ms(dt_ms);
+  }
+  if (problems_view_.visible()) problems_view_.set_anim_dt_ms(dt_ms);
+  if (ports_view_.visible()) ports_view_.set_anim_dt_ms(dt_ms);
+  if (ipython_panel_open_ && ipython_data_visible_) data_panel_.set_anim_dt_ms(dt_ms);
 }
 
 

@@ -85,6 +85,24 @@ class GitLogView {
   uint64_t scroll_revision() const {
     return rev_mix(rev_mix(list_scroll_.rev, files_scroll_.rev), cmp_scroll_.rev);
   }
+  bool animating() const {
+    return list_scroll_.animating() || files_scroll_.animating() || cmp_scroll_.animating();
+  }
+  void set_anim_dt_ms(double dt_ms) {
+    list_scroll_.set_dt_ms(dt_ms);
+    files_scroll_.set_dt_ms(dt_ms);
+    cmp_scroll_.set_dt_ms(dt_ms);
+  }
+  void set_smooth_scroll(bool on) {
+    list_scroll_.smooth_enabled = on;
+    files_scroll_.smooth_enabled = on;
+    cmp_scroll_.smooth_enabled = on;
+    if (!on) {
+      list_scroll_.reset(list_scroll_.pos);
+      files_scroll_.reset(files_scroll_.pos);
+      cmp_scroll_.reset(cmp_scroll_.pos);
+    }
+  }
 
  private:
   double toolbar_h() const;

@@ -46,6 +46,12 @@ class RebaseView {
   double scroll_pos() const { return scroll_.pos; }
   uint64_t content_revision() const { return ui_rev_; }
   uint64_t scroll_revision() const { return scroll_.rev; }
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
 
   static const char* action_name(Action a);
 

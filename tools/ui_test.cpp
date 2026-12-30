@@ -1209,6 +1209,7 @@ void test_problems_filter_and_scroll_stability() {
     rows.push_back({"file.cpp", "file.cpp", i, 0, 1, "problem " + std::to_string(i)});
   }
   panel.set_rows(rows);
+  panel.set_smooth_scroll(false);
   panel.scroll(3);
   panel.mouse_move(30, 136);
   panel.set_rows(rows);
@@ -1324,6 +1325,7 @@ void test_problems_selection_and_list_key() {
   for (int i = 0; i < 10; ++i)
     rows.push_back({"file.cpp", "file.cpp", i, 0, 1, std::to_string(i)});
   list.set_rows(rows);
+  list.set_smooth_scroll(false);
   list.scroll(3);
   list.set_filter_focus(false);
   check(list.mouse_down(30, 136) == 3 && list.selected_row() == 3 && list.list_focus(),
@@ -3539,6 +3541,7 @@ void test_diff_view_clip_and_scroll() {
   diff.set_word_wrap(false);
 
   // 惯性亚行连续滚动：每次 0.25 行平滑推进绘制基线，不能等攒满一整行才跳变。
+  diff.set_smooth_scroll(false);
   diff.scroll(-2.0, false);
   const double before_frac_pos = diff.scroll_pos();
   DiffPainter p_before_frac;
@@ -3557,6 +3560,34 @@ void test_diff_view_clip_and_scroll() {
   check(std::abs(diff.scroll_pos() - (before_frac_pos + 0.25)) < 1e-6 && base_y0 > 0 &&
             std::abs((base_y0 - base_y1) - 5.0) < 1e-6,
         "DiffView 支持连续亚行滚动以消除触控板惯性滚动顿挫");
+
+  // 回归：DiffView 纵向滚动支持 scroll_blit（has_scroll=true）与横向滚动平滑弹簧。
+  {
+    ui::DiffView db;
+    db.set_metrics(8, 16, 20, 14);
+    db.place({0, 0, 800, 400});
+    std::string a, b;
+    for (int i = 0; i < 80; ++i) {
+      a += "line " + std::to_string(i) + " " + std::string(120, 'x') + "\n";
+      b += "line " + std::to_string(i) + " " + std::string(120, 'y') + "\n";
+    }
+    db.open("blit.cpp", a, b);
+    struct BlitPainter : DiffPainter {
+      int scroll_calls = 0;
+      bool scroll_copy(ui::Rect, double) override {
+        ++scroll_calls;
+        return true;
+      }
+    } bp;
+    db.draw(bp, theme, true);
+    db.scroll(3.0, false);
+    db.set_anim_dt_ms(16.0);
+    db.draw(bp, theme, true);
+    check(bp.scroll_calls == 1 && db.last_frame_update().has_scroll,
+          "DiffView 与编辑器一样走 scroll_blit 增量搬运通道");
+    db.scroll(2.0, true);
+    check(db.animating(), "DiffView 横向离散滚轮同样走 ScrollModel 平滑弹簧");
+  }
 
   {
     // 滚动条滑块可拖动：从顶部拖到下方，滚动位置明显前进。

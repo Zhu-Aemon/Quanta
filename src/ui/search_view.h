@@ -38,6 +38,12 @@ class SearchView {
     if (!v) dragging_ = false;
   }
   uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
+  bool animating() const { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
 
   void text(std::string_view s);

@@ -180,7 +180,9 @@ void RemotePanel::draw(Painter& p, const Theme& t) {
   p.save();
   p.clip(body);
 
-  double y = body.y + 8.0 - scroll_.pos * rh;
+  const double dpr = std::max(1.0, p.pixel_scale());
+  const double draw_px = std::round(scroll_.step_frame() * rh * dpr) / dpr;
+  double y = body.y + 8.0 - draw_px;
 
   // 连接中状态行：实时展示 SSH 连接/上传/握手阶段，避免点击后界面毫无反馈。
   if (reconnecting_ && !connected_) {
@@ -509,11 +511,13 @@ bool RemotePanel::mouse_move(double x, double y) {
 
 bool RemotePanel::scroll(double delta_lines) {
   if (!visible_) return false;
+  const double rh = row_h();
   const double body_h = std::max(0.0, area_.h - header_h());
-  const int total_rows = static_cast<int>(std::ceil(content_height() / row_h()));
+  const int total_rows = static_cast<int>(std::ceil(content_height() / rh));
   const double prev = scroll_.pos;
-  scroll_.scroll_by(delta_lines, total_rows, body_h / row_h());
-  return scroll_.pos != prev;
+  const bool was_anim = scroll_.animating();
+  scroll_.wheel_by_rows(delta_lines, lh_, rh, total_rows, body_h / rh);
+  return scroll_.pos != prev || scroll_.animating() != was_anim;
 }
 
 }  // namespace ui

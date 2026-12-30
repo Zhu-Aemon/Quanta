@@ -180,10 +180,10 @@ std::string portal_sender_token(GDBusConnection* conn) {
   return out;
 }
 
-PortalStatus run_portal_chooser(unsigned long parent_xid, const char* method, const char* title,
-                                bool directory, const std::string& folder,
-                                const std::string& name, std::string& out,
-                                const ModalPump& pump) {
+PortalStatus run_portal_chooser(unsigned long parent_xid, const std::string& parent_window,
+                                const char* method, const char* title, bool directory,
+                                const std::string& folder, const std::string& name,
+                                std::string& out, const ModalPump& pump) {
   GError* err = nullptr;
   GDBusConnection* conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
   if (!conn) {
@@ -206,8 +206,12 @@ PortalStatus run_portal_chooser(unsigned long parent_xid, const char* method, co
       wait.req_path.empty() ? nullptr : wait.req_path.c_str(), nullptr,
       G_DBUS_SIGNAL_FLAGS_NONE, on_portal_response, &wait, nullptr);
 
-  char parent_buf[32] = {};
-  if (parent_xid != 0) std::snprintf(parent_buf, sizeof(parent_buf), "x11:%lx", parent_xid);
+  std::string parent_str = parent_window;
+  if (parent_str.empty() && parent_xid != 0) {
+    char buf[32] = {};
+    std::snprintf(buf, sizeof(buf), "x11:%lx", parent_xid);
+    parent_str = buf;
+  }
 
   GVariantBuilder opts;
   g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
@@ -226,7 +230,7 @@ PortalStatus run_portal_chooser(unsigned long parent_xid, const char* method, co
 
   GVariant* res = g_dbus_connection_call_sync(
       conn, kPortalBus, kPortalPath, kFileChooserIface, method,
-      g_variant_new("(ssa{sv})", parent_buf, title, &opts), G_VARIANT_TYPE("(o)"),
+      g_variant_new("(ssa{sv})", parent_str.c_str(), title, &opts), G_VARIANT_TYPE("(o)"),
       G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &err);
   if (!res) {
     if (err) g_error_free(err);
@@ -423,11 +427,11 @@ bool linux_dialogs_available() {
 }
 
 bool pick_folder_dialog(unsigned long parent_xid, const std::string& start, std::string& out,
-                        const ModalPump& pump) {
+                        const ModalPump& pump, const std::string& parent_window) {
   out.clear();
   const std::string dir = resolve_existing_dir(start, true);
-  const PortalStatus st =
-      run_portal_chooser(parent_xid, "OpenFile", "打开文件夹", true, dir, {}, out, pump);
+  const PortalStatus st = run_portal_chooser(parent_xid, parent_window, "OpenFile", "打开文件夹",
+                                             true, dir, {}, out, pump);
   if (st == PortalStatus::Selected) return true;
   if (st == PortalStatus::Cancelled) return true;
   const std::string hint = dir.empty() ? std::string("./") : (dir + "/");
@@ -435,7 +439,8 @@ bool pick_folder_dialog(unsigned long parent_xid, const std::string& start, std:
 }
 
 bool pick_file_dialog(unsigned long parent_xid, bool save, const std::string& suggested,
-                      std::string& out, const ModalPump& pump) {
+                      std::string& out, const ModalPump& pump,
+                      const std::string& parent_window) {
   out.clear();
   std::string dir;
   std::string name;
@@ -450,8 +455,8 @@ bool pick_file_dialog(unsigned long parent_xid, bool save, const std::string& su
     } else {
       dir = resolve_existing_dir({}, false);
     }
-    const PortalStatus st =
-        run_portal_chooser(parent_xid, "SaveFile", "另存为", false, dir, name, out, pump);
+    const PortalStatus st = run_portal_chooser(parent_xid, parent_window, "SaveFile", "另存为",
+                                               false, dir, name, out, pump);
     if (st == PortalStatus::Selected || st == PortalStatus::Cancelled) return true;
     std::string hint = dir;
     if (!name.empty()) hint = dir.empty() ? name : (dir + "/" + name);
@@ -459,8 +464,8 @@ bool pick_file_dialog(unsigned long parent_xid, bool save, const std::string& su
   }
 
   dir = resolve_existing_dir(suggested, true);
-  const PortalStatus st =
-      run_portal_chooser(parent_xid, "OpenFile", "打开文件", false, dir, {}, out, pump);
+  const PortalStatus st = run_portal_chooser(parent_xid, parent_window, "OpenFile", "打开文件",
+                                             false, dir, {}, out, pump);
   if (st == PortalStatus::Selected || st == PortalStatus::Cancelled) return true;
   const std::string hint = dir.empty() ? std::string() : (dir + "/");
   return run_cli_chooser(false, false, "打开文件", hint, out, pump);

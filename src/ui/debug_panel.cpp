@@ -38,15 +38,13 @@ void DebugPanel::set_metrics(double advance, double advance_wide, double line_he
 
 void DebugPanel::set_breakpoints(std::vector<BreakpointRow> rows) {
   breaks_ = std::move(rows);
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   ++ui_rev_;
 }
 
 void DebugPanel::set_frames(std::vector<core::DapFrame> frames) {
   frames_ = std::move(frames);
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   ++ui_rev_;
 }
 
@@ -66,8 +64,7 @@ void DebugPanel::set_variables(std::vector<core::DapVar> vars) {
     rows.push_back(std::move(row));
   }
   set_variable_rows(std::move(rows));
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
 }
 
 void DebugPanel::set_variable_rows(std::vector<VariableRow> rows) {
@@ -78,8 +75,7 @@ void DebugPanel::set_variable_rows(std::vector<VariableRow> rows) {
 void DebugPanel::clear() {
   frames_.clear();
   var_rows_.clear();
-  scroll_.pos = 0;
-  ++scroll_.rev;
+  scroll_.reset(0);
   hot_ = -1;
   ++ui_rev_;
 }
@@ -112,8 +108,9 @@ void DebugPanel::mouse_move(double x, double y) {
 }
 
 void DebugPanel::scroll(double rows) {
-  const double vis_rows = std::max(1.0, body().h / row_h());
-  scroll_.scroll_by(rows, total_rows(), vis_rows);
+  const double rh = row_h();
+  const double vis_rows = std::max(1.0, body().h / rh);
+  scroll_.wheel_by_rows(rows, lh_, rh, total_rows(), vis_rows);
 }
 
 int DebugPanel::breakpoint_at(double x, double y) const {
@@ -169,9 +166,10 @@ void DebugPanel::draw(Painter& p, const Theme& t) {
   scroll_.clamp(total, vis_rows);
   p.save();
   p.clip(b);
-  const int first = scroll_.first_row(total);
-  const int end = scroll_.end_row(total, vis_rows);
-  const double frac_y = scroll_.frac_y(rh);
+  scroll_.step_frame();
+  const int first = scroll_.draw_first_row(total);
+  const int end = scroll_.draw_end_row(total, vis_rows);
+  const double frac_y = scroll_.draw_frac_y(rh, p.pixel_scale());
   for (int i = first; i < end; ++i) {
     const double y = b.y + (i - first) * rh - frac_y;
     const double baseline = y + (rh - lh_) / 2 + asc_;

@@ -47,6 +47,19 @@ class Sidebar {
   /// 拖动右侧滚动条时松手用。
   void mouse_up() { scroll_drag_ = false; }
   void scroll(double rows);
+  bool animating() const { return scroll_.animating() || timeline_scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) {
+    scroll_.set_dt_ms(dt_ms);
+    timeline_scroll_.set_dt_ms(dt_ms);
+  }
+  void set_smooth_scroll(bool on) {
+    scroll_.smooth_enabled = on;
+    timeline_scroll_.smooth_enabled = on;
+    if (!on) {
+      scroll_.reset(scroll_.pos);
+      timeline_scroll_.reset(timeline_scroll_.pos);
+    }
+  }
   /// 键盘导航（焦点在侧边栏时）：↑↓ 换行、←→ 折叠/展开、Enter 打开。
   /// 打开文件时把路径写进 out 并返回 true；返回 false 表示这个键侧边栏不认。
   bool key(const KeyEvent& ev, std::string& out);

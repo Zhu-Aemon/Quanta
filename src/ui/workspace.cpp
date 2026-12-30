@@ -3259,13 +3259,14 @@ void Workspace::mouse_up(double x, double y) {
 }
 
 
-void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool shift) {
+void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool shift,
+                          bool precise) {
   last_x_ = x;
   last_y_ = y;
   if (prompt_.active() || picker_.active() || ref_popup_.active() || diff_peek_.active() ||
       dialog_.active() || menu_.open() || ctx_.active() || md_.visible()) {
     full_repaint_ = true;
-    scroll(rows, horizontal, shift);
+    scroll(rows, horizontal, shift, precise);
     return;
   }
   if (!zen_ && !tab_wrap_ && inside(tab_viewport_, x, y)) {
@@ -3276,12 +3277,13 @@ void Workspace::scroll_at(double x, double y, double rows, bool horizontal, bool
     }
     return;
   }
-  scroll(rows, horizontal, shift);
+  scroll(rows, horizontal, shift, precise);
 }
 
 
-void Workspace::scroll(double rows, bool horizontal, bool shift) {
+void Workspace::scroll(double rows, bool horizontal, bool shift, bool precise) {
   if (rows == 0) return;
+  ScrollModel::PreciseScope precise_scope(precise);
   const Rect pbody_sc = panel_body();
   const bool over_panel = !zen_ && !pbody_sc.empty() && inside(pbody_sc, last_x_, last_y_);
   const bool in_editor_body =
@@ -3302,8 +3304,9 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       }
       if (horizontal) {
         if (!t->is_virtual()) {
-          full_repaint_ = true;
+          const double before_x = t->view->horizontal_scroll();
           t->view->scroll_horizontal(rows * lh_ * 2);
+          if (std::abs(t->view->horizontal_scroll() - before_x) > 1e-6) full_repaint_ = true;
         }
         return;
       }
@@ -3315,7 +3318,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
   // 编辑区、差异视图及所有基于 ScrollModel 的侧栏/底栏列表直接消费浮点亚行增量；
   // 仅菜单/选择器/终端 PTY 回滚这类按整行步进的协议需要在此累计小数。
   auto discrete_rows = [&]() -> double {
-    if (std::fabs(rows - std::round(rows)) < 1e-6) {
+    if (!precise && std::fabs(rows - std::round(rows)) < 1e-6) {
       discrete_scroll_accum_ = 0;
       return rows;
     }
@@ -3394,6 +3397,15 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
     // 终端仅支持纵向历史回滚：触控板横向微漂移（horizontal && !shift）不能折算成垂直行滚动。
     if (horizontal && !shift) return;
     mark_region(kRegBottom);
+    // 输出 / 问题 / 端口 / 调试控制台：不管面板停底部还是右侧，滚轮都归面板自己。
+    if (problems_view_.visible()) {
+      problems_view_.scroll(rows);
+      return;
+    }
+    if (ports_view_.visible()) {
+      ports_view_.scroll(rows);
+      return;
+    }
     const double dr = discrete_rows();
     if (dr == 0) return;
     if (term().visible()) {
@@ -3402,21 +3414,12 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       }
       return;
     }
-    // 输出 / 问题 / 端口 / 调试控制台：不管面板停底部还是右侧，滚轮都归面板自己。
     if (debug_out_.visible()) {
       debug_out_.scroll(dr);
       return;
     }
     if (panel_.visible()) {
       panel_.scroll(dr);
-      return;
-    }
-    if (problems_view_.visible()) {
-      problems_view_.scroll(dr);
-      return;
-    }
-    if (ports_view_.visible()) {
-      ports_view_.scroll(dr);
       return;
     }
     return;
@@ -3439,7 +3442,7 @@ void Workspace::scroll(double rows, bool horizontal, bool shift) {
       return;
     }
     if (split_on()) mark_region(pane_reg);
-    if (std::fabs(rows - std::round(rows)) > 1e-6)
+    if (precise || std::fabs(rows - std::round(rows)) > 1e-6)
       t->view->scroll_precise(rows);
     else
       t->view->scroll_rows(static_cast<int>(rows));

@@ -38,7 +38,7 @@ void RebaseView::open(std::string onto_ref, std::string branch, std::vector<Entr
   entries_ = std::move(entries);
   title_ = "交互式变基 · " + (branch_.empty() ? "HEAD" : branch_);
   selected_ = entries_.empty() ? -1 : 0;
-  scroll_.pos = 0;
+  scroll_.reset(0);
   ++scroll_.rev;
   hot_row_ = -1;
   ++ui_rev_;
@@ -121,9 +121,10 @@ void RebaseView::draw(Painter& p, const Theme& t) {
   const double vis = std::max(1.0, list_area_.h / rh);
   const int n = static_cast<int>(entries_.size());
   scroll_.clamp(n, vis);
-  const int first = scroll_.first_row(n);
-  const int end = scroll_.end_row(n, vis);
-  const double frac = scroll_.frac_y(rh);
+  scroll_.step_frame();
+  const int first = scroll_.draw_first_row(n);
+  const int end = scroll_.draw_end_row(n, vis);
+  const double frac = scroll_.draw_frac_y(rh, p.pixel_scale());
   for (int i = first; i < end; ++i) {
     const Entry& e = entries_[static_cast<size_t>(i)];
     const double y = list_area_.y + (i - first) * rh - frac;
@@ -269,8 +270,9 @@ bool RebaseView::mouse_move_changed(double x, double y) {
 }
 
 void RebaseView::scroll(double rows) {
-  const double vis = std::max(1.0, list_area_.h / row_h());
-  scroll_.scroll_by(rows, static_cast<int>(entries_.size()), vis);
+  const double rh = row_h();
+  const double vis = std::max(1.0, list_area_.h / rh);
+  scroll_.wheel_by_rows(rows, lh_, rh, static_cast<int>(entries_.size()), vis);
 }
 
 }  // namespace ui

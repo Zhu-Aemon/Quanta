@@ -134,7 +134,7 @@ void GitLogView::set_selected_files(const std::string& hash,
   detail_files_ = std::move(files);
   collapsed_dirs_.clear();
   rebuild_detail_tree();
-  files_scroll_.pos = 0;
+  files_scroll_.reset(0);
   ++files_scroll_.rev;
   hot_file_ = -1;
   ++ui_rev_;
@@ -149,7 +149,7 @@ void GitLogView::set_compare(std::string base_ref, std::string base_label,
   cmp_target_label_ = std::move(target_label);
   cmp_files_ = std::move(files);
   cmp_collapsed_.clear();
-  cmp_scroll_.pos = 0;
+  cmp_scroll_.reset(0);
   ++cmp_scroll_.rev;
   hot_cmp_file_ = -1;
   compare_mode_ = true;
@@ -212,7 +212,7 @@ void GitLogView::set_compare_all_collapsed(bool collapsed) {
     }
   }
   rebuild_compare_tree();
-  cmp_scroll_.pos = 0;
+  cmp_scroll_.reset(0);
   ++cmp_scroll_.rev;
   hot_cmp_file_ = -1;
   ++ui_rev_;
@@ -228,7 +228,7 @@ void GitLogView::set_detail_all_collapsed(bool collapsed) {
     }
   }
   rebuild_detail_tree();
-  files_scroll_.pos = 0;
+  files_scroll_.reset(0);
   ++files_scroll_.rev;
   hot_file_ = -1;
   ++ui_rev_;
@@ -549,9 +549,10 @@ void GitLogView::draw(Painter& p, const Theme& t) {
       p.text(fdx, cmp_files_area_.y + 24.0 + asc_, "两个版本之间没有文件差异",
              t.text_tertiary);
     }
-    const int f0 = cmp_scroll_.first_row(n_tree);
-    const int f1 = cmp_scroll_.end_row(n_tree, fvis);
-    const double ffrac = cmp_scroll_.frac_y(frh);
+    cmp_scroll_.step_frame();
+    const int f0 = cmp_scroll_.draw_first_row(n_tree);
+    const int f1 = cmp_scroll_.draw_end_row(n_tree, fvis);
+    const double ffrac = cmp_scroll_.draw_frac_y(frh, p.pixel_scale());
     const bool light = is_light_theme(t);
     const Color add_col = light ? Color::hex(0x1A7F37) : Color::hex(0x3FB950);
     const Color del_col = light ? Color::hex(0xCF222E) : Color::hex(0xF85149);
@@ -639,9 +640,10 @@ void GitLogView::draw(Painter& p, const Theme& t) {
     const char* empty_msg = loading_ ? "正在加载 Git 提交历史..." : "没有匹配的提交记录";
     p.text(list_area_.x + 20.0, list_area_.y + 24.0 + asc_, empty_msg, t.text_tertiary);
   } else {
-    const int first = list_scroll_.first_row(n);
-    const int end = list_scroll_.end_row(n, vis_rows);
-    const double frac_y = list_scroll_.frac_y(rh);
+    list_scroll_.step_frame();
+    const int first = list_scroll_.draw_first_row(n);
+    const int end = list_scroll_.draw_end_row(n, vis_rows);
+    const double frac_y = list_scroll_.draw_frac_y(rh, p.pixel_scale());
     int max_lane = 1;
     for (int i = first; i < end; ++i) {
       const size_t ci = static_cast<size_t>(filtered_[static_cast<size_t>(i)]);
@@ -919,9 +921,10 @@ void GitLogView::draw(Painter& p, const Theme& t) {
     const double fvis = std::max(1.0, files_area_.h / frh);
     const int n_tree = static_cast<int>(detail_tree_.size());
     files_scroll_.clamp(n_tree, fvis);
-    const int f0 = files_scroll_.first_row(n_tree);
-    const int f1 = files_scroll_.end_row(n_tree, fvis);
-    const double ffrac = files_scroll_.frac_y(frh);
+    files_scroll_.step_frame();
+    const int f0 = files_scroll_.draw_first_row(n_tree);
+    const int f1 = files_scroll_.draw_end_row(n_tree, fvis);
+    const double ffrac = files_scroll_.draw_frac_y(frh, p.pixel_scale());
     for (int i = f0; i < f1; ++i) {
       const DetailTreeRow& tr = detail_tree_[static_cast<size_t>(i)];
       const double fy = files_area_.y + (i - f0) * frh - ffrac;
@@ -1343,17 +1346,20 @@ void GitLogView::mouse_up() {
 
 void GitLogView::scroll(double rows) {
   if (compare_mode_) {
-    const double fvis = std::max(1.0, cmp_files_area_.h / detail_row_h());
-    cmp_scroll_.scroll_by(rows, static_cast<int>(cmp_tree_.size()), fvis);
+    const double frh = detail_row_h();
+    const double fvis = std::max(1.0, cmp_files_area_.h / frh);
+    cmp_scroll_.wheel_by_rows(rows, lh_, frh, static_cast<int>(cmp_tree_.size()), fvis);
     return;
   }
   if (inside_rc(files_area_, last_x_, last_y_)) {
-    const double fvis = std::max(1.0, files_area_.h / detail_row_h());
-    files_scroll_.scroll_by(rows, static_cast<int>(detail_tree_.size()), fvis);
+    const double frh = detail_row_h();
+    const double fvis = std::max(1.0, files_area_.h / frh);
+    files_scroll_.wheel_by_rows(rows, lh_, frh, static_cast<int>(detail_tree_.size()), fvis);
     return;
   }
-  const double vis = std::max(1.0, list_area_.h / row_h());
-  list_scroll_.scroll_by(rows, static_cast<int>(filtered_.size()), vis);
+  const double rh = row_h();
+  const double vis = std::max(1.0, list_area_.h / rh);
+  list_scroll_.wheel_by_rows(rows, lh_, rh, static_cast<int>(filtered_.size()), vis);
 }
 
 }  // namespace ui

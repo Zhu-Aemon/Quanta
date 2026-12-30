@@ -14,13 +14,14 @@
 #include "core/text.h"
 #include "ui/painter.h"
 #include "ui/retained.h"
+#include "ui/scroll_viewport.h"
 #include "ui/theme.h"
 
 namespace ui {
 
 /// 编辑区：行号、光标、选区、滚动、语法着色，全部自绘。
-/// 不碰窗口系统，只认 Painter，所以能离屏渲成 PNG 做验证。
-class EditorView {
+/// 继承 ScrollViewport，与 DiffView 共享同一套弹簧、像素格对齐与 scroll_blit 基类状态。
+class EditorView : public ScrollViewport {
  public:
   EditorView(core::Document& doc, const Theme& theme);
 
@@ -67,7 +68,6 @@ class EditorView {
   }
   void resize(int width, int height);
   void draw(Painter& p, bool allow_scroll_blit = false);
-  const FrameUpdate& last_frame_update() const { return last_frame_update_; }
   uint64_t content_revision() const {
     uint64_t h = ui_rev_;
     h = rev_mix(h, doc_.version());
@@ -85,7 +85,7 @@ class EditorView {
   uint64_t scroll_revision() const {
     uint64_t h = rev_mix_double(0, visual_scroll_pos());
     h = rev_mix_double(h, scroll_x_);
-    h = rev_mix(h, scroll_animating_ ? 1u : 0u);
+    h = rev_mix(h, vscroll_.animating() ? 1u : 0u);
     return h;
   }
   /// 标记当前滚动缓存失效（当外部覆盖物盖住过编辑器区域时调用）。
@@ -165,14 +165,12 @@ class EditorView {
   void scroll_precise(double delta_rows);
   void scroll_horizontal(double pixels);
   int scroll_row() const { return scroll_; }
-  double visual_scroll_pos() const { return scroll_animating_ ? draw_scroll_ : scroll_pos_; }
+  double visual_scroll_pos() const {
+    return vscroll_.animating() ? draw_scroll_ : scroll_pos_;
+  }
   double horizontal_scroll() const { return scroll_x_; }
   /// 会话恢复专用：直接恢复视口，不再被光标位置强制改写。
   void set_scroll_row(int row);
-  /// 滚轮滚动动画是否还在跑：主循环据此继续出帧。
-  bool animating() const { return scroll_animating_; }
-  /// 注入合成器 VSync 帧间隔（ms，如 Wayland wl_callback.done）；消除高刷下 CPU 时钟抖动。
-  void set_anim_dt_ms(double dt_ms) { external_anim_dt_ms_ = dt_ms; }
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
@@ -223,6 +221,7 @@ class EditorView {
   bool folds_on() const { return folds_on_; }
   void set_smooth_scroll(bool on) {
     smooth_scroll_ = on;
+    ScrollViewport::set_smooth_scroll(on);
     if (!on) cancel_scroll_animation();
   }
   bool smooth_scroll() const { return smooth_scroll_; }
@@ -356,6 +355,7 @@ class EditorView {
   }
   /// 行号槽左侧的 Git 标记：'+' 新增，'~' 修改，'-' 删除。
   void set_git_marks(std::map<int, char> marks) {
+    if (git_marks_ == marks) return;
     git_marks_ = std::move(marks);
     bump_ui();
   }
@@ -563,11 +563,7 @@ class EditorView {
   double scroll_pos_ = 0;
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
   double draw_scroll_ = 0;
-  bool scroll_animating_ = false;
-  double scroll_vel_ = 0.0;
-  double external_anim_dt_ms_ = -1.0;
   bool smooth_scroll_ = true;
-  std::chrono::steady_clock::time_point scroll_anim_start_{};
   void cancel_scroll_animation();
   double scroll_x_ = 0;  // 不折行时正文向左移动的像素数。
   bool wrap_ = false;
@@ -616,7 +612,6 @@ class EditorView {
   mutable double cached_mm_vy_ = -1.0;
   mutable double cached_mm_vh_ = -1.0;
   mutable double cached_mm_scroll_ = -1.0;
-  mutable FrameUpdate last_frame_update_;
   mutable int cached_w_ = 0;
   mutable int cached_h_ = 0;
   mutable unsigned cached_doc_ver_ = ~0u;
@@ -628,6 +623,7 @@ class EditorView {
   mutable bool cached_selecting_ = false;
   mutable size_t cached_extra_sel_ = 0;
   mutable bool cached_wrap_ = false;
+  mutable bool cached_hbar_visible_ = false;
   mutable double cached_scroll_x_ = 0;
   mutable double cached_scroll_px_ = 0;
   mutable int cached_debug_row_ = -1;

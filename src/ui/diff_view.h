@@ -10,15 +10,15 @@
 #include "core/highlight.h"
 #include "ui/keys.h"
 #include "ui/painter.h"
-#include "ui/scroll_model.h"
+#include "ui/scroll_viewport.h"
 #include "ui/syntax_paint.h"
 #include "ui/theme.h"
 
 namespace ui {
 
 /// 自绘的并排差异视图：左侧旧版本、右侧新版本。
-/// 只做行级对齐（公共前缀/后缀 + 中间段逐行配对），够看清改动。
-class DiffView {
+/// 继承 ScrollViewport，与 EditorView 共享同一套弹簧、像素格对齐与 scroll_blit 增量搬运骨架。
+class DiffView : public ScrollViewport {
  public:
   struct HunkActions {
     bool staged = false;
@@ -87,13 +87,13 @@ class DiffView {
     return search_cur_ == static_cast<size_t>(-1) ? -1 : static_cast<int>(search_cur_);
   }
   bool search_truncated() const { return search_truncated_; }
-  void draw(Painter& p, const Theme& t);
+  void draw(Painter& p, const Theme& t, bool allow_scroll_blit = false);
   /// 返回 true 表示事件被吃掉了。
   bool key(const KeyEvent& ev);
   void scroll(double rows, bool horizontal = false);
   double scroll_pos() const { return vscroll_.pos; }
   uint64_t content_revision() const { return ui_rev_; }
-  uint64_t scroll_revision() const { return rev_mix_double(vscroll_.rev, scroll_x_); }
+  uint64_t scroll_revision() const { return viewport_scroll_revision(); }
   const std::string& title() const { return title_; }
   bool mouse_down(double x, double y, bool ctrl = false);
   void mouse_move(double x, double y);
@@ -189,21 +189,30 @@ class DiffView {
   bool pending_jump_diff_ = false;
   int pending_anchor_row_ = -1;
   int pending_anchor_seg_ = 0;
+  double pending_anchor_frac_ = 0.0;
   double wrapped_w_ = 0;
   double wrapped_rw_ = 0;
   int first_diff_row_ = -1;
-  ScrollModel vscroll_;
   bool scroll_drag_ = false;
   double scroll_grab_ = 0.0;
   bool hscroll_drag_ = false;
   double hscroll_grab_ = 0.0;
   bool split_drag_ = false;
   double split_frac_ = 0.5;
-  double scroll_x_ = 0;
   double max_scroll_x_ = 0;
   double max_line_w_ = 0;
   Rect hbar_track_;
   Rect hbar_thumb_;
+  double cached_scroll_x_px_ = 0.0;
+  double cached_split_frac_ = 0.5;
+  uint64_t cached_ui_rev_ = 0;
+  Rect cached_area_{};
+  double cached_dpr_ = 1.0;
+  bool cached_wrap_ = false;
+  int cached_count_ = 0;
+  int cached_hot_hunk_ = -1;
+  int cached_hover_hunk_ = -1;
+  bool cached_hot_close_ = false;
   int added_ = 0;
   int removed_ = 0;
   int max_line_ = 1;
