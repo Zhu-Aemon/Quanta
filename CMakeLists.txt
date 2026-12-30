@@ -115,6 +115,7 @@ set(QUANTA_WORKSPACE_SOURCES
   src/ui/glyph_sink.cpp
   src/ui/cairo_painter.cpp
   src/ui/image_tab_content.cpp
+  src/ui/pdf_tab_content.cpp
   src/ui/tab_content.cpp
   src/ui/workspace.cpp
   src/ui/workspace_draw.cpp
@@ -231,7 +232,9 @@ if(WIN32)
   enable_language(RC)
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
   list(APPEND QUANTA_GRAPHICS_LIBS jpeg webp PkgConfig::FREETYPE)
-  set(QUANTA_OS_LIBS ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 dwmapi)
+  set(QUANTA_OS_LIBS
+    ws2_32 iphlpapi gdi32 user32 shell32 ole32 imm32 dwmapi
+    shcore runtimeobject windowscodecs uuid)
   set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/win32/process_win32.cpp
     src/platform/win32/subprocess.cpp
@@ -246,6 +249,7 @@ if(WIN32)
     src/platform/win32/clipboard_win32.cpp
     src/platform/win32/dialogs.cpp
     src/platform/win32/font_provider_win32.cpp
+    src/platform/win32/pdf_win32.cpp
     src/platform/app_host.cpp
     src/platform/surface_host.cpp
     ${QUANTA_REMOTE_SOURCES})
@@ -286,6 +290,7 @@ elseif(APPLE)
     src/platform/macos/font_provider_macos.cpp
     src/platform/macos/dialogs_macos.mm
     src/platform/macos/clipboard_macos.mm
+    src/platform/macos/pdf_cg.cpp
     ${QUANTA_REMOTE_SOURCES})
   set(QUANTA_ENTRY_SOURCES
     src/platform/macos/macos_surface.mm
@@ -311,6 +316,7 @@ else()
     list(APPEND QUANTA_OS_LIBS PkgConfig::XRANDR)
     add_compile_definitions(QUANTA_HAVE_XRANDR=1)
   endif()
+  list(APPEND QUANTA_OS_LIBS ${CMAKE_DL_LIBS})
   set(QUANTA_PLATFORM_SHARED_SOURCES
     src/platform/posix/process_posix.cpp
     src/platform/posix/subprocess.cpp
@@ -327,6 +333,7 @@ else()
     src/platform/linux/dialogs.cpp
     src/platform/linux/fcitx5_im.cpp
     src/platform/linux/font_provider_linux.cpp
+    src/platform/linux/pdf_poppler.cpp
     src/platform/x11/clipboard_x11.cpp
     ${QUANTA_REMOTE_SOURCES})
   set(QUANTA_ENTRY_SOURCES

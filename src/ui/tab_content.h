@@ -24,10 +24,11 @@ class EditorView;
 class GitLogView;
 class ImageBrowserTabContent;
 class ImageTabContent;
+class PdfTabContent;
 class RebaseView;
 class Settings;
 
-enum class TabKind { Editor, Image, Settings, Diff, GitLog, Rebase, DataPreview, ImageBrowser };
+enum class TabKind { Editor, Image, Pdf, Settings, Diff, GitLog, Rebase, DataPreview, ImageBrowser };
 
 /// 标签页主内容区的统一多态协议：
 /// Workspace 的绘制、标签栏标题/图标、面包屑、分屏、滚轮、键鼠输入与焦点管理都经此接口分发，
@@ -47,7 +48,7 @@ class TabContent {
 
   virtual bool is_virtual() const {
     const TabKind k = kind();
-    return k != TabKind::Editor && k != TabKind::Image;
+    return k != TabKind::Editor && k != TabKind::Image && k != TabKind::Pdf;
   }
   virtual bool is_dirty() const { return false; }
 
@@ -105,6 +106,8 @@ class TabContent {
   virtual const RebaseView* as_rebase() const { return nullptr; }
   virtual ImageTabContent* as_image() { return nullptr; }
   virtual const ImageTabContent* as_image() const { return nullptr; }
+  virtual PdfTabContent* as_pdf() { return nullptr; }
+  virtual const PdfTabContent* as_pdf() const { return nullptr; }
   virtual DataPreviewTabContent* as_data_preview() { return nullptr; }
   virtual const DataPreviewTabContent* as_data_preview() const { return nullptr; }
   virtual ImageBrowserTabContent* as_image_browser() { return nullptr; }

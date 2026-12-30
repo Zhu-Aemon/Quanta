@@ -18,6 +18,7 @@
 #include "platform/file_ops.h"
 #include "platform/font_provider.h"
 #include "platform/path_alias.h"
+#include "platform/pdf.h"
 #include "platform/ports.h"
 #include "platform/remote/ssh_config.h"
 #include "platform/tcp.h"
@@ -582,6 +583,8 @@ int render_headless_png(const ui::Theme& theme, const std::vector<std::string>& 
     ui::CairoPainter painter(cr, width, height, font_px, gm);
     ui::Workspace ws(theme);
     ws.set_persist_enabled(false);
+    ws.set_pdf_loader(make_platform_pdf_loader());
+    ws.set_pdf_async_render(false);
     // 显式 --png 渲染的主题不能被已保存的工作区/项目配置覆盖。
     if (theme.name && *theme.name) ws.set_theme_override(theme.name);
     ws.set_metrics(painter.advance(), painter.advance_wide(), painter.line_height(),
@@ -699,6 +702,7 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
 
   ws.set_renderer_name(renderer_name);
   ws.set_async_remote_ui(true);
+  ws.set_pdf_loader(make_platform_pdf_loader());
   svc.local_cpp_dap_cmd = cpp_dap_command;
   svc.local_warn_non_ascii_dap = warn_non_ascii_dap;
   bind_local_callbacks(ws, svc);

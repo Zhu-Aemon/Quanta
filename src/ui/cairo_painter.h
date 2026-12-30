@@ -46,6 +46,7 @@ class CairoPainter : public Painter {
   void fill_powerline(Rect r, char32_t cp, Color c) override;
   bool scroll_copy(Rect r, double dy) override;
   void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;
+  void image_opaque(Rect dst, const unsigned char* argb32, int src_w, int src_h) override;
 
   void text(double x, double baseline, std::string_view utf8, Color c) override;
   void text_styled(double x, double baseline, std::string_view utf8, Color c, bool bold,

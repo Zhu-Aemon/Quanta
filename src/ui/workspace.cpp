@@ -2426,7 +2426,7 @@ int Workspace::resolve_cursor(double x, double y) const {
         if (dv->has_nav_link() && nav_mod_) return 4;
         return dv->over_text(x, y) ? 3 : 0;
       }
-      if (!t->is_virtual() && !t->is_image()) {
+      if (!t->is_virtual() && !t->is_image() && !t->is_pdf()) {
         int git_row = -1;
         if (t->view->git_mark_at(lx, ly, git_row)) return 4;
         if (t->view->has_nav_link() && lx >= t->view->gutter_width() && ly >= 0 &&
@@ -2467,13 +2467,13 @@ void Workspace::update_nav_hover(double x, double y) {
     }
   };
   if (hit_layer_at(x, y) != UiLayer::EditorPane || !active_t || active_t->is_image() ||
-      x < editor_x_ || x >= content_right_ || y < editor_top_ ||
+      active_t->is_pdf() || x < editor_x_ || x >= content_right_ || y < editor_top_ ||
       y >= work_bottom() - bottom_h_) {
     clear_all();
     return;
   }
   Tab* target = pane_tab_at(x, y);
-  if (!target || target->is_image()) {
+  if (!target || target->is_image() || target->is_pdf()) {
     clear_all();
     return;
   }
@@ -2531,7 +2531,8 @@ void Workspace::mouse_move(double x, double y) {
   // 只有当 EditorPane 位于最顶层且不被任何浮层/面板遮挡时，才更新行号槽 Git diff 悬停与 Cmd/Ctrl 下划线
   if (hit_layer == UiLayer::EditorPane && !zen_ && x >= editor_x_ && x < content_right_ &&
       y >= editor_top_ && y < work_bottom() - bottom_h_) {
-    if (Tab* t = pane_tab_at(x, y); t && t->content && !t->is_virtual() && !t->is_image()) {
+    if (Tab* t = pane_tab_at(x, y);
+        t && t->content && !t->is_virtual() && !t->is_image() && !t->is_pdf()) {
       const double lx = x - (split_on() && !split_h_ && t != &tabs_[static_cast<size_t>(active_)]
                                  ? split_x_ + 1
                                  : editor_x_);

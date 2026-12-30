@@ -97,6 +97,10 @@ class Painter {
   }
   /// 把预乘 ARGB32 位图（cairo 的 BGRA 字节序）缩放到 dst 画上去，图片预览用。
   virtual void image(Rect dst, const unsigned char* argb32, int src_w, int src_h) = 0;
+  /// 不透明位图直拷（如白底 PDF 页面）：跳过 alpha 混合以降低高分屏 CPU 合成开销。
+  virtual void image_opaque(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
+    image(dst, argb32, src_w, src_h);
+  }
 
   /// baseline 是基线 y；文本若含非 ASCII 字符，自动切到宽字符字形绘制。
   /// 私有区码点（U+E000–U+F8FF）走图标字体，字号与正文相同。

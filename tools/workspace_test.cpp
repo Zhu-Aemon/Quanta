@@ -30,6 +30,7 @@ constexpr bool kIpythonSimplePrompt = false;
 #include "core/paths.h"
 #include "core/shell.h"
 #include "platform/app_host.h"
+#include "platform/pdf.h"
 #include "platform/exec.h"
 #include "platform/file_ops.h"
 #include "platform/font_provider.h"
@@ -17874,6 +17875,197 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     const bool act_drew = mws.draw_retained(mcp, mupd);
     check(act_moved && act_drew && mupd.bounds.w <= 60.0,
           "活动栏图标切换仅触发窄条局部重绘而不退化为整窗");
+
+    // 不支持的二进制文件：双击/打开时不得新建空白编辑标签，而是弹出提示框。
+    {
+      const fs::path bin_dir = dir.parent_path() / "quanta-bin-pdf-test";
+      std::error_code bec;
+      fs::remove_all(bin_dir, bec);
+      fs::create_directories(bin_dir);
+      const fs::path bin_file = bin_dir / "data.sqlite";
+      {
+        std::ofstream out(bin_file, std::ios::binary);
+        const char hdr[] = "SQLite format 3\0binarypayload";
+        out.write(hdr, sizeof(hdr) - 1);
+      }
+      const fs::path pdf_file = bin_dir / "paper.pdf";
+      {
+        std::ofstream out(pdf_file, std::ios::binary);
+        out << "%PDF-1.4\n%%EOF\n";
+      }
+      ui::Workspace bws(ui::resolve_theme("Quanta Light"));
+      bws.set_metrics(mcp.advance(), mcp.advance_wide(), mcp.line_height(), mcp.ascent());
+      bws.resize(1280, 860);
+      bws.open_folder(bin_dir.string());
+      bws.open_or_focus(bin_file.string(), false);
+      check(bws.tab_count() == 0, "打开二进制文件不得新建空白可编辑标签页");
+      ui::KeyEvent esc;
+      esc.key = ui::Key::Escape;
+      bws.key(esc);
+
+      struct FakePdfDoc final : core::PdfDocument {
+        int page_count() const override { return 2; }
+        core::PdfPageSize page_size(int) const override { return {612.0, 792.0}; }
+        bool render_page(int, double, std::vector<unsigned char>& argb32, int& ow,
+                         int& oh) const override {
+          ow = 64;
+          oh = 82;
+          argb32.assign(static_cast<size_t>(ow * oh * 4), 255);
+          return true;
+        }
+      };
+      bws.set_pdf_loader([](const std::string&) { return std::make_unique<FakePdfDoc>(); });
+      bws.open_or_focus(pdf_file.string(), false);
+      check(bws.tab_count() == 1, "打开 PDF 文件创建只读 PDF 标签页");
+      bws.draw(mcp);
+
+      struct SlowPdfDoc final : core::PdfDocument {
+        mutable std::atomic<int> calls{0};
+        mutable std::atomic<bool> saw_page0{false};
+        int page_count() const override { return 4; }
+        core::PdfPageSize page_size(int) const override { return {612.0, 792.0}; }
+        bool render_page(int idx, double, std::vector<unsigned char>& argb32, int& ow,
+                         int& oh) const override {
+          ++calls;
+          if (idx == 0) saw_page0.store(true);
+          std::this_thread::sleep_for(std::chrono::milliseconds(60));
+          ow = 64;
+          oh = 82;
+          argb32.assign(static_cast<size_t>(ow * oh * 4), 255);
+          // 写入可识别的纯蓝像素，便于断言后台完成后确实把页面贴到了画布上。
+          for (int i = 0; i < ow * oh; ++i) {
+            argb32[static_cast<size_t>(i * 4 + 0)] = 220;
+            argb32[static_cast<size_t>(i * 4 + 1)] = 40;
+            argb32[static_cast<size_t>(i * 4 + 2)] = 20;
+            argb32[static_cast<size_t>(i * 4 + 3)] = 255;
+          }
+          return true;
+        }
+      };
+      {
+        auto slow_ptr = std::make_shared<SlowPdfDoc>();
+        ui::Workspace pws(ui::resolve_theme("Quanta Light"));
+        pws.set_metrics(mcp.advance(), mcp.advance_wide(), mcp.line_height(), mcp.ascent());
+        pws.resize(1280, 860);
+        pws.open_folder(bin_dir.string());
+        struct SlowProxy final : core::PdfDocument {
+          explicit SlowProxy(std::shared_ptr<SlowPdfDoc> p) : p_(std::move(p)) {}
+          int page_count() const override { return p_->page_count(); }
+          core::PdfPageSize page_size(int i) const override { return p_->page_size(i); }
+          bool render_page(int i, double s, std::vector<unsigned char>& b, int& w,
+                           int& h) const override {
+            return p_->render_page(i, s, b, w, h);
+          }
+          std::shared_ptr<SlowPdfDoc> p_;
+        };
+        pws.set_pdf_loader(
+            [slow_ptr](const std::string&) { return std::make_unique<SlowProxy>(slow_ptr); });
+        pws.open_or_focus(pdf_file.string(), false);
+        ui::FrameUpdate upd;
+        const auto t0 = std::chrono::steady_clock::now();
+        pws.draw_retained(mcp, upd);
+        const double first_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                .count();
+        check(first_ms < 40.0, "PDF 首次绘制不得被冷页光栅化同步阻塞");
+        check(pws.animating(), "PDF 后台渲染/预渲染进行中应保持 animating=true 以唤醒刷新");
+        // 等待后台线程完成可见页与 ±2 预渲染页并触发回绘。
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (pws.animating() && std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          pws.draw_retained(mcp, upd);
+        }
+        check(slow_ptr->saw_page0.load(), "PDF 后台线程完成第 1 页光栅化");
+        check(slow_ptr->calls.load() >= 2, "PDF 后台线程预渲染相邻页面");
+        pws.draw_retained(mcp, upd);
+        cairo_surface_flush(ms);
+        const unsigned char* px = cairo_image_surface_get_data(ms);
+        const int stride = cairo_image_surface_get_stride(ms);
+        const unsigned char* sample = px + 400 * stride + 700 * 4;
+        check(sample[0] > 180 && sample[2] < 80, "PDF 后台页渲染完成后主画布已贴出真实像素");
+        check(!pws.needs_highlight(), "PDF 标签页空闲时不得因占位 EditorView 持续触发 needs_highlight");
+        check(!pws.draw_retained(mcp, upd), "PDF 标签页后台渲染完毕静止后不得继续触发空闲重绘");
+        // 滚轮滚动不应触发整窗重绘，且必须走 scroll_blit 增量搬运通道。
+        pws.scroll_at(700, 400, 8.0, false, false);
+        pws.set_anim_dt_ms(6.25);
+        pws.draw_retained(mcp, upd);
+        check(upd.has_scroll, "PDF 滚动帧必须走 scroll_blit 增量搬运");
+        check(upd.bounds.x > 0.0, "PDF 滚动帧脏区不得扩散为整窗重绘");
+      }
+      {
+        const core::PdfLoader plat_loader = platform::make_platform_pdf_loader();
+#if defined(__APPLE__) || defined(_WIN32)
+        check(static_cast<bool>(plat_loader), "macOS/Windows 已启用零依赖原生 PDF 加载器");
+#endif
+        if (plat_loader) {
+          check(plat_loader("not a pdf") == nullptr, "平台 PDF 加载器拒绝非法字节流");
+          auto build_two_page_pdf = []() {
+            std::string s = "%PDF-1.4\n";
+            std::vector<size_t> offs(7, 0);
+            auto add_obj = [&](int id, const std::string& body) {
+              offs[static_cast<size_t>(id)] = s.size();
+              s += std::to_string(id) + " 0 obj\n" + body + "\nendobj\n";
+            };
+            add_obj(1, "<</Type/Catalog/Pages 2 0 R>>");
+            add_obj(2, "<</Type/Pages/Count 2/Kids[3 0 R 5 0 R]>>");
+            add_obj(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R>>");
+            const std::string c0 = "1 0 0 rg 10 10 180 80 re f\n";
+            add_obj(4, "<</Length " + std::to_string(c0.size()) + ">>\nstream\n" + c0 +
+                           "endstream");
+            add_obj(5, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]/Contents 6 0 R>>");
+            const std::string c1 = "0 1 0 rg 10 10 80 180 re f\n";
+            add_obj(6, "<</Length " + std::to_string(c1.size()) + ">>\nstream\n" + c1 +
+                           "endstream");
+            const size_t xref_off = s.size();
+            s += "xref\n0 7\n0000000000 65535 f \n";
+            for (int id = 1; id <= 6; ++id) {
+              char line[32];
+              std::snprintf(line, sizeof(line), "%010zu 00000 n \n",
+                            offs[static_cast<size_t>(id)]);
+              s += line;
+            }
+            s += "trailer\n<</Size 7/Root 1 0 R>>\nstartxref\n" + std::to_string(xref_off) +
+                 "\n%%EOF\n";
+            return s;
+          };
+          std::unique_ptr<core::PdfDocument> real_pdf = plat_loader(build_two_page_pdf());
+          check(real_pdf != nullptr && real_pdf->page_count() == 2,
+                "平台 PDF 加载器正确解析双页内存 PDF");
+          if (real_pdf && real_pdf->page_count() == 2) {
+            const core::PdfPageSize s0 = real_pdf->page_size(0);
+            const core::PdfPageSize s1 = real_pdf->page_size(1);
+            check(std::abs(s0.width_pt - 200.0) < 1.0 && std::abs(s0.height_pt - 100.0) < 1.0 &&
+                      std::abs(s1.width_pt - 100.0) < 1.0 && std::abs(s1.height_pt - 200.0) < 1.0,
+                  "平台 PDF 页尺寸与 72 DPI 点单位一致（含 Windows DIP 换算）");
+            std::vector<unsigned char> p0;
+            int w0 = 0, h0 = 0;
+            const bool r0 = real_pdf->render_page(0, 2.0, p0, w0, h0);
+            check(r0 && w0 == 400 && h0 == 200 && p0.size() == 400u * 200u * 4u,
+                  "平台 PDF 2x 缩放光栅化尺寸精确匹配 400x200");
+            if (r0 && w0 == 400 && h0 == 200) {
+              const size_t mid0 = (100u * 400u + 200u) * 4u;
+              check(p0[0] == 255 && p0[1] == 255 && p0[2] == 255 && p0[3] == 255 &&
+                        p0[mid0 + 0] < 30 && p0[mid0 + 1] < 30 && p0[mid0 + 2] > 220 &&
+                        p0[mid0 + 3] == 255,
+                    "平台 PDF 输出预乘 BGRA 白底与红色前景像素准确");
+            }
+            std::vector<unsigned char> p1;
+            int w1 = 0, h1 = 0;
+            bool r1 = false;
+            std::thread bg_pdf([&] { r1 = real_pdf->render_page(1, 2.0, p1, w1, h1); });
+            bg_pdf.join();
+            check(r1 && w1 == 200 && h1 == 400, "平台 PDF 跨后台线程光栅化第二页成功");
+            if (r1 && w1 == 200 && h1 == 400) {
+              const size_t mid1 = (200u * 200u + 100u) * 4u;
+              check(p1[mid1 + 0] < 30 && p1[mid1 + 1] > 220 && p1[mid1 + 2] < 30 &&
+                        p1[mid1 + 3] == 255,
+                    "平台 PDF 第二页绿色前景像素准确");
+            }
+          }
+        }
+      }
+      fs::remove_all(bin_dir, bec);
+    }
 
     cairo_destroy(mcr);
     cairo_surface_destroy(ms);

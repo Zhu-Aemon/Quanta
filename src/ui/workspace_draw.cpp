@@ -1292,6 +1292,17 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
 
 
 void Workspace::draw_tab_pane(Painter& p, Tab& t, const Rect& pane, bool allow_scroll_blit) {
+  if (t.deferred_remote && !t.is_pdf()) {
+    p.fill(pane, theme_->window);
+    UiFontScope ui_font(p);
+    const std::string msg =
+        t.deferred_loading ? ("正在从远端加载 " + ws_filename(t.doc->path()) + "…")
+                           : "切到此标签页时将从远端按需加载该文件";
+    const double tw = p.text_width(msg);
+    p.text(pane.x + std::max(12.0, (pane.w - tw) * 0.5),
+           pane.y + pane.h * 0.5 + asc_ * 0.4, msg, theme_->text_secondary);
+    return;
+  }
   if (t.content) {
     t.content->set_metrics(adv_, adv_wide_, lh_, asc_);
     t.content->draw(p, *theme_, pane, allow_scroll_blit);

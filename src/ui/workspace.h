@@ -22,6 +22,7 @@
 #include "core/document.h"
 #include "core/git_model.h"
 #include "core/lsp_client.h"
+#include "core/pdf.h"
 #include "core/python_complete.h"
 #include "core/python_env.h"
 #include "core/search.h"
@@ -146,6 +147,7 @@ class Workspace {
     std::string bytes;
     bool has_bytes = false;
     bool deferred = false;
+    std::unique_ptr<core::PdfDocument> pdf;
   };
   struct RemoteFolderPrefetch {
     std::string folder;
@@ -195,6 +197,13 @@ class Workspace {
   void set_persist_enabled(bool on) { persist_enabled_ = on; }
   /// 关闭当前工作区文件夹并清掉自动重开记忆，回到干净欢迎屏。
   void close_folder(bool force = false);
+
+  /// 注入平台层轻量 PDF 加载器（Linux dlopen poppler-glib / macOS CoreGraphics / Win32 WinRT）；
+  /// 未注入时 PDF 标签页显示友好提示。
+  void set_pdf_loader(core::PdfLoader loader) { pdf_loader_ = std::move(loader); }
+  const core::PdfLoader& pdf_loader() const { return pdf_loader_; }
+  /// 控制 PDF 页面是否走后台异步光栅化（默认开启；无头 --png 出图时设为 false 保证首帧同步出图）。
+  void set_pdf_async_render(bool on) { pdf_async_render_ = on; }
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) {
@@ -727,6 +736,7 @@ class Workspace {
     bool is_git_log() const { return content && content->kind() == TabKind::GitLog; }
     bool is_rebase() const { return content && content->kind() == TabKind::Rebase; }
     bool is_image() const { return content && content->kind() == TabKind::Image; }
+    bool is_pdf() const { return content && content->kind() == TabKind::Pdf; }
     DiffView* diff() { return content ? content->as_diff() : nullptr; }
     const DiffView* diff() const { return content ? content->as_diff() : nullptr; }
     GitLogView* git_log() { return content ? content->as_git_log() : nullptr; }
@@ -735,6 +745,8 @@ class Workspace {
     const RebaseView* rebase() const { return content ? content->as_rebase() : nullptr; }
     ImageTabContent* image() { return content ? content->as_image() : nullptr; }
     const ImageTabContent* image() const { return content ? content->as_image() : nullptr; }
+    PdfTabContent* pdf() { return content ? content->as_pdf() : nullptr; }
+    const PdfTabContent* pdf() const { return content ? content->as_pdf() : nullptr; }
   };
 
   Tab* active();
@@ -807,6 +819,10 @@ class Workspace {
   /// PNG 走位图预览，不把二进制当文本塞进编辑器。
   void load_image_preview(Tab& t, const std::string& path);
   void load_image_preview_bytes(Tab& t, const std::string& path, const std::string& bytes);
+  /// PDF 走轻量只读分页预览。
+  void load_pdf_preview(Tab& t, const std::string& path);
+  void load_pdf_preview_bytes(Tab& t, const std::string& path, const std::string& bytes,
+                              std::unique_ptr<core::PdfDocument> parsed_pdf = nullptr);
   void close_active();
   /// 点击标签时同步「键盘焦点在哪一侧」：分屏下否则会出现选中 A 却改 B。
   void focus_tab(int index);
@@ -1249,6 +1265,8 @@ class Workspace {
   const Theme* theme_;
   std::string theme_override_;
   Clipboard* clipboard_ = nullptr;
+  core::PdfLoader pdf_loader_;
+  bool pdf_async_render_ = true;
   MenuBar menu_;
   FileDialog dialog_;
   FindBar find_;

@@ -576,6 +576,38 @@ void CairoPainter::image(Rect dst, const unsigned char* argb32, int src_w, int s
   cairo_surface_destroy(src);
 }
 
+void CairoPainter::image_opaque(Rect dst, const unsigned char* argb32, int src_w, int src_h) {
+  if (!argb32 || src_w <= 0 || src_h <= 0 || dst.empty()) return;
+  cairo_surface_t* src = cairo_image_surface_create_for_data(
+      const_cast<unsigned char*>(argb32), CAIRO_FORMAT_ARGB32, src_w, src_h, src_w * 4);
+  if (cairo_surface_status(src) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(src);
+    return;
+  }
+  const double dpr = pixel_scale();
+  const bool exact_phys =
+      std::abs(dst.w * dpr - src_w) <= 1.5 && std::abs(dst.h * dpr - src_h) <= 1.5;
+  cairo_save(cr_);
+  cairo_rectangle(cr_, dst.x, dst.y, dst.w, dst.h);
+  cairo_clip(cr_);
+  cairo_set_operator(cr_, CAIRO_OPERATOR_SOURCE);
+  if (std::abs(dst.w - src_w) < 0.5 && std::abs(dst.h - src_h) < 0.5 && dpr <= 1.05) {
+    cairo_set_source_surface(cr_, src, std::round(dst.x), std::round(dst.y));
+  } else {
+    const double ax = exact_phys ? std::round(dst.x * dpr) / dpr : dst.x;
+    const double ay = exact_phys ? std::round(dst.y * dpr) / dpr : dst.y;
+    cairo_translate(cr_, ax, ay);
+    cairo_scale(cr_, dst.w / src_w, dst.h / src_h);
+    cairo_set_source_surface(cr_, src, 0, 0);
+    if (cairo_pattern_t* pat = cairo_get_source(cr_)) {
+      cairo_pattern_set_filter(pat, exact_phys ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+    }
+  }
+  cairo_paint(cr_);
+  cairo_restore(cr_);
+  cairo_surface_destroy(src);
+}
+
 CairoPainter::GlyphInfo CairoPainter::glyph_info(cairo_scaled_font_t* sf, RunKind kind,
                                                   bool ui_font, bool ui_compact, const char* s,
                                                   size_t len, char32_t cp) const {
