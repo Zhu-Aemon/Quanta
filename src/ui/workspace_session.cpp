@@ -2129,6 +2129,7 @@ bool Workspace::data_tick_impl() {
       Terminal& term = *active_console->term;
       std::string ack_last;
       for (const core::IpythonFigure& figure : data_panel_.snapshot().figures) {
+        if (!figure.inline_ok) continue;  // plt.show() 弹窗过的图不再重复内嵌控制台
         if (active_console->inline_files.count(figure.file)) continue;
         const std::string full = vfs_ref().join_path(data_tick_dir_, figure.file);
         std::vector<unsigned char> pixels;

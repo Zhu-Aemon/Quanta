@@ -2424,6 +2424,18 @@ void test_ipython_bridge_data(const fs::path& dir) {
 
 void test_ipython_bridge_table() {
   {
+    const core::IpythonDataSnapshot snap = core::parse_ipython_data_snapshot(
+        R"J({"version":1,"vars":[],"figures":[{"file":"figures/fig_0001.png"},{"file":"figures/fig_0002.png","inline":false}],"error":""})J",
+        nullptr);
+    check(snap.valid && snap.figures.size() == 2 && snap.figures[0].inline_ok &&
+              !snap.figures[1].inline_ok,
+          "快照表格：图 inline 字段默认 true、可显式 false");
+    const core::IpythonDataSnapshot bad = core::parse_ipython_data_snapshot(
+        R"J({"version":1,"vars":[],"figures":[{"file":"figures/fig_0001.png","inline":"no"}],"error":""})J",
+        nullptr);
+    check(!bad.valid, "快照表格：图 inline 非布尔时拒绝");
+  }
+  {
     const std::string json =
         R"J({"version":1,"vars":[{"name":"df","type":"DataFrame","shape":"(2, 2)","summary":"df","preview":"","table":{"columns":["a","b"],"index":["0","1"],"rows":[["1","中文"],["2","4"]],"truncated":true}}],"figures":[],"error":""})J";
     std::string err;

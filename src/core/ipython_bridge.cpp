@@ -263,7 +263,13 @@ IpythonDataSnapshot parse_ipython_data_snapshot(const std::string& json_text, st
     if (file->str().size() > kMaxFigurePathBytes) return fail("图片路径过长");
     if (!figure_path_is_safe(file->str()))
       return fail("图片路径必须是桥目录内的相对路径");
-    snapshot.figures.push_back(IpythonFigure{file->str()});
+    IpythonFigure figure;
+    figure.file = file->str();
+    if (const Json* inline_ok = item.find("inline")) {
+      if (!inline_ok->is_bool()) return fail("图片 inline 必须是布尔值");
+      figure.inline_ok = inline_ok->boolean();
+    }
+    snapshot.figures.push_back(std::move(figure));
   }
 
   snapshot.error = error_text;
@@ -313,6 +319,7 @@ def install(ip):
     complete_req_path = _q_os.path.join(bridge, "complete_request.json")
     complete_resp_path = _q_os.path.join(bridge, "complete_response.json")
     warn_state = [False]
+    non_inline_figs = set()
 
     def text(value, limit):
         try:
@@ -541,8 +548,12 @@ def install(ip):
             variables.append(entry)
         return variables
 
-    # 强制非交互 Agg 后端并锁死后端切换/plt.show()/Figure.show()：图由 Quanta 终端内嵌显示，
-    # 避免 Windows 上 df.plot()/plt.show() 弹 GUI 窗口进入事件循环把 IPython 卡住。
+    # 后端策略：有可用 GUI 后端（TkAgg/QtAgg 等）时允许 plt.show()/Figure.show() 弹原生窗口，
+    # 关窗后 IPython 继续；未调用 .show() 的图仍由 post_run_cell 捕获内嵌并进右侧图页。
+    # 无显示环境、缺少 GUI 工具包或 Windows 本地（ConPTY 下弹窗会卡住 IPython）时回退
+    # 非交互 Agg，show 变为空操作并统一内嵌显示。
+    show_state = [False]
+    gui_backend = ""
     try:
         import matplotlib as _q_mpl
         _q_mpl_use = _q_mpl.use
@@ -550,42 +561,124 @@ def install(ip):
         def _q_mpl_noop(*args, **kwargs):
             return None
 
-        def _q_force_agg(*args, **kwargs):
+        candidates = []
+        if _q_sys.platform == "darwin":
+            candidates = ["MacOSX", "TkAgg", "QtAgg", "Qt5Agg"]
+        elif _q_os.name != "nt" and (
+                _q_os.environ.get("DISPLAY") or _q_os.environ.get("WAYLAND_DISPLAY")):
+            candidates = ["TkAgg", "QtAgg", "Qt5Agg"]
+        for candidate in candidates:
             try:
-                return _q_mpl_use("Agg", force=True)
+                _q_mpl_use(candidate, force=True)
+                import matplotlib.pyplot as _q_cand_plt
+                backend = str(_q_cand_plt.get_backend() or "").lower()
+                if not backend or backend == "agg":
+                    continue
+                # 工具包能 import 不代表能连上显示：建一张隐藏图验证，失败就换下一个候选。
+                _probe_fig = _q_cand_plt.figure()
+                _q_cand_plt.close(_probe_fig)
+                gui_backend = backend
+                break
             except BaseException:
-                return None
-
-        _q_force_agg()
+                continue
+        if not gui_backend:
+            try:
+                _q_mpl_use("Agg", force=True)
+            except BaseException:
+                pass
         import matplotlib.pyplot as _q_plt
-        _q_plt_switch = _q_plt.switch_backend
-
-        def _q_plt_switch_agg(*args, **kwargs):
+        if gui_backend:
             try:
-                return _q_plt_switch("Agg")
+                _q_plt.ioff()
             except BaseException:
-                return None
+                pass
+            _q_real_plt_show = _q_plt.show
 
-        _q_mpl.use = _q_force_agg
-        _q_plt.switch_backend = _q_plt_switch_agg
-        _q_plt.show = _q_mpl_noop
-        _q_plt.pause = _q_mpl_noop
-        _q_plt.ion = _q_mpl_noop
-        try:
-            _q_plt.ioff()
-        except BaseException:
-            pass
-        try:
-            import matplotlib.figure as _q_mpl_fig
-            _q_mpl_fig.Figure.show = _q_mpl_noop
-        except BaseException:
-            pass
-        try:
-            import matplotlib.backend_bases as _q_mpl_bb
-            _q_mpl_bb.FigureManagerBase.show = _q_mpl_noop
-            _q_mpl_bb.FigureManagerBase.start_main_loop = _q_mpl_noop
-        except BaseException:
-            pass
+            def _q_backend_is_gui():
+                try:
+                    b = str(_q_plt.get_backend() or "").lower()
+                    return bool(b) and b != "agg"
+                except BaseException:
+                    return False
+
+            def _q_plt_show(*args, **kwargs):
+                if _q_backend_is_gui():
+                    show_state[0] = True
+                    # 弹窗显示前先把当前打开的图保存进图集（不关闭，窗口仍能正常显示）：
+                    # 用户点窗口关闭后 pyplot 可能已移除 figure，post_run_cell 就抓不到了。
+                    try:
+                        capture_figures([], False, close_figs=False)
+                    except BaseException:
+                        pass
+                    # 首次弹窗时 Tk/Qt 可能等 Expose 才刷新；先显式 draw 一次，确保窗口一出现就有图。
+                    try:
+                        _q_pyplot = _q_sys.modules.get("matplotlib.pyplot")
+                        if _q_pyplot is not None:
+                            for _num in list(_q_pyplot.get_fignums()):
+                                try:
+                                    _q_pyplot.figure(_num).canvas.draw()
+                                except BaseException:
+                                    pass
+                    except BaseException:
+                        pass
+                return _q_real_plt_show(*args, **kwargs)
+
+            _q_plt.show = _q_plt_show
+            try:
+                import matplotlib.figure as _q_mpl_fig
+                _q_real_fig_show = _q_mpl_fig.Figure.show
+
+                def _q_fig_show(self, *args, **kwargs):
+                    if _q_backend_is_gui():
+                        show_state[0] = True
+                        try:
+                            self.canvas.draw()
+                        except BaseException:
+                            pass
+                    return _q_real_fig_show(self, *args, **kwargs)
+
+                _q_mpl_fig.Figure.show = _q_fig_show
+            except BaseException:
+                pass
+            try:
+                _q_plt.pause = _q_mpl_noop
+            except BaseException:
+                pass
+        else:
+            def _q_force_agg(*args, **kwargs):
+                try:
+                    return _q_mpl_use("Agg", force=True)
+                except BaseException:
+                    return None
+
+            _q_plt_switch = _q_plt.switch_backend
+
+            def _q_plt_switch_agg(*args, **kwargs):
+                try:
+                    return _q_plt_switch("Agg")
+                except BaseException:
+                    return None
+
+            _q_mpl.use = _q_force_agg
+            _q_plt.switch_backend = _q_plt_switch_agg
+            _q_plt.show = _q_mpl_noop
+            _q_plt.pause = _q_mpl_noop
+            _q_plt.ion = _q_mpl_noop
+            try:
+                _q_plt.ioff()
+            except BaseException:
+                pass
+            try:
+                import matplotlib.figure as _q_mpl_fig
+                _q_mpl_fig.Figure.show = _q_mpl_noop
+            except BaseException:
+                pass
+            try:
+                import matplotlib.backend_bases as _q_mpl_bb
+                _q_mpl_bb.FigureManagerBase.show = _q_mpl_noop
+                _q_mpl_bb.FigureManagerBase.start_main_loop = _q_mpl_noop
+            except BaseException:
+                pass
     except BaseException:
         pass
 
@@ -633,13 +726,23 @@ def install(ip):
     def trim_figures(figures):
         while len(figures) > max_figs:
             _, name = figures.pop(0)
+            non_inline_figs.discard(name)
             try:
                 _q_os.remove(_q_os.path.join(fig_dir, name))
             except BaseException:
                 pass
         return figures
 
-    def capture_figures(errors):
+    def figures_payload():
+        result = []
+        for _, name in trim_figures(figure_files()):
+            item = {"file": "figures/" + name}
+            if name in non_inline_figs:
+                item["inline"] = False
+            result.append(item)
+        return result
+
+    def capture_figures(errors, inline_ok=True, close_figs=True):
         if not _q_os.path.isdir(bridge):
             errors.append("桥接目录不存在")
             return []
@@ -672,7 +775,10 @@ def install(ip):
                     fig.savefig(path, bbox_inches="tight", pad_inches=0.1)
                     saved = True
                     next_seq += 1
-                    emit_inline_marker("figures/fig_%04d.png" % seq, path)
+                    if inline_ok:
+                        emit_inline_marker("figures/fig_%04d.png" % seq, path)
+                    else:
+                        non_inline_figs.add("fig_%04d.png" % seq)
                 except BaseException as exc:
                     errors.append("保存图失败: " + text(exc, 200))
                     if not saved:
@@ -680,12 +786,12 @@ def install(ip):
                             _q_os.remove(path)
                         except BaseException:
                             pass
-                try:
-                    plt.close(fig)
-                except BaseException:
-                    pass
-        figures = trim_figures(figure_files())
-        return [{"file": "figures/" + name} for _, name in figures]
+                if close_figs:
+                    try:
+                        plt.close(fig)
+                    except BaseException:
+                        pass
+        return figures_payload()
 
     def dump_size(payload):
         encoded = _q_json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -769,12 +875,28 @@ def install(ip):
     def refresh(*args, **kwargs):
         try:
             errors = []
+            shown = bool(show_state[0])
+            show_state[0] = False
             try:
                 user_ns = ip.user_ns
             except BaseException:
                 user_ns = {}
             variables = collect_vars(user_ns)
-            figures = capture_figures(errors)
+            if shown:
+                # .show() 在弹窗前已保存进图集：这里只收尾关闭残留 figure，不再重复保存。
+                try:
+                    _q_pyplot = _q_sys.modules.get("matplotlib.pyplot")
+                    if _q_pyplot is not None:
+                        for _num in list(_q_pyplot.get_fignums()):
+                            try:
+                                _q_pyplot.close(_num)
+                            except BaseException:
+                                pass
+                except BaseException:
+                    pass
+                figures = figures_payload()
+            else:
+                figures = capture_figures(errors, True)
             payload = {
                 "version": 1,
                 "vars": variables,
@@ -788,7 +910,7 @@ def install(ip):
                 # 下一个提示符）：这样 prompt_toolkit 的光标起点在图下方，继续输入不会错位。
                 # 无 UI 的桥接测试/面板关闭时最多等 0.3 秒，然后照常返回提示符。
                 figures_now = payload.get("figures") or []
-                if figures_now and _q_os.environ.get("QUANTA_INLINE_ACK") == "1":
+                if figures_now and not shown and _q_os.environ.get("QUANTA_INLINE_ACK") == "1":
                     target = figures_now[-1].get("file", "")
                     ack_path = _q_os.path.join(bridge, "inline_ack.txt")
                     deadline = _q_time.time() + 0.3

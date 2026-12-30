@@ -25,6 +25,8 @@ struct IpythonVariable {
 /// 相对桥目录的图片路径，例如 "figures/fig_0001.png"。
 struct IpythonFigure {
   std::string file;
+  /// false 表示图已由 plt.show() 弹窗显示过，不再自动内嵌到终端；默认 true。
+  bool inline_ok = true;
 };
 
 struct IpythonDataSnapshot {

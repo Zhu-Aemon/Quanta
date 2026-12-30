@@ -16133,21 +16133,75 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
                  "print('MPL_BACKEND', matplotlib.get_backend())\n"
                  "df.plot()\n"
                  "print('AFTER_DFPLOT')\n");
-      const auto agg_backend = [&] {
-        return output.find("MPL_BACKEND Agg") != std::string::npos ||
-               output.find("MPL_BACKEND agg") != std::string::npos;
+      const auto backend_locked_or_gui = [&] {
+        const std::string_view out = output;
+        for (const char* name :
+             {"MPL_BACKEND Agg", "MPL_BACKEND agg", "MPL_BACKEND TkAgg", "MPL_BACKEND tkagg",
+              "MPL_BACKEND QtAgg", "MPL_BACKEND Qt5Agg"}) {
+          if (out.find(name) != std::string_view::npos) return true;
+        }
+        return false;
       };
       if (!wait_snapshot([&](const auto& snap) {
-            return agg_backend() && output.find("AFTER_DFPLOT") != std::string::npos &&
+            return backend_locked_or_gui() && output.find("AFTER_DFPLOT") != std::string::npos &&
                    snap.figures.size() == 10 && fig_seq(snap.figures.back().file) == 13;
           })) {
         dump_failure("真实 IPython 桥接：df.plot() 非阻塞并返回提示符");
         return;
       }
-      check(agg_backend() && output.find("AFTER_DFPLOT") != std::string::npos,
-            "真实 IPython 桥接：df.plot() 锁回 Agg，画图后立即回到提示符可继续输入");
+      check(backend_locked_or_gui() && output.find("AFTER_DFPLOT") != std::string::npos,
+            "真实 IPython 桥接：df.plot() 非阻塞返回提示符（无 GUI 回退 Agg，有 GUI 保持原生后端）");
     } else {
       std::printf("SKIP 所选解释器无法 import pandas，跳过 df.plot() 非阻塞回归\n");
+    }
+    // 有 TkAgg 时 .show() 应真实弹原生窗口并阻塞到关窗后返回（用 after 定时关闭模拟关窗）。
+    {
+      const size_t backend_before = output.size();
+      host.write("import matplotlib, matplotlib.pyplot as plt\n"
+                 "matplotlib.use('TkAgg')\n"
+                 "print('SHOW_BACKEND', matplotlib.get_backend())\n");
+      wait_snapshot([&](const auto&) {
+        return output.find("SHOW_BACKEND ", backend_before) != std::string::npos;
+      });
+      std::string cur_backend;
+      const size_t bp = output.find("SHOW_BACKEND ", backend_before);
+      if (bp != std::string::npos) {
+        const size_t be = output.find_first_of("\r\n", bp + 13);
+        cur_backend = output.substr(bp + 13, be == std::string::npos ? std::string::npos : be - bp - 13);
+        while (!cur_backend.empty() && (cur_backend.back() == ' ' || cur_backend.back() == '\r'))
+          cur_backend.pop_back();
+      }
+      if (cur_backend == "TkAgg" || cur_backend == "tkagg") {
+        const int prev_seq =
+            last_snap.figures.empty() ? 0 : fig_seq(last_snap.figures.back().file);
+        const size_t show_before = output.size();
+        // 与用户脚本一致：画图与 plt.show() 必须在同一单元里，否则 post_run_cell 会先捕获并关闭图。
+        host.write("import time as _qt, matplotlib.pyplot as plt; "
+                   "fig = plt.figure(); plt.plot([1,2],[3,4]); "
+                   "fig.canvas.manager.window.after(250, fig.canvas.manager.destroy); "
+                   "_qt0 = _qt.time(); plt.show(); "
+                   "print('SHOW_BLOCKED', round(_qt.time() - _qt0, 2))\n");
+        const bool show_ok = wait_snapshot([&](const auto& snap) {
+          return output.find("SHOW_BLOCKED", show_before) != std::string::npos &&
+                 !snap.figures.empty() && fig_seq(snap.figures.back().file) == prev_seq + 1 &&
+                 !snap.figures.back().inline_ok;
+        });
+        double waited = 0.0;
+        {
+          const size_t pos = output.find("SHOW_BLOCKED ", show_before);
+          if (pos != std::string::npos) waited = std::strtod(output.c_str() + pos + 13, nullptr);
+        }
+        const std::string marker = last_snap.figures.empty()
+                                       ? std::string()
+                                       : "quanta-image;" + last_snap.figures.back().file;
+        check(show_ok && waited >= 0.15 && waited < 5.0 &&
+                  fs::exists(core::to_path(bridge_dir + "/" + last_snap.figures.back().file)) &&
+                  !last_snap.figures.back().inline_ok &&
+                  (marker.empty() || output.find(marker) == std::string::npos),
+              "真实 IPython 桥接：plt.show() 弹原生窗口阻塞到关窗后继续，只进图集不重复内嵌控制台");
+      } else {
+        std::printf("SKIP 当前后端 %s 非 TkAgg，跳过真实弹窗阻塞验证\n", cur_backend.c_str());
+      }
     }
   } else {
     std::printf(
