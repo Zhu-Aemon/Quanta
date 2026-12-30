@@ -128,8 +128,10 @@ class Workspace {
   /// 交互式打开文件：远端 SSH 模式下在后台线程拉取 stat/内容，零主线程阻塞。
   void open_or_focus_ui(const std::string& path, bool preview = false);
   void compare_files(const std::string& left, const std::string& right);
-  /// 递归扫描文件夹中的图片并在新标签页显示缩略图网格。
+  /// 递归扫描文件夹中的图片并在新标签页显示缩略图网格（后台线程扫描/解码）。
   void open_image_browser(const std::string& folder);
+  /// 图片浏览后台任务完成后把结果填进对应标签；返回界面是否需要重绘。
+  bool image_browser_tick();
   void new_blank();
   /// 把目录设为工作区根：扫描文件树、加载该目录的 .quanta/settings.json
   void open_folder(const std::string& path);
@@ -1490,6 +1492,10 @@ class Workspace {
   std::string data_tick_content_;  // 上次读到的 snapshot 原文，用于内容级比对
   bool data_tick_content_valid_ = false;
   bool data_tick_oversize_ = false;
+  struct ImageBrowserJob;
+  std::vector<std::shared_ptr<ImageBrowserJob>> image_browser_jobs_;
+  void start_image_browser_job(const std::string& scope, const std::string& label);
+  void cancel_image_browser_jobs();
   std::thread data_poll_thread_;
   std::mutex data_poll_mu_;
   std::atomic<bool> data_poll_running_{false};

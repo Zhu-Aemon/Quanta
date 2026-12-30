@@ -1343,6 +1343,7 @@ bool pump_workspace_runtime(ui::Workspace& ws, HostServices& svc) {
   svc.dap.pump();
   if (ws.lsp_tick()) dirty = true;
   if (ws.data_tick()) dirty = true;
+  if (ws.image_browser_tick()) dirty = true;
   if (ws.ports_tick()) dirty = true;
   if (ws.hover_tick()) dirty = true;
   if (ws.toast_tick()) dirty = true;

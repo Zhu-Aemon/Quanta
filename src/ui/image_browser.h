@@ -31,7 +31,13 @@ class ImageBrowserTabContent final : public TabContent {
 
   ImageBrowserTabContent(std::string key, std::string scope_label,
                          std::vector<ImageBrowserItem> items, bool truncated,
-                         OpenCallback on_open);
+                         OpenCallback on_open, bool loading = false);
+
+  /// 后台扫描完成后替换条目 / 结束加载态。
+  void set_items(std::vector<ImageBrowserItem> items, bool truncated, bool loading);
+  bool loading() const { return loading_; }
+  ImageBrowserTabContent* as_image_browser() override { return this; }
+  const ImageBrowserTabContent* as_image_browser() const override { return this; }
 
   TabKind kind() const override { return TabKind::ImageBrowser; }
   std::string key() const override { return key_; }
@@ -43,6 +49,12 @@ class ImageBrowserTabContent final : public TabContent {
   double scroll_pos() const override { return scroll_.pos; }
   uint64_t content_revision() const override { return ui_rev_; }
   uint64_t scroll_revision() const override { return scroll_.rev; }
+  bool animating() const override { return scroll_.animating(); }
+  void set_anim_dt_ms(double dt_ms) override { scroll_.set_dt_ms(dt_ms); }
+  void set_smooth_scroll(bool on) override {
+    scroll_.smooth_enabled = on;
+    if (!on) scroll_.reset(scroll_.pos);
+  }
   void set_metrics(double advance, double advance_wide, double line_height,
                    double ascent) override;
   void place(const Rect& pane) override { pane_ = pane; }
@@ -78,6 +90,7 @@ class ImageBrowserTabContent final : public TabContent {
   std::string scope_label_;
   std::vector<ImageBrowserItem> items_;
   bool truncated_ = false;
+  bool loading_ = false;
   OpenCallback on_open_;
   Rect pane_;
   ScrollModel scroll_;
@@ -104,6 +117,6 @@ class ImageBrowserTabContent final : public TabContent {
 
 std::unique_ptr<TabContent> make_image_browser_tab_content(
     std::string key, std::string scope_label, std::vector<ImageBrowserItem> items,
-    bool truncated, ImageBrowserTabContent::OpenCallback on_open);
+    bool truncated, ImageBrowserTabContent::OpenCallback on_open, bool loading = false);
 
 }  // namespace ui

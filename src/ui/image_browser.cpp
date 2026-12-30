@@ -37,12 +37,25 @@ bool inside(const Rect& r, double x, double y) {
 
 ImageBrowserTabContent::ImageBrowserTabContent(std::string key, std::string scope_label,
                                                std::vector<ImageBrowserItem> items,
-                                               bool truncated, OpenCallback on_open)
+                                               bool truncated, OpenCallback on_open, bool loading)
     : key_(std::move(key)),
       scope_label_(std::move(scope_label)),
       items_(std::move(items)),
       truncated_(truncated),
+      loading_(loading),
       on_open_(std::move(on_open)) {}
+
+void ImageBrowserTabContent::set_items(std::vector<ImageBrowserItem> items, bool truncated,
+                                       bool loading) {
+  items_ = std::move(items);
+  truncated_ = truncated;
+  loading_ = loading;
+  selected_ = -1;
+  hover_ = -1;
+  scroll_.reset(0);
+  ++ui_rev_;
+  if (!pane_.empty()) relayout(pane_.w);
+}
 
 void ImageBrowserTabContent::set_metrics(double advance, double advance_wide, double line_height,
                                           double ascent) {
@@ -89,7 +102,7 @@ double ImageBrowserTabContent::visible_rows() const {
 
 int ImageBrowserTabContent::item_at(double x, double y) const {
   if (pane_.empty() || items_.empty() || y < grid_top_) return -1;
-  const double rel_y = y - grid_top_ + scroll_.pos * row_step();
+  const double rel_y = y - grid_top_ + scroll_.draw_pos() * row_step();
   if (rel_y < 0.0) return -1;
   const int row = static_cast<int>(std::floor(rel_y / row_step()));
   if (row < 0 || row >= total_rows_) return -1;
@@ -170,9 +183,14 @@ void ImageBrowserTabContent::draw(Painter& p, const Theme& t, const Rect& pane, 
   draw_zoom(zoom_reset_rect_, 1, pct, false);
   draw_zoom(zoom_in_rect_, 2, "+", true);
 
-  std::string count = std::to_string(items_.size());
-  if (truncated_) count += "+";
-  count += " 张图片";
+  std::string count;
+  if (loading_ && items_.empty()) {
+    count = "加载中…";
+  } else {
+    count = std::to_string(items_.size());
+    if (truncated_) count += "+";
+    count += " 张图片";
+  }
   const std::string scope_text = scope_label_.empty() ? std::string("当前文件夹") : scope_label_;
   p.text(pane.x + kPadX, pane.y + 48.0,
          fit_text(p, "范围：" + scope_text + "  ·  " + count,
@@ -184,16 +202,23 @@ void ImageBrowserTabContent::draw(Painter& p, const Theme& t, const Rect& pane, 
   if (items_.empty()) {
     const double x = pane.x + kPadX;
     const double y = pane.y + kHeaderH + 54.0;
-    p.text(x, y, "没有找到可预览的图片", t.text_primary);
-    p.text(x, y + lh_ + 8.0, "支持的格式：PNG、JPG、JPEG、WEBP", t.text_tertiary);
+    if (loading_) {
+      p.text(x, y, "正在扫描图片…", t.text_primary);
+      p.text(x, y + lh_ + 8.0, "缩略图会在后台加载完成后显示", t.text_tertiary);
+    } else {
+      p.text(x, y, "没有找到可预览的图片", t.text_primary);
+      p.text(x, y + lh_ + 8.0, "支持的格式：PNG、JPG、JPEG、WEBP", t.text_tertiary);
+    }
   } else {
     const double vis = visible_rows();
     scroll_.clamp(total_rows_, vis);
-    const int first_row = std::max(0, static_cast<int>(std::floor(scroll_.pos)) - 1);
+    scroll_.step_frame();
+    const double scroll_pos = scroll_.draw_pos();
+    const int first_row = std::max(0, static_cast<int>(std::floor(scroll_pos)) - 1);
     const int last_row = std::min(total_rows_, static_cast<int>(
-                                      std::ceil(scroll_.pos + vis)) + 1);
+                                      std::ceil(scroll_pos + vis)) + 1);
     for (int row = first_row; row < last_row; ++row) {
-      const double y = grid_top_ + (static_cast<double>(row) - scroll_.pos) * row_step();
+      const double y = grid_top_ + (static_cast<double>(row) - scroll_pos) * row_step();
       for (int col = 0; col < columns_; ++col) {
         const int idx = row * columns_ + col;
         if (idx < 0 || idx >= static_cast<int>(items_.size())) break;
@@ -251,7 +276,7 @@ void ImageBrowserTabContent::draw(Painter& p, const Theme& t, const Rect& pane, 
       const double track_h = std::max(0.0, area_h - 6.0);
       const double thumb_h = std::max(24.0, track_h * vis / static_cast<double>(total_rows_));
       const double thumb_y =
-          area_top + 3.0 + (track_h - thumb_h) * scroll_.ratio(total_rows_, vis);
+          area_top + 3.0 + (track_h - thumb_h) * scroll_.draw_ratio(total_rows_, vis);
       p.fill_rounded(Rect{pane.right() - 7.0, area_top + 3.0, 3.5, track_h}, 1.75,
                      t.text_tertiary.with_alpha(0.08));
       p.fill_rounded(Rect{pane.right() - 7.0, thumb_y, 3.5, thumb_h}, 1.75,
@@ -298,6 +323,7 @@ bool ImageBrowserTabContent::mouse_down(int x, int y, bool, bool, bool) {
     zoom_step(1);
     return true;
   }
+  if (loading_ && items_.empty()) return true;
   const int idx = item_at(x, y);
   if (idx >= 0) {
     select(idx, true);
@@ -312,7 +338,7 @@ bool ImageBrowserTabContent::scroll(double rows, bool horizontal, bool, int, int
   if (horizontal || pane_.empty()) return true;
   if (card_h_ <= 0.0) relayout(pane_.w);
   const double before = scroll_.pos;
-  scroll_.scroll_by(rows, total_rows_, visible_rows());
+  scroll_.wheel_by_rows(rows, lh_, row_step(), total_rows_, visible_rows());
   if (scroll_.pos != before) hover_ = -1;
   return true;
 }
@@ -375,9 +401,10 @@ void ImageBrowserTabContent::clear_focus() {
 
 std::unique_ptr<TabContent> make_image_browser_tab_content(
     std::string key, std::string scope_label, std::vector<ImageBrowserItem> items,
-    bool truncated, ImageBrowserTabContent::OpenCallback on_open) {
+    bool truncated, ImageBrowserTabContent::OpenCallback on_open, bool loading) {
   return std::make_unique<ImageBrowserTabContent>(std::move(key), std::move(scope_label),
-                                                  std::move(items), truncated, std::move(on_open));
+                                                  std::move(items), truncated, std::move(on_open),
+                                                  loading);
 }
 
 }  // namespace ui

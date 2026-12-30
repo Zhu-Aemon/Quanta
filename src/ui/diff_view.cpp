@@ -1227,6 +1227,8 @@ void DiffView::draw(Painter& p, const Theme& t, bool allow_scroll_blit) {
 
   const int vis = rows_visible();
   const int count = total_rows();
+  // 首次布局后视口高度才确定：夹紧一次，避免打开时按旧高度滚到超出末尾的位置。
+  clamp_scroll();
   const double pad_top = std::max(1.0, (lh_ - asc_) * 0.5);
   const Rect map_bar_rect{area_.right() - kDiffMapW - kDiffMapMargin, top,
                           kDiffMapW + kDiffMapMargin, body_h};

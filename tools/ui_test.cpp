@@ -1848,6 +1848,7 @@ void test_image_browser_gallery() {
       "image-browser:/gallery", "gallery", std::move(items), false,
       [&](const std::string& path) { opened = path; });
   browser.set_metrics(8.0, 16.0, 20.0, 15.0);
+  browser.set_smooth_scroll(false);
   browser.place({0, 0, 800, 600});
   const ui::Theme theme = ui::resolve_theme("Quanta Light");
   RecordingPainter p;

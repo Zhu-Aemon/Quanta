@@ -579,7 +579,8 @@ void Problems::scroll(double rows) {
   const double body_h = std::max(1.0, area_.h - header_h_ - filter_h_);
   const double vis_rows = std::max(1.0, body_h / rh);
   const int total_equiv = static_cast<int>(std::ceil(total_content_height() / rh));
-  scroll_.wheel_by_rows(rows, lh_, rh, total_equiv, vis_rows);
+  // 问题列表行高随分组/展开态变化，scroll(rows) 的入参按列表内容行计；用 rh 作基准保持 1:1。
+  scroll_.wheel_by_rows(rows, rh, rh, total_equiv, vis_rows);
 }
 
 int Problems::mouse_down(double x, double y) {

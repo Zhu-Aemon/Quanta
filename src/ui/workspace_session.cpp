@@ -171,7 +171,94 @@ void make_thumbnail_argb(const std::vector<unsigned char>& src, int sw, int sh, 
   }
 }
 
+void scan_image_browser_folder(core::Vfs& v, const std::string& scope,
+                               std::vector<ImageBrowserItem>& items, bool& truncated,
+                               const std::atomic<bool>& cancel) {
+  constexpr size_t kMaxImages = 200;
+  constexpr uint64_t kMaxImageBytes = 32ull * 1024ull * 1024ull;
+  constexpr size_t kMaxThumbBytes = 24ull * 1024ull * 1024ull;
+  constexpr int kThumbW = 200;
+  constexpr int kThumbH = 150;
+  constexpr size_t kMaxScanEntries = 20000;
+  const auto base_name = [](const std::string& path) {
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+  };
+  const auto skip_dir = [](const std::string& name) {
+    return name == "node_modules" || name == "__pycache__" || name == ".git" ||
+           name == ".svn" || name == ".hg" || name == ".cache" || name == "venv" ||
+           name == ".venv";
+  };
+  std::vector<std::string> paths;
+  std::vector<std::string> pending{scope};
+  size_t scanned = 0;
+  while (!pending.empty() && !truncated && !cancel.load()) {
+    const std::string dir = std::move(pending.back());
+    pending.pop_back();
+    for (const core::DirEntry& entry : v.list_dir(dir)) {
+      if (cancel.load()) return;
+      if (++scanned > kMaxScanEntries) {
+        truncated = true;
+        break;
+      }
+      if (entry.dir) {
+        if (!skip_dir(entry.name)) pending.push_back(v.join_path(dir, entry.name));
+        continue;
+      }
+      const std::string ext = lower_ext(entry.name);
+      if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp") continue;
+      if (paths.size() >= kMaxImages) {
+        truncated = true;
+        break;
+      }
+      paths.push_back(v.join_path(dir, entry.name));
+    }
+  }
+  if (cancel.load()) return;
+  std::sort(paths.begin(), paths.end());
+  size_t thumb_bytes = 0;
+  for (const std::string& path : paths) {
+    if (cancel.load()) return;
+    ImageBrowserItem item;
+    item.path = path;
+    item.name = base_name(path);
+    item.relative_path = v.relative_path(path, scope);
+    const core::FileStat st = v.stat(path);
+    if (st.exists && st.is_regular && st.size <= kMaxImageBytes) {
+      std::string bytes;
+      std::vector<unsigned char> pixels;
+      int iw = 0;
+      int ih = 0;
+      if (v.read_file(path, bytes, nullptr) &&
+          decode_image_argb_bytes(path, bytes, pixels, iw, ih)) {
+        item.source_width = iw;
+        item.source_height = ih;
+        make_thumbnail_argb(pixels, iw, ih, kThumbW, kThumbH, item.thumbnail, item.thumb_width,
+                            item.thumb_height);
+        const size_t thumb = item.thumbnail.size();
+        if (thumb_bytes + thumb > kMaxThumbBytes) {
+          truncated = true;
+          break;
+        }
+        thumb_bytes += thumb;
+        item.decodable = !item.thumbnail.empty();
+      }
+    }
+    items.push_back(std::move(item));
+  }
+}
+
 }  // namespace
+
+struct Workspace::ImageBrowserJob {
+  std::string key;
+  std::string scope_label;
+  std::vector<ImageBrowserItem> items;
+  bool truncated = false;
+  std::atomic<bool> done{false};
+  std::atomic<bool> cancel{false};
+  std::thread thread;
+};
 
 
 // 含 NUL 的前 4KB 就当二进制——VS Code 也不把这种文件塞进文本缓冲区
@@ -680,6 +767,7 @@ Workspace::~Workspace() {
   if (timeline_thread_.joinable()) timeline_thread_.join();
   if (remote_disk_thread_.joinable()) remote_disk_thread_.join();
   if (ports_thread_.joinable()) ports_thread_.join();
+  cancel_image_browser_jobs();
   if (data_poll_thread_.joinable()) data_poll_thread_.join();
   if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
 }
@@ -2571,76 +2659,86 @@ void Workspace::open_image_browser(const std::string& folder) {
       folder.empty() ? (root_dir_.empty() ? ws_abs(".") : root_dir_) : folder;
   const std::string scope = ws_abs(base);
   if (scope.empty()) return;
-
-  constexpr size_t kMaxImages = 400;
-  constexpr uint64_t kMaxImageBytes = 64ull * 1024ull * 1024ull;
-  std::vector<std::string> paths;
-  std::vector<std::string> pending{scope};
-  bool truncated = false;
-  bool stop = false;
-  core::Vfs& v = vfs_ref();
-  const auto skip_dir = [](const std::string& name) {
-    return name == "node_modules" || name == "__pycache__" || name == ".git" ||
-           name == ".svn" || name == ".hg" || name == ".cache" || name == "venv" ||
-           name == ".venv";
-  };
-  while (!pending.empty() && !stop) {
-    const std::string dir = std::move(pending.back());
-    pending.pop_back();
-    for (const core::DirEntry& entry : v.list_dir(dir)) {
-      if (entry.dir) {
-        if (!skip_dir(entry.name)) pending.push_back(v.join_path(dir, entry.name));
-        continue;
-      }
-      const std::string ext = lower_ext(entry.name);
-      if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp") continue;
-      if (paths.size() >= kMaxImages) {
-        truncated = true;
-        stop = true;
-        break;
-      }
-      paths.push_back(v.join_path(dir, entry.name));
+  const std::string key = "image-browser:" + scope;
+  // 同范围已有标签时直接激活，避免重复开标签（刷新可关闭后重开）。
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    if (!tabs_[i].content || tabs_[i].content->kind() != TabKind::ImageBrowser ||
+        tabs_[i].content->key() != key)
+      continue;
+    const int idx = static_cast<int>(i);
+    if (split_on() && split_tab_ == idx) {
+      focus_right_ = true;
+    } else {
+      active_ = idx;
+      focus_right_ = false;
     }
+    set_focus(FocusArea::Editor);
+    layout_views();
+    return;
   }
-  std::sort(paths.begin(), paths.end());
-
-  std::vector<ImageBrowserItem> items;
-  items.reserve(paths.size());
-  for (const std::string& path : paths) {
-    ImageBrowserItem item;
-    item.path = path;
-    item.name = ws_filename(path);
-    item.relative_path = ws_rel(path, scope);
-    const core::FileStat st = v.stat(path);
-    if (st.exists && st.is_regular && st.size <= kMaxImageBytes) {
-      std::string bytes;
-      std::vector<unsigned char> pixels;
-      int iw = 0;
-      int ih = 0;
-      if (v.read_file(path, bytes, nullptr) &&
-          decode_image_argb_bytes(path, bytes, pixels, iw, ih)) {
-        item.source_width = iw;
-        item.source_height = ih;
-        make_thumbnail_argb(pixels, iw, ih, 320, 240, item.thumbnail, item.thumb_width,
-                            item.thumb_height);
-        item.decodable = !item.thumbnail.empty();
-      }
-    }
-    items.push_back(std::move(item));
-  }
-
   const std::string rel_scope =
       ws_rel(scope, root_dir_.empty() ? scope : root_dir_);
   std::string scope_label = rel_scope.empty() ? ws_filename(scope) : rel_scope;
   if (scope_label.empty()) scope_label = scope;
   add_tab(core::Document{}, false);
   tabs_.back().content = make_image_browser_tab_content(
-      "image-browser:" + scope, std::move(scope_label), std::move(items), truncated,
-      [this](const std::string& path) { open_or_focus_ui(path, false); });
+      key, scope_label, std::vector<ImageBrowserItem>{}, false,
+      [this](const std::string& path) { open_or_focus_ui(path, false); }, true);
   set_focus(FocusArea::Editor);
   layout_views();
+  start_image_browser_job(scope, scope_label);
 }
 
+void Workspace::start_image_browser_job(const std::string& scope, const std::string& label) {
+  auto job = std::make_shared<ImageBrowserJob>();
+  job->key = "image-browser:" + scope;
+  job->scope_label = label;
+  ImageBrowserJob* raw = job.get();
+  core::Vfs* vfs = &vfs_ref();
+  raw->thread = std::thread([this, raw, vfs, scope]() {
+    scan_image_browser_folder(*vfs, scope, raw->items, raw->truncated, raw->cancel);
+    raw->done.store(true, std::memory_order_release);
+    if (on_async_wake) on_async_wake();
+  });
+  image_browser_jobs_.push_back(std::move(job));
+}
+
+bool Workspace::image_browser_tick() {
+  if (image_browser_jobs_.empty()) return false;
+  bool changed = false;
+  for (size_t i = 0; i < image_browser_jobs_.size();) {
+    ImageBrowserJob& job = *image_browser_jobs_[i];
+    if (!job.done.load(std::memory_order_acquire)) {
+      ++i;
+      continue;
+    }
+    if (job.thread.joinable()) job.thread.join();
+    bool applied = false;
+    if (!job.cancel.load()) {
+      for (Tab& t : tabs_) {
+        if (!t.content || t.content->kind() != TabKind::ImageBrowser) continue;
+        if (t.content->key() != job.key) continue;
+        if (ImageBrowserTabContent* browser = t.content->as_image_browser()) {
+          browser->set_items(std::move(job.items), job.truncated, false);
+          applied = true;
+        }
+        break;
+      }
+    }
+    image_browser_jobs_.erase(image_browser_jobs_.begin() + static_cast<long>(i));
+    if (applied) changed = true;
+  }
+  if (changed) full_repaint_ = true;
+  return changed;
+}
+
+void Workspace::cancel_image_browser_jobs() {
+  for (auto& job : image_browser_jobs_)
+    if (job) job->cancel.store(true);
+  for (auto& job : image_browser_jobs_)
+    if (job && job->thread.joinable()) job->thread.join();
+  image_browser_jobs_.clear();
+}
 
 void Workspace::open_path(const std::string& path, bool preview) {
   ensure_root(path);
@@ -3382,6 +3480,7 @@ void Workspace::apply_open_folder_prefetched_impl(const std::string& path,
   ++ipy_comp_seq_;
   close_ipython_completion();
   ++data_poll_gen_;
+  cancel_image_browser_jobs();
   if (data_poll_thread_.joinable()) data_poll_thread_.join();
   if (ipy_comp_thread_.joinable()) ipy_comp_thread_.join();
   data_poll_ready_ = false;

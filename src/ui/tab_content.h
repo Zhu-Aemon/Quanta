@@ -22,6 +22,7 @@ class DiffView;
 class DataPreviewTabContent;
 class EditorView;
 class GitLogView;
+class ImageBrowserTabContent;
 class ImageTabContent;
 class RebaseView;
 class Settings;
@@ -106,6 +107,8 @@ class TabContent {
   virtual const ImageTabContent* as_image() const { return nullptr; }
   virtual DataPreviewTabContent* as_data_preview() { return nullptr; }
   virtual const DataPreviewTabContent* as_data_preview() const { return nullptr; }
+  virtual ImageBrowserTabContent* as_image_browser() { return nullptr; }
+  virtual const ImageBrowserTabContent* as_image_browser() const { return nullptr; }
 };
 
 std::unique_ptr<TabContent> make_editor_tab_content(core::Document& doc, EditorView& view);

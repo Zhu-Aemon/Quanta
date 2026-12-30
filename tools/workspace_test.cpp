@@ -6487,7 +6487,8 @@ void test_scm_multi_root_refresh(const fs::path& root) {
   workspace.right_click(60, 131);  // 多根树的第三行是新增根，前两项是主根及其文件。
   ui::KeyEvent down;
   down.key = ui::Key::Down;
-  for (int i = 0; i < 4; ++i) workspace.key(down);
+  // 菜单项：新建文件、新建文件夹、图片浏览、复制路径、复制相对路径、从工作区移除。
+  for (int i = 0; i < 5; ++i) workspace.key(down);
   workspace.key(enter);
   for (int i = 0; i < 2000 && main_statuses <= before_remove; ++i) {
     workspace.poll_scm();
@@ -13566,6 +13567,22 @@ void test_image_browser(const fs::path& root) {
   check(ws.title().find("图片浏览") != std::string::npos,
         "图片浏览：点击文件树右键项打开图片浏览标签");
 
+  // 扫描/解码在后台线程进行：此时界面先显示加载占位，不阻塞 UI 线程。
+  PositionPainter loading_frame;
+  ws.draw(loading_frame);
+  check(std::any_of(loading_frame.entries.begin(), loading_frame.entries.end(),
+                    [](const auto& e) { return e.text.find("正在扫描图片…") != std::string::npos; }),
+        "图片浏览：后台扫描期间先显示加载占位");
+  bool gallery_loaded = false;
+  for (int i = 0; i < 3000 && !gallery_loaded; ++i) {
+    if (ws.image_browser_tick()) {
+      gallery_loaded = true;
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  check(gallery_loaded, "图片浏览：后台扫描完成后 tick 通知更新界面");
+
   ImageRecordingPainter gallery;
   ws.draw(gallery);
   bool saw_alpha = false;
@@ -13580,8 +13597,32 @@ void test_image_browser(const fs::path& root) {
         "图片浏览：一次显示多层文件夹中的缩略图与文件数");
   if (!saw_alpha) return;
 
+  // 同目录再次打开应复用已有标签，不重复创建。
+  const int tabs_before_reopen = ws.tab_count();
+  ws.right_click(tree_entry.x + 3.0,
+                 tree_entry.baseline - before.ascent() + before.line_height() / 2.0);
+  PositionPainter menu2;
+  ws.draw(menu2);
+  PositionPainter::Entry browse2;
+  for (const auto& e : menu2.entries) {
+    if (e.text == "图片浏览") {
+      browse2 = e;
+      break;
+    }
+  }
+  if (!browse2.text.empty()) {
+    ws.mouse_down(browse2.x + 3.0,
+                  browse2.baseline - menu2.ascent() + menu2.line_height() / 2.0, false);
+    ws.mouse_up(browse2.x + 3.0,
+                browse2.baseline - menu2.ascent() + menu2.line_height() / 2.0);
+  }
+  check(ws.tab_count() == tabs_before_reopen && ws.title().find("图片浏览") != std::string::npos,
+        "图片浏览：同目录重复打开复用已有标签");
+
+  ImageRecordingPainter gallery_again;
+  ws.draw(gallery_again);
   PositionPainter::Entry first_thumb;
-  for (const auto& e : gallery.entries) {
+  for (const auto& e : gallery_again.entries) {
     if (e.text == "alpha.png" && e.x > 300.0) {
       first_thumb = e;
       break;
@@ -13592,9 +13633,10 @@ void test_image_browser(const fs::path& root) {
     return;
   }
   ws.mouse_down(first_thumb.x + 4.0,
-                first_thumb.baseline - gallery.ascent() + gallery.line_height() / 2.0, false);
+                first_thumb.baseline - gallery_again.ascent() + gallery_again.line_height() / 2.0,
+                false);
   ws.mouse_up(first_thumb.x + 4.0,
-              first_thumb.baseline - gallery.ascent() + gallery.line_height() / 2.0);
+              first_thumb.baseline - gallery_again.ascent() + gallery_again.line_height() / 2.0);
   check(ws.title().find("alpha.png") != std::string::npos,
         "图片浏览：点击缩略图打开并放大原图");
 }
