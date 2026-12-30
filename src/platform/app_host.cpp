@@ -293,6 +293,18 @@ void bind_local_callbacks(ui::Workspace& ws, HostServices& svc) {
   ws.tool_checker = [](const std::string& name) { return exec(name + " --version").code == 0; };
   ws.ascii_alias_factory = [](const std::string& dir) { return ascii_alias_dir(dir); };
   ws.remove_tree = [](const std::string& path) { return remove_tree(path); };
+#if !defined(_WIN32) && !defined(__APPLE__)
+  ws.trash_path = [](const std::string& path) {
+    if (path.empty()) return false;
+    std::string quoted = "'";
+    for (char c : path) {
+      if (c == '\'') quoted += "'\\''";
+      else quoted.push_back(c);
+    }
+    quoted.push_back('\'');
+    return exec("gio trash -- " + quoted).code == 0;
+  };
+#endif
   ws.copy_tree = [](const std::string& source, const std::string& target) {
     return copy_tree(source, target);
   };
@@ -388,6 +400,7 @@ void apply_remote_session(ui::Workspace& ws, HostServices& svc,
   ws.tool_checker = [rs](const std::string& name) { return rs->tool_available(name, false); };
   ws.ascii_alias_factory = nullptr;
   ws.remove_tree = [rvfs](const std::string& path) { return rvfs->remove_tree(path); };
+  ws.trash_path = nullptr;
   ws.copy_tree = [rvfs](const std::string& s, const std::string& d) {
     return rvfs->copy_tree(s, d);
   };

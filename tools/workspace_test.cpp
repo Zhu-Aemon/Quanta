@@ -6207,7 +6207,7 @@ void test_tree_multi_delete_via_context_menu(const fs::path& root) {
     ws.draw(p);
     for (const auto& e : p.entries)
       if (e.text == label) {
-        ws.mouse_down(e.x + 1, e.baseline - 7, false);
+        ws.mouse_down(e.x + p.text_width(e.text) * 0.5, e.baseline - 7, false);
         return true;
       }
     return false;
@@ -6223,7 +6223,7 @@ void test_tree_multi_delete_via_context_menu(const fs::path& root) {
   check(painter_has_exact(menu, "删除 2 个项目"),
         "Ctrl 多选后右键菜单给出批量删除");
   check(click_menu_item("删除 2 个项目"), "点击批量删除菜单项");
-  check(click_menu_item("删除 2 个项目"), "确认批量删除");
+  check(click_menu_item("永久删除"), "确认批量删除");
   check(!fs::exists(dir / "a.log") && !fs::exists(dir / "b.log") && fs::exists(dir / "c.log"),
         "Ctrl 多选的两个文件都被删除，未选中的保持不动");
 }
@@ -6883,9 +6883,61 @@ void test_tree_file_operations(const fs::path& root) {
   save(workspace);
   check(!fs::exists(created) && read_file(renamed) == "preserve\n// dirty\n",
         "重命名后保存未保存内容且不会重建旧文件");
-  check(right_file("重命名.cpp") && click("删除") && click("删除 重命名.cpp"),
-        "文件树删除操作经过确认");
-  check(!fs::exists(renamed), "文件树可删除中文名称文件");
+  check(right_file("重命名.cpp") && click("删除"), "文件树右键删除弹出居中完整路径确认框");
+  {
+    PositionPainter p;
+    workspace.draw(p);
+    std::string all;
+    for (const auto& e : p.entries) all += e.text;
+    check(all.find("重命名.cpp") != std::string::npos && all.find("取消") != std::string::npos &&
+              all.find("永久删除") != std::string::npos,
+          "删除确认框显示完整路径及取消/永久删除按钮");
+  }
+  {
+    ui::KeyEvent esc;
+    esc.key = ui::Key::Escape;
+    workspace.key(esc);
+  }
+  check(fs::exists(renamed), "删除确认框按 Escape 取消不删除文件");
+  check(right_file("重命名.cpp") && click("删除"), "再次打开删除确认框");
+  {
+    ui::KeyEvent ent;
+    ent.key = ui::Key::Enter;
+    workspace.key(ent);
+  }
+  check(!fs::exists(renamed), "文件树确认后可删除中文名称文件");
+
+  // 注入 trash_path 时优先走回收站，不调用硬删 remove_tree。
+  const fs::path trashed = project / core::to_path("回收站测试.cpp");
+  write_file(trashed, "keep\n");
+  std::string got_trash;
+  bool hard_removed = false;
+  workspace.trash_path = [&](const std::string& p) {
+    got_trash = p;
+    return true;
+  };
+  workspace.remove_tree = [&](const std::string&) {
+    hard_removed = true;
+    return true;
+  };
+  workspace.open_folder(core::from_path(project));
+  check(right_file("回收站测试.cpp") && click("删除"), "注入回收站回调时打开删除确认框");
+  {
+    PositionPainter painter;
+    workspace.draw(painter);
+    bool clicked = false;
+    for (auto it = painter.entries.rbegin(); it != painter.entries.rend(); ++it) {
+      if (it->text != "移到回收站") continue;
+      // 按钮文字居中绘制；PositionPainter 按 UTF-8 字节数估宽偏大，点中心才能稳落按钮内。
+      workspace.mouse_down(it->x + painter.text_width(it->text) * 0.5,
+                           it->baseline - painter.ascent() + painter.line_height() / 2, false);
+      clicked = true;
+      break;
+    }
+    check(clicked, "确认框显示并可点击移到回收站");
+  }
+  check(got_trash == core::from_path(trashed) && !hard_removed,
+        "删除操作优先调用 trash_path 而不是硬删 remove_tree");
 }
 
 void test_tree_copy_paste(const fs::path& root) {
@@ -6989,6 +7041,21 @@ void test_tree_drag_move(const fs::path& root) {
   save(workspace);
   check(!fs::exists(source) && read_file(moved) == "drag\n// dragged\n",
         "拖拽移动已打开文件后保存使用新路径");
+
+  // 回归：单击源目录并正常松手后，绝不能残留 tree_drag_path_ 导致后续点击/拖动误移源目录。
+  const fs::path src_dir = project / core::to_path("母目录");
+  const fs::path dst_dir = project / core::to_path("子目录");
+  fs::create_directories(src_dir);
+  fs::create_directories(dst_dir);
+  workspace.open_folder(core::from_path(project));
+  double ax = 0, ay = 0, bx = 0, by = 0;
+  check(position("母目录", ax, ay) && position("子目录", bx, by), "幽灵拖拽测试定位双目录");
+  workspace.mouse_down(ax, ay, false);
+  workspace.mouse_up(ax, ay);  // 正常单击松手，未拖拽
+  workspace.mouse_move(bx, by);
+  workspace.mouse_up(bx, by);  // 模拟后续在另一目录上松手
+  check(fs::is_directory(src_dir) && !fs::exists(dst_dir / core::to_path("母目录")),
+        "单击目录松手后不残留幽灵拖拽源，不会把母目录误移进子目录");
 }
 
 void test_tree_directory_recursion_guard(const fs::path& root) {
@@ -20952,6 +21019,103 @@ int main(int argc, char** argv) {
       cairo_destroy(cr);
       cairo_surface_destroy(surf);
       svc_p.shutdown();
+  // 回归：点击全局底栏（空白区或 × 错误徽标）严禁穿透到编辑区引起滚动下移与选行。
+  {
+    const fs::path sb_file = temp.path / "status_bar_click.py";
+    std::string body;
+    for (int i = 0; i < 80; ++i) body += "x_" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    write_file(sb_file, body);
+    auto wrap_lsp = [](const std::string& json) {
+      return "Content-Length: " + std::to_string(json.size()) + "\r\n\r\n" + json;
+    };
+    ui::Workspace ws_sb(ui::Theme{});
+    ws_sb.set_metrics(8, 16, 20, 15);
+    ws_sb.resize(1200, 600);
+    auto diag_tr = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* diag_scr = diag_tr.get();
+    core::LspClient diag_py;
+    diag_py.attach(std::move(diag_tr));
+    ws_sb.set_lsp_servers(nullptr, &diag_py);
+    ws_sb.open_path(sb_file.string());
+    ws_sb.lsp_tick();
+    const std::string uri =
+        core::path_to_uri(core::from_path(fs::absolute(sb_file).lexically_normal()));
+    diag_scr->incoming += wrap_lsp(R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}})");
+    diag_py.pump();
+    ws_sb.lsp_tick();
+    diag_scr->incoming += wrap_lsp(
+        std::string(R"({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",)") +
+        R"("params":{"uri":")" + uri +
+        R"(","diagnostics":[{"range":{"start":{"line":0,"character":0},)" +
+        R"("end":{"line":0,"character":3}},"severity":1,"message":"测试诊断错误"}]}})");
+    diag_py.pump();
+    ws_sb.lsp_tick();
+
+    PositionPainter pp_before;
+    ws_sb.draw(pp_before);
+    const int before_row = ws_sb.active_scroll_row();
+    const double before_pos = ws_sb.active_scroll_pos();
+    // 1) 点状态栏空白处：零滚动、不穿透到编辑区。
+    ws_sb.mouse_down(500, 588, false);
+    ws_sb.mouse_move(540, 592);
+    ws_sb.mouse_up(540, 592);
+    PositionPainter pp_blank;
+    ws_sb.draw(pp_blank);
+    check(ws_sb.active_scroll_row() == before_row && ws_sb.active_scroll_pos() == before_pos,
+          "点击状态栏空白处不穿透到编辑区改变滚动位置");
+    const bool ln_unchanged = std::any_of(
+        pp_blank.texts.begin(), pp_blank.texts.end(),
+        [](const std::string& tx) { return tx.find("Ln 1, Col 1") != std::string::npos; });
+    check(ln_unchanged, "点击状态栏空白处不穿透到编辑区移动光标或产生选区");
+
+    // 2) 点 × 1 诊断徽标：零滚动、不穿透，并且打开问题面板显示具体错误。
+    double dx = 0, dy = 0;
+    for (const auto& e : pp_blank.entries) {
+      if (e.text == "× 1") {
+        dx = e.x + 6;
+        dy = e.baseline - 4;
+        break;
+      }
+    }
+    check(dx > 0 && dy > 0, "状态栏正确渲染出 × 1 错误徽标");
+    ws_sb.mouse_down(dx, dy, false);
+    ws_sb.mouse_up(dx, dy);
+    check(ws_sb.active_scroll_row() == before_row && ws_sb.active_scroll_pos() == before_pos,
+          "点击状态栏 × 1 诊断徽标不穿透到编辑区改变滚动位置");
+    PositionPainter pp_after;
+    ws_sb.draw(pp_after);
+    const bool saw_problem = std::any_of(
+        pp_after.texts.begin(), pp_after.texts.end(),
+        [](const std::string& tx) { return tx.find("测试诊断错误") != std::string::npos; });
+    check(saw_problem, "点击状态栏 × 1 打开问题面板并显示具体错误");
+  }
+  // 回归：UiFontScope 下先调用 text_width() 再绘制 Box Drawing 制表符（ty/basedpyright 树形报错），
+  // 必须通过 glyph_info 回退链与 GlyphSink 切换 scaled_font 真正画出字形，绝不出现空白或 [NO GLYPH]。
+  {
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 160, 48);
+    cairo_t* cr = cairo_create(surf);
+    ui::CairoPainter cp(cr, 160, 48, 15.0);
+    cp.fill({0, 0, 160, 48}, ui::Color::hex(0xFFFFFF));
+    {
+      ui::UiFontScope sc(cp);
+      const double w = cp.text_width("├──");
+      check(w > 10.0, "UiFontScope 下制表符 text_width 返回有效正宽度");
+      cp.text(10, 30, "├──", ui::Color::hex(0x000000));
+    }
+    cairo_surface_flush(surf);
+    const unsigned char* data = cairo_image_surface_get_data(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    int ink = 0;
+    for (int y = 0; y < 48; ++y) {
+      for (int x = 0; x < 100; ++x) {
+        const unsigned char* px = data + y * stride + x * 4;
+        if (px[0] < 200 || px[1] < 200 || px[2] < 200) ++ink;
+      }
+    }
+    check(ink > 15, "UiFontScope 先测宽后绘制 Box Drawing 制表符真实出墨无空白/豆腐块");
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+  }
   }
   std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILURES", g_failed);
   return g_failed == 0 ? 0 : 1;

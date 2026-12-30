@@ -666,7 +666,8 @@ void Prompt::draw(Painter& p, const Theme& t) {
       const Rect& r = boxes[i];
       const bool hot = static_cast<int>(i) == hot_choice_;
       if (choices_[i].primary) {
-        p.fill_rounded(r, 6.0, hot ? t.accent : t.accent.with_alpha(0.86));
+        const Color base = choices_[i].danger ? t.syntax_error : t.accent;
+        p.fill_rounded(r, 6.0, hot ? base : base.with_alpha(0.86));
         p.text(r.x + (r.w - p.text_width(choices_[i].label)) / 2.0,
                r.y + (r.h - lh_) / 2.0 + asc_, choices_[i].label, Color::hex(0xFFFFFF));
       } else {

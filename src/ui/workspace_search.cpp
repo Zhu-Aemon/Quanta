@@ -770,36 +770,66 @@ void Workspace::prompt_new(const std::string& dir, bool folder) {
 }
 
 
-void Workspace::confirm_delete(const std::string& path, double x, double y) {
+void Workspace::confirm_delete(const std::string& path, double, double) {
   if (!root_dir_.empty() && ws_same(path, root_dir_)) return;  // 工作区根目录不给删
   const std::string name = ws_filename(path);
-  ctx_.open(x, y, {{"删除 " + name, [this, path, name] {
-                      const bool ok =
-                          !is_remote() && remove_tree ? remove_tree(path) : vfs_ref().remove_tree(path);
-                      if (!ok) notify("删除失败：" + name);
-                      sidebar_.reload();
-                    }},
-                   {"取消", [] {}}});
+  const bool use_trash = !is_remote() && static_cast<bool>(trash_path);
+  const std::string title = use_trash ? "移到回收站？" : "永久删除？";
+  const std::string btn = use_trash ? "移到回收站" : "永久删除";
+  // 显示完整路径避免同名目录误删（如父级 factors 与子级副本）。
+  const std::string msg = path + (use_trash ? "\n将移入系统回收站，可在回收站中恢复。"
+                                            : "\n此操作将直接删除，无法撤销。");
+  prompt_.open_confirm(
+      title, msg,
+      {{"取消", {}, false},
+       {btn,
+        [this, path, name, use_trash] {
+          const bool ok = use_trash ? trash_path(path)
+                                    : (!is_remote() && remove_tree ? remove_tree(path)
+                                                                   : vfs_ref().remove_tree(path));
+          if (!ok) notify((use_trash ? "移到回收站失败：" : "删除失败：") + name);
+          refresh_remote_sidebar_async();
+        },
+        true, !use_trash}},
+      0);
 }
 
 
-void Workspace::confirm_delete_many(const std::vector<std::string>& paths, double x, double y) {
+void Workspace::confirm_delete_many(const std::vector<std::string>& paths, double, double) {
   if (paths.empty()) return;
-  ctx_.open(x, y,
-            {{"删除 " + std::to_string(paths.size()) + " 个项目",
-              [this, paths] {
-                int failed = 0;
-                for (const std::string& p : paths) {
-                  if (!root_dir_.empty() && ws_same(p, root_dir_)) continue;
-                  const bool ok =
-                      !is_remote() && remove_tree ? remove_tree(p) : vfs_ref().remove_tree(p);
-                  if (!ok) ++failed;
-                }
-                if (failed) notify(std::to_string(failed) + " 个项目删除失败");
-                sidebar_.clear_selection();
-                sidebar_.reload();
-              }},
-             {"取消", [] {}}});
+  const bool use_trash = !is_remote() && static_cast<bool>(trash_path);
+  const std::string title = (use_trash ? "移到回收站 " : "永久删除 ") +
+                            std::to_string(paths.size()) + " 个项目？";
+  std::string msg;
+  const size_t shown = std::min<size_t>(paths.size(), 4);
+  for (size_t i = 0; i < shown; ++i) {
+    if (i > 0) msg.push_back('\n');
+    msg += paths[i];
+  }
+  if (paths.size() > shown) {
+    msg += "\n… 共 " + std::to_string(paths.size()) + " 项";
+  }
+  prompt_.open_confirm(
+      title, msg,
+      {{"取消", {}, false},
+       {use_trash ? "移到回收站" : "永久删除",
+        [this, paths, use_trash] {
+          int failed = 0;
+          for (const std::string& p : paths) {
+            if (!root_dir_.empty() && ws_same(p, root_dir_)) continue;
+            const bool ok = use_trash ? trash_path(p)
+                                      : (!is_remote() && remove_tree ? remove_tree(p)
+                                                                     : vfs_ref().remove_tree(p));
+            if (!ok) ++failed;
+          }
+          if (failed)
+            notify(std::to_string(failed) +
+                   (use_trash ? " 个项目移到回收站失败" : " 个项目删除失败"));
+          sidebar_.clear_selection();
+          refresh_remote_sidebar_async();
+        },
+        true, !use_trash}},
+      0);
 }
 
 
@@ -1006,6 +1036,19 @@ std::vector<Picker::Item> Workspace::command_items() {
                                   }});
     }
   }
+  const auto push_extra = [&](const std::string& title, const std::string& accel,
+                              std::function<void()> run) {
+    items.push_back(Picker::Item{title, accel, [this, title, run = std::move(run)] {
+                                   remember_cmd(title);
+                                   run();
+                                 }});
+  };
+  push_extra("Python：选择解释器 / 虚拟环境…", "", [this] { pick_python_interpreter(); });
+  push_extra("Python：选择语言服务器 (LSP)…", "", [this] { pick_python_lsp(); });
+  push_extra("Python：重启语言服务器 (LSP)", "", [this] {
+    restart_python_lsp();
+    notify("正在重启 Python 语言服务器…");
+  });
   // 最近用过的命令置顶，和 VS Code 的命令面板一致
   const size_t nr = recent_cmds_.size();
   auto rank = [this, nr](const std::string& s) {

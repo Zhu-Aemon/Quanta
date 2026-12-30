@@ -585,18 +585,35 @@ CairoPainter::GlyphInfo CairoPainter::glyph_info(cairo_scaled_font_t* sf, RunKin
   auto it = glyph_cache_.find(key);
   if (it != glyph_cache_.end()) return it->second;
 
+  auto try_font = [&](cairo_scaled_font_t* target, uint8_t slot, GlyphInfo& out) -> bool {
+    if (!target) return false;
+    cairo_glyph_t* raw = nullptr;
+    int count = 0;
+    cairo_scaled_font_text_to_glyphs(target, 0, 0, s, static_cast<int>(len), &raw, &count, nullptr,
+                                     nullptr, nullptr);
+    bool ok = false;
+    if (count > 0 && raw[0].index != 0) {
+      out.index = raw[0].index;
+      out.font_slot = slot;
+      cairo_text_extents_t ge{};
+      cairo_scaled_font_glyph_extents(target, &raw[0], 1, &ge);
+      out.advance = ge.x_advance;
+      ok = true;
+    }
+    if (raw) cairo_glyph_free(raw);
+    return ok;
+  };
+
   GlyphInfo info{};
-  cairo_glyph_t* raw = nullptr;
-  int count = 0;
-  cairo_scaled_font_text_to_glyphs(sf, 0, 0, s, static_cast<int>(len), &raw, &count, nullptr,
-                                   nullptr, nullptr);
-  if (count > 0) {
-    info.index = raw[0].index;
-    cairo_text_extents_t ge{};
-    cairo_scaled_font_glyph_extents(sf, &raw[0], 1, &ge);
-    info.advance = ge.x_advance;
+  // 必须与 emit_run() 使用同一条回退链；否则 text_width() 先查到缺字形的 index=0
+  // 会污染 glyph_cache_，导致后续 emit_run() 跳过 sym/nerd/emoji 回退而画出 [NO GLYPH]。
+  if (!try_font(sf, 0, info) &&
+      !(has_nerd_ && try_font(nerd_scaled_, 1, info)) &&
+      !try_font(sym_scaled_, 2, info) &&
+      !try_font(emoji_scaled_, 3, info)) {
+    // 全部字体都缺字形时不写入槽位 0 命中缓存，只返回兜底宽度。
+    return info;
   }
-  if (raw) cairo_glyph_free(raw);
   glyph_cache_.emplace(key, info);
   return info;
 }

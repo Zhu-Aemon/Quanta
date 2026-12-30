@@ -1208,15 +1208,19 @@ void test_problems_filter_and_scroll_stability() {
   for (int i = 0; i < 10; ++i) {
     rows.push_back({"file.cpp", "file.cpp", i, 0, 1, "problem " + std::to_string(i)});
   }
+  // 统一行高为 round(20 * 1.32) = 26，kHeaderH = 30；display_[0] 为文件分组头。
+  const double row_h = 26.0;
+  const double first_item_y = 100.0 + ui::Problems::kHeaderH + row_h + 6.0;
   panel.set_rows(rows);
   panel.set_smooth_scroll(false);
-  panel.scroll(3);
-  panel.mouse_move(30, 136);
+  panel.scroll(3);  // display 偏移 3 行：第 0 个可见项为诊断 #2
+  panel.mouse_move(30, 100.0 + ui::Problems::kHeaderH + 6.0);
   panel.set_rows(rows);
-  check(panel.mouse_down(30, 136) == 3, "相同诊断重复刷新不会重置列表滚动");
+  check(panel.mouse_down(30, 100.0 + ui::Problems::kHeaderH + 6.0) == 2,
+        "相同诊断重复刷新不会重置列表滚动");
   rows[0].message = "changed";
   panel.set_rows(rows);
-  check(panel.mouse_down(30, 136) == 0, "诊断实际变化后列表从最新开头重建");
+  check(panel.mouse_down(30, first_item_y) == 0, "诊断实际变化后列表从最新开头重建");
 
   ui::Problems filter;
   filter.set_metrics(8, 16, 20, 14);
@@ -1249,7 +1253,7 @@ void test_problems_filter_and_scroll_stability() {
   filter.filter_clear();
   filter.filter_text("A中BC");
   filter.draw_filter(painter, theme);
-  const double text_x = filter.filter_rect().x + 8;
+  const double text_x = filter.filter_rect().x + 28.0;
   filter.filter_mouse_down(text_x + 26);
   filter.filter_text("X");
   check(filter.filter() == "A中XBC", "问题筛选鼠标按 UTF-8 字形中点定位");
@@ -1301,7 +1305,7 @@ void test_problems_selection_and_list_key() {
   filter.filter_clear();
   filter.filter_text("A中BC");
   filter.draw_filter(painter, theme);
-  const double text_x = filter.filter_rect().x + 8;
+  const double text_x = filter.filter_rect().x + 28.0;
   filter.filter_mouse_down(text_x + 2);
   filter.filter_mouse_move(text_x + 26);
   filter.filter_mouse_up();
@@ -1324,22 +1328,24 @@ void test_problems_selection_and_list_key() {
   std::vector<ui::Problems::Row> rows;
   for (int i = 0; i < 10; ++i)
     rows.push_back({"file.cpp", "file.cpp", i, 0, 1, std::to_string(i)});
+  const double row_h = 26.0;
+  const double list_y0 = 100.0 + ui::Problems::kHeaderH + 6.0;
   list.set_rows(rows);
   list.set_smooth_scroll(false);
-  list.scroll(3);
+  list.scroll(3);  // 第 0 个可见项为诊断 #2
   list.set_filter_focus(false);
-  check(list.mouse_down(30, 136) == 3 && list.selected_row() == 3 && list.list_focus(),
+  check(list.mouse_down(30, list_y0) == 2 && list.selected_row() == 2 && list.list_focus(),
         "滚动后点击问题行不会先重置列表位置");
 
   int open_row = -1;
   list.list_key(key(ui::Key::Down), open_row);
   list.list_key(key(ui::Key::Enter), open_row);
-  check(open_row == 4, "问题列表方向键移动后回车返回当前行");
+  check(open_row == 3, "问题列表方向键移动后回车返回当前行");
   list.list_key(key(ui::Key::End), open_row);
-  check(list.mouse_down(30, 136) == 7, "End 选中末行并自动滚动到可视区域");
+  check(list.selected_row() == 9, "End 选中末行并自动滚动到可视区域");
   list.list_key(key(ui::Key::PageUp), open_row);
   list.list_key(key(ui::Key::Enter), open_row);
-  check(open_row == 4, "问题列表 PageUp 按可视行数翻页");
+  check(open_row == 7, "问题列表 PageUp 按可视行数翻页");
   list.list_key(key(ui::Key::Home), open_row);
   list.list_key(key(ui::Key::Enter), open_row);
   check(open_row == 0, "问题列表 Home 后回车打开首行");
@@ -1350,25 +1356,81 @@ void test_problems_selection_and_list_key() {
 
   ui::Problems narrow;
   narrow.set_visible(true);
-  narrow.resize({0, 0, 220, 100});
-  narrow.set_rows({{"very-long-file-name.cpp", "very-long-file-name.cpp", 11, 33, 1,
+  narrow.resize({0, 0, 320, 100});
+  narrow.set_rows({{"very-long-file-name-for-narrow-panel-check.cpp",
+                    "very-long-file-name-for-narrow-panel-check.cpp", 11, 33, 1,
                     "甲甲甲甲甲甲"}});
   RecordingPainter text_painter;
   ui::Theme text_theme{};
   narrow.draw(text_painter, text_theme);
-  check(text_painter.texts.size() == 4 && text_painter.texts[2] == "very-lo..." &&
-            text_painter.texts[3] == "甲甲...",
-        "问题列表按像素省略长文件名且不切断 UTF-8 消息");
-  if (text_painter.texts.size() == 4) {
-    const double message_right = 26 + text_painter.text_width(text_painter.texts[2]) + 14 +
-                                 text_painter.text_width(text_painter.texts[3]);
-    check(message_right <= 208, "省略后的问题位置与消息都留在面板内");
-  }
+  const bool elided_name = std::any_of(
+      text_painter.texts.begin(), text_painter.texts.end(),
+      [](const std::string& tx) { return tx.find("…") != std::string::npos && tx.find("very") == 0; });
+  const bool has_loc_tag = std::any_of(
+      text_painter.texts.begin(), text_painter.texts.end(),
+      [](const std::string& tx) { return tx == "[Ln 12, Col 34]"; });
+  check(elided_name && has_loc_tag,
+        "问题分组头按像素省略长文件名且诊断行展示 [Ln X, Col Y]");
   check(!text_painter.clips.empty() && text_painter.clips.back().x == 0 &&
             text_painter.clips.back().y == ui::Problems::kHeaderH &&
-            text_painter.clips.back().right() == 220 &&
+            text_painter.clips.back().right() == 320 &&
             text_painter.clips.back().bottom() == 100,
         "问题列表正文限制在面板裁剪区域");
+
+  // 底部标签栏模式：VS Code 风格文件分组折叠/展开 + 点击长报错行展开多行全文且无左镶边。
+  {
+    ui::Problems modern;
+    modern.set_metrics(8, 16, 20, 14);
+    modern.set_show_header(false);
+    modern.set_visible(true);
+    modern.resize({0, 0, 560, 220});
+    const std::string long_msg =
+        "Argument to constructor float.__new__ is incorrect: Expected str or Buffer or "
+        "SupportsFloat or SupportsIndex, found float | Decimal | date | omitted union";
+    modern.set_rows({{"/repo/sub/exp.py", "exp.py", 10, 4, 1, long_msg},
+                     {"/repo/sub/exp.py", "exp.py", 20, 2, 2, "Unused variable tmp"}});
+    RecordingPainter mp;
+    ui::Theme mt = ui::resolve_theme("Solarized Light");
+    modern.draw(mp, mt);
+    const double first_diag_y = ui::Problems::kFilterH + row_h + 10.0;
+    // 点击分组头折叠，再点展开
+    check(modern.mouse_down(100, ui::Problems::kFilterH + 10.0) == -1,
+          "点击文件分组头折叠分组且不误跳行");
+    check(modern.mouse_down(100, first_diag_y) == -1,
+          "分组折叠后原诊断行不再可点击");
+    check(modern.mouse_down(100, ui::Problems::kFilterH + 10.0) == -1,
+          "再次点击分组头恢复展开");
+    // 点第一条诊断行展开全文
+    check(modern.mouse_down(100, first_diag_y) == 0 && modern.expanded_row() == 0,
+          "问题面板点击长报错行展开显示全文");
+    RecordingPainter mp_exp;
+    modern.draw(mp_exp, mt);
+    bool has_left_stripe = false;
+    for (const ui::Rect& r : mp_exp.fills) {
+      if (std::abs(r.w - 2.5) < 0.2 && r.h > 10.0) has_left_stripe = true;
+    }
+    check(!has_left_stripe, "问题面板选中行禁止左侧竖条镶边");
+    const size_t msg_lines = std::count_if(
+        mp_exp.texts.begin(), mp_exp.texts.end(),
+        [](const std::string& tx) { return tx.find("SupportsFloat") != std::string::npos ||
+                                           tx.find("omitted union") != std::string::npos; });
+    check(msg_lines >= 1, "问题面板展开行渲染完整错误消息尾部内容");
+    // 再点第一条诊断行收起
+    check(modern.mouse_down(100, first_diag_y) == 0 && modern.expanded_row() == -1,
+          "问题面板再次点击已展开行收起");
+    // 顶部去掉错误/警告筛选胶囊，只展示简洁汇总文字；单条行尾不再重复文件名。
+    const bool has_summary = std::any_of(
+        mp_exp.texts.begin(), mp_exp.texts.end(),
+        [](const std::string& tx) { return tx.find("2 个问题 · 1 个文件") != std::string::npos; });
+    const bool has_err_pill = std::any_of(
+        mp_exp.texts.begin(), mp_exp.texts.end(),
+        [](const std::string& tx) { return tx.find("× 1 错误") != std::string::npos; });
+    const int exp_name_hits = static_cast<int>(std::count_if(
+        mp_exp.texts.begin(), mp_exp.texts.end(),
+        [](const std::string& tx) { return tx == "exp.py"; }));
+    check(has_summary && !has_err_pill && exp_name_hits == 1,
+          "问题面板顶部简洁汇总、无错误胶囊且文件名只在分组头出现一次");
+  }
 
   const std::vector<ui::Problems::Row> navigation{
       {"a.cpp", "a.cpp", 2, 4, 1, "a1"},

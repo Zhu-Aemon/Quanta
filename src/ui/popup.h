@@ -67,6 +67,7 @@ class Prompt {
     std::string label;
     std::function<void()> run;
     bool primary = false;
+    bool danger = false;
   };
   void open(std::string title, std::string value, std::function<void(const std::string&)> submit);
   /// 远端 SSH passphrase / 主机确认专用浮层：支持掩码显示、空输入回车以及 Esc/点外部取消回调。

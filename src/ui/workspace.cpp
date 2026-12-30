@@ -631,6 +631,7 @@ void Workspace::right_click(double x, double y) {
     return;
   }
   const std::string dir = is_dir ? path : ws_parent(path);
+  sidebar_.mouse_move(x, y);
   std::vector<ContextMenu::Item> items;
   if (!is_dir && ws_filename(path) == "CMakeLists.txt") {
     items.push_back({"构建该项目", [this, path] { build_cmake_project(path, false); }});
@@ -1682,6 +1683,14 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
   }
   if (ctx_.active()) {
     ctx_.mouse_down(x, y);
+    if (!ctx_.active()) {
+      if (prompt_.active() || picker_.active() || dialog_.active() || menu_.open()) {
+        clear_panel_hover();
+        hot_activity_ = -1;
+      } else {
+        mouse_move(x, y);
+      }
+    }
     return;
   }
   if (ref_popup_.active()) {
@@ -1945,150 +1954,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
     debug_out_.mouse_down(x, y, shift);
     return;
   }
-  // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）
-  if (win_status_h() > 0 && y >= work_bottom() && y < h_) {
-    if (!status_remote_rect_.empty() && inside(status_remote_rect_, x, y)) {
-      if (on_remote_action) on_remote_action();
-      return;
-    }
-    if (!status_git_rect_.empty() && inside(status_git_rect_, x, y)) {
-      show_branch_picker();
-      return;
-    }
-    if (!status_git_graph_rect_.empty() && inside(status_git_graph_rect_, x, y)) {
-      open_git_log();
-      return;
-    }
-    const auto cmake_hit = [&](const Rect& rect) { return !rect.empty() && inside(rect, x, y); };
-    if (cmake_hit(status_cmake_project_rect_)) {
-      open_cmake_project_menu(status_cmake_project_rect_);
-      return;
-    }
-    if (cmake_hit(status_cmake_build_rect_)) {
-      open_cmake_build_menu(status_cmake_build_rect_);
-      return;
-    }
-    if (cmake_hit(status_cmake_debug_rect_)) {
-      open_cmake_debug_menu(status_cmake_debug_rect_);
-      return;
-    }
-    if (cmake_hit(status_cmake_type_rect_)) {
-      open_cmake_type_menu(status_cmake_type_rect_);
-      return;
-    }
-    if (cmake_hit(status_cmake_action_build_rect_)) {
-      if (process_running())
-        stop_process();
-      else
-        build_project();
-      return;
-    }
-    if (cmake_hit(status_cmake_action_debug_rect_)) {
-      debug_start_or_continue();
-      return;
-    }
-    if (cmake_hit(status_csv_toggle_rect_)) {
-      csv_toggle_active();
-      return;
-    }
-    if (cmake_hit(status_python_rect_)) {
-      open_python_interpreter_menu(status_python_rect_);
-      return;
-    }
-    if (cmake_hit(status_lsp_down_rect_)) {
-      if (Tab* t = active(); t && t->view && t->view->lang() == core::Lang::Python) {
-        restart_python_lsp();
-        notify("正在重启 Python 语言服务器…");
-      } else {
-        show_commands();
-      }
-      return;
-    }
-  }
-  if (Tab* t = active(); t && win_status_h() > 0 && y >= work_bottom() && y < h_) {
-    if (t->content && t->content->click_status_info()) {
-      if (x >= editor_x_ && x <= editor_x_ + 260.0) {
-        t->content->place(tab_pane_rect(*t));
-        full_repaint_ = true;
-      }
-      return;
-    }
-    if (t->is_virtual()) return;
-    // “Ln 12, Col 3”：点一下打开转到行
-    const Rect ln = t->view->status_ln_rect();
-    if (x >= ln.x - 6 && x <= ln.right() + 6 && y >= ln.y && y <= ln.bottom()) {
-      show_goto_line();
-      return;
-    }
-    const Rect abs_r = t->view->status_indent_rect();
-    if (x >= abs_r.x - 6 && x <= abs_r.right() + 6 && y >= abs_r.y && y <= abs_r.bottom()) {
-      auto pick = [this](int n) {
-        settings_.set_indent(n);
-        apply_settings_now();
-        save_settings();
-        for (Tab& tb : tabs_) tb.view->set_indent_width(n);
-      };
-      ctx_.open(x - 40, abs_r.y - 92, {{"缩进 2 个空格", [pick] { pick(2); }},
-                                       {"缩进 4 个空格", [pick] { pick(4); }},
-                                       {"缩进 8 个空格", [pick] { pick(8); }}});
-      return;
-    }
-    // 状态栏的编码名：点一下换编码，按新编码重读磁盘（保存也按它写回）
-    const Rect enc_abs = t->view->status_encoding_rect();
-    if (x >= enc_abs.x - 6 && x <= enc_abs.right() + 6 && y >= enc_abs.y && y <= enc_abs.bottom()) {
-      auto set_enc = [this](const char* name) {
-        if (Tab* tb = active()) {
-          tb->doc->set_encoding(name);
-          tb->view->sync_to_document();
-          lsp_dirty_ = true;
-        }
-      };
-      std::vector<ContextMenu::Item> items;
-      items.push_back({"UTF-8", [set_enc] { set_enc("UTF-8"); }});
-      items.push_back({"GBK（GB18030）", [set_enc] { set_enc("GBK"); }});
-      if (t->doc->encoding() == "UTF-8") {
-        const bool remove = t->doc->has_utf8_bom();
-        items.push_back({remove ? "移除 UTF-8 BOM" : "保留 UTF-8 BOM", [this] {
-                           if (Tab* current = active()) {
-                             current->doc->set_utf8_bom(!current->doc->has_utf8_bom());
-                             lsp_dirty_ = true;
-                           }
-                         }});
-      }
-      ctx_.open(x - 60, enc_abs.y - 100, std::move(items));
-      return;
-    }
-    // 状态栏的 LF/CRLF：点一下切行尾风格，下次保存按新风格落盘
-    const Rect eol_abs = t->view->status_eol_rect();
-    if (x >= eol_abs.x - 6 && x <= eol_abs.right() + 6 && y >= eol_abs.y && y <= eol_abs.bottom()) {
-      auto set_eol = [this](const char* eol) {
-        if (Tab* tb = active()) {
-          tb->doc->set_eol(eol);
-          lsp_dirty_ = true;
-        }
-      };
-      ctx_.open(x - 40, eol_abs.y - 92, {{"LF（\\n）", [set_eol] { set_eol("\n"); }},
-                                         {"CRLF（\\r\\n）", [set_eol] { set_eol("\r\n"); }}});
-      return;
-    }
-    // 状态栏的语言模式：点一下临时换高亮语言，不影响磁盘上的文件
-    const Rect lang_abs = t->view->status_lang_rect();
-    if (x >= lang_abs.x - 6 && x <= lang_abs.right() + 6 && y >= lang_abs.y && y <= lang_abs.bottom()) {
-      auto set_lang = [this](core::Lang l) {
-        if (Tab* tb = active()) {
-          tb->view->set_lang(l);
-          lsp_dirty_ = true;
-        }
-      };
-      std::vector<ContextMenu::Item> lang_items;
-      for (const core::LanguageDef* d : core::all_languages()) {
-        const core::Lang id = d->id;
-        lang_items.push_back({d->name, [set_lang, id] { set_lang(id); }});
-      }
-      ctx_.open(x - 120, lang_abs.y - 300, std::move(lang_items));
-      return;
-    }
-  }
+  // 全局底栏固定在窗口最底边（状态栏始终在终端/输出面板之下）；由声明式命中表统一分发并吞掉点击。
+  if (handle_status_bar_click(x, y)) return;
   const double side_min = sidebar_right_ ? content_right_ : (activity_hidden_ ? 0.0 : kActivityW);
   const double side_max =
       sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
@@ -2517,6 +2384,14 @@ int Workspace::resolve_cursor(double x, double y) const {
       return (!ipython_console_body_rect_.empty() && inside(ipython_console_body_rect_, x, y)) ? 3
                                                                                               : 0;
     case UiLayer::BottomPanel: {
+      if (win_status_h() > 0 && y >= work_bottom() && y < h_) {
+        for (const StatusBarHit& h : status_bar_hits_) {
+          if (x >= h.rect.x - h.pad_x && x <= h.rect.right() + h.pad_x &&
+              y >= h.rect.y && y <= h.rect.bottom())
+            return h.cursor;
+        }
+        return 0;
+      }
       if (problems_view_.visible()) return inside(problems_view_.filter_rect(), x, y) ? 3 : 0;
       const Rect pbody = panel_body();
       if (term().visible() && !pbody.empty() && inside(pbody, x, y)) {
@@ -2889,8 +2764,14 @@ void Workspace::mouse_move(double x, double y) {
   }
   menu_.mouse_move(x, y);
   ctx_.mouse_move(x, y);
-  if (menu_.open() || ctx_.active() || prompt_.active() || picker_.active() ||
-      dialog_.active()) {
+  if (ctx_.active() && !menu_.open() && !prompt_.active() && !picker_.active() &&
+      !dialog_.active()) {
+    // 右键菜单打开时冻结底层面板 hover（保留触发菜单时的选中/悬停视觉），不清空 sidebar/tab 选区。
+    hot_activity_ = -1;
+    overlay_move_dirty_ = true;
+    return;
+  }
+  if (menu_.open() || prompt_.active() || picker_.active() || dialog_.active()) {
     // 顶部下拉菜单或模态浮层打开时，背景控件不能继续响应悬停，否则隔着菜单底下会亮出一行。
     clear_panel_hover();
     hot_activity_ = -1;
@@ -2899,7 +2780,7 @@ void Workspace::mouse_move(double x, double y) {
     return;
   }
   if (!tree_drag_path_.empty() && !tree_drag_ &&
-      (std::fabs(x - tree_drag_x0_) > 5 || std::fabs(y - tree_drag_y0_) > 5))
+      (std::fabs(x - tree_drag_x0_) > 10 || std::fabs(y - tree_drag_y0_) > 10))
     tree_drag_ = true;
   sidebar_.mouse_move(x, y);
   if (search_view_.visible()) search_view_.mouse_move(x, y);
@@ -3127,6 +3008,15 @@ void Workspace::mouse_up(double x, double y) {
     full_repaint_ = true;
   }
   debug_toolbar_drag_ = false;
+  // 无论从哪个早退分支离开 mouse_up，都必须清空拖拽源路径，防止单击释放后残留幽灵拖拽源。
+  struct TreeDragClearGuard {
+    bool& dragging;
+    std::string& path;
+    ~TreeDragClearGuard() {
+      dragging = false;
+      path.clear();
+    }
+  } tree_drag_clear{tree_drag_, tree_drag_path_};
   if (prompt_.active()) {
     prompt_.mouse_up();
     return;
@@ -3243,6 +3133,7 @@ void Workspace::mouse_up(double x, double y) {
         if (!v.rename_path(tree_drag_path_, moved)) {
           notify("拖拽移动失败：" + v.filename(tree_drag_path_));
         } else {
+          notify("已移动 " + v.filename(tree_drag_path_) + " → " + v.filename(target));
           path_renamed(tree_drag_path_, moved);
           sidebar_.reload();
         }
@@ -4111,6 +4002,135 @@ bool Workspace::handle_terminal_key(Terminal& tm, const KeyEvent& ev_in, bool is
     return true;
   }
   return false;
+}
+
+void Workspace::add_status_bar_hit(const Rect& rect, double pad_x, int cursor,
+                                   std::function<void()> on_click) {
+  if (rect.empty() || !on_click) return;
+  status_bar_hits_.push_back(StatusBarHit{rect, pad_x, cursor, std::move(on_click)});
+}
+
+void Workspace::rebuild_status_bar_hits() {
+  status_bar_hits_.clear();
+  add_status_bar_hit(status_remote_rect_, 0.0, 4, [this] {
+    if (on_remote_action) on_remote_action();
+  });
+  add_status_bar_hit(status_git_rect_, 0.0, 4, [this] { show_branch_picker(); });
+  add_status_bar_hit(status_git_graph_rect_, 0.0, 4, [this] { open_git_log(); });
+  add_status_bar_hit(status_cmake_project_rect_, 0.0, 4,
+                     [this] { open_cmake_project_menu(status_cmake_project_rect_); });
+  add_status_bar_hit(status_cmake_build_rect_, 0.0, 4,
+                     [this] { open_cmake_build_menu(status_cmake_build_rect_); });
+  add_status_bar_hit(status_cmake_debug_rect_, 0.0, 4,
+                     [this] { open_cmake_debug_menu(status_cmake_debug_rect_); });
+  add_status_bar_hit(status_cmake_type_rect_, 0.0, 4,
+                     [this] { open_cmake_type_menu(status_cmake_type_rect_); });
+  add_status_bar_hit(status_cmake_action_build_rect_, 0.0, 4, [this] {
+    if (process_running())
+      stop_process();
+    else
+      build_project();
+  });
+  add_status_bar_hit(status_cmake_action_debug_rect_, 0.0, 4,
+                     [this] { debug_start_or_continue(); });
+  add_status_bar_hit(status_csv_toggle_rect_, 0.0, 4, [this] { csv_toggle_active(); });
+  add_status_bar_hit(status_python_rect_, 0.0, 4,
+                     [this] { open_python_interpreter_menu(status_python_rect_); });
+  add_status_bar_hit(status_lsp_rect_, 0.0, 4, [this] { toggle_problems(); });
+  add_status_bar_hit(status_lsp_down_rect_, 0.0, 4, [this] {
+    if (Tab* t = active(); t && t->view && t->view->lang() == core::Lang::Python) {
+      restart_python_lsp();
+      notify("正在重启 Python 语言服务器…");
+    } else {
+      show_commands();
+    }
+  });
+
+  Tab* t = active();
+  if (!t || t->is_virtual()) return;
+  add_status_bar_hit(t->view->status_ln_rect(), 6.0, 4, [this] { show_goto_line(); });
+  const Rect indent_r = t->view->status_indent_rect();
+  add_status_bar_hit(indent_r, 6.0, 4, [this, indent_r] {
+    auto pick = [this](int n) {
+      settings_.set_indent(n);
+      apply_settings_now();
+      save_settings();
+      for (Tab& tb : tabs_) tb.view->set_indent_width(n);
+    };
+    ctx_.open(last_x_ - 40, indent_r.y - 92, {{"缩进 2 个空格", [pick] { pick(2); }},
+                                              {"缩进 4 个空格", [pick] { pick(4); }},
+                                              {"缩进 8 个空格", [pick] { pick(8); }}});
+  });
+  const Rect enc_r = t->view->status_encoding_rect();
+  add_status_bar_hit(enc_r, 6.0, 4, [this, enc_r] {
+    auto set_enc = [this](const char* name) {
+      if (Tab* tb = active()) {
+        tb->doc->set_encoding(name);
+        tb->view->sync_to_document();
+        lsp_dirty_ = true;
+      }
+    };
+    std::vector<ContextMenu::Item> items;
+    items.push_back({"UTF-8", [set_enc] { set_enc("UTF-8"); }});
+    items.push_back({"GBK（GB18030）", [set_enc] { set_enc("GBK"); }});
+    if (Tab* cur = active(); cur && cur->doc->encoding() == "UTF-8") {
+      const bool remove = cur->doc->has_utf8_bom();
+      items.push_back({remove ? "移除 UTF-8 BOM" : "保留 UTF-8 BOM", [this] {
+                         if (Tab* current = active()) {
+                           current->doc->set_utf8_bom(!current->doc->has_utf8_bom());
+                           lsp_dirty_ = true;
+                         }
+                       }});
+    }
+    ctx_.open(last_x_ - 60, enc_r.y - 100, std::move(items));
+  });
+  const Rect eol_r = t->view->status_eol_rect();
+  add_status_bar_hit(eol_r, 6.0, 4, [this, eol_r] {
+    auto set_eol = [this](const char* eol) {
+      if (Tab* tb = active()) {
+        tb->doc->set_eol(eol);
+        lsp_dirty_ = true;
+      }
+    };
+    ctx_.open(last_x_ - 40, eol_r.y - 92, {{"LF（\\n）", [set_eol] { set_eol("\n"); }},
+                                           {"CRLF（\\r\\n）", [set_eol] { set_eol("\r\n"); }}});
+  });
+  const Rect lang_r = t->view->status_lang_rect();
+  add_status_bar_hit(lang_r, 6.0, 4, [this, lang_r] {
+    auto set_lang = [this](core::Lang l) {
+      if (Tab* tb = active()) {
+        tb->view->set_lang(l);
+        lsp_dirty_ = true;
+      }
+    };
+    std::vector<ContextMenu::Item> lang_items;
+    for (const core::LanguageDef* d : core::all_languages()) {
+      const core::Lang id = d->id;
+      lang_items.push_back({d->name, [set_lang, id] { set_lang(id); }});
+    }
+    ctx_.open(last_x_ - 120, lang_r.y - 300, std::move(lang_items));
+  });
+}
+
+bool Workspace::handle_status_bar_click(double x, double y) {
+  if (win_status_h() <= 0 || y < work_bottom() || y >= h_) return false;
+  rebuild_status_bar_hits();
+  for (const StatusBarHit& h : status_bar_hits_) {
+    if (x >= h.rect.x - h.pad_x && x <= h.rect.right() + h.pad_x &&
+        y >= h.rect.y && y <= h.rect.bottom()) {
+      last_x_ = x;
+      h.on_click();
+      return true;
+    }
+  }
+  if (Tab* t = active(); t && t->content && t->content->click_status_info()) {
+    if (x >= editor_x_ && x <= editor_x_ + 260.0) {
+      t->content->place(tab_pane_rect(*t));
+      full_repaint_ = true;
+    }
+  }
+  // 恒定吞掉底栏区域所有未命中点击，严禁穿透到编辑区。
+  return true;
 }
 
 }  // namespace ui

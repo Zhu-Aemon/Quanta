@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "ui/keys.h"
@@ -14,7 +16,8 @@ namespace ui {
 
 class Clipboard;
 
-/// 底部“问题”面板：把各文件里的诊断汇成一列，点一行跳过去。
+/// 底部“问题”面板：按文件分组展示（对标 VS Code Problems 树），点击分组头折叠，
+/// 点击诊断行跳转到对应位置并展开/收起长错误全文。
 class Problems {
  public:
   struct Row {
@@ -30,8 +33,8 @@ class Problems {
   };
 
   static constexpr double kHeight = 220;
-  static constexpr double kHeaderH = 26;
-  static constexpr double kFilterH = 24;
+  static constexpr double kHeaderH = 30;
+  static constexpr double kFilterH = 32;
 
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
   void resize(Rect area);
@@ -43,11 +46,10 @@ class Problems {
   bool visible() const { return visible_; }
   uint64_t revision() const { return rev_mix(ui_rev_, scroll_.rev); }
   void set_clipboard(Clipboard* clipboard) { clipboard_ = clipboard; }
-  /// 有底部标签栏时代管标题，隐藏自己那一条。
+  /// 有底部标签栏时代管标题，隐藏自己那一条标题栏。
   void set_show_header(bool v) {
     show_header_ = v;
     header_h_ = v ? kHeaderH : 0;
-    // 标题条被底部标签栏接管时，筛选框自己占一行
     filter_h_ = v ? 0 : kFilterH;
   }
   double height() const { return visible_ ? kHeight : 0; }
@@ -56,12 +58,12 @@ class Problems {
   /// 在已按路径、行、列排序的诊断里选择下一个错误/警告，到末尾后循环。
   static int next_problem(const std::vector<Row>& rows, const std::string& path,
                           int row, int col, int direction);
-  /// 筛选后的第 i 行（mouse_down 与绘制都用这套下标）。
+  /// 筛选后的第 i 条诊断（mouse_down 返回值与 Workspace 跳转都用这套下标）。
   const Row& row_for(int i) const;
   int shown_count() const { return static_cast<int>(shown_.size()); }
   void clear();
 
-  /// 标题栏上的筛选框：只留名字/路径/消息里含这段文字的行。
+  /// 标题/工具栏右侧的圆角筛选框：只留名字/路径/消息里含这段文字的诊断。
   Rect filter_rect() const;
   bool filter_focus() const { return filter_focus_; }
   void set_filter_focus(bool v) {
@@ -82,8 +84,11 @@ class Problems {
   bool caret_view_rect(double& x, double& y, double& h) const;
 
   bool list_focus() const { return list_focus_; }
+  /// 当前选中的诊断下标（对应 `shown_` / `row_for()`，无选中时为 -1）。
   int selected_row() const { return selected_row_; }
-  /// 返回是否吃掉按键；回车通过 open_row 返回要打开的行。
+  /// 当前展开显示多行全文的诊断下标（无展开时为 -1）。
+  int expanded_row() const { return expanded_row_; }
+  /// 返回是否吃掉按键；回车通过 open_row 返回要打开的诊断下标（`shown_`）。
   bool list_key(const KeyEvent& ev, int& open_row);
 
   void draw(Painter& p, const Theme& t);
@@ -96,14 +101,29 @@ class Problems {
     scroll_.smooth_enabled = on;
     if (!on) scroll_.reset(scroll_.pos);
   }
-  /// 返回被点中的行号索引，没点到返回 -1。
+  /// 返回被点中的诊断下标（对应 `shown_`）；点击分组头折叠或未命中返回 -1。
   int mouse_down(double x, double y);
 
  private:
-  int row_at(double y) const;
+  /// 扁平展示节点：要么是可折叠的文件分组头，要么是缩进其下的单条诊断。
+  struct DisplayItem {
+    bool is_group = false;
+    int shown_index = -1;     // 非分组节点对应 shown_ 下标
+    int group_count = 0;      // 分组节点包含的诊断数
+    std::string group_key;    // 分组唯一键（path 或 name）
+    std::string group_name;   // 文件名
+    std::string group_dir;    // 父目录简称（紧跟文件名后展示）
+  };
+
+  int display_at(double y) const;
+  int display_index_of_shown(int shown_idx) const;
+  double item_height_for(int display_idx) const;
+  double total_content_height() const;
+  double msg_width_for(const Row& row, double right_edge) const;
   int visible_rows() const;
   void ensure_selected_visible();
-  void rebuild_shown();
+  void rebuild_shown(bool reset_scroll = true);
+  void rebuild_display_items();
   double measure(std::string_view text) const;
   size_t filter_offset_at(double x) const;
   bool filter_has_selection() const { return filter_cursor_ != filter_anchor_; }
@@ -111,10 +131,19 @@ class Problems {
   void filter_replace_selection(std::string_view text);
   void filter_move_cursor(size_t pos, bool selecting);
   double list_top() const { return area_.y + header_h_ + filter_h_; }
+  double row_h() const { return std::max(lh_, std::round(lh_ * 1.32)); }
+  double filter_pad_left() const { return 28.0; }
+  double filter_pad_right() const { return 8.0; }
 
   Rect area_;
   std::vector<Row> rows_;
-  std::vector<int> shown_;  // rows_ 里通过筛选的下标
+  std::vector<int> shown_;
+  std::vector<DisplayItem> display_;
+  std::unordered_set<std::string> collapsed_;
+  int file_count_ = 0;
+  int selected_row_ = -1;
+  int expanded_row_ = -1;
+  int hot_display_ = -1;
   std::string filter_;
   size_t filter_cursor_ = 0;
   size_t filter_anchor_ = 0;
@@ -123,14 +152,12 @@ class Problems {
   Clipboard* clipboard_ = nullptr;
   bool filter_focus_ = false;
   bool list_focus_ = false;
-  int selected_row_ = -1;
   bool visible_ = false;
   uint64_t ui_rev_ = 0;
   bool show_header_ = true;
   double header_h_ = kHeaderH;
   double filter_h_ = 0;
   ScrollModel scroll_;
-  int hot_row_ = -1;
   double adv_ = 9;
   double adv_wide_ = 16;
   double lh_ = 20;

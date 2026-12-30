@@ -1084,8 +1084,22 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
   s.overlays_open =
       menu_.open() || ctx_.active() || picker_.active() || ref_popup_.active() ||
       diff_peek_.active() || prompt_.active() || find_.active() || dialog_.active() ||
-      md_.visible() || comp_.active || ipy_comp_active_ || !hover_text_.empty() ||
-      !toasts_.empty() || !ime_preedit_.empty() || !hot_scm_tip.empty();
+      tip_activity_ >= 0 || sig_box_ || peek_show_ || md_.visible() || comp_.active ||
+      ipy_comp_active_ || !hover_text_.empty() || !toasts_.empty() || !ime_preedit_.empty() ||
+      !hot_scm_tip.empty();
+  {
+    uint64_t oh = rev_mix(0, static_cast<uint64_t>(tip_activity_ + 1));
+    oh = rev_mix(oh, toasts_.size());
+    for (const Toast& toast : toasts_) oh = rev_mix_str(oh, toast.text);
+    oh = rev_mix_str(oh, hover_text_);
+    oh = rev_mix_str(oh, hot_scm_tip);
+    oh = rev_mix_str(oh, ime_preedit_);
+    oh = rev_mix(oh, sig_box_ ? 1u : 0u);
+    oh = rev_mix(oh, peek_show_ ? 1u : 0u);
+    oh = rev_mix(oh, ctx_.active() ? 1u : 0u);
+    if (picker_.active()) oh = rev_mix_str(oh, picker_.title());
+    s.overlay_rev = oh;
+  }
 
   // 各区域完全自报版本号，Workspace 不再探测或枚举子控件私有字段，避免新旧面板状态漏记。
   s.menu_rev = menu_.revision();
@@ -1149,6 +1163,17 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     h = rev_mix(h, static_cast<uint64_t>(split_tab_));
     h = rev_mix(h, focus_right_ ? 1u : 0u);
     h = rev_mix(h, static_cast<uint64_t>(hot_tab_));
+    // 鼠标在同一个标签内滑进/滑出 × 关闭按钮或分屏按钮时，hot_tab_ 不变，
+    // 必须把这两个子按钮的悬停态混入 tabs_rev，否则保留式渲染会跳过重绘导致 hover 消失。
+    int hot_close_tab = -1;
+    if (hot_tab_ >= 0 && hot_tab_ < static_cast<int>(tabs_.size()) &&
+        inside(tab_viewport_, last_x_, last_y_)) {
+      const Rect& tb = tabs_[static_cast<size_t>(hot_tab_)].box;
+      const Rect cb{tb.right() - 25.0, tb.y + (tb.h - 20.0) / 2.0, 20.0, 20.0};
+      if (inside(cb, last_x_, last_y_)) hot_close_tab = hot_tab_;
+    }
+    h = rev_mix(h, static_cast<uint64_t>(hot_close_tab));
+    h = rev_mix(h, (!split_btn_.empty() && inside(split_btn_, last_x_, last_y_)) ? 1u : 0u);
     h = rev_mix(h, tab_wrap_ ? 1u : 0u);
     h = rev_mix(h, static_cast<uint64_t>(tab_rows_));
     h = rev_mix_double(h, tab_scroll_);
@@ -1233,20 +1258,17 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
     const bool hot_git =
         !status_git_rect_.empty() && inside(status_git_rect_, last_x_, last_y_);
     h = rev_mix(h, hot_git ? 1u : 0u);
-    h = rev_mix(h, !status_git_graph_rect_.empty() &&
-                           inside(status_git_graph_rect_, last_x_, last_y_)
-                       ? 1u
-                       : 0u);
-    h = rev_mix(h, !status_remote_rect_.empty() && inside(status_remote_rect_, last_x_, last_y_)
-                       ? 1u
-                       : 0u);
-    h = rev_mix(h, !status_python_rect_.empty() && inside(status_python_rect_, last_x_, last_y_)
-                       ? 1u
-                       : 0u);
-    h = rev_mix(h, !status_csv_toggle_rect_.empty() &&
-                           inside(status_csv_toggle_rect_, last_x_, last_y_)
-                       ? 1u
-                       : 0u);
+    int hot_hit_idx = -1;
+    for (size_t hi = 0; hi < status_bar_hits_.size(); ++hi) {
+      const StatusBarHit& sb = status_bar_hits_[hi];
+      if (!sb.rect.empty() && last_x_ >= sb.rect.x - sb.pad_x &&
+          last_x_ <= sb.rect.right() + sb.pad_x && last_y_ >= sb.rect.y &&
+          last_y_ <= sb.rect.bottom()) {
+        hot_hit_idx = static_cast<int>(hi);
+        break;
+      }
+    }
+    h = rev_mix(h, static_cast<uint64_t>(hot_hit_idx + 1));
     h = rev_mix(h, csv_active() ? 1u : 0u);
     h = rev_mix(h, static_cast<uint64_t>(hot_status_cmake_));
     h = rev_mix_str(h, remote_label_);
@@ -1312,7 +1334,7 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
 
   const bool structural_same =
       !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
-      !drawn_state_.overlays_open &&
+      !drawn_state_.overlays_open && cur.overlay_rev == drawn_state_.overlay_rev &&
       cur.debug_toolbar_rev == drawn_state_.debug_toolbar_rev &&
       cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
@@ -2535,6 +2557,7 @@ void Workspace::draw_status_bar(Painter& p) {
   status_cmake_action_debug_rect_ = Rect{};
   status_csv_toggle_rect_ = Rect{};
   status_python_rect_ = Rect{};
+  status_lsp_rect_ = Rect{};
   status_lsp_down_rect_ = Rect{};
   const double st_h = win_status_h();
   if (st_h <= 0) return;
@@ -2690,6 +2713,7 @@ void Workspace::draw_status_bar(Painter& p) {
     p.restore();
   }
   draw_lsp_status(p);
+  rebuild_status_bar_hits();
 }
 
 
@@ -2805,17 +2829,38 @@ void Workspace::draw_lsp_status(Painter& p) {
 
   const double status_y = work_bottom();
   const double baseline = status_y + (st_h - lh_) / 2.0 + asc_;
+  const double pad_x = 7.0;
   p.save();
   p.clip({x, status_y, max_x - x, st_h});
-  if (errors) {
-    const std::string text = "× " + std::to_string(errors);
-    p.text(x, baseline, text, theme_->syntax_error);
-    x += p.text_width(text) + 14;
-  }
-  if (warnings && x < max_x) {
-    const std::string text = "! " + std::to_string(warnings);
-    p.text(x, baseline, text, theme_->syntax_type);
-    x += p.text_width(text) + 14;
+  if (errors || warnings) {
+    double diag_w = 0.0;
+    std::string err_text;
+    std::string warn_text;
+    if (errors) {
+      err_text = "× " + std::to_string(errors);
+      diag_w += p.text_width(err_text);
+    }
+    if (warnings) {
+      if (errors) diag_w += 12.0;
+      warn_text = "! " + std::to_string(warnings);
+      diag_w += p.text_width(warn_text);
+    }
+    // 胶囊与文字统一对齐 status_git_rect_（四边完整圆角 5px，严禁被 clip 切平左圆角）。
+    const double draw_w = std::min(diag_w + pad_x * 2.0, std::max(0.0, max_x - x));
+    status_lsp_rect_ = Rect{x, status_y + 3.0, draw_w, std::max(0.0, st_h - 6.0)};
+    if (inside(status_lsp_rect_, last_x_, last_y_)) {
+      p.fill_rounded(status_lsp_rect_, 5.0, ui_hover(*theme_));
+    }
+    double tx = x + pad_x;
+    if (errors) {
+      p.text(tx, baseline, err_text, theme_->syntax_error);
+      tx += p.text_width(err_text) + 12.0;
+    }
+    if (warnings && tx < max_x) {
+      p.text(tx, baseline, warn_text, theme_->syntax_type);
+      tx += p.text_width(warn_text) + 12.0;
+    }
+    x = status_lsp_rect_.right() + 8.0;
   }
   if (down && x < max_x) {
     const std::string name =
@@ -2823,8 +2868,8 @@ void Workspace::draw_lsp_status(Painter& p) {
                                                                  : py_lsp_status_.active_label)
                           : "clangd";
     const std::string text = name + " 未运行 · 点击重启";
-    const double pad_x = 6.0;
-    const double draw_w = std::min(p.text_width(text) + pad_x * 2.0, std::max(0.0, max_x - x));
+    const double tw = p.text_width(text);
+    const double draw_w = std::min(tw + pad_x * 2.0, std::max(0.0, max_x - x));
     status_lsp_down_rect_ = Rect{x, status_y + 3.0, draw_w, std::max(0.0, st_h - 6.0)};
     if (inside(status_lsp_down_rect_, last_x_, last_y_)) {
       p.fill_rounded(status_lsp_down_rect_, 5.0, ui_hover(*theme_));
