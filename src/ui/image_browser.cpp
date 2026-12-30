@@ -76,7 +76,9 @@ void ImageBrowserTabContent::relayout(double width) {
   grid_x_ = pane_.x + std::max(kPadX, (pane_.w - grid_w) * 0.5);
   grid_top_ = pane_.y + kHeaderH + 12.0;
 
-  thumb_h_ = std::clamp(card_w_ * 0.68, 88.0, 160.0);
+  // 缩略图高度随卡片宽度同比放大，不再封顶 160px；否则高倍缩放时缩略图停止变大、
+  // 宽卡片里图片两侧出现大片留白。
+  thumb_h_ = std::max(88.0, card_w_ * 0.68);
   card_h_ = 8.0 + thumb_h_ + 8.0 + lh_ * 2.0 + 8.0;
   total_rows_ = (static_cast<int>(items_.size()) + columns_ - 1) / columns_;
   scroll_.clamp(total_rows_, visible_rows());

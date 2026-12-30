@@ -1934,6 +1934,24 @@ void test_image_browser_gallery() {
   browser.draw(p, theme, {0, 0, 800, 600}, false);
   check(has_text("img19.png") && !has_text("img0.png"),
         "图片浏览：滚动到底部显示最后一行缩略图");
+
+  // 高倍缩放（225% → 300%）缩略图应继续放大，不再被卡片/缩略图高度上限卡住。
+  struct ThumbPainter : public RecordingPainter {
+    void image(ui::Rect dst, const unsigned char*, int, int) override { rects.push_back(dst); }
+    std::vector<ui::Rect> rects;
+  };
+  const auto max_thumb_w = [&](double zoom) {
+    browser.set_thumbnail_zoom(zoom);
+    ThumbPainter tp;
+    browser.draw(tp, theme, {0, 0, 800, 600}, false);
+    double best = 0.0;
+    for (const ui::Rect& r : tp.rects) best = std::max(best, r.w);
+    return best;
+  };
+  const double thumb_225 = max_thumb_w(2.25);
+  const double thumb_300 = max_thumb_w(3.0);
+  check(thumb_225 > 200.0 && thumb_300 > thumb_225 * 1.2,
+        "图片浏览：225%→300% 缩略图继续等比放大而非停在上限");
 }
 
 void test_lsp_folding_ranges_override_indent() {

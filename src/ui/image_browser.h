@@ -83,7 +83,7 @@ class ImageBrowserTabContent final : public TabContent {
   static constexpr double kGap = 14.0;
   static constexpr double kDefaultCardW = 178.0;
   static constexpr double kMinCardW = 96.0;
-  static constexpr double kMaxCardW = 420.0;
+  static constexpr double kMaxCardW = 640.0;
   static constexpr int kMaxCols = 8;
 
   std::string key_;
