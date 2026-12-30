@@ -16640,7 +16640,9 @@ void test_ipython_bridge_real_e2e(const fs::path& root) {
 
   // popup 模式在真实 IPython 中验证：显式 show 与 df.plot() 都出独立窗口，
   // 图只进图集并标记 inline=false，控制台不再内嵌。
-  {
+  if (python_probe("import matplotlib; import matplotlib.pyplot as plt").code != 0) {
+    std::printf("SKIP 所选解释器无法 import matplotlib，跳过真实弹窗模式回归\n");
+  } else {
     std::string retry_error;
     if (!core::install_ipython_bridge(project_utf8, ipydir, bridge_dir, &retry_error)) {
       std::printf("FAIL 真实 IPython 弹窗模式：重装桥接失败: %s\n", retry_error.c_str());
